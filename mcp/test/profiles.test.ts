@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -126,35 +126,48 @@ describe('store: the agents saved here', () => {
     await store.save('codex', creds('Codex'))
     expect(await store.saved()).toEqual([{ profile: 'codex', name: 'Codex' }, { profile: 'default', name: 'Claude Code' }])
     expect(statSync(join(dir, 'mcp-codex.json')).mode & 0o777).toBe(0o600)
-    expect(JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8'))).toEqual(['codex', 'default'])
+    expect(readFileSync(join(dir, 'profile-codex'), 'utf8')).toBe('Codex')
     await store.remove('codex')
     expect(await store.saved()).toEqual([{ profile: 'default', name: 'Claude Code' }])
-    expect(JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8'))).toEqual(['default'])
+    expect(existsSync(join(dir, 'profile-codex'))).toBe(false)
   })
 
-  it('two connects finishing together pick their profiles one after the other', async () => {
-    const connect = (name: string) => store.withLock(async () => {
-      const profile = connectProfile(name, await store.saved())
-      await new Promise(r => setTimeout(r, 30)) // the other one tries meanwhile
+  it('two connects finishing together never take the same profile', async () => {
+    const connect = async (name: string) => {
+      const profile = await store.pickProfile(name)
+      await new Promise(r => setTimeout(r, 20)) // the other one picks meanwhile
       await store.save(profile, creds(name))
       return profile
-    })
-    const profiles = await Promise.all([connect('Claude Code'), connect('Codex')])
-    expect(new Set(profiles).size).toBe(2)
-    expect((await store.saved()).map(s => s.name).sort()).toEqual(['Claude Code', 'Codex'])
-    expect(existsSync(join(dir, 'profiles.lock'))).toBe(false)
+    }
+    const profiles = await Promise.all([connect('Claude Code'), connect('Codex'), connect('Cursor')])
+    expect(new Set(profiles).size).toBe(3)
+    expect(profiles.filter(p => p === 'default')).toHaveLength(1)
+    expect((await store.saved()).map(s => s.name).sort()).toEqual(['Claude Code', 'Codex', 'Cursor'])
   })
 
-  it('takes over a lock left by a process that died', async () => {
-    writeFileSync(join(dir, 'profiles.lock'), '')
-    const old = new Date(Date.now() - 60_000)
-    utimesSync(join(dir, 'profiles.lock'), old, old)
-    expect(await store.withLock(async () => 'ok')).toBe('ok')
+  it('a claim is taken only by the same agent, or once its connect died', async () => {
+    expect(await store.claim('default', 'Claude Code')).toBe(true)
+    expect(await store.claim('default', 'Codex')).toBe(false)
+    expect(await store.claim('default', 'Claude Code')).toBe(true) // the same agent again
+    expect(await store.pending()).toEqual([{ profile: 'default', name: 'Claude Code' }])
+    const old = new Date(Date.now() - 11 * 60_000)
+    utimesSync(join(dir, 'profile-default'), old, old)
+    expect(await store.pending()).toEqual([])
+    expect(await store.claim('default', 'Codex')).toBe(true)
   })
 
-  it('finds a profile saved before the list existed (0.3.1: mcp-claude-code.json only)', async () => {
+  it("never claims a profile holding another agent's credentials", async () => {
+    await store.save('default', creds('Claude Code'))
+    expect(await store.claim('default', 'Codex')).toBe(false)
+    rmSync(join(dir, 'profile-default')) // saved by 0.3.1: no marker
+    expect(await store.claim('default', 'Codex')).toBe(false)
+    expect(await store.pickProfile('Codex')).toBe('codex')
+    expect(await store.pickProfile('Claude Code')).toBe('default')
+  })
+
+  it('finds a profile saved before markers existed (0.3.1: mcp-claude-code.json only)', async () => {
     await store.save('team-bot', creds('Team bot'))
-    rmSync(join(dir, 'profiles.json'))
+    rmSync(join(dir, 'profile-team-bot'))
     expect(await store.saved()).toEqual([{ profile: 'team-bot', name: 'Team bot' }])
     expect(chooseProfile('default', await store.saved())).toBe('team-bot')
   })

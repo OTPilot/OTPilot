@@ -17,7 +17,7 @@ import { Api, ApiError, DEFAULT_API_URL } from './api.js'
 import { agentCode } from './code.js'
 import { generateKeyPair } from './ecies.js'
 import { loadGrants } from './grants.js'
-import { chooseProfile, connectProfile, connectSteps, missingMessage, setupLines } from './profiles.js'
+import { chooseProfile, connectSteps, missingMessage, setupLines } from './profiles.js'
 import { serve, VERSION } from './server.js'
 import * as store from './store.js'
 
@@ -97,11 +97,8 @@ async function connect(flags: Record<string, string | boolean>) {
     last = r.body.status
     if (r.body.token) {
       const creds = { apiUrl, agentId: pairing.id, name, token: r.body.token, publicKey: keys.publicKey, privateJwk: keys.privateJwk }
-      // Chosen and saved under one lock: another connect finishing now sees this one.
-      const { profile, where } = await store.withLock(async () => {
-        const profile = asked ?? connectProfile(name, await store.saved())
-        return { profile, where: await store.save(profile, creds) }
-      })
+      const profile = asked ?? await store.pickProfile(name)
+      const where = await store.save(profile, creds)
       say(`\n✓ Connected as "${name}" (profile ${profile}). Credentials saved ${where === 'keychain' ? 'in your keychain' : `to ${where}`}.\n`)
       say('Now allow it some accounts in the extension (Agents → + Add account), or let it ask with request_access.\n')
       for (const l of setupLines(profile, name)) say(l)
