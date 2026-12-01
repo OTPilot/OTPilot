@@ -11,16 +11,18 @@ OTPilot holds the user's passwords and 2FA codes. You can **use** the accounts t
 
 If you have no `list_accounts` tool, OTPilot isn't connected to this agent yet. Don't work around it with a pasted secret: ask the user to set it up (it needs the OTPilot browser extension, https://otpilot.app, and a free account):
 
-1. In a terminal: `npx -y @otpilot/mcp@latest connect --name "<this agent, e.g. Codex>"`. It shows a verification code and opens a page to sign in to OTPilot.
+1. In a terminal: `npx -y @otpilot/mcp@latest connect --name "<this agent, e.g. Codex>"`. It shows a verification code and opens a page to sign in to OTPilot: press **Codes match · Continue** there if it shows the same code.
 2. In the extension, **Agents**: approve the agent if the code matches, then allow it some accounts.
-3. Add the server to this agent with the line `connect` prints, for example:
-   - Claude Code: `claude mcp add otpilot -- npx -y @otpilot/mcp@latest --profile <profile>`
-   - Codex, `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@latest", "--profile", "<profile>"]`
-   - Cursor, `~/.cursor/mcp.json`: `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "<profile>"] } } }`
-   - Pi: `pi mcp add otpilot -- npx -y @otpilot/mcp@latest --profile <profile>`
+3. Add the server to this agent with the lines `connect` prints (the Claude Code plugin needs nothing more). For the first agent on the computer they are:
+   - Claude Code: `claude mcp add otpilot -- npx -y @otpilot/mcp@latest`
+   - Codex, `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@latest"]`
+   - Cursor, `~/.cursor/mcp.json`: `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }`
+   - Pi: `pi mcp add otpilot -- npx -y @otpilot/mcp@latest`
+
+   A second agent on the same computer gets its own profile, and `connect` prints its lines with `--profile <profile>` after `@otpilot/mcp@latest` (e.g. `--profile codex`): use those.
 4. Restart the agent so it loads the tools.
 
-If a tool says the agent is no longer connected (it was revoked), ask the user to reconnect with the same `--profile` as this agent's server configuration (`npx -y @otpilot/mcp@latest connect --profile <profile>`), approve it and allow its accounts in the extension, then restart the agent so it loads the new credentials.
+If a tool says the agent is no longer connected (it was revoked), ask the user to reconnect it under the same name (`npx -y @otpilot/mcp@latest connect --name "<its name>"`, which replaces its own credentials; or `connect --profile <profile>` when its server configuration names a `--profile`), approve it and allow its accounts in the extension, then restart the agent so it loads the new credentials.
 
 ## Find what you can use
 
