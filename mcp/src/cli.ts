@@ -7,14 +7,17 @@
 //   otpilot-mcp disconnect                        forget this agent's credentials here
 //   otpilot-mcp [serve]                           the MCP server (what the agent runs)
 //
-// --profile <name> (or OTPILOT_PROFILE) keeps several agents apart on one
-// computer; connect defaults it from --name. --api <url> (or OTPILOT_API_URL).
+// --name is the agent's name in OTPilot. --profile <name> (or OTPILOT_PROFILE)
+// keeps several agents apart on one computer: without it the first agent
+// connected is `default` and a second one gets its name's slug (profiles.ts).
+// --api <url> (or OTPILOT_API_URL).
 import { spawn } from 'node:child_process'
 import { hostname, platform } from 'node:os'
 import { Api, ApiError, DEFAULT_API_URL } from './api.js'
 import { agentCode } from './code.js'
 import { generateKeyPair } from './ecies.js'
 import { loadGrants } from './grants.js'
+import { chooseProfile, connectSteps, missingMessage, setupLines } from './profiles.js'
 import { serve, VERSION } from './server.js'
 import * as store from './store.js'
 
@@ -34,7 +37,6 @@ function args() {
   return { cmd: rest[0] || 'serve', flags }
 }
 
-const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'default'
 const say = (s = '') => process.stderr.write(`${s}\n`)
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
@@ -56,24 +58,11 @@ function openUrl(url: string) {
   } catch { /* printed anyway */ }
 }
 
-function setupLines(profile: string) {
-  const args = profile === 'default' ? '' : ` --profile ${profile}`
-  const argList = JSON.stringify(['-y', '@otpilot/mcp@latest', ...(profile === 'default' ? [] : ['--profile', profile])])
-  return [
-    'Add it to your agent:',
-    `  Claude Code   claude mcp add otpilot -- npx -y @otpilot/mcp@latest${args}`,
-    `  Codex         in ~/.codex/config.toml:  [mcp_servers.otpilot]  command = "npx"  args = ${argList}`,
-    `  Cursor        in ~/.cursor/mcp.json:  { "mcpServers": { "otpilot": { "command": "npx", "args": ${argList} } } }`,
-    `  Pi            pi mcp add otpilot -- npx -y @otpilot/mcp@latest${args}`,
-  ]
-}
-
 async function connect(flags: Record<string, string | boolean>) {
   const name = typeof flags.name === 'string' ? flags.name : guessName()
-  // Without --name or --profile it's the default profile, which plain
-  // status / serve use too; --name "Codex" keeps a second agent apart.
-  const profile = typeof flags.profile === 'string' ? flags.profile
-    : process.env.OTPILOT_PROFILE || (typeof flags.name === 'string' ? slug(flags.name) : 'default')
+  // --name is only the agent's name: without --profile the first agent here
+  // is `default`, what plain status / serve use; a second one gets its own.
+  const asked = requestedProfile(flags)
   const apiUrl = typeof flags.api === 'string' ? flags.api : process.env.OTPILOT_API_URL || DEFAULT_API_URL
   const keys = await generateKeyPair()
   const api = new Api(apiUrl)
@@ -84,12 +73,13 @@ async function connect(flags: Record<string, string | boolean>) {
   say(`\nOTPilot — connecting "${name}" on ${hostname()}\n`)
   say(`  Verification code:  ${code}\n`)
   const open = flags.open !== 'false' && flags['no-open'] !== true
-  say(`  1. Sign in at ${pairing.connect_url}`)
-  if (open) say('     (opening it in your browser)')
-  say('  2. Open the OTPilot extension → Agents, and approve it if it shows the same code.\n')
+  for (const l of connectSteps(pairing.connect_url, open)) say(l)
   if (open) openUrl(pairing.connect_url)
-  say('Waiting for your approval…')
-  const until = Date.now() + pairing.expires_in * 1000
+  say('Waiting for you to press "Codes match · Continue" on that page…')
+  const started = Date.now()
+  const until = started + pairing.expires_in * 1000
+  let last = 'pairing'
+  let reminded = false
   while (Date.now() < until) {
     await sleep(2500)
     let r
@@ -99,11 +89,19 @@ async function connect(flags: Record<string, string | boolean>) {
       if (e instanceof ApiError && e.status === 404) { say('\nThe request was denied or expired. Run connect again.'); process.exit(1) }
       continue // offline for a moment
     }
+    if (r.body.status === 'pending' && last !== 'pending') say('✓ Continued. Now approve it in the OTPilot extension → Agents (same code)…')
+    else if (r.body.status === 'pairing' && !reminded && Date.now() - started > 60_000) {
+      reminded = true // a minute on: the page is probably open, its button not pressed
+      say(`Still waiting: on ${pairing.connect_url}, press "Codes match · Continue" if it shows ${code}.`)
+    }
+    last = r.body.status
     if (r.body.token) {
-      const where = await store.save(profile, { apiUrl, agentId: pairing.id, name, token: r.body.token, publicKey: keys.publicKey, privateJwk: keys.privateJwk })
+      const creds = { apiUrl, agentId: pairing.id, name, token: r.body.token, publicKey: keys.publicKey, privateJwk: keys.privateJwk }
+      const profile = asked ?? await store.pickProfile(name)
+      const where = await store.save(profile, creds)
       say(`\n✓ Connected as "${name}" (profile ${profile}). Credentials saved ${where === 'keychain' ? 'in your keychain' : `to ${where}`}.\n`)
       say('Now allow it some accounts in the extension (Agents → + Add account), or let it ask with request_access.\n')
-      for (const l of setupLines(profile)) say(l)
+      for (const l of setupLines(profile, name)) say(l)
       return
     }
   }
@@ -111,10 +109,26 @@ async function connect(flags: Record<string, string | boolean>) {
   process.exit(1)
 }
 
-async function status(profile: string) {
-  const creds = await store.load(profile)
-  if (!creds) { say(`No agent connected here (profile ${profile}). Run: npx -y @otpilot/mcp@latest connect`); process.exit(1) }
-  say(`"${creds.name}" (profile ${profile}) — verification code ${agentCode(creds.publicKey)}`)
+/** --profile, else OTPILOT_PROFILE; undefined when neither says. */
+function requestedProfile(flags: Record<string, string | boolean>) {
+  return typeof flags.profile === 'string' ? flags.profile : process.env.OTPILOT_PROFILE || undefined
+}
+
+/** The credentials for the profile asked for, or the one fitting it (profiles.ts). */
+async function resolve(asked: string) {
+  const exact = await store.load(asked)
+  if (exact) return { profile: asked, creds: exact }
+  const saved = await store.saved()
+  const profile = chooseProfile(asked, saved)
+  const creds = profile ? await store.load(profile) : null
+  return profile && creds ? { profile, creds } : { profile: asked, creds: null, saved }
+}
+
+async function status(asked: string) {
+  const r = await resolve(asked)
+  if (!r.creds) { say(missingMessage(asked, r.saved ?? [])); process.exit(1) }
+  const { profile, creds } = r
+  say(`"${creds.name}" (profile ${profile}${profile === asked ? '' : `, used for ${asked}`}) — verification code ${agentCode(creds.publicKey)}`)
   try {
     const grants = await loadGrants(new Api(creds.apiUrl, creds.token), creds.privateJwk)
     say(grants.length ? `Accounts it may use:\n${grants.map(g => `  - ${g.title}`).join('\n')}` : 'No accounts allowed yet.')
@@ -125,19 +139,21 @@ async function status(profile: string) {
 
 async function main() {
   const { cmd, flags } = args()
-  const profile = typeof flags.profile === 'string' ? flags.profile : process.env.OTPILOT_PROFILE || 'default'
+  const profile = requestedProfile(flags) ?? 'default'
   if (flags.version) { say(VERSION); return }
   if (cmd === 'connect') return connect(flags)
   if (cmd === 'status') return status(profile)
-  if (cmd === 'disconnect') { await store.remove(profile); say(`Forgot this agent's credentials (profile ${profile}). Revoke it in the extension too.`); return }
-  if (cmd !== 'serve') { say(`Unknown command "${cmd}". Commands: connect, status, disconnect, serve.`); process.exit(2) }
-  const creds = await store.load(profile)
-  if (!creds) {
-    const again = profile === 'default' ? '' : ` --profile ${profile}`
-    say(`OTPilot: no agent connected here (profile ${profile}). Run: npx -y @otpilot/mcp@latest connect${again}`)
-    process.exit(1)
+  if (cmd === 'disconnect') {
+    const r = await resolve(profile)
+    if (!r.creds) { say(missingMessage(profile, r.saved ?? [])); process.exit(1) }
+    await store.remove(r.profile)
+    say(`Forgot "${r.creds.name}" here (profile ${r.profile}). Revoke it in the extension too.`)
+    return
   }
-  await serve({ api: new Api(creds.apiUrl, creds.token), creds })
+  if (cmd !== 'serve') { say(`Unknown command "${cmd}". Commands: connect, status, disconnect, serve.`); process.exit(2) }
+  const r = await resolve(profile)
+  if (!r.creds) { say(`OTPilot: ${missingMessage(profile, r.saved ?? [])}`); process.exit(1) }
+  await serve({ api: new Api(r.creds.apiUrl, r.creds.token), creds: r.creds })
 }
 
 main().catch(e => { say(`otpilot-mcp: ${e instanceof Error ? e.message : e}`); process.exit(1) })

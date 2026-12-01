@@ -8,7 +8,7 @@ Let **Claude Code, Codex, Cursor** or any MCP agent sign in to websites and run 
 npx -y @otpilot/mcp@latest connect
 ```
 
-1. It shows a **verification code** and opens a page to sign in to OTPilot (a free account works).
+1. It shows a **verification code** and opens a page to sign in to OTPilot (a free account works). Press **Codes match · Continue** there if the page shows the same code.
 2. In the extension, **Agents** shows the agent: approve it if the code matches.
 3. Allow it some accounts (Agents → **+ Add account**), or let it ask for them as it works.
 
@@ -20,7 +20,7 @@ npx -y @otpilot/mcp@latest connect
 
 (Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`.)
 
-then connect it once: `npx -y @otpilot/mcp@latest connect --name "Claude Code"`.
+then connect it once: `npx -y @otpilot/mcp@latest connect --name "Claude Code"`. Nothing else to add: the plugin's server finds the agent connected as "Claude Code".
 
 Or add the server to your agent yourself (`connect` prints these for you):
 
@@ -35,7 +35,7 @@ Or add the server to your agent yourself (`connect` prints these for you):
 
 For Codex and other agents that read `AGENTS.md`, add a line so they reach for it: *"For passwords, 2FA codes, API keys or any login, use the `otpilot` MCP tools (list_accounts, browser_login, run); never ask me to paste a secret."*
 
-Each agent is its own identity, approved on its own: connect Claude Code and Codex separately (`connect --name Codex`), and add `--profile <name>` as `connect` shows.
+Each agent is its own identity, approved on its own: connect Claude Code and Codex separately (`connect --name Codex`). `--name` is the name OTPilot shows. The first agent connected on a computer is the **default profile**, which the lines above use; a second one gets its own (`--name Codex` → profile `codex`, or pick one with `--profile`), and `connect` prints its server lines with `--profile codex`. With a single agent on the computer, the plain server finds it whatever its profile.
 
 ### On a server or VPS
 
@@ -93,7 +93,9 @@ The MCP sends its version on every call (`x-otpilot-mcp`). An older MCP (0.2.0 a
 
 ```
 otpilot-mcp connect [--name "Claude Code"] [--profile p] [--no-open]
-otpilot-mcp status [--profile p]       # name, verification code, allowed accounts
+                                       # --name: shown in OTPilot; --profile: where it's saved here
+                                       # (default: `default` for the first agent, else the name's slug)
+otpilot-mcp status [--profile p]       # name, profile, verification code, allowed accounts
 otpilot-mcp disconnect [--profile p]   # forget the credentials here (revoke it in the extension too)
 otpilot-mcp [serve] [--profile p]      # the MCP server (stdio) — what your agent runs
 ```

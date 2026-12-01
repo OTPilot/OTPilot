@@ -908,7 +908,7 @@ function renderAgentSetup(detail, a) {
     <div class="ag-card">${AGENT_SETUP.map(([name, where, cmd], i) => `<div class="ag-setup-row">
       <div class="ag-grow"><div class="ag-t1">${esc(name)} <span class="ag-t2 ag-inline">${esc(where)}</span></div><pre class="ag-mono">${esc(cmd)}</pre></div>
       <button type="button" class="ag-btn sm" data-copy="${i}">${AG_I.copy}Copy</button></div>`).join('')}</div>
-    <div class="ag-safe">${AG_I.terminal}<span>Connected it with <code>--name</code> or <code>--profile</code>? Add <code>--profile &lt;name&gt;</code> after <code>@otpilot/mcp@latest</code>.</span></div>`;
+    <div class="ag-safe">${AG_I.terminal}<span>A second agent on that computer, or connected with <code>--profile</code>? Add <code>--profile &lt;name&gt;</code> after <code>@otpilot/mcp@latest</code>, as <code>connect</code> printed.</span></div>`;
   detail.prepend(backLink(a.name, { kind: 'agent', id: a.id }));
   detail.querySelectorAll('[data-copy]').forEach(b => b.addEventListener('click', async () => {
     if (await copyText(AGENT_SETUP[b.dataset.copy][2])) setStatus('Copied');
