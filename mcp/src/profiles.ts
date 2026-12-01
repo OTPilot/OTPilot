@@ -13,16 +13,22 @@ export const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').r
 /**
  * Where `connect` saves an agent when no --profile / OTPILOT_PROFILE says.
  * An agent connected again under the same name replaces its own profile (a
- * revoked one reconnecting), never another agent's: the first agent takes
- * `default`, a second one its name's slug.
+ * revoked one reconnecting), never another agent's. Only the first agent on
+ * the computer takes `default`: with any other agent saved (even one in
+ * `claude-code`, from 0.3.1, which the plain server finds as the only one),
+ * `default` would become that server's exact match, so a new agent gets its
+ * name's slug, made unique.
  */
 export function connectProfile(name: string, saved: Saved[]): string {
   const same = saved.filter(s => s.name === name)
   const own = same.find(s => s.profile === 'default') ?? same.find(s => s.profile === slug(name)) ?? same[0]
   if (own) return own.profile
-  if (!saved.some(s => s.profile === 'default')) return 'default'
-  const p = slug(name)
-  return p === 'default' ? 'agent' : p
+  if (!saved.length) return 'default'
+  const base = slug(name) === 'default' ? 'agent' : slug(name)
+  const taken = new Set(saved.map(s => s.profile))
+  let p = base
+  for (let n = 2; taken.has(p); n++) p = `${base}-${n}`
+  return p
 }
 
 /**

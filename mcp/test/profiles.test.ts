@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -16,6 +16,21 @@ describe('connect: where an agent is saved', () => {
   it('a second agent gets its own profile and never replaces the first', () => {
     expect(connectProfile('Codex', [{ profile: 'default', name: 'Claude Code' }])).toBe('codex')
     expect(connectProfile('Default', [{ profile: 'default', name: 'Claude Code' }])).toBe('agent')
+  })
+
+  it("a second agent never takes default from one the plain server finds as the only one (0.3.1's claude-code)", () => {
+    const legacy = [{ profile: 'claude-code', name: 'Claude Code' }]
+    expect(chooseProfile('default', legacy)).toBe('claude-code')
+    const codex = connectProfile('Codex', legacy)
+    expect(codex).toBe('codex')
+    // the plain server never gets Codex's credentials: it now asks which one
+    expect(chooseProfile('default', [...legacy, { profile: codex, name: 'Codex' }])).toBeNull()
+  })
+
+  it("a name's profile already used by another agent gets a unique one", () => {
+    const saved = [{ profile: 'default', name: 'Claude Code' }, { profile: 'codex', name: 'Codex (old laptop)' }]
+    expect(connectProfile('Codex', saved)).toBe('codex-2')
+    expect(connectProfile('Codex', [...saved, { profile: 'codex-2', name: 'Other' }])).toBe('codex-3')
   })
 
   it('the same agent connecting again replaces its own profile', () => {
@@ -115,6 +130,26 @@ describe('store: the agents saved here', () => {
     await store.remove('codex')
     expect(await store.saved()).toEqual([{ profile: 'default', name: 'Claude Code' }])
     expect(JSON.parse(readFileSync(join(dir, 'profiles.json'), 'utf8'))).toEqual(['default'])
+  })
+
+  it('two connects finishing together pick their profiles one after the other', async () => {
+    const connect = (name: string) => store.withLock(async () => {
+      const profile = connectProfile(name, await store.saved())
+      await new Promise(r => setTimeout(r, 30)) // the other one tries meanwhile
+      await store.save(profile, creds(name))
+      return profile
+    })
+    const profiles = await Promise.all([connect('Claude Code'), connect('Codex')])
+    expect(new Set(profiles).size).toBe(2)
+    expect((await store.saved()).map(s => s.name).sort()).toEqual(['Claude Code', 'Codex'])
+    expect(existsSync(join(dir, 'profiles.lock'))).toBe(false)
+  })
+
+  it('takes over a lock left by a process that died', async () => {
+    writeFileSync(join(dir, 'profiles.lock'), '')
+    const old = new Date(Date.now() - 60_000)
+    utimesSync(join(dir, 'profiles.lock'), old, old)
+    expect(await store.withLock(async () => 'ok')).toBe('ok')
   })
 
   it('finds a profile saved before the list existed (0.3.1: mcp-claude-code.json only)', async () => {

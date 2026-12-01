@@ -3,7 +3,7 @@
 // there's no keychain (a bare Linux box), a 0600 file in ~/.config/otpilot.
 // One profile per agent identity: Claude Code and Codex on the same machine
 // are two agents, each approved on its own (profiles.ts picks which).
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { Saved } from './profiles.js'
@@ -123,4 +123,34 @@ export async function remove(profile: string): Promise<void> {
   try { e?.deletePassword() } catch { /* not there */ }
   rmSync(fileOf(profile), { force: true })
   if (readIndex().includes(profile)) writeIndex(readIndex().filter(p => p !== profile))
+}
+
+const LOCK_STALE_MS = 30_000
+/**
+ * Runs `fn` while holding a lock shared by every otpilot-mcp process of this
+ * user (a file created exclusively), so two `connect`s finishing together
+ * pick their profiles one after the other instead of both taking `default`.
+ * A lock left by a process that died is taken over after 30 s.
+ */
+export async function withLock<T>(fn: () => Promise<T>): Promise<T> {
+  ensureDir()
+  const lock = join(storeConfig.dir, 'profiles.lock')
+  const until = Date.now() + 2 * LOCK_STALE_MS
+  for (;;) {
+    try {
+      closeSync(openSync(lock, 'wx', 0o600))
+      break
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+      let age = 0
+      try { age = Date.now() - statSync(lock).mtimeMs } catch { continue } // just released
+      if (age > LOCK_STALE_MS || Date.now() > until) rmSync(lock, { force: true })
+      else await new Promise(r => setTimeout(r, 50 + Math.random() * 100))
+    }
+  }
+  try {
+    return await fn()
+  } finally {
+    rmSync(lock, { force: true })
+  }
 }
