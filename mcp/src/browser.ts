@@ -21,7 +21,12 @@ export type LoginResult = {
   sent?: string[]
   /** The site asked for a 2FA code this account's copy doesn't hold: the caller asks the user for it. */
   needs?: '2fa'
+  /** Why it didn't finish (never a value): reported with the use, so a failing site can be told apart. */
+  why?: LoginWhy
 }
+
+export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed'
+
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
 export const bare = (url: string) => { try { const u = new URL(url); return `${u.origin}${u.pathname}` } catch { return url } }
@@ -70,18 +75,46 @@ async function launch(headless: boolean): Promise<Browser> {
 
 const settle = (page: Page) => page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
 
+/** How long a submit may wait for the page to move on, and how much longer while the page is still busy. */
+export const submitWait = { ms: 20_000, busyMs: 60_000 }
+
+/**
+ * Whether the page is still working on a submit: a request of the page's
+ * own (fetch / XHR) not answered yet, or the page saying so (`aria-busy`, a
+ * submit button disabled meanwhile). A site waking up (a backend scaled to
+ * zero) can take more than 20 s on its first sign-in.
+ */
+async function busy(page: Page, pending: () => number): Promise<boolean> {
+  if (pending() > 0) return true
+  // Only what shows: a hidden form's disabled button (a sign-up tab) says nothing.
+  return page.evaluate(() => [...document.querySelectorAll('[aria-busy="true"], button[type="submit"][disabled], input[type="submit"][disabled], form button:not([type])[disabled]')]
+    .some(el => (el as HTMLElement).getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')).catch(() => false)
+}
+
 /**
  * After a submit, waits (up to `ms`) for the page to move on: a new document,
  * another URL, the submitted field gone or emptied, or the `next` step's field
  * showing on the same page (a password field revealed under the email). A sign-in can take a
  * while after the network goes quiet (a spinner, a slow API), and resubmitting
- * a password while it's still checking is how accounts get locked.
+ * a password while it's still checking is how accounts get locked. After a
+ * submit (`after` given: the page's requests still waiting), while the page is
+ * still busy with it (busy()) it waits on, up to `submitWait.busyMs`; `slow`
+ * is set only when it gave up with the page still busy at that limit. Without
+ * `after` (typeCode's short looks before an Enter) it never waits longer.
  */
-async function moveOn(page: Page, field: Locator, next: string | null, ms = 20_000): Promise<boolean> {
+async function moveOn(page: Page, field: Locator, next: string | null, ms = submitWait.ms, after?: { pending: () => number; out: { slow?: boolean } }): Promise<boolean> {
   const url = page.url()
   await page.evaluate(() => { (window as unknown as { __otpilot?: boolean }).__otpilot = true }).catch(() => {})
-  const deadline = Date.now() + ms
-  while (Date.now() < deadline) {
+  const started = Date.now()
+  let deadline = started + ms
+  if (after) after.out.slow = false
+  for (;;) {
+    if (Date.now() >= deadline) {
+      // Past the usual wait: on only while the page still works on it.
+      const working = !!after && (await busy(page, after.pending))
+      if (working && Date.now() - started < submitWait.busyMs) deadline = Date.now() + 400
+      else { if (after) after.out.slow = working; break }
+    }
     await page.waitForTimeout(400)
     if (page.url() !== url) return true
     const sameDoc = await page.evaluate(() => (window as unknown as { __otpilot?: boolean }).__otpilot === true).catch(() => false)
@@ -239,13 +272,19 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
   // saved while one is under way.
   let navs = 0
   let navsStarted = 0
+  // The page's own requests (fetch / XHR) still waiting: a sign-in answered
+  // by an API, not a navigation, is under way while one is.
+  const calls = new Set<import('playwright-core').Request>()
+  // The last submit gave up while the site was still working on it.
+  const wait: { slow?: boolean } = {}
   const settled = async (page: Page) => {
     const until = Date.now() + 20_000
     while (navs > 0 && Date.now() < until) await page.waitForTimeout(100)
     await page.waitForLoadState('load', { timeout: 10_000 }).catch(() => {})
   }
   const submitted = async (page: Page, field: Locator, next: string | null) => {
-    const moved = (await moveOn(page, field, next)) || (!headless && (await botCheck(page)) && (await moveOn(page, field, next, Math.max(0, humanLeft()))))
+    const sub = { pending: () => calls.size, out: wait }
+    const moved = (await moveOn(page, field, next, submitWait.ms, sub)) || (!headless && (await botCheck(page)) && (await moveOn(page, field, next, Math.max(0, humanLeft()), sub)))
     await settled(page)
     return moved
   }
@@ -278,8 +317,15 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     const page = await context.newPage()
     page.on('close', () => { closed = true })
     const nav = (r: import('playwright-core').Request) => r.isNavigationRequest() && r.frame() === page.mainFrame()
-    page.on('request', r => { if (nav(r)) { navs++; navsStarted++; debug(`nav start ${r.method()} ${bare(r.url())} (${navs})`) } })
-    const answered = (r: import('playwright-core').Request) => { if (nav(r)) { navs = Math.max(0, navs - 1); debug(`nav done ${bare(r.url())} (${navs})`) } }
+    const call = (r: import('playwright-core').Request) => ['fetch', 'xhr'].includes(r.resourceType())
+    page.on('request', r => {
+      if (nav(r)) { navs++; navsStarted++; debug(`nav start ${r.method()} ${bare(r.url())} (${navs})`) }
+      if (call(r)) calls.add(r)
+    })
+    const answered = (r: import('playwright-core').Request) => {
+      calls.delete(r)
+      if (nav(r)) { navs = Math.max(0, navs - 1); debug(`nav done ${bare(r.url())} (${navs})`) }
+    }
     page.on('requestfinished', answered)
     page.on('requestfailed', answered)
     await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 })
@@ -288,17 +334,18 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await firstVisible(page, OTP))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
-      if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note, blocked: true }
+      if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note, blocked: true, why: 'bot_check' }
       // A visible window: the check often passes by itself, or the person clears it.
       const until = Date.now() + HUMAN_MS
       while (Date.now() < until && !(await formShown())) await page.waitForTimeout(1000)
-      if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in.` }
+      if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in.`, why: 'bot_check' }
     }
     const sent: string[] = []
     let filledSomething = false
     let submittedPassword = false
     let lastStep: 'username' | 'password' | 'otp' | null = null
     let note: string | undefined
+    let why: LoginWhy | undefined
     // Each step is submitted at most once: a page still asking for the same
     // thing after it means it was rejected (or needs a person), never a retry.
     const tried = new Set<'username' | 'password' | 'otp'>()
@@ -325,7 +372,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
         if (!(await submitted(page, otp, null))) break
       } else if (pass) {
         if (tried.has('password')) break
-        if (!password) { note = 'This agent may only use the 2FA code: sign in with the password yourself first.'; break }
+        if (!password) { note = 'This agent may only use the 2FA code: sign in with the password yourself first.'; why = 'password_not_allowed'; break }
         const user = await firstVisible(page, USER)
         if (user && username && (await user.inputValue()) !== username) await user.fill(username)
         await pass.fill(password)
@@ -385,6 +432,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     const stuckAt2fa = stillAsking && (await secondStep())
     debug(`done: still asking ${stillAsking}, last step ${lastStep}${stuckAt2fa ? ', at a 2FA step' : ''}`)
     if (stuckAt2fa && !note) {
+      why = item.totp?.secret ? '2fa_step' : 'no_2fa_code'
       note = item.totp?.secret
         ? 'After the password the site asks for a second step (a passkey, a security key or a prompt on a phone) and OTPilot found no option to use the authenticator app\'s code instead. Ask the user to sign in, or to choose the authenticator app as that site\'s default 2FA method.'
         : 'After the password the site asks for a 2FA code, and this account gives this agent no 2FA code.'
@@ -393,13 +441,23 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     // can't see) isn't one: only a submitted password or code counts.
     const unfinished = lastStep === 'username' || (!submittedPassword && lastStep !== 'otp')
     if (!filledSomething || stillAsking || unfinished) {
+      // The site never answered the last submit (still working on it after
+      // the longest wait): it may well have signed in meanwhile.
+      const slow = filledSomething && !note && wait.slow
+      // A bot check that showed up once something was sent (a captcha under the form).
+      const checked = filledSomething && !note && covers(page.url()) && (await botCheck(page))
       return {
         status: 'needs_user',
         sent,
         ...(stuckAt2fa && !item.totp?.secret ? { needs: '2fa' as const } : {}),
         url: bare(page.url()),
         title: await page.title(),
-        note: note || (filledSomething
+        why: why ?? (!filledSomething ? 'no_form' : checked ? 'bot_check' : slow ? 'no_answer' : 'still_asking'),
+        note: note || (checked
+          ? 'The site showed a bot check (captcha) once the sign-in was sent. Ask the user to sign in, or call browser_login with show_browser: true so they can clear it.'
+          : slow
+          ? `The site didn't answer the sign-in within ${Math.round(submitWait.busyMs / 1000)} s (it may be waking up). Call browser_login again once: nothing is resubmitted meanwhile.`
+          : filledSomething
           ? (headless
             ? 'The site is still asking for credentials or a code (wrong password, a captcha, or a step OTPilot doesn\'t handle). Ask the user to sign in.'
             : 'The site is still asking for credentials or a code after the window OTPilot opened waited for the user (wrong password, or a check nobody cleared). Ask the user to sign in.')
@@ -415,7 +473,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     return { status: 'signed_in', url: bare(page.url()), title: await page.title(), storageState: file, sent }
   } catch (e) {
     // The person closed the window OTPilot opened: nothing more to do there.
-    if (closed || !browser.isConnected()) return { status: 'needs_user', url: start, title: '', note: 'The sign-in window was closed before the sign-in finished. Ask the user to sign in, or call browser_login again when they\'re ready to clear the site\'s check.' }
+    if (closed || !browser.isConnected()) return { status: 'needs_user', url: start, title: '', why: 'window_closed', note: 'The sign-in window was closed before the sign-in finished. Ask the user to sign in, or call browser_login again when they\'re ready to clear the site\'s check.' }
     throw e
   } finally {
     // A close Chrome never answers mustn't hold up the result.
