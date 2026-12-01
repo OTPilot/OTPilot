@@ -5,7 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { Api, ApiError, VERSION } from './api.js'
-import { browserLogin } from './browser.js'
+import { browserLogin, type LoginWhy } from './browser.js'
 import { allows, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { redact } from './redact.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -40,6 +40,18 @@ function describe(g: Grant): string {
   if (g.expiresAt) bits.push(`until ${g.expiresAt}`)
   if (g.commands.length) bits.push(`only with ${g.commands.join(', ')}`)
   return `- "${g.title}"${g.urls.length ? ` (${g.urls.join(', ')})` : ''}: ${bits.join('; ')}`
+}
+
+/** Why a sign-in didn't finish, as the extension's activity log shows it after the host (never a value). */
+export const LOGIN_WHY: Record<LoginWhy, string> = {
+  no_answer: 'the site didn\'t answer in time',
+  no_form: 'no sign-in form',
+  bot_check: 'bot check',
+  '2fa_step': '2FA step it can\'t fill',
+  no_2fa_code: 'no 2FA code allowed',
+  password_not_allowed: 'only the 2FA code allowed',
+  still_asking: 'still asking (wrong password?)',
+  window_closed: 'window closed',
 }
 
 async function report(ctx: Ctx, itemId: string, action: string, detail: string) {
@@ -203,7 +215,8 @@ export function buildServer(ctx: Ctx): McpServer {
     const item = items.get(grant.itemId)!
     const result = await browserLogin(item, { url, outDir: `${process.cwd()}/.otpilot`, show: show_browser ?? 'auto' })
     // A sign-in that didn't finish is logged as a try (it still used the password).
-    await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', new URL(result.url).hostname)
+    const host = new URL(result.url).hostname
+    await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${host} · ${LOGIN_WHY[result.why]}` : host)
     const secrets = [item.fields.map(f => f.value || ''), item.totp?.secret || '', result.sent || []].flat().filter(Boolean)
     const more = result.needs === '2fa' ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', reason || '') : ''
     const body = result.status === 'signed_in'
