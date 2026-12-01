@@ -19,6 +19,11 @@
 - `connect` says to press **Codes match · Continue** on the page it opens (until then nothing shows in the extension), reminds you after a minute if you haven't, and then says to approve it in the extension.
 - The Claude Code plugin is 0.3.2 too (`/plugin update otpilot` brings the updated setup steps in the skill).
 
+### MCP (`@otpilot/mcp` 0.3.3)
+
+- `browser_login` on a site slow to answer the sign-in (a backend waking up, often the first sign-in after a few hours) waits while the page is still working on it (its sign-in request not answered yet, a busy or disabled submit), up to 60 s instead of giving up at 20 s. The password is still submitted once. One that never answers says so, and that calling again once is fine.
+- A sign-in that doesn't finish says why in the agent's activity in the extension ("Tried to sign in to … · the site didn't answer in time", "no sign-in form", "bot check", "2FA step it can't fill", "still asking (wrong password?)", "window closed"). Never a value.
+
 
 ## v2.1.12
 
