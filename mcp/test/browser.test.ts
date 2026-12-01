@@ -127,6 +127,17 @@ beforeAll(async () => {
       <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key === 'Enter') fetch('/hung-login', { method: 'POST' }) })</script>`)
     if (url.pathname === '/hung-login') { hungLogins++; return } // never answered
     if (url.pathname === '/nothing') return html('<h1>Welcome</h1><p>No form here.</p>')
+    // Slow to answer, then rejects: the form stays filled, with an error.
+    if (url.pathname === '/cold-reject') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p id="err"></p>
+      <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key !== 'Enter') return
+        fetch('/cold-reject-login', { method: 'POST' }).then(() => { err.textContent = 'Wrong password' }) })</script>`)
+    if (url.pathname === '/cold-reject-login') { await new Promise(r => setTimeout(r, 3500)); res.writeHead(401); return res.end() }
+    // A bot check that shows once the password is sent.
+    if (url.pathname === '/bot-after') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw">
+      <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key === 'Enter') document.body.innerHTML = '<h1>Verify you are human</h1>' })</script>`)
+    // The 2FA code's page also holds a hidden sign-up form with its submit disabled.
+    if (url.pathname === '/code-hidden-signup') return html(`<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"></form>
+      <form style="display:none"><input name="new"><button type="submit" disabled>Create account</button></form>`)
     if (url.pathname === '/otp') return (await validCode(form.get('code')))
       ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=signed-in; Path=/' })
       : html('bad code')
@@ -296,11 +307,28 @@ describe('browser_login', () => {
       expect(hungLogins).toBe(1)
       expect(Date.now() - started).toBeGreaterThanOrEqual(submitWait.busyMs)
     }, 60_000)
+
+    it('one that answers late with a rejection is a rejection, not a site that never answered', async ctx => {
+      if (!browserOk) ctx.skip()
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold-reject`, outDir: tmpdir(), show: false })
+      expect(r).toMatchObject({ status: 'needs_user', why: 'still_asking' })
+    }, 60_000)
+
+    it("never holds a 2FA code's Enter for a hidden form's disabled button (the code would expire)", async ctx => {
+      if (!browserOk) ctx.skip()
+      const started = Date.now()
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}code-hidden-signup`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: false })
+      expect(r.status).toBe('signed_in')
+      expect(Date.now() - started).toBeLessThan(submitWait.busyMs)
+    }, 60_000)
   })
 
-  it('says why a sign-in didn\'t start: no form, a bot check', async ctx => {
+  it('says why a sign-in didn\'t finish: no form, a bot check (before or after sending)', async ctx => {
     if (!browserOk) ctx.skip()
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check' })
+    const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, outDir: tmpdir(), show: false })
+    expect(after).toMatchObject({ status: 'needs_user', why: 'bot_check' })
+    expect(after.note).toMatch(/bot check.*once the sign-in was sent/)
   }, 60_000)
 })

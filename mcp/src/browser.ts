@@ -86,7 +86,9 @@ export const submitWait = { ms: 20_000, busyMs: 60_000 }
  */
 async function busy(page: Page, pending: () => number): Promise<boolean> {
   if (pending() > 0) return true
-  return page.evaluate(() => !!document.querySelector('[aria-busy="true"], button[type="submit"][disabled], input[type="submit"][disabled], form button:not([type])[disabled]')).catch(() => false)
+  // Only what shows: a hidden form's disabled button (a sign-up tab) says nothing.
+  return page.evaluate(() => [...document.querySelectorAll('[aria-busy="true"], button[type="submit"][disabled], input[type="submit"][disabled], form button:not([type])[disabled]')]
+    .some(el => (el as HTMLElement).getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden')).catch(() => false)
 }
 
 /**
@@ -94,34 +96,37 @@ async function busy(page: Page, pending: () => number): Promise<boolean> {
  * another URL, the submitted field gone or emptied, or the `next` step's field
  * showing on the same page (a password field revealed under the email). A sign-in can take a
  * while after the network goes quiet (a spinner, a slow API), and resubmitting
- * a password while it's still checking is how accounts get locked. While the
- * page is still busy with it (busy()), it waits on, up to `submitWait.busyMs`:
- * `slow` is set when it gave up that way.
+ * a password while it's still checking is how accounts get locked. After a
+ * submit (`after` given: the page's requests still waiting), while the page is
+ * still busy with it (busy()) it waits on, up to `submitWait.busyMs`; `slow`
+ * is set only when it gave up with the page still busy at that limit. Without
+ * `after` (typeCode's short looks before an Enter) it never waits longer.
  */
-async function moveOn(page: Page, field: Locator, next: string | null, ms = submitWait.ms, pending: () => number = () => 0, out: { slow?: boolean } = {}): Promise<boolean> {
+async function moveOn(page: Page, field: Locator, next: string | null, ms = submitWait.ms, after?: { pending: () => number; out: { slow?: boolean } }): Promise<boolean> {
   const url = page.url()
   await page.evaluate(() => { (window as unknown as { __otpilot?: boolean }).__otpilot = true }).catch(() => {})
   const started = Date.now()
   let deadline = started + ms
-  out.slow = false
+  if (after) after.out.slow = false
   for (;;) {
     if (Date.now() >= deadline) {
       // Past the usual wait: on only while the page still works on it.
-      if (Date.now() - started < submitWait.busyMs && (await busy(page, pending))) { deadline = Date.now() + 400; out.slow = true } else break
+      const working = !!after && (await busy(page, after.pending))
+      if (working && Date.now() - started < submitWait.busyMs) deadline = Date.now() + 400
+      else { if (after) after.out.slow = working; break }
     }
     await page.waitForTimeout(400)
-    if (page.url() !== url) { out.slow = false; return true }
+    if (page.url() !== url) return true
     const sameDoc = await page.evaluate(() => (window as unknown as { __otpilot?: boolean }).__otpilot === true).catch(() => false)
     if (!sameDoc) {
       // A navigation under way: wait for the new page (and the cookies its
       // response sets) before anyone looks at it or saves the session.
       await page.waitForLoadState('load', { timeout: 15_000 }).catch(() => {})
-      out.slow = false
       return true
     }
-    if (!(await field.isVisible().catch(() => false))) { out.slow = false; return true }
-    if (!(await field.inputValue({ timeout: 2000 }).catch(() => ''))) { out.slow = false; return true }
-    if (next && (await firstVisible(page, next))) { out.slow = false; return true }
+    if (!(await field.isVisible().catch(() => false))) return true
+    if (!(await field.inputValue({ timeout: 2000 }).catch(() => ''))) return true
+    if (next && (await firstVisible(page, next))) return true
   }
   return false
 }
@@ -278,7 +283,8 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     await page.waitForLoadState('load', { timeout: 10_000 }).catch(() => {})
   }
   const submitted = async (page: Page, field: Locator, next: string | null) => {
-    const moved = (await moveOn(page, field, next, submitWait.ms, () => calls.size, wait)) || (!headless && (await botCheck(page)) && (await moveOn(page, field, next, Math.max(0, humanLeft()), () => calls.size, wait)))
+    const sub = { pending: () => calls.size, out: wait }
+    const moved = (await moveOn(page, field, next, submitWait.ms, sub)) || (!headless && (await botCheck(page)) && (await moveOn(page, field, next, Math.max(0, humanLeft()), sub)))
     await settled(page)
     return moved
   }
@@ -438,14 +444,18 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
       // The site never answered the last submit (still working on it after
       // the longest wait): it may well have signed in meanwhile.
       const slow = filledSomething && !note && wait.slow
+      // A bot check that showed up once something was sent (a captcha under the form).
+      const checked = filledSomething && !note && covers(page.url()) && (await botCheck(page))
       return {
         status: 'needs_user',
         sent,
         ...(stuckAt2fa && !item.totp?.secret ? { needs: '2fa' as const } : {}),
         url: bare(page.url()),
         title: await page.title(),
-        why: why ?? (!filledSomething ? 'no_form' : slow ? 'no_answer' : 'still_asking'),
-        note: note || (slow
+        why: why ?? (!filledSomething ? 'no_form' : checked ? 'bot_check' : slow ? 'no_answer' : 'still_asking'),
+        note: note || (checked
+          ? 'The site showed a bot check (captcha) once the sign-in was sent. Ask the user to sign in, or call browser_login with show_browser: true so they can clear it.'
+          : slow
           ? `The site didn't answer the sign-in within ${Math.round(submitWait.busyMs / 1000)} s (it may be waking up). Call browser_login again once: nothing is resubmitted meanwhile.`
           : filledSomething
           ? (headless
