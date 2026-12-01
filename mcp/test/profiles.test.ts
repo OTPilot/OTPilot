@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -154,6 +154,14 @@ describe('store: the agents saved here', () => {
     utimesSync(join(dir, 'profile-default'), old, old)
     expect(await store.pending()).toEqual([])
     expect(await store.claim('default', 'Codex')).toBe(true)
+  })
+
+  it('a connect cut off while writing its credentials blocks no other connect', async () => {
+    expect(await store.claim('default', 'Claude Code')).toBe(true)
+    writeFileSync(join(dir, 'mcp-default.json'), '{"apiUrl":') // half written
+    expect(await store.saved()).toEqual([])
+    expect(await store.pending()).toEqual([{ profile: 'default', name: 'Claude Code' }])
+    expect(await store.pickProfile('Codex')).toBe('codex')
   })
 
   it("never claims a profile holding another agent's credentials", async () => {

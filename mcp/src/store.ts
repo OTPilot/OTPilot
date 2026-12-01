@@ -81,6 +81,11 @@ export async function load(profile: string): Promise<Credentials | null> {
   return existsSync(f) ? (JSON.parse(readFileSync(f, 'utf8')) as Credentials) : null
 }
 
+/** load(), with unreadable credentials (a connect cut off while writing them) as none. */
+async function loadOrNull(profile: string): Promise<Credentials | null> {
+  try { return await load(profile) } catch { return null }
+}
+
 /** Every agent saved on this computer: its profile and its name. */
 export async function saved(): Promise<Saved[]> {
   const names = new Set([...markers().map(m => m.profile), ...LIKELY])
@@ -95,10 +100,8 @@ export async function saved(): Promise<Saved[]> {
   } catch { /* can't be listed here */ }
   const out: Saved[] = []
   for (const profile of [...names].sort()) {
-    try {
-      const c = await load(profile)
-      if (c) out.push({ profile, name: c.name })
-    } catch { /* unreadable: not one we can use */ }
+    const c = await loadOrNull(profile) // unreadable: not one we can use
+    if (c) out.push({ profile, name: c.name })
   }
   return out
 }
@@ -106,7 +109,7 @@ export async function saved(): Promise<Saved[]> {
 /** Profiles claimed by a connect still waiting to save (none saved there yet). */
 export async function pending(): Promise<Saved[]> {
   const out: Saved[] = []
-  for (const m of markers()) if (claimAge(m.profile) < CLAIM_STALE_MS && !(await load(m.profile))) out.push(m)
+  for (const m of markers()) if (claimAge(m.profile) < CLAIM_STALE_MS && !(await loadOrNull(m.profile))) out.push(m)
   return out
 }
 
@@ -121,7 +124,7 @@ export async function claim(profile: string, name: string): Promise<boolean> {
   try {
     writeFileSync(markerOf(profile), name, { flag: 'wx', mode: 0o600 })
     // Saved before markers existed (0.3.1, in the keychain): not ours to take.
-    const old = await load(profile)
+    const old = await loadOrNull(profile)
     if (old && old.name !== name) { writeFileSync(markerOf(profile), old.name, { mode: 0o600 }); return false }
     return true
   } catch (e) {
@@ -130,7 +133,7 @@ export async function claim(profile: string, name: string): Promise<boolean> {
   let holder: string | null = null
   try { holder = readFileSync(markerOf(profile), 'utf8') } catch { /* just removed: try again */ }
   if (holder === name) return true
-  const saved = await load(profile)
+  const saved = await loadOrNull(profile)
   if (saved) return saved.name === name
   if (holder !== null && claimAge(profile) < CLAIM_STALE_MS) return false
   rmSync(markerOf(profile), { force: true }) // a connect that died, or a removed profile
