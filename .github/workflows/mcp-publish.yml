@@ -63,6 +63,17 @@ jobs:
           test "$(node -p 'require("./server.json").version')" = "$v"
           test "$(node -p 'require("./server.json").packages[0].version')" = "$v"
 
+      # The registry checks the version on npm, which shows a new release a
+      # minute or two after it's published: wait for it (up to 10 min).
+      - name: Wait for the version on npm
+        run: |
+          v=$(node -p 'require("./package.json").version')
+          for i in $(seq 1 60); do
+            curl -sSf "https://registry.npmjs.org/@otpilot%2Fmcp/$v" > /dev/null && exit 0
+            echo "@otpilot/mcp@$v not on npm yet ($i)"; sleep 10
+          done
+          echo "@otpilot/mcp@$v never showed up on npm"; exit 1
+
       - name: Install mcp-publisher
         run: curl -sSfL https://github.com/modelcontextprotocol/registry/releases/download/v1.8.1/mcp-publisher_linux_amd64.tar.gz | tar xz mcp-publisher
 
