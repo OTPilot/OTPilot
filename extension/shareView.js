@@ -326,7 +326,7 @@ function openNewShareSheet(ctx, after, preset = {}) {
       <div class="ag-sheet-b">
         <input type="text" class="ag-search sh-search" placeholder="Search teammates and collections" aria-label="Search teammates and collections">
         <div class="ag-lbl">People</div>
-        ${people.length ? `<div class="sh-pick">${people.map(personRow).join('')}</div>` : `<div class="ag-note">${ctx.members.length ? 'Every teammate has it already.' : 'No teammates yet. Invite them from the Team tab.'}</div>`}
+        ${people.length ? `<div class="sh-pick">${people.map(personRow).join('')}</div>` : `<div class="ag-note">${ctx.members.length ? 'Every teammate has it already.' : ctx.team.owner_id === ctx.myId ? 'No teammates yet. Invite them from the Team tab.' : 'No teammates to pick yet: you can share with the teammates you already share something with, or with a collection.'}</div>`}
         ${colls.length || writable.length ? `<div class="ag-lbl">Collections</div>
           ${colls.length ? `<div class="sh-pick">${colls.map(collRow).join('')}</div>` : '<div class="ag-note">Every collection you can add to has it already.</div>'}` : ''}
         <div class="ag-note sh-nomatch" hidden>Nothing matches.</div>

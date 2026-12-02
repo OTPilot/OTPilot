@@ -5,11 +5,13 @@ import { decryptVault, buildShare, type VaultAccount } from '../../lib/teamCrypt
 import TeamSharing from './TeamSharing'
 
 type Me = { id: string; plan: string }
-type Team = { id: string; name: string; owner_id: string; seat_limit: number }
+// `seat_limit` / `used_seats` / `invites`: the owner only.
+type Team = { id: string; name: string; owner_id: string; seat_limit?: number }
 type Member = { user_id: string; email: string | null; role: string; joined_at: string; public_key: string | null }
 type Invite = { id: string; email: string; created_at: string; expires_at: string }
-// `invites`: the invitations still waiting, sent to the owner only.
-type TeamDetail = { team: Team; members: Member[]; used_seats: number; invites?: Invite[] }
+// `members`: everyone for the owner; for a member, the owner and the teammates
+// they share something with. `invites`: the invitations still waiting.
+type TeamDetail = { team: Team; members: Member[]; used_seats?: number; invites?: Invite[] }
 type MyShare = { id: string; account_name: string; account_email: string | null; recipients: number; collection_ids?: string[] }
 // `collection_id`: shared through a collection I'm in (leaving it is how to stop it).
 type SharedWithMe = { id: string; account_name: string; account_email: string | null; owner_email: string | null; collection_id?: string | null }
@@ -142,7 +144,7 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
             )}
           </h1>
         )}
-        {detail && <span className="text-xs text-zinc-500">{detail.used_seats} / {detail.team.seat_limit} seats</span>}
+        {detail && detail.used_seats != null && detail.team.seat_limit != null && <span className="text-xs text-zinc-500">{detail.used_seats} / {detail.team.seat_limit} seats</span>}
       </div>
       {err && <p className="text-sm text-red-400">{err}</p>}
 
@@ -162,6 +164,9 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
             )}
           </Row>
         ))}
+        {detail && !isOwner && (
+          <p className="text-xs text-zinc-500 pt-2">You see the owner and the teammates you share something with (a collection, an item or a 2FA code), not the whole team.</p>
+        )}
       </Section>
 
       {/* Invitations still waiting (owner) */}

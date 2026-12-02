@@ -6,6 +6,18 @@
 
 ## v2.1.15
 
+### API
+
+- **A team member no longer sees the whole team.** `GET /teams/:id` gives a member (not the owner) only the owner, themselves and the teammates they share something with: the members of their collections, and whoever they share an item or a live 2FA code with, or get one from. Seats, the subscription and invitations are the owner's only (`GET /teams` too).
+
+### Extension
+
+- A member's Team tab lists the owner and the teammates they share something with, says so, and no longer shows the team's seats. Sharing offers those teammates and the member's collections.
+
+### Web
+
+- The Team page shows a member only the teammates they share something with, without the seats.
+
 ### Repo
 
 - Agent guidance lives in `AGENTS.md` (read by pi, Codex, Cursor…); `CLAUDE.md` only imports it (`@AGENTS.md`), so Claude Code reads the same file.
