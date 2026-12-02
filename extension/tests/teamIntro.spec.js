@@ -134,4 +134,8 @@ test('the team name being typed stays when invitations load or change', async ({
   await page.evaluate(() => renderNotices({ invites: [{ token: 'tok-1', team_name: 'Other', inviter: 'x@y.io' }], notices: [] }));
   await expect(page.locator('.ti-invite')).toContainText('invited you to Other');
   await expect(page.locator('#team-create-name')).toHaveValue('Acme');
+  // The same invitation, its team renamed meanwhile: shown with the new name.
+  await page.evaluate(() => renderNotices({ invites: [{ token: 'tok-1', team_name: 'Other Ops', inviter: 'x@y.io' }], notices: [] }));
+  await expect(page.locator('.ti-invite')).toContainText('invited you to Other Ops');
+  await expect(page.locator('#team-create-name')).toHaveValue('Acme');
 });
