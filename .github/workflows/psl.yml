@@ -52,6 +52,6 @@ jobs:
             cat extension/psl-check.txt
             echo '```'
             echo
-            echo 'Run `cd extension && make psl`, then `npx playwright test tests/loginFrame.spec.js`, add a CHANGELOG line and open a PR (CLAUDE.md, "Periodic maintenance").'
+            echo 'Run `cd extension && make psl`, then `npx playwright test tests/loginFrame.spec.js`, add a CHANGELOG line and open a PR (AGENTS.md, "Periodic maintenance").'
           } > body.md
           gh issue create --title "$title" --body-file body.md

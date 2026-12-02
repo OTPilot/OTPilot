@@ -36,7 +36,7 @@ async function loadMySharedCodes() {
 //
 // Known limitation: shared_codes has no stable account identifier (accounts
 // aren't individual server-side rows at all — the vault is one opaque
-// encrypted blob per user, see CLAUDE.md's data model), so this is a
+// encrypted blob per user, see AGENTS.md's data model), so this is a
 // best-effort match on the name/email *snapshotted at share time*. Renaming
 // an account after sharing it will orphan this lookup (badge/Revoke
 // disappear, re-opening the picker offers to create a new share instead of
