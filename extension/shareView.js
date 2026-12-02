@@ -450,8 +450,8 @@ function openNewShareSheet(ctx, after, preset = {}) {
   if (st.colls.size) drawWhat(); else drawWho();
 }
 
-// Someone who can't get anything yet: sharing is end-to-end encrypted to
-// their key, which exists once they sign in to OTPilot 2.0 — and an invited
+// Someone who can't get anything yet: what's shared (an item, a live code's
+// share) is encrypted to their key, which exists once they sign in to OTPilot 2.0 — and an invited
 // person has none until they accept. They're listed, greyed out, saying so.
 const NOT_SET_UP = 'Can\'t add yet: hasn\'t signed in to OTPilot 2.0';
 const INVITED = 'Invited · can\'t add until they accept and sign in to OTPilot 2.0';
@@ -463,7 +463,7 @@ const invitedRowHTML = i => `<div class="sh-pi off sh-invited" data-search="${es
 // Why some people are greyed out, once, under the list.
 function waitingNoteHTML(people, invites = []) {
   if (!people.some(m => !m.public_key) && !invites?.length) return '';
-  return '<div class="ag-note sh-waiting-note">Greyed out: they can\'t be added yet. Sharing is end-to-end encrypted with a key they get when they sign in to OTPilot 2.0 (after accepting the invitation). Once they do, add them here.</div>';
+  return '<div class="ag-note sh-waiting-note">Greyed out: they can\'t be added yet. What you share with someone is encrypted to a key they get when they sign in to OTPilot 2.0 (after accepting the invitation). Once they do, add them here.</div>';
 }
 
 // Asks before sharing the parts `keys` of `item` when they hold a wallet's
