@@ -154,6 +154,68 @@ test('deleting a login asks in a dialog and deletes it at once, keeping other un
   expect(await logins()).toEqual(['GitHub']);
 });
 
+test('deleting writes only that item: a change made elsewhere meanwhile stays, and typing while it runs is kept', async ({ context, extensionId }) => {
+  const page = await vault(context, extensionId, {
+    accounts: [{ name: 'GitHub', secret: TEST_SECRET, email: 'me@github', password: 'old-pw' }, { name: 'Old', secret: TEST_SECRET }],
+    items: [['note', { title: 'Plan', notes: 'a' }]],
+  });
+  // A page updates GitHub's password while the popup stays open (its lists aren't read again).
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const gh = (await VaultAccounts.load(key)).find(a => a.name === 'GitHub');
+    await VaultAccounts.update(gh._id, gh, { password: 'new-pw' }, key);
+  });
+  // The deletion waits for the item lock (another save running): meanwhile the
+  // user opens the note and types.
+  await page.evaluate(() => { window.holdLock = new Promise(r => { window.releaseLock = r; }); navigator.locks.request('otpilot-item-limit', () => window.holdLock); });
+  await page.locator('.acc-head', { hasText: 'Old' }).click();
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
+  await page.locator('.acc-head', { hasText: 'Plan' }).click();
+  await page.fill('#acc-detail .item-notes', 'typed meanwhile');
+  await page.evaluate(() => window.releaseLock());
+  await expect(page.locator('.acc-head', { hasText: 'Old' })).toHaveCount(0);
+  await expect(page.locator('#acc-detail .item-notes')).toHaveValue('typed meanwhile');
+  const logins = await page.evaluate(async () => (await VaultAccounts.load(await VaultKeys.getKey())).map(a => [a.name, a.password]));
+  expect(logins).toEqual([['GitHub', 'new-pw']]);
+});
+
+test('a deletion that fails says so, keeps the item, and deletes it when tried again', async ({ context, extensionId }) => {
+  const page = await vault(context, extensionId, { accounts: [{ name: 'GitHub', secret: TEST_SECRET }, { name: 'Old', secret: TEST_SECRET }] });
+  await page.evaluate(() => {
+    const real = VaultAccounts.removeItem;
+    let first = true;
+    VaultAccounts.removeItem = async (...a) => { if (first) { first = false; throw new Error('storage'); } return real(...a); };
+  });
+  await page.locator('.acc-head', { hasText: 'Old' }).click();
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
+  await expect(page.locator('#status-msg')).toContainText('Could not delete "Old"');
+  await expect(page.locator('.acc-head', { hasText: 'Old' })).toHaveCount(1);
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
+  await expect(page.locator('.acc-head', { hasText: 'Old' })).toHaveCount(0);
+  expect(await page.evaluate(async () => (await VaultAccounts.load(await VaultKeys.getKey())).map(a => a.name))).toEqual(['GitHub']);
+});
+
+test('a login a sync moved to another id while its editor was open is deleted under that id', async ({ context, extensionId }) => {
+  const page = await vault(context, extensionId, { accounts: [{ name: 'GitHub', secret: TEST_SECRET }, { name: 'Old', secret: TEST_SECRET }] });
+  await page.locator('.acc-head', { hasText: 'Old' }).click();
+  // A sync pairs it with the server's copy: same login, new id.
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const old = (await VaultStore.readAll(key)).items.find(i => i.title === 'Old');
+    const moved = { ...old, id: crypto.randomUUID() };
+    await VaultStore.save([moved], key);
+    await VaultStore.remove([old.id]);
+    _idRemaps[old.id] = moved.id;
+  });
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
+  await expect(page.locator('#status-msg')).toContainText('Deleted "Old"');
+  expect(await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.map(i => i.title))).toEqual(['GitHub']);
+});
+
 test('a new item never saved just leaves the editor when deleted', async ({ context, extensionId }) => {
   const page = await vault(context, extensionId, { items: [['note', { title: 'Plan' }]] });
   await page.click('#btn-add');

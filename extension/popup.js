@@ -3025,19 +3025,25 @@ async function deleteEntryNow(entry, name) {
     confirm: 'Delete',
   });
   if (!ok) return;
+  // A sync may have moved the login to another id meanwhile (_idRemaps).
+  const id = saved ? remapId(entry)._id : null;
   if (saved) {
     try {
-      await navigator.locks.request('otpilot-item-limit', () => removeSavedEntry(entry));
+      await navigator.locks.request('otpilot-item-limit', () => removeSavedEntry(entry, id));
     } catch {
       setStatus(`Could not delete "${name}" — try again`, false);
       return;
     }
   }
   // The draft and its base lose it (so it isn't "edited" or brought back by
-  // the merge); everything else in the editor is kept.
-  draft = draft.filter(e => e !== entry && !(saved && e._id === entry._id));
-  if (saved) _draftBase = _draftBase.filter(b => b._id !== entry._id);
-  openAccIdx = -1;
+  // the merge); everything else in the editor is kept — including what was
+  // typed into another item while the deletion ran, which stays open.
+  syncOpenAccToDraft();
+  const open = draft[openAccIdx];
+  const gone = e => e === entry || (saved && (e._id === entry._id || remapId(e)._id === id));
+  draft = draft.filter(e => !gone(e));
+  if (saved) _draftBase = _draftBase.filter(b => !gone(b));
+  openAccIdx = open && !gone(open) ? draft.indexOf(open) : -1;
   rebuildAccountsDOM();
   renderVaultFilters();
   applyVaultSearch();
@@ -3048,28 +3054,26 @@ async function deleteEntryNow(entry, name) {
   }
 }
 
-// Removes one saved personal item from the vault (under the item lock, like
-// Save): a login through the account list (its v1 tombstone too), any other
-// item from the store. Then syncs and updates AI agents' copies.
-async function removeSavedEntry(entry) {
+// Deletes one saved personal item from the vault by id (under the item lock,
+// like Save): only that record — nothing else is rewritten from this
+// popup's copy, which a page or a sync may have left behind. Then the lists
+// are read again, a login gets its v1 tombstone, and sync + AI agents'
+// copies follow. Already gone (deleted elsewhere) counts as deleted.
+async function removeSavedEntry(entry, id) {
   if ((await VaultLock.state()) !== 'unlocked') throw new Error('locked');
-  if (isLoginEntry(entry)) {
-    const acc = accounts.find(a => a._id === entry._id);
-    if (acc) {
-      accounts = accounts.filter(a => a._id !== entry._id);
-      if (!accounts.some(a => a.name === acc.name)) {
-        tombstones = { ...tombstones, [acc.name]: new Date().toISOString() };
-        await saveTombstones();
-      }
-      activeIndex = Math.min(activeIndex, Math.max(accounts.length - 1, 0));
-      await saveState();
-    }
-  } else if (isItemEntry(entry)) {
-    const key = await VaultKeys.getKey();
-    if (!key) throw new Error('locked');
-    await VaultStore.remove([entry._id]);
-    otherItems = await VaultAccounts.loadOthers(key);
+  const key = await VaultKeys.getKey();
+  if (!key) throw new Error('locked');
+  const removed = await VaultAccounts.removeItem(id, key);
+  accounts = await VaultAccounts.load(key);
+  _loadedIds = new Set(accounts.map(a => a._id));
+  otherItems = await VaultAccounts.loadOthers(key);
+  const title = removed?.title ?? entry.name;
+  if (isLoginEntry(entry) && title && !accounts.some(a => a.name === title)) {
+    tombstones = { ...tombstones, [title]: new Date().toISOString() };
+    await saveTombstones();
   }
+  activeIndex = Math.min(activeIndex, Math.max(accounts.length - 1, 0));
+  await chrome.storage.local.set({ activeIndex });
   await stampLocalChange();
   silentPullSync();
   refreshAgentCopies();
