@@ -1744,14 +1744,7 @@ ${esc(acc.notes || '')}</textarea>
 
   body.querySelector('.btn-del:not(.btn-merge)').addEventListener('click', () => {
     syncOpenAccToDraft(); // pick up an in-progress name edit before naming it in the prompt
-    const name = draft[openAccIdx].name || `Account ${openAccIdx + 1}`;
-    if (!confirm(`Delete "${name}"? This can't be undone once you save.`)) return;
-    draft.splice(openAccIdx, 1);
-    openAccIdx = -1;
-    rebuildAccountsDOM();
-    renderVaultFilters();
-    applyVaultSearch();
-    renderAccDetail();
+    deleteEntryNow(draft[openAccIdx], draft[openAccIdx].name || `Account ${openAccIdx + 1}`);
   });
 
   // Custom-field rows wire their own buttons (mountCustomFields).
@@ -2077,8 +2070,8 @@ function mountFileField(wrap, { readOnly = false, onChange = null } = {}) {
     const on = (cls, fn) => view.querySelector(cls)?.addEventListener('click', fn);
     on('.file-choose', () => chooseFile(take));
     on('.file-replace', () => chooseFile(take));
-    on('.file-remove', () => {
-      if (!confirm(`Remove ${f.name} from this item?`)) return;
+    on('.file-remove', async () => {
+      if (!(await askConfirm({ title: `Remove ${f.name}?`, text: 'It leaves this item when you save.', confirm: 'Remove' }))) return;
       set('');
     });
     on('.file-download', () => downloadFile(f));
@@ -2264,10 +2257,10 @@ function mountCustomFields(body) {
     section.querySelectorAll('.cf-row').forEach(wire);
     section.querySelectorAll('.cf-add-kind').forEach(btn => btn.addEventListener('click', () => addRow(section, btn.dataset.kind)));
     section.querySelector('.cf-add-question')?.addEventListener('click', () => addQuestion());
-    section.querySelector('.cf-section-del')?.addEventListener('click', () => {
+    section.querySelector('.cf-section-del')?.addEventListener('click', async () => {
       const name = section.querySelector('.cf-section-name').value.trim() || 'this section';
       const filled = [...section.querySelectorAll('.cf-row')].some(r => r.querySelector('.cf-label').value.trim() || r.querySelector('.cf-value').value);
-      if (filled && !confirm(`Remove "${name}" and its fields?`)) return;
+      if (filled && !(await askConfirm({ title: `Remove "${name}" and its fields?`, text: 'They leave this item when you save.', confirm: 'Remove' }))) return;
       section.remove();
     });
   };
@@ -2603,7 +2596,7 @@ ${esc(item.notes || '')}</textarea>
   body.querySelector('.btn-del')?.addEventListener('click', async () => {
     syncOpenAccToDraft();
     if (entry.share) {
-      if (!confirm(`Stop seeing "${draft[idx].name}"? ${entry.collectionName} can share it with you again.`)) return;
+      if (!(await askConfirm({ title: `Stop seeing "${draft[idx].name}"?`, text: `${entry.collectionName} can share it with you again.`, confirm: 'Leave' }))) return;
       try { await VaultShares.leave(entry.share); } catch { setStatus('Could not leave — check your connection', false); return; }
       sharedItems = [...sharedItems.filter(s => !s.share), ...await sharedWithMe(true)];
       // Still reachable through a collection: it stays, and says so.
@@ -2613,18 +2606,11 @@ ${esc(item.notes || '')}</textarea>
       return;
     }
     if (shared) {
-      if (!confirm(`Delete "${draft[idx].name}" from "${entry.collectionName}" for everyone in it?`)) return;
+      if (!(await askConfirm({ title: `Delete "${draft[idx].name}"?`, text: `It's deleted from "${entry.collectionName}" for everyone in it.`, confirm: 'Delete' }))) return;
       await deleteSharedEntry(entry);
       return;
     }
-    const name = draft[idx].name || `this ${typeLabel(entry.type).toLowerCase()}`;
-    if (!confirm(`Delete "${name}"? This can't be undone once you save.`)) return;
-    draft.splice(idx, 1);
-    openAccIdx = -1;
-    rebuildAccountsDOM();
-    renderVaultFilters();
-    applyVaultSearch();
-    renderAccDetail();
+    deleteEntryNow(draft[idx], draft[idx].name || `this ${typeLabel(entry.type).toLowerCase()}`);
   });
   body.querySelectorAll('.btn-eye:not(.btn-copy-field):not(.btn-eye-totp)').forEach(b => !b.closest('.cf-row, .addr-row') && b.addEventListener('click', async e => {
     const btn = e.currentTarget;
@@ -3025,6 +3011,72 @@ async function sshKeyChanged(idx, value) {
   renderAccDetail();
   if (f && !parsed) setStatus(`${f.name} doesn't look like an SSH private key — kept as a file`, false);
   else if (parsed?.encrypted && !parsed.publicKey) setStatus('That key is protected by a passphrase in a format OTPilot can\'t read: paste its public key', false);
+}
+
+// ── Deleting an item ──
+// Asks, then deletes `entry` (a personal login or item) right away: no Save
+// needed. Other unsaved edits in the editor stay as they are (still unsaved).
+// A new item never saved just leaves the editor.
+async function deleteEntryNow(entry, name) {
+  const saved = !!entry._id && _draftBase.some(b => b._id === entry._id);
+  const ok = await askConfirm({
+    title: `Delete "${name}"?`,
+    text: saved ? 'It\'s deleted from your vault now, on every device it syncs to. This can\'t be undone.' : 'It was never saved: it just goes away.',
+    confirm: 'Delete',
+  });
+  if (!ok) return;
+  // A sync may have moved the login to another id meanwhile (_idRemaps).
+  const id = saved ? remapId(entry)._id : null;
+  if (saved) {
+    try {
+      await navigator.locks.request('otpilot-item-limit', () => removeSavedEntry(entry, id));
+    } catch {
+      setStatus(`Could not delete "${name}" — try again`, false);
+      return;
+    }
+  }
+  // The draft and its base lose it (so it isn't "edited" or brought back by
+  // the merge); everything else in the editor is kept — including what was
+  // typed into another item while the deletion ran, which stays open.
+  syncOpenAccToDraft();
+  const open = draft[openAccIdx];
+  const gone = e => e === entry || (saved && (e._id === entry._id || remapId(e)._id === id));
+  draft = draft.filter(e => !gone(e));
+  if (saved) _draftBase = _draftBase.filter(b => !gone(b));
+  openAccIdx = open && !gone(open) ? draft.indexOf(open) : -1;
+  rebuildAccountsDOM();
+  renderVaultFilters();
+  applyVaultSearch();
+  renderAccDetail();
+  if (saved) {
+    renderAccountBar();
+    setStatus(`Deleted "${name}"`);
+  }
+}
+
+// Deletes one saved personal item from the vault by id (under the item lock,
+// like Save): only that record — nothing else is rewritten from this
+// popup's copy, which a page or a sync may have left behind. Then the lists
+// are read again, a login gets its v1 tombstone, and sync + AI agents'
+// copies follow. Already gone (deleted elsewhere) counts as deleted.
+async function removeSavedEntry(entry, id) {
+  if ((await VaultLock.state()) !== 'unlocked') throw new Error('locked');
+  const key = await VaultKeys.getKey();
+  if (!key) throw new Error('locked');
+  const removed = await VaultAccounts.removeItem(id, key);
+  accounts = await VaultAccounts.load(key);
+  _loadedIds = new Set(accounts.map(a => a._id));
+  otherItems = await VaultAccounts.loadOthers(key);
+  const title = removed?.title ?? entry.name;
+  if (isLoginEntry(entry) && title && !accounts.some(a => a.name === title)) {
+    tombstones = { ...tombstones, [title]: new Date().toISOString() };
+    await saveTombstones();
+  }
+  activeIndex = Math.min(activeIndex, Math.max(accounts.length - 1, 0));
+  await chrome.storage.local.set({ activeIndex });
+  await stampLocalChange();
+  silentPullSync();
+  refreshAgentCopies();
 }
 
 // ── Collections in the editor ──

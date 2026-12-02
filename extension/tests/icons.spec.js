@@ -180,8 +180,8 @@ test('deleting the related login in the vault drops its icon from the note befor
   await expect(note.locator('img.acc-av')).toHaveCount(1);
 
   await page.locator('.acc-head', { hasText: 'GitHub' }).click();
-  page.once('dialog', d => d.accept());
   await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
   await expect(page.locator('.acc-head', { hasText: 'GitHub' })).toHaveCount(0);
   await expect(note.locator('span.acc-av')).toHaveCount(1);
 });

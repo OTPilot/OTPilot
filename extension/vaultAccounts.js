@@ -388,6 +388,25 @@ const VaultAccounts = (() => {
     });
   }
 
+  // Deletes one stored item (any type) by id, under the vault lock with `key`
+  // still the vault key: its record goes and a tombstone takes its place
+  // (sync deletes it everywhere). Nothing else is rewritten. → the deleted
+  // item (`{}` when it couldn't be decrypted), or null when it was gone.
+  async function removeItem(id, key) {
+    await VaultMigration.migrate();
+    const removed = await VaultStore.transaction(async tx => {
+      if ((await VaultKeys.getKey()) !== key) throw new Error('the vault key changed');
+      const rec = (await tx.listRecords())[id];
+      if (!rec) return null;
+      let item = {};
+      try { item = await VaultCrypto.decryptItem(rec, key); } catch { /* unreadable: deleted all the same */ }
+      await tx.remove(id);
+      return item;
+    });
+    if (removed) await rebuildIndex(key);
+    return removed;
+  }
+
   // Updates one account if it still matches `expected` (the v1 fields the
   // caller saw). Returns false if it changed or disappeared meanwhile.
   // `patch` may be a function of the stored item, called under the lock: a
@@ -410,5 +429,5 @@ const VaultAccounts = (() => {
     return ok;
   }
 
-  return { customFieldsOf, withCustomFields, fillDesc, load, loadOthers, save, add, addItem, changeItem, update, writeIndex, rebuildIndex, indexIsStale, readIndex, toAccount, normalizeTags };
+  return { customFieldsOf, withCustomFields, fillDesc, load, loadOthers, save, add, addItem, changeItem, removeItem, update, writeIndex, rebuildIndex, indexIsStale, readIndex, toAccount, normalizeTags };
 })();
