@@ -4,6 +4,13 @@
 ## Unreleased
 
 
+## v2.1.15
+
+### Repo
+
+- Agent guidance lives in `AGENTS.md` (read by pi, Codex, Cursor…); `CLAUDE.md` only imports it (`@AGENTS.md`), so Claude Code reads the same file.
+
+
 ## v2.1.14
 
 ### Extension
