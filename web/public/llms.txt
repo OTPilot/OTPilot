@@ -6,6 +6,8 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
+- 2.1.14: sharing redone like the Agents view (who has each item, in the editor and on Home; give a teammate or a collection everything, the sign-in, chosen fields or live 2FA codes without the secret); live 2FA codes for a collection, including whoever joins it later; Team in two tabs (members, invitations and seats; collections)
+- 2.1.13: security questions kept with a login and filled when a site asks them; sign-in forms inside a frame of the same site (App Store Connect's Apple ID) are filled and saved
 - 2.1.12: a cleaner Agents view (agents, requests, activity); an agent waiting shows a card on the page you're on; an agent's permissions can be edited from the login, and an agent asking for more of an account updates it; Instagram's 2FA code is filled
 - 2.1.11: a bank's extra sign-in fields (document type and number), masked usernames and keypad PINs are saved and filled; 2FA-only logins are offered on sign-in forms; Free has no item limit, and AI agents on Free get 1 agent and 10 uses a month
 - 2.1.10: offers to save a newly created API key straight from the page that shows it (without the clipboard), linked to the site's login; search finds API credentials and other vault items by title, site, tag or a plain field
