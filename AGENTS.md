@@ -249,7 +249,7 @@ Deleted accounts are tracked client-side as tombstones `{ [accountName]: ISO }` 
 | POST | `/agent/uses` | (agent token) Record a use for the activity log |
 | POST | `/icons/resolve` | Resolve favicons for a batch of domains; fetches + stores any missing in S3/R2, returns `{domain: {status, url?}}` (**public** — so free / not-signed-in users get icons; abuse bounded by SSRF guards, 50-domain cap, negative cache, and a global fetch semaphore) |
 | POST/GET | `/teams` | Create (idempotent, team plan) / get the user's team |
-| GET/PATCH/DELETE | `/teams/:id` | Detail (members + seats; for the owner also `invites`: the invitations still waiting — id, email, created_at, expires_at) / rename / delete (downgrades all; doesn't cancel the Stripe subscription) |
+| GET/PATCH/DELETE | `/teams/:id` | Detail. The owner: every member, seats and `invites` (the invitations still waiting — id, email, created_at, expires_at). A member: the team without billing (no `seat_limit`, subscription, `used_seats`, `invites`) and only the owner, themselves and the teammates they share something with — their collections' members, whoever they share an item or live code with or get one from (`VISIBLE_TEAMMATES`); `GET /teams` hides the billing fields from a member too / rename / delete (downgrades all; doesn't cancel the Stripe subscription) |
 | POST | `/teams/:id/invite` | Invite by email (seat check + Resend email) |
 | DELETE | `/teams/:id/invites/:invite_id` | Owner withdraws an invitation still waiting (frees its seat; 404 once accepted or gone) |
 | POST | `/teams/:id/invites/:invite_id/resend` | Owner sends it again: same link, valid 48 h from now (an expired one only with a free seat), rate-limited with invites |

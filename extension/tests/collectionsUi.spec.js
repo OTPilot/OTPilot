@@ -124,6 +124,7 @@ test('Team: Members | Collections tabs, the team with its seats on top, each mem
   await expect(page.locator('#team-detail .ag-head')).toContainText('Team Lite · you\'re the owner');
   // Seats: members and invitations waiting.
   await expect(page.locator('.team-seats-chip')).toHaveText('4 of 5 seats');
+  await expect(page.locator('.team-members-note')).toHaveCount(0);
   const rows = page.locator('#team-members .team-member');
   await expect(rows.nth(0)).toContainText('me@team.test (you)');
   await expect(rows.nth(0)).toContainText('Owner');
@@ -210,17 +211,20 @@ test('the team\'s ⋯: the owner renames it or deletes it (told the subscription
   await modal.locator('[data-act=cancel]').click();
   expect(await page.evaluate(() => window.teamCalls)).toEqual([['renameTeam', 'Acme Ops']]);
 
-  // A member: Leave team… instead.
+  // A member: Leave team… instead. The server gives a member neither the
+  // seats nor the invitations, and only the teammates they share with.
   await page.evaluate(() => {
     const team = { id: 'team-1', name: 'Acme', owner_id: 'user-bob' };
     Sharing.getMyTeam = async () => team;
     const getTeam = Sharing.getTeam;
-    Sharing.getTeam = async id => ({ ...await getTeam(id), team, invites: undefined });
+    Sharing.getTeam = async id => ({ ...await getTeam(id), team, invites: undefined, used_seats: undefined });
   });
   await openTeam(page);
   await expect(page.locator('#team-detail .ag-head')).toContainText('owned by bob@team.test');
   await expect(page.locator('.team-invite')).toHaveCount(0);
   await expect(page.locator('[data-act=invite]')).toHaveCount(0);
+  await expect(page.locator('.team-seats-chip')).toHaveCount(0);
+  await expect(page.locator('.team-members-note')).toContainText('not the whole team');
   await page.click('#team-menu');
   await expect(page.locator('.ag-menu button')).toHaveText(['Manage on the web dashboard ↗', 'Leave team…']);
   await page.locator('.ag-menu [data-act=leave]').click();
