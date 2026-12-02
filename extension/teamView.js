@@ -95,6 +95,11 @@ function collectionItems(c) {
     }
     if (x.collection?.id === c.id) out.push({ id: x.item.id, kind: 'stored', item: x.item, revision: x.revision, title: x.item.title, role: c.role === 'view' ? 'view' : 'edit' });
   }
+  // My live 2FA codes shared with it (matched to my login by name + username).
+  for (const code of (_teamData?.codes || []).filter(x => (x.collection_ids || []).includes(c.id))) {
+    const own = accounts.find(a => a.name === code.account_name && (a.email || '') === (code.account_email || ''));
+    out.push({ id: own?._id || null, kind: 'codes', code, title: code.account_name, own });
+  }
   return out.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
 }
 
@@ -445,7 +450,7 @@ function renderCollectionPage(detail, c) {
   const items = c.key ? collectionItems(c) : [];
   const members = [...(c.memberList || [])].sort((a, b) => (b.user_id === d.myId) - (a.user_id === d.myId));
   const candidates = d.members.filter(t => !members.some(m => m.user_id === t.user_id));
-  const itemSub = r => (r.kind === 'mine' ? `Yours · members can ${r.role}`
+  const itemSub = r => (r.kind === 'codes' ? 'Yours · live 2FA codes' : r.kind === 'mine' ? `Yours · members can ${r.role}`
     : r.kind === 'theirs' ? `${r.owner.split('@')[0]}'s · you can ${r.role}`
       : `Saved in the collection · you can ${r.role}`);
   const avatarOf = r => avatarHTML(r.own || { name: r.title || '?', urls: (r.item?.urls || []).join('\n') }, 'ag-fav');
@@ -646,6 +651,7 @@ function openAddMemberSheet(c, candidates) {
 // An item in a collection: what its members can do (mine), whose it is
 // (a teammate's), or converting it (stored in the collection).
 function openCollItemSheet(c, r) {
+  if (r.kind === 'codes') { openCollCodesSheet(c, r); return; }
   const manage = c.role === 'manage';
   const avatar = avatarHTML(r.own || { name: r.title || '?', urls: (r.item?.urls || []).join('\n') }, 'sh-item-av');
   const sub = r.kind === 'mine' ? `Yours, shared with ${c.name} · ${r.share.whole ? 'everything' : 'some fields'}`
@@ -704,19 +710,51 @@ function openCollItemSheet(c, r) {
   focusAgentsOverlay(sheet, sheet.querySelector('input[name=sh-role]:checked') || sheet.querySelector('[data-act=open]'));
 }
 
-// Adding one of my items: search the vault, then it's shared whole (view)
-// with the collection.
+// My live 2FA codes shared with collection `c`: what its members get, and
+// stopping it (the code itself goes when the collection was its last
+// recipient).
+function openCollCodesSheet(c, r) {
+  const sheet = openAgentsSheet(r.title || 'Live 2FA codes', `
+    <div class="ag-sheet-h">${avatarHTML(r.own || { name: r.title || '?' }, 'sh-item-av')}<div class="ag-grow"><div class="ag-t1 ag-lg">${esc(r.title || 'Untitled')}</div>
+      <div class="ag-t2 ag-wrap">${esc(`Yours, shared with ${c.name} · live 2FA codes`)}</div></div>
+      <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${SH_I.x}</button></div>
+    <div class="ag-sheet-b"><div class="ag-note">Its members get each code when they need it, never the secret; whoever joins ${esc(c.name)} later gets them too.</div></div>
+    <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="remove">${SH_I.trash}Remove from collection</button><span class="ag-grow"></span>
+      ${r.id ? '<button type="button" class="ag-btn" data-act="open">Open in vault</button>' : ''}<button type="button" class="ag-btn" data-act="cancel">Close</button></div>`);
+  sheet.querySelector('[data-act=close]').addEventListener('click', closeAgentsOverlays);
+  sheet.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
+  sheet.querySelector('[data-act=open]')?.addEventListener('click', () => showView('accounts', { openItemId: r.id }));
+  sheet.querySelector('[data-act=remove]').addEventListener('click', () => openConfirm({
+    title: `Stop sharing ${r.title || 'its'} codes with "${c.name}"?`,
+    body: '<p>Its members won\'t get its 2FA codes anymore. They never had the secret, so there\'s nothing to reset.</p>',
+    confirm: 'Remove from collection',
+    onConfirm: async () => {
+      const last = !r.code.recipient_ids.length && (r.code.collection_ids || []).every(x => x === c.id);
+      const ok = await (last ? Sharing.revokeCode(_teamData.team.id, r.code.id) : Sharing.revokeCollection(_teamData.team.id, r.code.id, c.id)).catch(() => false);
+      if (!ok) throw new Error('Could not remove it — check your connection');
+      mySharedCodes = await Sharing.getMyCodes(_teamData.team.id).catch(() => mySharedCodes);
+      refreshSharedBadges();
+      sharingChanged();
+      setStatus(`"${c.name}" no longer gets the codes of "${r.title}"`);
+    },
+    after: renderTeamPanel,
+  }));
+  focusAgentsOverlay(sheet, sheet.querySelector('[data-act=cancel]'));
+}
+
+// Adding one of my items: search the vault, then what its members get (the
+// share sheet's second step, the collection already picked).
 function openAddItemSheet(c, inIt) {
   const have = new Set(inIt.filter(r => r.kind === 'mine').map(r => r.id));
   const own = [...accounts.map(a => ({ id: a._id, title: a.name, entry: a, type: 'login', sub: a.email || '' })),
     ...otherItems.map(i => ({ id: i.id, title: i.title, entry: entryOf(i), type: i.type, sub: Vault.TYPES[i.type]?.label || '' }))]
     .filter(x => x.id && !have.has(x.id)).sort((a, b) => (a.title || '').localeCompare(b.title || ''));
   const sheet = openAgentsSheet(`Add an item to ${c.name}`, `
-    <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Add an item to ${esc(c.name)}</div><div class="ag-t2">Its members can view it; it stays in your vault.</div></div>
+    <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Add an item to ${esc(c.name)}</div><div class="ag-t2">Next, what its members get. It stays in your vault.</div></div>
       <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${SH_I.x}</button></div>
     <div class="ag-sheet-b"><input type="text" class="ag-search coll-item-search" placeholder="Search the vault…" aria-label="Search the vault"><div class="ag-pick"></div></div>
     <div class="ag-foot"><button type="button" class="ag-btn" data-act="cancel">Cancel</button><span class="ag-grow"></span>
-      <button type="button" class="ag-btn primary" data-act="add" disabled>Add</button></div>`);
+      <button type="button" class="ag-btn primary" data-act="add" disabled>Next</button></div>`);
   const input = sheet.querySelector('input');
   const pick = sheet.querySelector('.ag-pick');
   const btn = sheet.querySelector('[data-act=add]');
@@ -730,30 +768,21 @@ function openAddItemSheet(c, inIt) {
       chosen = own.find(x => x.id === b.dataset.id);
       pick.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
       btn.disabled = false;
-      btn.textContent = `Add ${chosen.title || 'it'}`;
+      btn.textContent = 'Next';
     }));
   };
   input.addEventListener('input', show);
   show();
   sheet.querySelector('[data-act=close]').addEventListener('click', closeAgentsOverlays);
   sheet.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
+  // Then what its members get (everything by default, view), like any share.
   btn.addEventListener('click', async () => {
     if (!chosen) return;
-    const k = await VaultKeys.getKey();
-    const stored = await VaultStore.get(chosen.id, k).catch(() => null);
-    if (!stored) { setStatus('Save it first', false); return; }
-    if (!riskyShareOk(stored, VaultShares.parts(stored).map(p => p.key))) return;
-    shAct(sheet, async () => {
-      await VaultSync.sync(k); // the item has to be on the server to be shared
-      const fresh = await VaultStore.get(chosen.id, k);
-      const next = await VaultShares.share(fresh, null, [{ collection: c, role: 'view' }]);
-      if (next !== fresh) {
-        await VaultShares.attach(fresh.id, next.shares, k);
-        await VaultSync.sync(k).catch(() => {});
-      }
-      sharingChanged();
-      setStatus(`Added "${fresh.title || 'item'}" to "${c.name}"`);
-    }, renderTeamPanel);
+    btn.disabled = true;
+    let ctx = null;
+    try { ctx = await loadItemSharing(chosen.id); } catch { /* below */ }
+    if (!ctx?.item || !ctx.team) { btn.disabled = false; setStatus(ctx && !ctx.item ? 'Save it first' : 'Could not load your team — check your connection', false); return; }
+    openNewShareSheet(ctx, renderTeamPanel, { colls: [c.id] });
   });
   input.focus();
 }

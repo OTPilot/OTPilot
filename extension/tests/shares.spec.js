@@ -371,7 +371,7 @@ test('the share page: a collection that has it is listed (not offered), a partia
   expect(await page.evaluate(id => fakeShares.shares.get(id).grants.map(g => g.user_id || g.collection_id), ids.whole)).toEqual(['user-bob']);
 });
 
-test('Live 2FA codes from the same flow: only for people (not with a collection), listed per person, shared again with everyone when someone is added, and stopped one person at a time', async ({ context, extensionId }) => {
+test('Live 2FA codes from the same flow: listed per person, shared again with everyone when someone is added, and stopped one person at a time', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [site]);
   await installFakeCollections(page);
   await installFakeShares(page);
@@ -388,13 +388,6 @@ test('Live 2FA codes from the same flow: only for people (not with a collection)
   await page.locator('#acc-detail .sh-ed-add').click();
   const sheet = page.locator('.sh-newshare');
   await sheet.locator('.sh-pick-user[value="user-bob"]').check();
-  await sheet.locator('.sh-pick-coll').check();
-  await sheet.locator('[data-act=next]').click();
-  // With a collection picked: disabled, and why.
-  await expect(sheet.locator('.sh-what[value=codes]')).toBeDisabled();
-  await expect(sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' })).toContainText('Only for people, not collections');
-  await sheet.locator('[data-act=back]').click();
-  await sheet.locator('.sh-pick-coll').uncheck();
   await sheet.locator('[data-act=next]').click();
   await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
   await expect(sheet.locator('.sh-can')).toBeHidden();
@@ -696,4 +689,113 @@ test('Finish never removes the old live code once its replacement is gone', asyn
   await page.locator('#share-sheet .sh-stale-codes [data-act=finish]').click();
   await expect(page.locator('#share-sheet .sh-stale-codes .ag-err')).toContainText('changed meanwhile');
   expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-bob']]);
+});
+
+test('Live 2FA codes for a collection: its members get them (now and later), each K1 under the collection key; it\'s kept when someone is added and stopped on its own', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await installFakeCollections(page);
+  await installFakeShares(page);
+  const cid = await page.evaluate(async () => {
+    const c = await VaultCollections.create('team-1', 'Infra');
+    await refreshSharedItems();
+    return c.id;
+  });
+  await openEditor(page);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-coll').check();
+  await sheet.locator('[data-act=next]').click();
+  await expect(sheet.locator('.sh-what[value=codes]')).toBeEnabled();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await expect(sheet.locator('.sh-codes-note')).toContainText('whoever joins it later too');
+  await expect(sheet.locator('.sh-sum')).toHaveText('Live 2FA codes → Infra');
+  await sheet.locator('[data-act=share]').click();
+  const infra = page.locator('#share-sheet .share-grant', { hasText: 'Infra' });
+  await expect(infra).toContainText('Collection · 1 person · Live 2FA codes only');
+  await expect(infra.locator('.sh-cav')).toHaveCount(1);
+  // The vault row's badge counts the collection.
+  await expect(page.locator('.acc-row', { hasText: 'DigitalOcean' }).locator('.shared-badge')).toHaveText('1');
+  await expect(page.locator('.acc-row', { hasText: 'DigitalOcean' }).locator('.shared-badge')).toHaveAttribute('title', 'Shared with 1 collection');
+  // K1 is under the collection's key (the fake stored what sharing.js sent it).
+  expect(await page.evaluate(async cid => {
+    const c = collections.find(x => x.id === cid);
+    return VaultCrypto.decryptName(fakeShares.codes[0].collShares[cid], c.key, `code-share:${cid}`);
+  }, cid)).toBe('k1');
+
+  // Bob too: the code is shared again with him and the collection.
+  await page.locator('#share-sheet .sh-add-link').click();
+  await expect(sheet.locator('.sh-pi', { hasText: 'Infra' })).toContainText('has live 2FA codes now');
+  await sheet.locator('.sh-pick-user[value="user-bob"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(2);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => [c.recipient_ids, c.collection_ids]))).toEqual([[['user-bob'], [cid]]]);
+
+  // Stopping the collection: only its grant goes.
+  await infra.click();
+  await expect(page.locator('.sh-recipient')).toContainText('whoever joins it later gets them too');
+  await page.locator('.sh-recipient [data-act=stop]').click();
+  await expect(page.locator('.sh-confirm')).toContainText('Its members won\'t get its 2FA codes anymore');
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(1);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => [c.recipient_ids, c.collection_ids]))).toEqual([[['user-bob'], []]]);
+});
+
+test('sharing.js: a code shared with a collection opens with its key (K1 xor K2 decrypts the secret), and its codes are asked through that collection', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  const r = await page.evaluate(async () => {
+    const key = VaultCrypto.generateKey();
+    const sent = [];
+    SupabaseAuth.getAccessToken = async () => 't';
+    let reply = { id: 'code-1' };
+    window.fetch = async (url, opts = {}) => {
+      sent.push({ url: String(url), method: opts.method || 'GET', body: opts.body ? JSON.parse(opts.body) : null });
+      return { ok: true, status: 200, json: async () => reply };
+    };
+    await Sharing.shareCode('team-1', 'GitHub', 'me@x.io', 'JBSWY3DPEHPK3PXP', [], [{ id: 'coll-1', key }]);
+    const post = sent[0].body;
+    const [g] = post.collections;
+    reply = [
+      { id: 'code-1', account_name: 'GitHub', owner_email: 'o@x.io', encrypted_user_share: null, collection_id: 'coll-1', encrypted_collection_share: g.encrypted_collection_share },
+      { id: 'code-2', account_name: 'Other', owner_email: 'o@x.io', encrypted_user_share: null, collection_id: 'coll-elsewhere', encrypted_collection_share: 'x' },
+    ];
+    const codes = await Sharing.getSharedCodes('team-1', id => (id === 'coll-1' ? key : null));
+    // K = K1 xor K2 decrypts the secret.
+    const k1 = codes[0].k1, k2 = VaultCrypto.b64d(g.server_share);
+    const k = k1.map((b, i) => b ^ k2[i]);
+    const aes = await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['decrypt']);
+    const secret = new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: VaultCrypto.b64d(post.iv) }, aes, VaultCrypto.b64d(post.encrypted_secret)));
+    reply = { code: '123456' };
+    await Sharing.requestTotp('team-1', 'code-1', k1, 'copy', 'coll-1');
+    return {
+      recipients: post.recipients, collection: g.collection_id, k2Len: k2.length,
+      listed: codes.map(c => [c.id, c.collection_id]), secret, totp: sent[sent.length - 1].body.collection_id,
+    };
+  });
+  expect(r).toEqual({ recipients: [], collection: 'coll-1', k2Len: 32, listed: [['code-1', 'coll-1']], secret: 'JBSWY3DPEHPK3PXP', totp: 'coll-1' });
+});
+
+test('a collection\'s page lists my live 2FA codes shared with it, and removes them from it', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await installFakeCollections(page);
+  await installFakeShares(page);
+  await page.evaluate(async () => {
+    const c = await VaultCollections.create('team-1', 'Infra');
+    await refreshSharedItems();
+    await Sharing.shareCode('team-1', 'DigitalOcean', 'me@example.com', 'S', [fakeShares.bob], [c]);
+  });
+  await page.evaluate(() => showView('team'));
+  await page.locator('.ag-tab[data-tab=collections]').click();
+  await page.locator('.coll-row', { hasText: 'Infra' }).click();
+  const row = page.locator('.coll-item', { hasText: 'DigitalOcean' });
+  await expect(row).toContainText('Yours · live 2FA codes');
+  await row.click();
+  await expect(page.locator('.ag-sheet')).toContainText('whoever joins Infra later gets them too');
+  await page.locator('.ag-sheet [data-act=remove]').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('.coll-item', { hasText: 'DigitalOcean' })).toHaveCount(0);
+  // Bob still has them: only the collection's grant went.
+  expect(await page.evaluate(() => fakeShares.codes.map(c => [c.recipient_ids, c.collection_ids]))).toEqual([[['user-bob'], []]]);
 });

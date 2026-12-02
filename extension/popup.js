@@ -1199,6 +1199,10 @@ function homeSharingSection(acc) {
     const codes = stored ? codesOfItem(cache.codes, stored) : (cache.codes || []).filter(x => x.account_name === (acc.name || '') && (x.account_email || '') === (acc.email || ''));
     for (const c of codes) {
       for (const uid of c.recipient_ids || []) rows.push(homeShareRowHTML(personAv(email(uid)), email(uid), 'Live 2FA codes only'));
+      for (const cid of c.collection_ids || []) {
+        const coll = collections.find(x => x.id === cid);
+        rows.push(homeShareRowHTML(collAv(), collName(coll), esc(`${collSub(coll)} · Live 2FA codes only`)));
+      }
     }
     const manage = document.createElement('button');
     manage.className = 'home-sec-link';
@@ -1421,6 +1425,7 @@ async function refreshSharedItemsNow() {
   refreshAccountsUI();
   selectSharedForTab();
   requestIcons(); // the shared items' sites too
+  renderSharedCodes(); // codes shared through a collection need its key
 }
 
 function renderAccountsList(openTargetIdx = -1, { preserveSearch = false, openItemId = null } = {}) {
@@ -3131,8 +3136,10 @@ function esc(s = '') {
 // headers. `code` is a getMyCodes() row (has a live recipient count) or null.
 function sharedBadgeHTML(code) {
   if (!code) return '';
-  const n = code.recipients ?? 0;
-  return `<span class="shared-badge" title="Shared with ${n} teammate${n === 1 ? '' : 's'}">
+  const people = code.recipients ?? 0, colls = (code.collection_ids || []).length;
+  const n = people + colls;
+  const title = [people && `${people} teammate${people === 1 ? '' : 's'}`, colls && `${colls} collection${colls === 1 ? '' : 's'}`].filter(Boolean).join(' and ') || 'nobody';
+  return `<span class="shared-badge" title="Shared with ${title}">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>${n}
   </span>`;
 }
@@ -5700,7 +5707,8 @@ async function renderSharedCodes() {
       nameEl.innerHTML = `👥 ${esc(team.name)} · <a href="${CONFIG.DASHBOARD_URL}/dashboard/team" target="_blank" style="color:var(--accent-2);text-decoration:none">Manage ↗</a>`;
       nameEl.style.display = '';
     }
-    codes = await Sharing.getSharedCodes(team.id);
+    // Codes shared through a collection open with its key (loaded by refreshSharedItems).
+    codes = await Sharing.getSharedCodes(team.id, cid => collections.find(c => c.id === cid)?.key || null);
   } catch { if (!stale()) section.style.display = 'none'; return; }
   if (stale()) return;
 
@@ -5733,7 +5741,8 @@ async function renderSharedCodes() {
   for (const c of codes) {
     const row = document.createElement('div');
     row.className = 'shared-row';
-    const sub = [c.account_email, c.owner_email && '↗ ' + c.owner_email].filter(Boolean).join(' · ');
+    const via = c.collection_id && collections.find(x => x.id === c.collection_id)?.name;
+    const sub = [c.account_email, c.owner_email && '↗ ' + c.owner_email, via && `in ${via}`].filter(Boolean).join(' · ');
     row.innerHTML = `
       <span class="acc-av" style="background:${accentColor(c.account_name || '')}">${esc(nameInitials(c.account_name))}</span>
       <span class="shared-info">
@@ -5747,7 +5756,7 @@ async function renderSharedCodes() {
     // Passive display fetch — no reason → not audited.
     const fetchCode = async (reason) => {
       try {
-        const code = await Sharing.requestTotp(team.id, c.id, c.k1, reason);
+        const code = await Sharing.requestTotp(team.id, c.id, c.k1, reason, c.collection_id);
         row.dataset.code = code || '';
         paint(row);
         return code;

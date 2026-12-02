@@ -63,8 +63,9 @@ function codesOfItem(codes, item) {
 
 // Everything about who has item `itemId`: { item, team, members (not me),
 // myId, rows, codes, codesFailed }. `rows`: one per grant ({ kind: 'user' |
-// 'collection', share, grant }) and one per person getting its live codes
-// ({ kind: 'code', code, userId }). Throws { team: null } without a team.
+// 'collection', share, grant }) and one per person or collection getting its
+// live codes ({ kind: 'code', codes, userId | collectionId }). { team: null }
+// without a team.
 async function loadItemSharing(itemId) {
   const key = await VaultKeys.getKey();
   const item = key && await VaultStore.get(itemId, key).catch(() => null);
@@ -85,24 +86,35 @@ async function loadItemSharing(itemId) {
     // replaced safely then (it would drop them).
     if (codes.some(c => !Array.isArray(c.recipient_ids))) codesFailed = true;
   }
-  // One row per person getting its codes, whatever code they're in: a
-  // replacement whose old code couldn't be removed leaves them in two.
-  const byUser = new Map();
-  for (const c of codes) for (const uid of c.recipient_ids || []) byUser.set(uid, [...(byUser.get(uid) || []), c]);
+  // One row per person or collection getting its codes, whatever code
+  // they're in: a replacement whose old code couldn't be removed leaves them
+  // in two. (An API from before collections sends no collection_ids.)
+  const byUser = new Map(), byColl = new Map();
+  for (const c of codes) {
+    for (const uid of c.recipient_ids || []) byUser.set(uid, [...(byUser.get(uid) || []), c]);
+    for (const cid of c.collection_ids || []) byColl.set(cid, [...(byColl.get(cid) || []), c]);
+  }
   const rows = [
     ...mine.flatMap(s => s.grants.map(g => ({ kind: g.user_id ? 'user' : 'collection', share: s, grant: g }))),
     ...[...byUser].map(([uid, cs]) => ({ kind: 'code', codes: cs, userId: uid })),
+    ...[...byColl].map(([cid, cs]) => ({ kind: 'code', codes: cs, collectionId: cid })),
   ];
-  // The newest code first (the server's order): older ones whose people all
-  // have the newest are a replacement left unfinished.
+  // The newest code first (the server's order): older ones whose people and
+  // collections all have the newest are a replacement left unfinished.
   const [newest, ...older] = codes;
-  const staleCodes = codesFailed || !newest ? [] : older.filter(c => c.recipient_ids.every(u => newest.recipient_ids.includes(u)));
+  const within = (c, n) => c.recipient_ids.every(u => n.recipient_ids.includes(u)) && (c.collection_ids || []).every(x => (n.collection_ids || []).includes(x));
+  const staleCodes = codesFailed || !newest ? [] : older.filter(c => within(c, newest));
   return { item, team, members, allMembers: all, myId, rows, codes, codesFailed, staleCodes };
 }
 
 // How a row reads: { av, title, sub, what } (sub: what they have, and their access).
 function sharingRowView(ctx, r, { lg = false } = {}) {
   const email = uid => ctx.allMembers?.find(m => m.user_id === uid)?.email || ctx.members?.find(m => m.user_id === uid)?.email || 'A teammate';
+  if (r.kind === 'code' && r.collectionId) {
+    const c = collections.find(x => x.id === r.collectionId);
+    return { av: collAv(lg ? 'lg' : ''), title: collName(c), sub: `${collSub(c)} · Live 2FA codes only`, collection: c,
+      what: { label: 'Live 2FA codes', detail: 'Codes as its members need them, never the secret; whoever joins it later gets them too' } };
+  }
   if (r.kind === 'code') {
     return { av: personAv(email(r.userId), lg ? 'lg' : ''), title: email(r.userId), sub: 'Live 2FA codes only', what: { label: 'Live 2FA codes', detail: 'Codes as they need them, never the secret' }, email: email(r.userId) };
   }
@@ -113,7 +125,9 @@ function sharingRowView(ctx, r, { lg = false } = {}) {
   return { av: collAv(lg ? 'lg' : ''), title: collName(c), sub: `${collSub(c)} · ${access}`, what, collection: c };
 }
 
-const rowKey = r => (r.kind === 'code' ? `code:${r.userId}` : `${r.share.id}:${r.grant.user_id || r.grant.collection_id}`);
+const rowKey = r => (r.kind === 'code' ? (r.collectionId ? `code-coll:${r.collectionId}` : `code:${r.userId}`) : `${r.share.id}:${r.grant.user_id || r.grant.collection_id}`);
+// A live-code row is a collection's or a person's.
+const isCollRow = r => r.kind === 'collection' || (r.kind === 'code' && !!r.collectionId);
 
 // What the share page and the editor say about encryption: item shares are
 // end-to-end encrypted; live 2FA codes aren't (the server makes each one).
@@ -174,8 +188,10 @@ async function stopSharing(ctx, r) {
     // Every code they're in; a code they're the last one of goes altogether.
     let failed = 0;
     for (const c of r.codes) {
-      const last = c.recipient_ids.every(u => u === r.userId);
-      const ok = await (last ? Sharing.revokeCode(ctx.team.id, c.id) : Sharing.revokeAccess(ctx.team.id, c.id, r.userId)).catch(() => false);
+      const others = c.recipient_ids.filter(u => u !== r.userId).length + (c.collection_ids || []).filter(x => x !== r.collectionId).length;
+      const ok = await (!others ? Sharing.revokeCode(ctx.team.id, c.id)
+        : r.collectionId ? Sharing.revokeCollection(ctx.team.id, c.id, r.collectionId)
+          : Sharing.revokeAccess(ctx.team.id, c.id, r.userId)).catch(() => false);
       if (!ok) failed++;
     }
     mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
@@ -194,15 +210,15 @@ async function stopSharing(ctx, r) {
 function confirmStopSharing(ctx, r, after) {
   const v = sharingRowView(ctx, r);
   const name = ctx.item.title || 'this item';
-  const who = r.kind === 'collection' ? `"${v.title}"` : v.email;
+  const who = isCollRow(r) ? `"${v.title}"` : v.email;
   const seen = secretsSeen(ctx.item, r);
   const site = (ctx.item.urls || [])[0];
   const body = r.kind === 'code'
-    ? `<p>${esc(who)} won't get its 2FA codes anymore. They never had the secret, so there's nothing to reset.</p>`
+    ? `<p>${r.collectionId ? `Its members won't get its 2FA codes anymore (through ${esc(who)}).` : `${esc(who)} won't get its 2FA codes anymore.`} They never had the secret, so there's nothing to reset.</p>`
     : `<p>${r.kind === 'collection' ? 'Its members' : 'They'} won't see it anymore, or get its changes.${seen.length ? ` What ${r.kind === 'collection' ? 'they' : 'they'} have already seen (${esc(joinAnd(seen))}) ${r.kind === 'collection' ? 'they' : 'they'} may still have.` : ''}</p>
       ${seen.length ? `<p><b class="sh-strong">To be safe, change ${seen.some(s => /password/.test(s)) ? 'the password' : 'those secrets'}</b>${seen.includes('the 2FA secret') ? ' and reset the 2FA' : ''}${site ? ` on ${esc(site)}` : ''} afterwards.</p>` : ''}`;
   openConfirm({
-    title: `Stop sharing ${name} with ${r.kind === 'collection' ? v.title : v.email}?`,
+    title: `Stop sharing ${name} with ${isCollRow(r) ? v.title : v.email}?`,
     body,
     confirm: 'Stop sharing',
     onConfirm: async () => {
@@ -219,14 +235,14 @@ function openRecipientSheet(ctx, r, after) {
   const code = r.kind === 'code';
   const editable = !code && r.share.whole;
   const role = code ? null : r.grant.role === 'edit' ? 'edit' : 'view';
-  const sub = r.kind === 'collection' ? esc(collSub(v.collection)) : 'Teammate';
+  const sub = isCollRow(r) ? esc(collSub(v.collection)) : 'Teammate';
   const sheet = openAgentsSheet(v.title, `
     <div class="ag-sheet-h">${v.av}<div class="ag-grow"><div class="ag-t1 ag-lg">${esc(v.title)}</div><div class="ag-t2">${sub}</div></div>
       <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${SH_I.x}</button></div>
     <div class="ag-sheet-b">
-      <div class="ag-lbl">What ${r.kind === 'collection' ? 'its members have' : 'they have'}</div>
+      <div class="ag-lbl">What ${isCollRow(r) ? 'its members have' : 'they have'}</div>
       <div class="ag-card"><div class="ag-card-row"><span class="ag-ai in">${SH_I.check}</span><div class="ag-grow"><div class="ag-t1">${esc(v.what.label)}</div><div class="ag-t2 ag-wrap">${esc(v.what.detail)}</div></div></div></div>
-      <div class="ag-note">${code ? 'They get each code when they need it, never the secret. Copies and fills are logged.' : 'To give them less, stop sharing and share again with less.'}</div>
+      <div class="ag-note">${code ? `${r.collectionId ? 'Its members get' : 'They get'} each code when they need it, never the secret. Copies and fills are logged.` : 'To give them less, stop sharing and share again with less.'}</div>
       ${code ? '' : `<div class="ag-lbl">${r.kind === 'collection' ? 'Its members can' : 'They can'}</div>${roleCardsHTML(role, editable)}`}
     </div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="stop">${SH_I.trash}Stop sharing</button><span class="ag-grow"></span>
@@ -264,7 +280,9 @@ function roleCardsHTML(role, editable) {
 }
 
 // ── Sharing with someone new: who, then what they get ──
-function openNewShareSheet(ctx, after) {
+// `preset.colls`: collection ids already picked (a collection's + Add an
+// item): the sheet opens on what they get.
+function openNewShareSheet(ctx, after, preset = {}) {
   const item = ctx.item;
   const parts = VaultShares.parts(item);
   const signin = signinPartsOf(item, parts);
@@ -274,7 +292,8 @@ function openNewShareSheet(ctx, after) {
   const itemRows = ctx.rows.filter(r => r.kind !== 'code');
   const hasUser = new Set(itemRows.filter(r => r.kind === 'user').map(r => r.grant.user_id));
   const hasColl = new Set(itemRows.filter(r => r.kind === 'collection').map(r => r.grant.collection_id));
-  const codeUsers = new Set(ctx.rows.filter(r => r.kind === 'code').map(r => r.userId));
+  const codeUsers = new Set(ctx.rows.filter(r => r.kind === 'code' && r.userId).map(r => r.userId));
+  const codeColls = new Set(ctx.rows.filter(r => r.kind === 'code' && r.collectionId).map(r => r.collectionId));
   const people = ctx.members.filter(m => !hasUser.has(m.user_id));
   const writable = collections.filter(c => c.key && c.role !== 'view' && c.teamId === ctx.team.id);
   const colls = writable.filter(c => !hasColl.has(c.id));
@@ -282,7 +301,7 @@ function openNewShareSheet(ctx, after) {
     ...ctx.members.filter(m => hasUser.has(m.user_id)).map(m => m.email || 'A teammate'),
     ...collections.filter(c => hasColl.has(c.id)).map(collName),
   ];
-  const st = { step: 1, users: new Set(), colls: new Set(), what: 'everything', parts: new Set(parts.map(p => p.key)), role: 'view' };
+  const st = { step: 1, users: new Set(), colls: new Set((preset.colls || []).filter(id => colls.some(c => c.id === id))), what: 'everything', parts: new Set(parts.map(p => p.key)), role: 'view' };
   const name = item.title || 'this item';
   const sheet = openAgentsSheet(`Share ${name}`, ''); // drawn by step below
   sheet.classList.add('sh-newshare');
@@ -293,7 +312,6 @@ function openNewShareSheet(ctx, after) {
   const steps = n => `<div class="sh-steps">${n === 1 ? '<b>1 · Who</b>' : '<span>1 · Who</span>'}<i></i>${n === 2 ? '<b>2 · What they get</b>' : '<span>2 · What they get</span>'}</div>`;
   const head = n => `<div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Share ${esc(name)}</div>${steps(n)}</div>
     <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${SH_I.x}</button></div>`;
-  const codesBlocked = () => st.colls.size > 0;
 
   const drawWho = () => {
     const personRow = m => {
@@ -303,7 +321,7 @@ function openNewShareSheet(ctx, after) {
         ${personAv(m.email)}<span class="ag-grow"><span class="ag-t1">${esc(m.email || 'A teammate')}</span><span class="ag-t2">${sub}</span></span></label>`;
     };
     const collRow = c => `<label class="sh-pi" data-search="${esc(collName(c).toLowerCase())}"><input type="checkbox" class="sh-pick-coll" value="${esc(c.id)}"${st.colls.has(c.id) ? ' checked' : ''}>
-      ${collAv()}<span class="ag-grow"><span class="ag-t1">${esc(collName(c))}</span><span class="ag-t2">${esc(collSub(c))}</span></span></label>`;
+      ${collAv()}<span class="ag-grow"><span class="ag-t1">${esc(collName(c))}</span><span class="ag-t2">${esc(collSub(c))}${codeColls.has(c.id) ? ' · has live 2FA codes now' : ''}</span></span></label>`;
     sheet.innerHTML = `${head(1)}
       <div class="ag-sheet-b">
         <input type="text" class="ag-search sh-search" placeholder="Search teammates and collections" aria-label="Search teammates and collections">
@@ -332,7 +350,6 @@ function openNewShareSheet(ctx, after) {
     });
     wire();
     sheet.querySelector('[data-act=next]').addEventListener('click', () => {
-      if (st.what === 'codes' && codesBlocked()) st.what = 'everything';
       st.step = 2; drawWhat();
     });
     sum();
@@ -344,7 +361,7 @@ function openNewShareSheet(ctx, after) {
       ['everything', 'Everything', 'All fields, notes and websites · they can be allowed to edit', ''],
       ...(signin.length && signin.length < parts.length ? [['signin', 'Sign-in', 'Username, password, 2FA and websites', '']] : []),
       ...(hasCodes ? [['codes', 'Live 2FA codes', 'Codes as they need them: they never get the secret',
-        ctx.codesFailed ? 'Couldn\'t check who gets its codes now. Try again later.' : codesBlocked() ? 'Only for people, not collections' : '']] : []),
+        ctx.codesFailed ? 'Couldn\'t check who gets its codes now. Try again later.' : '']] : []),
       ...(parts.length ? [['fields', 'Choose fields', 'Pick exactly what', '']] : []),
     ];
     sheet.innerHTML = `${head(2)}
@@ -360,7 +377,7 @@ function openNewShareSheet(ctx, after) {
           <div class="ag-lbl">They can</div>
           ${roleCardsHTML(st.role, st.what === 'everything')}
         </div>
-        <div class="ag-note sh-codes-note" hidden>They get each code when they need it, never the secret. Copies and fills are logged, and when you stop sharing they can't get codes anymore. Not end-to-end encrypted: OTPilot's server makes each code, and sees the secret while it does.</div>
+        <div class="ag-note sh-codes-note" hidden>They get each code when they need it, never the secret${st.colls.size ? ' (through a collection, whoever joins it later too)' : ''}. Copies and fills are logged, and when you stop sharing they can't get codes anymore. Not end-to-end encrypted: OTPilot's server makes each code, and sees the secret while it does.</div>
       </div>
       <div class="ag-foot"><button type="button" class="ag-btn" data-act="back">${SH_I.back}Back</button><span class="sh-sum ag-grow"></span>
         <button type="button" class="ag-btn primary" data-act="share">Share</button></div>`;
@@ -396,9 +413,8 @@ function openNewShareSheet(ctx, after) {
     const users = people.filter(m => st.users.has(m.user_id));
     const cs = colls.filter(c => st.colls.has(c.id));
     if (st.what === 'codes') {
-      if (cs.length) return;
       await shAct(sheet, async () => {
-        await shareLiveCodes(ctx, users);
+        await shareLiveCodes(ctx, users, cs);
         setStatus(`Sharing live 2FA codes of "${name}" ✓`);
       }, after);
       return;
@@ -426,7 +442,7 @@ function openNewShareSheet(ctx, after) {
     sheet.querySelector('[data-act=close]').addEventListener('click', closeAgentsOverlays);
     sheet.querySelector('[data-act=cancel]')?.addEventListener('click', closeAgentsOverlays);
   };
-  drawWho();
+  if (st.colls.size) drawWhat(); else drawWho();
 }
 
 // Asks before sharing the parts `keys` of `item` when they hold a wallet's
@@ -440,17 +456,18 @@ function riskyShareOk(item, keys) {
   return true;
 }
 
-// Live 2FA codes (2-of-2) for `users`: a shared code can't take new
-// recipients (its key isn't kept), so the item's codes are shared again —
-// with whoever had them plus the new people — and only then the old ones
-// revoked (a failure leaves the old ones as they were).
-async function shareLiveCodes(ctx, users) {
+// Live 2FA codes (2-of-2) for `users` and collections `colls` (their
+// members, now and later): a shared code can't take new recipients (its key
+// isn't kept), so the item's codes are shared again — with whoever had them
+// plus the new ones — and only then the old ones revoked (a failure leaves
+// the old ones as they were).
+async function shareLiveCodes(ctx, users, colls = []) {
   const item = ctx.item;
   if (!item.totp?.secret) throw new Error('This item has no 2FA secret to share');
   if (ctx.codesFailed) throw new Error('Couldn\'t check who gets its codes now. Try again.');
   // Who gets them must still be who this page showed: one removed on
   // another device meanwhile would get them back.
-  const sig = cs => JSON.stringify(cs.map(c => [c.id, Array.isArray(c.recipient_ids) ? [...c.recipient_ids].sort() : null]).sort());
+  const sig = cs => JSON.stringify(cs.map(c => [c.id, Array.isArray(c.recipient_ids) ? [...c.recipient_ids].sort() : null, [...(c.collection_ids || [])].sort()]).sort());
   const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id), item);
   if (sig(now) !== sig(ctx.codes)) throw new Error('Who gets its live codes changed meanwhile. Close this and try again.');
   const had = new Set(ctx.codes.flatMap(c => c.recipient_ids));
@@ -458,7 +475,12 @@ async function shareLiveCodes(ctx, users) {
   const keep = ctx.members.filter(m => had.has(m.user_id) && m.public_key);
   if (keep.length < had.size) throw new Error('Someone who gets its codes now couldn\'t be found in your team. Stop sharing with them first, or try again.');
   const recipients = [...keep, ...users.filter(u => !had.has(u.user_id))];
-  const ok = await Sharing.shareCode(ctx.team.id, item.title || '', Vault.getValue(item, 'username') || '', item.totp.secret, recipients);
+  // The collections that have them too, with their keys (needed to share again).
+  const hadColls = new Set(ctx.codes.flatMap(c => c.collection_ids || []));
+  const keepColls = collections.filter(c => hadColls.has(c.id) && c.key);
+  if (keepColls.length < hadColls.size) throw new Error('A collection that gets its codes now isn\'t open on this device. Stop sharing with it first, or try again.');
+  const collRecipients = [...keepColls, ...colls.filter(c => !hadColls.has(c.id))].map(c => ({ id: c.id, key: c.key }));
+  const ok = await Sharing.shareCode(ctx.team.id, item.title || '', Vault.getValue(item, 'username') || '', item.totp.secret, recipients, collRecipients);
   if (!ok) throw new Error('Share failed. Check your connection.');
   let failed = 0;
   for (const c of ctx.codes) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
@@ -481,7 +503,8 @@ async function finishCodeReplacement(ctx) {
   const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id), ctx.item);
   const [newest] = now;
   const stale = ctx.staleCodes.map(c => now.find(x => x.id === c.id)).filter(Boolean);
-  if (!newest || !Array.isArray(newest.recipient_ids) || stale.some(c => c === newest || !Array.isArray(c.recipient_ids) || !c.recipient_ids.every(u => newest.recipient_ids.includes(u)))) {
+  if (!newest || !Array.isArray(newest.recipient_ids) || stale.some(c => c === newest || !Array.isArray(c.recipient_ids) || !c.recipient_ids.every(u => newest.recipient_ids.includes(u))
+    || !(c.collection_ids || []).every(x => (newest.collection_ids || []).includes(x)))) {
     throw new Error('Its live codes changed meanwhile. Close this page and open it again.');
   }
   let failed = 0;
