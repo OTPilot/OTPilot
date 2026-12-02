@@ -1932,7 +1932,10 @@
     let res;
     try { res = await chrome.runtime.sendMessage({ action: 'vaultAutoSignIn' }); } catch { return false; }
     if (!res?.ok) return false;
+    // A new launch: its steps start over (an SPA showing its sign-in again
+    // after an earlier one filled the password on this document).
     _launch = null;
+    _launchStep = '';
     await continueLaunch();
     return true;
   }

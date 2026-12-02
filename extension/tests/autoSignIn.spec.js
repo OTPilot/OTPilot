@@ -53,6 +53,77 @@ test('on: a rejected password is not filled again', async ({ context, extensionI
   await expect(site.locator('input[name="password"]')).toHaveValue('');
 });
 
+test('on: the pause is per site — signing in elsewhere in the tab doesn\'t lift it', async ({ context, extensionId }) => {
+  await popupWith(context, extensionId, [nav, { ...nav, name: 'Other site', urls: '127.0.0.1:8765/test/login-nav.html', password: 'pw-127' }], { autoSignInOnLoad: true });
+  const site = await context.newPage();
+  await site.goto(`http://${SITE}/login-nav.html`);
+  await expect(site).toHaveURL(/welcome\.html\?email=me%40example\.com&password=pw-123/);
+  await site.goto('http://127.0.0.1:8765/test/login-nav.html');
+  await expect(site).toHaveURL(/127\.0\.0\.1.*welcome\.html\?email=me%40example\.com&password=pw-127/);
+  await site.goto(`http://${SITE}/login-nav.html`);
+  await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText('Nav site');
+  await site.waitForTimeout(1000);
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
+});
+
+test('on: never over plain http on a public site, never in a frame, never while locked — https is signed in', async ({ context, extensionId }) => {
+  const html = (await import('node:fs')).readFileSync(new URL('../test/login-nav.html', import.meta.url), 'utf8');
+  for (const origin of ['http://signin.example', 'https://signin.example']) {
+    await context.route(`${origin}/**`, route => route.fulfill({ contentType: 'text/html', body: route.request().url().includes('welcome') ? '<p id="done">Signed in</p>' : html }));
+  }
+  const popup = await popupWith(context, extensionId, [{ ...nav, urls: 'signin.example' }], { autoSignInOnLoad: true });
+  const plain = await context.newPage();
+  await plain.goto('http://signin.example/login.html');
+  await expect(plain.locator('#otpilot-login-fill')).toBeVisible();
+  await plain.waitForTimeout(1000);
+  await expect(plain.locator('input[name="password"]')).toHaveValue('');
+
+  const secure = await context.newPage();
+  await secure.goto('https://signin.example/login.html');
+  await expect(secure).toHaveURL(/^https:\/\/signin\.example\/welcome\.html\?email=me%40example\.com&password=pw-123/);
+
+  // A same-site frame: offered there, never filled on its own.
+  await writeAccounts(popup, [{ name: 'Apple ID', email: 'me@apple.test', secret: '', password: 'fr4me-pass!', urls: 'otp.localhost' }]);
+  const framed = await context.newPage();
+  await framed.goto(`http://app.otp.localhost:8765/test/frame-top.html?frame=${encodeURIComponent('http://id.otp.localhost:8765/test/frame-login.html')}`);
+  const frame = framed.frameLocator('#signin');
+  await expect(frame.locator('#otpilot-login-fill')).toBeVisible();
+  await framed.waitForTimeout(1000);
+  await expect(frame.locator('input[name="password"]')).toHaveValue('');
+
+  // Locked: the offer asks to unlock, nothing is filled.
+  await writeAccounts(popup, [nav]);
+  await popup.evaluate(() => VaultLock.lock());
+  const locked = await context.newPage();
+  await locked.goto(`http://${SITE}/login-nav.html`);
+  await expect(locked.locator('#otpilot-login-fill .otpilot-login-unlock')).toBeVisible();
+  await expect(locked.locator('input[name="password"]')).toHaveValue('');
+});
+
+test('on: a single-page app showing its sign-in again (after the pause) is signed in again', async ({ context, extensionId }) => {
+  // Signing in replaces the form with "Signed in as …"; Sign out brings a new form back.
+  const spa = `<!doctype html><body><div id="app"></div><script>
+    const app = document.getElementById('app');
+    const form = () => { app.innerHTML = '<form id="f"><input type="email" name="email" autocomplete="username"><input type="password" name="password" autocomplete="current-password"><button>Sign in</button></form>';
+      document.getElementById('f').addEventListener('submit', e => { e.preventDefault(); const d = new FormData(e.target);
+        app.innerHTML = '<p id="who">' + d.get('email') + ':' + d.get('password') + '</p><button id="out">Sign out</button>';
+        document.getElementById('out').onclick = form; }); };
+    form();
+  </script></body>`;
+  await context.route('https://spa.example/**', route => route.fulfill({ contentType: 'text/html', body: spa }));
+  const popup = await popupWith(context, extensionId, [{ ...nav, urls: 'spa.example' }], { autoSignInOnLoad: true });
+  const site = await context.newPage();
+  await site.goto('https://spa.example/');
+  await expect(site.locator('#who')).toHaveText('me@example.com:pw-123');
+  // Ten minutes later (the pause lifted), signed out: the new form is signed in again.
+  await popup.evaluate(async () => {
+    const keys = Object.keys(await chrome.storage.session.get(null)).filter(k => k.startsWith('autoSignIn:'));
+    await chrome.storage.session.remove(keys);
+  });
+  await site.click('#out');
+  await expect(site.locator('#who')).toHaveText('me@example.com:pw-123');
+});
+
 test('off (the default), or with two logins for the site, nothing is filled without a click', async ({ context, extensionId }) => {
   const popup = await popupWith(context, extensionId, [nav]);
   const site = await context.newPage();

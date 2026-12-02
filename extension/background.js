@@ -762,15 +762,19 @@ async function autoSignIn(sender) {
   const launch = (await chrome.storage.session.get(lk))[lk];
   if (launch && Date.now() - launch.at <= LAUNCH_TTL) return { ok: true };
   if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
+  // One pause per site in the tab ({ host: at }): signing in to another
+  // site meanwhile doesn't lift this one's.
   const key = autoSignInKey(tabId);
-  const tried = (await chrome.storage.session.get(key))[key];
-  if (tried && relatedHost(tried.host, ctx.host) && Date.now() - tried.at < AUTO_SIGN_IN_PAUSE) return { ok: false };
+  const now = Date.now();
+  const tried = Object.fromEntries(Object.entries((await chrome.storage.session.get(key))[key] || {})
+    .filter(([, at]) => typeof at === 'number' && now - at < AUTO_SIGN_IN_PAUSE));
+  if (Object.keys(tried).some(h => relatedHost(h, ctx.host))) return { ok: false };
   const { logins } = await loginsForPage(sender);
   const usable = logins.filter(l => l.autofill !== false && l.hasPassword !== false);
   if (usable.length !== 1) return { ok: false };
   await chrome.storage.session.set({
-    [key]: { host: ctx.host, at: Date.now() },
-    [lk]: { id: usable[0].id, at: Date.now(), auto: true },
+    [key]: { ...tried, [ctx.host]: now },
+    [lk]: { id: usable[0].id, at: now, auto: true },
   });
   return { ok: true };
 }
