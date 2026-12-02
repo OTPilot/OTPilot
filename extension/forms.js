@@ -395,6 +395,7 @@
       _pageLogins = res.state === 'setup' ? null : res;
       syncBadges();
       const offered = forFields(autoOffered(res), fields);
+      if (res.state === 'unlocked' && offered.logins.length && await autoSignIn()) return;
       // The corner offer opens on its own only for a login with a password
       // (a 2FA-only login is in the field's dropdown, not on every page).
       if (_dismissed || res.state === 'setup' || !offered.logins.some(l => l.hasPassword !== false)) return;
@@ -1850,7 +1851,9 @@
   // a stale value the page put back) means the user checks it and signs in
   // themselves.
   async function submitAfterFill(field, findButton, filled = []) {
-    if (await isNoAutoSubmitHost(location.hostname.toLowerCase())) return;
+    // Settings' "Submit after filling" off, or a site that rejects the
+    // synthetic click: filled, the user signs in.
+    if (!(await shouldAutoSubmit(location.hostname.toLowerCase()))) return;
     setTimeout(() => {
       if (!chrome.runtime?.id) return;
       const wrong = filled.find(f => !f.ok());
@@ -1898,7 +1901,7 @@
         fillInputValue(login.password, res.password);
         done.push(filledCheck(login.password, res.password, 'your password'));
       } finally { _filling = false; }
-      submitAfterFill(login.password, passwordButtonFor, done);
+      if (res.submit !== false) submitAfterFill(login.password, passwordButtonFor, done);
       return;
     }
     const step = !login && _launchStep === '' && findUsernameOnlyField();
@@ -1915,8 +1918,23 @@
         putUsername(userField, res.username);
         done.push(filledCheck(userField, res.username, 'your username', { username: true, loose: true }));
       } finally { _filling = false; }
-      submitAfterFill(userField, signInButtonFor, done);
+      if (res.submit !== false) submitAfterFill(userField, signInButtonFor, done);
     }
+  }
+
+  // Settings → "Sign in when a sign-in page loads": the background decides
+  // (the setting, unlocked, https, exactly one login with Auto-fill on that
+  // covers the page, once per tab and site) and, when it may, starts a launch
+  // for this tab — filled and submitted like "Open & sign in", the password
+  // released once. Top frame only.
+  async function autoSignIn() {
+    if (IN_FRAME || _launch === true) return false;
+    let res;
+    try { res = await chrome.runtime.sendMessage({ action: 'vaultAutoSignIn' }); } catch { return false; }
+    if (!res?.ok) return false;
+    _launch = null;
+    await continueLaunch();
+    return true;
   }
 
   // Sign-in forms often appear after load (SPAs, modals).

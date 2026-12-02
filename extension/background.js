@@ -727,12 +727,52 @@ async function launchFill(sender, step, fields = undefined) {
   const username = Vault.getValue(item, 'username');
   const extras = matchExtras(item, fields);
   const withExtras = extras.length ? { extras } : {};
-  if (step === 'username') return username ? { ok: true, username, ...withExtras } : { ok: false };
+  // A sign-in started on page load (autoSignIn) is submitted only with the
+  // login's "Sign in automatically" on; "Open & sign in" is the user asking.
+  const submit = launch.auto ? { submit: item.autoLogin !== false } : {};
+  if (step === 'username') return username ? { ok: true, username, ...withExtras, ...submit } : { ok: false };
   const password = Vault.getValue(item, 'password');
   if (step !== 'password' || !password) return { ok: false };
   await chrome.storage.session.remove(key);
   await VaultLock.touch();
-  return { ok: true, username, password, ...withExtras };
+  return { ok: true, username, password, ...withExtras, ...submit };
+}
+
+// ── Sign in when a sign-in page loads (Settings → Auto-fill & sign-in) ──────
+// Off by default: with it on, a page showing a sign-in form gets a launch
+// for its tab (the same as "Open & sign in": username step, then the
+// password released once and submitted) without a click — only when:
+//   - it's the tab's top frame, over https (plain http on this machine /
+//     network only, isLocalHost), the vault unlocked;
+//   - exactly one login with a password and Auto-fill on covers the page
+//     (loginCoversHost, as for every fill) — several = the user picks;
+//   - it hasn't been tried in this tab for this site in the last
+//     AUTO_SIGN_IN_PAUSE: a rejected password, or the sign-in form shown
+//     again after signing out, waits for the user's click instead of looping.
+const AUTO_SIGN_IN_PAUSE = 10 * 60 * 1000;
+const autoSignInKey = tabId => `autoSignIn:${tabId}`;
+async function autoSignIn(sender) {
+  const ctx = formSender(sender);
+  if (!ctx || ctx.frame || sender.frameId !== 0) return { ok: false };
+  if ((await chrome.storage.local.get('autoSignInOnLoad')).autoSignInOnLoad !== true) return { ok: false };
+  if (new URL(sender.url).protocol !== 'https:' && !isLocalHost(ctx.host)) return { ok: false };
+  const tabId = sender.tab.id;
+  // A launch already on for this tab (the popup's "Open & sign in"): the page continues it.
+  const lk = launchKey(tabId);
+  const launch = (await chrome.storage.session.get(lk))[lk];
+  if (launch && Date.now() - launch.at <= LAUNCH_TTL) return { ok: true };
+  if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
+  const key = autoSignInKey(tabId);
+  const tried = (await chrome.storage.session.get(key))[key];
+  if (tried && relatedHost(tried.host, ctx.host) && Date.now() - tried.at < AUTO_SIGN_IN_PAUSE) return { ok: false };
+  const { logins } = await loginsForPage(sender);
+  const usable = logins.filter(l => l.autofill !== false && l.hasPassword !== false);
+  if (usable.length !== 1) return { ok: false };
+  await chrome.storage.session.set({
+    [key]: { host: ctx.host, at: Date.now() },
+    [lk]: { id: usable[0].id, at: Date.now(), auto: true },
+  });
+  return { ok: true };
 }
 
 // ── Saving sign-ins ──────────────────────────────────────────────────────────
@@ -1086,7 +1126,7 @@ async function resolvePendingLogin(sender, id, choice, target) {
   });
 }
 
-chrome.tabs.onRemoved.addListener(tabId => { chrome.storage.session.remove([pendingLoginKey(tabId), pendingUsernameKey(tabId), launchKey(tabId)]); });
+chrome.tabs.onRemoved.addListener(tabId => { chrome.storage.session.remove([pendingLoginKey(tabId), pendingUsernameKey(tabId), launchKey(tabId), autoSignInKey(tabId)]); });
 
 // ── Saving an API key a page shows (apiKeyOffer.js) ───────────────────────────
 // The key comes from an untrusted page, once, on the user's click. The host
@@ -1603,6 +1643,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.action === 'vaultLaunch') {
     launchLogin(_sender, msg.id).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg.action === 'vaultAutoSignIn') {
+    autoSignIn(_sender).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
