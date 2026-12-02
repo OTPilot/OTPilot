@@ -5698,8 +5698,7 @@ async function renderSharedCodes() {
   try {
     team = await Sharing.getMyTeam();
     if (stale()) return;
-    // Show the Team nav tab whenever the user belongs to a team.
-    document.getElementById('nav-team').style.display = (team && team.id) ? '' : 'none';
+    // The Team tab is always there: without a team it says what Team does.
     if (!team || !team.id) { section.style.display = 'none'; return; }
     // Team name in the sync panel.
     const nameEl = document.getElementById('sync-team-name');

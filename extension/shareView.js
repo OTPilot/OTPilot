@@ -618,11 +618,18 @@ async function renderSharePanel(page, entry, open = {}) {
 // The same card as "AI agents": a row per recipient (Edit opens their
 // sheet, ✕ asks first), and one button to share.
 function sharingSectionHTML(entry) {
-  if (!_teamPlan || isSharedEntry(entry) || !entry._id || !_draftBase.some(b => b._id === entry._id)) return '';
+  if (isSharedEntry(entry) || !entry._id || !_draftBase.some(b => b._id === entry._id)) return '';
+  // Without a Team plan: one line about it, and the Team tab.
+  if (!_teamPlan) {
+    return `<div class="acc-field sh-teaser"><label>Sharing</label><button type="button" class="ag-card ag-row sh-teaser-row">
+      <span class="ag-av">${SH_I.team}</span><span class="ag-grow"><span class="ag-t1 ag-wrap">Share ${esc(entry.name || 'it')} with your team</span>
+      <span class="ag-t2 ag-wrap">Everything, the sign-in or live 2FA codes · Team plan</span></span><span class="ag-btn link sm">See Team ›</span></button></div>`;
+  }
   return `<div class="acc-field sh-editor" data-id="${esc(entry._id)}"><label>Sharing</label><div class="ag-note">Loading…</div></div>`;
 }
 
 async function mountSharingSection(body, entry) {
+  body.querySelector('.sh-teaser-row')?.addEventListener('click', () => showView('team'));
   const box = body.querySelector('.sh-editor');
   if (!box) return;
   const draw = async () => {
