@@ -86,8 +86,9 @@ test('See Team asks before leaving unsaved edits in the editor', async ({ contex
   await page.click('#nav-settings');
   await page.locator('.acc-head', { hasText: 'GitHub' }).click();
   await page.fill('#acc-detail .acc-email', 'changed@example.com');
-  page.once('dialog', d => { expect(d.message()).toContain('without saving'); d.dismiss(); });
   await page.locator('#acc-detail .sh-teaser-row').click();
+  await expect(page.locator('.ag-confirm')).toContainText('without saving');
+  await page.locator('.ag-confirm [data-act=cancel]').click();
   await expect(page.locator('#settings-panel')).toBeVisible();
   await expect(page.locator('#acc-detail .acc-email')).toHaveValue('changed@example.com');
 });

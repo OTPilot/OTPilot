@@ -168,6 +168,56 @@ function openAgentsSheet(label, html) {
   layer.querySelector('.ag-dim').addEventListener('click', closeAgentsOverlays);
   return layer.querySelector('.ag-sheet');
 }
+// A yes / no question in a dialog, on top of whatever is open (a sheet stays
+// under it): { title, text, confirm, danger = true } → true when confirmed.
+// Escape, Cancel or a click outside answer no.
+function askConfirm({ title, text = '', confirm = 'OK', danger = true }) {
+  return new Promise(resolve => {
+    // The view's layer, else (a view without one) a layer of its own.
+    let host = agentsLayer(), own = null;
+    if (!host) {
+      own = host = document.createElement('div');
+      host.className = 'ag-layer ag-layer-own';
+      document.body.appendChild(host);
+    }
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const wrap = document.createElement('div');
+    wrap.className = 'ag-ask';
+    wrap.innerHTML = `<div class="ag-dim"></div><div class="ag-modal ag-confirm" role="alertdialog" aria-modal="true">
+      <div class="ag-t1 ag-lg ag-wrap"></div>${text ? '<p></p>' : ''}
+      <div class="ag-btns"><span class="ag-grow"></span><button type="button" class="ag-btn" data-act="cancel">Cancel</button>
+        <button type="button" class="ag-btn ${danger ? 'dangerfill' : 'primary'}" data-act="confirm"></button></div></div>`;
+    const modal = wrap.querySelector('.ag-modal');
+    modal.setAttribute('aria-label', title);
+    modal.querySelector('.ag-t1').textContent = title;
+    if (text) modal.querySelector('p').textContent = text;
+    modal.querySelector('[data-act=confirm]').textContent = confirm;
+    const done = ok => {
+      wrap.remove();
+      if (own) own.remove();
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+      resolve(ok);
+    };
+    wrap.querySelector('.ag-dim').addEventListener('click', () => done(false));
+    modal.querySelector('[data-act=cancel]').addEventListener('click', () => done(false));
+    modal.querySelector('[data-act=confirm]').addEventListener('click', () => done(true));
+    // Escape answers this question only (the sheet under it stays); Tab
+    // stays in it.
+    wrap.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.stopPropagation(); done(false); return; }
+      if (e.key !== 'Tab') return;
+      e.stopPropagation();
+      const all = [...modal.querySelectorAll(AG_FOCUSABLE)];
+      const i = all.indexOf(document.activeElement);
+      const next = e.shiftKey ? (i <= 0 ? all.length - 1 : i - 1) : (i === all.length - 1 ? 0 : i + 1);
+      e.preventDefault();
+      all[next]?.focus();
+    });
+    host.appendChild(wrap);
+    modal.querySelector('[data-act=cancel]').focus();
+  });
+}
+
 document.addEventListener('keydown', e => {
   const layer = agentsLayer();
   if (!layer?.firstChild) return;

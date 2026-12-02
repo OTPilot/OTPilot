@@ -117,6 +117,55 @@ test('a server: template fields, masked password with show and copy', async ({ c
   await expect(page.locator('.acc-row', { hasText: 'Prod DB' }).locator('.acc-head-email')).toHaveText('db.internal · admin');
 });
 
+test('deleting a login asks in a dialog and deletes it at once, keeping other unsaved edits; Cancel keeps it', async ({ context, extensionId }) => {
+  const page = await vault(context, extensionId, {
+    accounts: [{ name: 'GitHub', secret: TEST_SECRET, email: 'me@github' }, { name: 'Old', secret: TEST_SECRET }],
+    items: [['note', { title: 'Plan', notes: 'a' }]],
+  });
+  const logins = () => page.evaluate(async () => (await VaultAccounts.load(await VaultKeys.getKey())).map(a => a.name).sort());
+  // An unsaved edit elsewhere.
+  await page.locator('.acc-head', { hasText: 'Plan' }).click();
+  await page.fill('#acc-detail .item-notes', 'b');
+  await page.locator('.acc-head', { hasText: 'Old' }).click();
+  // Cancel: nothing happens.
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  const ask = page.locator('.ag-confirm');
+  await expect(ask).toBeVisible();
+  await expect(ask.locator('[data-act=cancel]')).toBeFocused();
+  await ask.locator('[data-act=cancel]').click();
+  await expect(ask).toHaveCount(0);
+  await expect(page.locator('.acc-head', { hasText: 'Old' })).toHaveCount(1);
+  // Escape answers no too.
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await page.keyboard.press('Escape');
+  await expect(ask).toHaveCount(0);
+  expect(await logins()).toEqual(['GitHub', 'Old']);
+  // Delete: gone from the vault now, no Save.
+  await page.click('#acc-detail .btn-del:not(.btn-merge)');
+  await ask.locator('[data-act=confirm]').click();
+  await expect(page.locator('.acc-head', { hasText: 'Old' })).toHaveCount(0);
+  await expect(page.locator('#status-msg')).toContainText('Deleted "Old"');
+  await expect.poll(logins).toEqual(['GitHub']);
+  expect(await page.evaluate(async () => (await chrome.storage.local.get('tombstones')).tombstones?.Old)).toBeTruthy();
+  // The note's edit is still unsaved, and Save keeps it.
+  expect((await stored(page)).find(i => i.title === 'Plan').notes).toBe('a');
+  await page.click('#btn-save-all');
+  await expect.poll(async () => (await stored(page)).find(i => i.title === 'Plan').notes).toBe('b');
+  expect(await logins()).toEqual(['GitHub']);
+});
+
+test('a new item never saved just leaves the editor when deleted', async ({ context, extensionId }) => {
+  const page = await vault(context, extensionId, { items: [['note', { title: 'Plan' }]] });
+  await page.click('#btn-add');
+  await page.locator('#add-type-menu [data-add-type="note"]').click();
+  await page.fill('#acc-detail .item-title', 'Draft');
+  await page.click('#acc-detail .btn-del');
+  await expect(page.locator('.ag-confirm')).toContainText('never saved');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
+  await expect(page.locator('.acc-row')).toHaveCount(1);
+  expect((await stored(page)).map(i => i.title)).toEqual(['Plan']);
+});
+
 test('editing one item rewrites only that item; deleting one removes it', async ({ context, extensionId }) => {
   const page = await vault(context, extensionId, { items: [
     ['api', { title: 'Stripe' }, { apiKey: 'sk_live_1', environment: 'prod' }],
@@ -127,13 +176,15 @@ test('editing one item rewrites only that item; deleting one removes it', async 
   await page.locator('.acc-head', { hasText: 'Stripe' }).click();
   await page.fill('#acc-detail .item-field[data-id="apiKey"]', 'sk_live_2');
   await page.locator('.acc-head', { hasText: 'Old note' }).click();
-  page.once('dialog', d => d.accept());
   await page.click('#acc-detail .btn-del');
-  await page.click('#btn-save-all');
-
+  await expect(page.locator('.ag-confirm')).toContainText('deleted from your vault now');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
+  // Deleted at once, without Save; Stripe's edit is still unsaved.
   await expect.poll(async () => (await stored(page)).map(i => i.title)).toEqual(['Stripe', 'Untouched']);
+  expect((await stored(page))[0].fields.apiKey).toBe('sk_live_1');
+  await page.click('#btn-save-all');
+  await expect.poll(async () => (await stored(page))[0].fields.apiKey).toBe('sk_live_2');
   const after = await stored(page);
-  expect(after[0].fields.apiKey).toBe('sk_live_2');
   expect(after[1].updatedAt).toBe(before.find(i => i.title === 'Untouched').updatedAt);
   // The deletion is a tombstone, so sync carries it to other devices.
   expect(await page.evaluate(async () => Object.keys(await VaultStore.listTombstones()).length)).toBe(1);
@@ -346,8 +397,8 @@ test('custom fields go in named sections, added by kind, kept on save and reopen
     ['Galicia', 'Phone PIN', '4321', 'password'],
   ]);
   await page.locator('.acc-head', { hasText: 'Bank' }).click();
-  page.once('dialog', d => d.accept());
   await page.click('#acc-detail .cf-section-del');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
   await page.click('#btn-save-all');
   await expect.poll(stored).toEqual([['', 'Branch', 'Palermo', 'text']]);
 });

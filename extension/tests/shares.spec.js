@@ -491,8 +491,8 @@ test('a direct share can be left from its editor', async ({ context, extensionId
   });
   await page.click('#nav-settings');
   await page.locator('.acc-head', { hasText: 'Runbook' }).click();
-  page.once('dialog', d => d.accept());
   await page.click('#acc-detail .btn-leave-share');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
   await expect(page.locator('.acc-head', { hasText: 'Runbook' })).toHaveCount(0);
   expect(await page.evaluate(() => [...fakeShares.shares.values()].length)).toBe(0);
 });
@@ -558,8 +558,8 @@ test('leaving a direct share keeps the item when a collection still gives access
   });
   await page.click('#nav-settings');
   await page.locator('.acc-head', { hasText: 'Runbook' }).click();
-  page.once('dialog', d => d.accept());
   await page.click('#acc-detail .btn-leave-share');
+  await page.locator('.ag-confirm [data-act=confirm]').click();
   await expect(page.locator('#status-msg')).toContainText('still see it through a collection');
   await expect(page.locator('.acc-head', { hasText: 'Runbook' })).toHaveCount(1);
 });
