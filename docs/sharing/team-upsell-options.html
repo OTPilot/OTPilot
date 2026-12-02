@@ -504,7 +504,7 @@ const FEATS = [
 ];
 const feats = (n = 4) => `<div class="card">${FEATS.slice(0, n).map(([i, b, s]) => `<div class="feat"><span class="fi">${S(P[i])}</span><div class="grow"><b>${b}</b><span>${s}</span></div></div>`).join('')}</div>`;
 const priceCard = (trial) => `<div class="card"><div class="price"><div class="grow"><div class="amt">$8 <small>/ month per team</small></div><div class="sub">or $80 / year · 5 people included · +$2 per extra person</div></div></div>
-  <div style="padding:0 12px 12px" class="cta"><button class="btn pri">${S(P.team)}Start a team</button>${trial ? '<div class="fine">Includes everything in Personal. Your Personal trial's days aren't lost.</div>' : '<div class="fine">Includes everything in Personal. Cancel anytime.</div>'}</div></div>`;
+  <div style="padding:0 12px 12px" class="cta"><button class="btn pri">${S(P.team)}Start a team</button>${trial ? '<div class="fine">Includes everything in Personal. Your Personal trial\'s days aren\'t lost.</div>' : '<div class="fine">Includes everything in Personal. Cancel anytime.</div>'}</div></div>`;
 const SAFE_T = `<div class="safe">${S(P.shield)}<span>Your vault stays yours: the team sees only what you share, end-to-end encrypted.</span></div>`;
 
 // A

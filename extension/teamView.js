@@ -864,7 +864,7 @@ async function renderTeamIntro(detail) {
   const signedIn = !!(await SupabaseAuth.getSession().catch(() => null));
   const invites = (typeof _notices !== 'undefined' && _notices.invites) || [];
   const teamPlan = ['team_lite', 'team_pro'].includes(userPlan);
-  const safe = `<div class="ag-safe">${SH_I.shield}<span>Your vault stays yours: the team sees only what you share, end-to-end encrypted.</span></div>`;
+  const safe = `<div class="ag-safe">${SH_I.shield}<span>Your vault stays yours: the team sees only what you share. Shared items are end-to-end encrypted; live 2FA codes are made by the server, which sees the secret while it does.</span></div>`;
   const hero = sub => `<div class="ti-hero"><span class="ag-av lg" style="width:54px;height:54px;border-radius:15px">${SH_I.team}</span>
     <div class="ag-empty-t">Share passwords and 2FA with your team</div><p>${sub}</p></div>`;
   const inviteRows = invites.map((inv, i) => `<div class="ti-invite" data-i="${i}">${personAv(inv.inviter || inv.team_name)}
@@ -906,7 +906,7 @@ async function renderTeamIntro(detail) {
     const inv = invites[+row.dataset.i];
     row.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', async () => {
       row.querySelectorAll('button').forEach(x => { x.disabled = true; });
-      const err = await answerInvite(inv, b.dataset.act);
+      const err = await answerInvite(inv, b.dataset.act).catch(() => 'Could not reach OTPilot. Try again.');
       if (err) { setStatus(err, false); row.querySelectorAll('button').forEach(x => { x.disabled = false; }); return; }
       renderTeamPanel();
     }));

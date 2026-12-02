@@ -3751,6 +3751,8 @@ async function renderNotices(data) {
   document.getElementById('notices-count').textContent = n > 99 ? '99+' : String(n);
   if (!n) closeNotices();
   else if (document.getElementById('notices-menu').style.display !== 'none') fillNotices();
+  // The Team tab's intro (no team yet) shows invitations waiting on top.
+  if (data && document.getElementById('team-panel').style.display !== 'none' && document.querySelector('#team-detail .ti-hero')) renderTeamPanel();
 }
 
 const INVITE_ERRORS = {

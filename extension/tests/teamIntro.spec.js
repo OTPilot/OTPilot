@@ -80,3 +80,47 @@ test('without a Team plan, a saved login\'s Sharing section points to the Team t
   await teaser.locator('.sh-teaser-row').click();
   await expect(page.locator('#team-panel')).toBeVisible();
 });
+
+test('See Team asks before leaving unsaved edits in the editor', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId);
+  await page.click('#nav-settings');
+  await page.locator('.acc-head', { hasText: 'GitHub' }).click();
+  await page.fill('#acc-detail .acc-email', 'changed@example.com');
+  page.once('dialog', d => { expect(d.message()).toContain('without saving'); d.dismiss(); });
+  await page.locator('#acc-detail .sh-teaser-row').click();
+  await expect(page.locator('#settings-panel')).toBeVisible();
+  await expect(page.locator('#acc-detail .acc-email')).toHaveValue('changed@example.com');
+});
+
+test('an invitation that can\'t be answered (offline) says so and can be tried again', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId);
+  await page.evaluate(() => {
+    _notices.invites = [{ token: 'tok-1', team_name: 'Acme', inviter: 'maria@acme.io' }];
+    CloudSync.api = async () => { throw new TypeError('Failed to fetch'); };
+  });
+  await page.click('#nav-team');
+  await page.locator('.ti-invite [data-act=accept]').click();
+  await expect(page.locator('#status-msg')).toContainText('Could not reach OTPilot');
+  await expect(page.locator('.ti-invite [data-act=accept]')).toBeEnabled();
+});
+
+test('an invitation arriving after the Team tab opened shows there', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId);
+  await page.click('#nav-team');
+  await expect(page.locator('#team-start')).toBeVisible();
+  await page.evaluate(() => renderNotices({ invites: [{ token: 'tok-1', team_name: 'Acme', inviter: 'maria@acme.io' }], notices: [] }));
+  await expect(page.locator('.ti-invite')).toContainText('invited you to Acme');
+});
+
+test('the intro never calls live 2FA codes end-to-end encrypted, and a note\'s teaser offers only what a note can give', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId);
+  await page.click('#nav-team');
+  await expect(page.locator('#team-detail .ag-safe')).toContainText('live 2FA codes are made by the server');
+  await page.evaluate(async () => {
+    await VaultStore.save(Vault.newItem('note', { title: 'Runbook', notes: 'x' }), await VaultKeys.getKey());
+    await reloadFromVault(await VaultKeys.getKey());
+  });
+  await page.click('#nav-settings');
+  await page.locator('.acc-head', { hasText: 'Runbook' }).click();
+  await expect(page.locator('#acc-detail .sh-teaser')).toContainText('Everything or chosen fields · Team plan');
+});
