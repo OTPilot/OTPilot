@@ -30,8 +30,8 @@ export function installFakeShares(page) {
         return reply(200, { id: parts[2], revision: ++S.rev });
       }
       if (parts[0] === 'teams' && method === 'GET' && parts.length <= 2) {
-        if (parts.length === 1) return reply(200, { id: 'team-1', name: 'T' });
-        return reply(200, { members: [
+        if (parts.length === 1) return reply(200, { id: 'team-1', name: 'T', owner_id: S.me });
+        return reply(200, { team: { id: 'team-1', name: 'T', owner_id: S.me }, invites: S.invites || [], members: [
           { user_id: S.me, email: 'me@team.test', public_key: await TeamKeys.getPublicKeyB64() },
           { user_id: bob.user_id, email: bob.email, public_key: bob.public_key },
           { user_id: 'user-new', email: 'new@team.test', public_key: null },

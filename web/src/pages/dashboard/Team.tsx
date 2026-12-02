@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import { apiFetch } from '../../lib/api'
 import { decryptVault, buildShare, type VaultAccount } from '../../lib/teamCrypto'
 import TeamSharing from './TeamSharing'
+import { INVITED, NOT_SET_UP, WAITING_NOTE } from '../../lib/teamWaiting'
 
 type Me = { id: string; plan: string }
 // `seat_limit` / `used_seats` / `invites`: the owner only.
@@ -191,7 +192,7 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
       )}
 
       {/* Collections and shared items (2.0) */}
-      {detail && <TeamSharing teamId={teamId} meId={meId} teammates={detail.members} />}
+      {detail && <TeamSharing teamId={teamId} meId={meId} teammates={detail.members} invited={(detail.invites ?? []).map((i) => i.email)} />}
 
       {/* Codes I'm sharing */}
       <Section title="2FA codes I'm sharing" action={
@@ -252,7 +253,7 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
       )}
 
       {shareOpen && detail && (
-        <ShareModal teamId={teamId} members={detail.members.filter((m) => m.user_id !== meId)} onClose={() => setShareOpen(false)} onDone={() => { setShareOpen(false); refresh() }} />
+        <ShareModal teamId={teamId} members={detail.members.filter((m) => m.user_id !== meId)} invited={(detail.invites ?? []).map((i) => i.email)} onClose={() => setShareOpen(false)} onDone={() => { setShareOpen(false); refresh() }} />
       )}
     </div>
   )
@@ -274,8 +275,8 @@ function Row({ children }: { children: React.ReactNode }) {
   return <div className="flex items-center justify-between gap-3 py-1.5 border-b border-zinc-800/60 last:border-0">{children}</div>
 }
 
-function ShareModal({ teamId, members, onClose, onDone }: {
-  teamId: string; members: Member[]; onClose: () => void; onDone: () => void
+function ShareModal({ teamId, members, invited, onClose, onDone }: {
+  teamId: string; members: Member[]; invited: string[]; onClose: () => void; onDone: () => void
 }) {
   const [recoveryKey, setRecoveryKey] = useState('')
   const [accounts, setAccounts] = useState<VaultAccount[] | null>(null)
@@ -354,9 +355,16 @@ function ShareModal({ teamId, members, onClose, onDone }: {
                 <label key={m.user_id} className="flex items-center gap-2 text-xs text-zinc-300">
                   <input type="checkbox" checked={selectedMembers.includes(m.user_id)} disabled={!m.public_key}
                     onChange={(e) => setSelectedMembers((s) => e.target.checked ? [...s, m.user_id] : s.filter((x) => x !== m.user_id))} />
-                  {m.email ?? m.user_id}{!m.public_key && <span className="text-zinc-600"> (not set up yet)</span>}
+                  {m.email ?? m.user_id}{!m.public_key && <span className="text-zinc-600"> ({NOT_SET_UP})</span>}
                 </label>
               ))}
+              {invited.map((email) => (
+                <label key={`invite:${email}`} className="flex items-center gap-2 text-xs text-zinc-500">
+                  <input type="checkbox" disabled checked={false} readOnly />
+                  {email}<span className="text-zinc-600"> ({INVITED})</span>
+                </label>
+              ))}
+              {(invited.length > 0 || members.some((m) => !m.public_key)) && <p className="text-xs text-zinc-600 pt-1">{WAITING_NOTE}</p>}
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button onClick={onClose} className="px-3 py-1.5 text-xs text-zinc-400">Cancel</button>

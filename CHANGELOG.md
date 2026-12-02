@@ -14,10 +14,12 @@
 
 - A member's Team tab lists the owner and the teammates they share something with, says so, and no longer shows the team's seats. Sharing offers those teammates and the member's collections.
 - **Deleting an item deletes it right away**: confirming in the vault no longer waits for Save (which was easy to miss). Other unsaved edits in the editor stay as they were. The question is a dialog in the popup instead of the browser's prompt, and so are the other questions of the vault (remove a file or a section, leave a shared item, delete from a collection, share a wallet's secrets or security answers, leave unsaved edits).
+- **Who can't be shared with yet, and why.** When sharing an item or adding people to a collection, a teammate who hasn't signed in to OTPilot 2.0 says "Can't add yet: hasn't signed in to OTPilot 2.0", and the team owner also sees the people invited who haven't accepted ("Invited · can't add until they accept and sign in to OTPilot 2.0"), greyed out, with a note: sharing is end-to-end encrypted with a key they get when they sign in, so they can be added once they do. Inviting someone says so too.
 
 ### Web
 
 - The Team page shows a member only the teammates they share something with, without the seats.
+- The Team page's sharing and collection pickers list invitations still waiting and teammates not signed in yet, disabled, saying why.
 
 ### Repo
 
