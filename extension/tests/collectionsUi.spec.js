@@ -72,7 +72,11 @@ test('Team tab: a new collection from its sheet, then a teammate added with a ro
   await expect(sheet.locator('input[name=coll-role][value=view]')).toBeChecked();
   await expect(sheet.locator('.sh-o', { hasText: 'View' })).toContainText('Default');
   await expect(sheet.locator('.coll-add-user[value=user-new]')).toBeDisabled();
-  await expect(sheet.locator('.sh-pi', { hasText: 'new@team.test' })).toContainText('Hasn\'t set up OTPilot 2.0 yet');
+  await expect(sheet.locator('.sh-pi', { hasText: 'new@team.test' })).toContainText('Can\'t add yet: hasn\'t signed in to OTPilot 2.0');
+  // The invitation still waiting is listed too, greyed out, saying why.
+  await expect(sheet.locator('.sh-invited')).toContainText('lucia@acme.io');
+  await expect(sheet.locator('.sh-invited')).toContainText('can\'t add until they accept');
+  await expect(sheet.locator('.sh-waiting-note')).toBeVisible();
   await sheet.locator('.coll-add-user[value=user-bob]').check();
   await expect(sheet.locator('.coll-add-btn')).toHaveText('Add 1 person');
   await sheet.locator('.coll-add-btn').click();
@@ -130,7 +134,7 @@ test('Team: Members | Collections tabs, the team with its seats on top, each mem
   await expect(rows.nth(0)).toContainText('Owner');
   await expect(rows.filter({ hasText: 'bob@team.test' })).toContainText('In 1 collection');
   await expect(rows.filter({ hasText: 'bob@team.test' })).toContainText('Member');
-  await expect(rows.filter({ hasText: 'new@team.test' })).toContainText('Hasn\'t set up OTPilot 2.0 yet');
+  await expect(rows.filter({ hasText: 'new@team.test' })).toContainText('Hasn\'t signed in to OTPilot 2.0 yet: nothing can be shared with them until then');
   await expect(rows.nth(0).locator('.sh-pav')).toHaveCount(1);
   // A person's sheet: their collections.
   await rows.filter({ hasText: 'bob@team.test' }).click();

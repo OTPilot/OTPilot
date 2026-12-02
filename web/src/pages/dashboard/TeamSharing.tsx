@@ -7,6 +7,7 @@ import {
   type Collection, type Grant, type Grantee, type MyShare, type Role, type StoredItem, type Teammate, type Unlocked,
 } from '../../lib/teamVault'
 import { findExtension, keysFromExtension, type FoundExtension } from '../../lib/extensionBridge'
+import { INVITED, NOT_SET_UP, WAITING_NOTE } from '../../lib/teamWaiting'
 
 // Collections and shared items (2.0), next to the Team page's members and
 // 2FA codes. Who has what and with which role is plain server data; names,
@@ -28,7 +29,9 @@ function errorText(e: unknown): string {
   return e instanceof Error ? e.message : 'Something went wrong. Try again.'
 }
 
-export default function TeamSharing({ teamId, meId, teammates }: { teamId: string; meId: string; teammates: Teammate[] }) {
+// `invited`: the owner's invitations still waiting (emails), listed where
+// people are picked, disabled.
+export default function TeamSharing({ teamId, meId, teammates, invited = [] }: { teamId: string; meId: string; teammates: Teammate[]; invited?: string[] }) {
   const qc = useQueryClient()
   const [unlocked, setUnlocked] = useState<Unlocked | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -79,7 +82,7 @@ export default function TeamSharing({ teamId, meId, teammates }: { teamId: strin
       {err && <p className="text-sm text-red-400">{err}</p>}
 
       <CollectionsSection
-        teamId={teamId} meId={meId} teammates={others} unlocked={unlocked}
+        teamId={teamId} meId={meId} teammates={others} invited={invited} unlocked={unlocked}
         collections={collections.data ?? []} loading={collections.isLoading} error={collections.error} retry={() => collections.refetch()}
         shares={mine.data ?? []} itemsById={itemsById} withMe={withMe.data ?? []} run={run}
       />
@@ -87,7 +90,7 @@ export default function TeamSharing({ teamId, meId, teammates }: { teamId: strin
       <Section
         title="Items I share"
         action={unlocked && items.data && (
-          <ShareButton unlocked={unlocked} items={items.data} teammates={others} shares={mine.data ?? []}
+          <ShareButton unlocked={unlocked} items={items.data} teammates={others} invited={invited} shares={mine.data ?? []}
             collections={(collections.data ?? []).filter((c) => c.key && c.role !== 'view')} run={run} />
         )}
       >
@@ -219,7 +222,7 @@ function UnlockBar({ meId, unlocked, onUnlock, onLock }: { meId: string; unlocke
 // ── Collections ─────────────────────────────────────────────────────────
 
 function CollectionsSection(props: {
-  teamId: string; meId: string; teammates: Teammate[]; unlocked: Unlocked | null
+  teamId: string; meId: string; teammates: Teammate[]; invited: string[]; unlocked: Unlocked | null
   collections: Collection[]; loading: boolean; shares: MyShare[]; itemsById: Map<string, StoredItem>
   withMe: Awaited<ReturnType<typeof sharedWithMe>>; run: Run; error: unknown; retry: () => void
 }) {
@@ -242,8 +245,8 @@ function CollectionsSection(props: {
   )
 }
 
-function CollectionRow({ c, meId, teammates, unlocked, shares, itemsById, withMe, run }: {
-  c: Collection; meId: string; teammates: Teammate[]; unlocked: Unlocked | null; shares: MyShare[]
+function CollectionRow({ c, meId, teammates, invited, unlocked, shares, itemsById, withMe, run }: {
+  c: Collection; meId: string; teammates: Teammate[]; invited: string[]; unlocked: Unlocked | null; shares: MyShare[]
   itemsById: Map<string, StoredItem>; withMe: Awaited<ReturnType<typeof sharedWithMe>>
   run: Run
 }) {
@@ -292,12 +295,13 @@ function CollectionRow({ c, meId, teammates, unlocked, shares, itemsById, withMe
                 ) : <span className="w-10" />}
               </Row>
             ))}
-            {manage && addable.length > 0 && (
+            {manage && (addable.length > 0 || invited.length > 0) && (
               unlocked && c.key ? (
                 <div className="flex flex-wrap gap-2 pt-2">
                   <select value={who} onChange={(e) => setWho(e.target.value)} className="bg-zinc-950 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-300">
                     <option value="">Add a teammate…</option>
-                    {addable.map((t) => <option key={t.user_id} value={t.user_id} disabled={!t.public_key}>{t.email ?? t.user_id}{!t.public_key && ' (not set up yet)'}</option>)}
+                    {addable.map((t) => <option key={t.user_id} value={t.user_id} disabled={!t.public_key}>{t.email ?? t.user_id}{!t.public_key && ` (${NOT_SET_UP})`}</option>)}
+                    {invited.map((email) => <option key={`invite:${email}`} value="" disabled>{email} ({INVITED})</option>)}
                   </select>
                   <select value={role} onChange={(e) => setRole(e.target.value as Role)} className="bg-zinc-950 border border-zinc-700 rounded px-2 py-1 text-xs text-zinc-300">
                     {(['view', 'edit', 'manage'] as Role[]).map((r) => <option key={r} value={r}>{ROLE_LABEL[r]}</option>)}
@@ -375,21 +379,21 @@ function MyShareRow({ share, stored, locked, teammates, collections, run }: {
   )
 }
 
-function ShareButton({ unlocked, items, teammates, collections, shares, run }: {
-  unlocked: Unlocked; items: StoredItem[]; teammates: Teammate[]; collections: Collection[]; shares: MyShare[]
+function ShareButton({ unlocked, items, teammates, invited, collections, shares, run }: {
+  unlocked: Unlocked; items: StoredItem[]; teammates: Teammate[]; invited: string[]; collections: Collection[]; shares: MyShare[]
   run: Run
 }) {
   const [open, setOpen] = useState(false)
   return (
     <>
       <button onClick={() => setOpen(true)} className="px-3 py-1 rounded bg-white/10 text-white text-xs font-semibold hover:bg-white/15">+ Share an item</button>
-      {open && <ShareItemModal unlocked={unlocked} items={items} teammates={teammates} collections={collections} shares={shares} run={run} onClose={() => setOpen(false)} />}
+      {open && <ShareItemModal unlocked={unlocked} items={items} teammates={teammates} invited={invited} collections={collections} shares={shares} run={run} onClose={() => setOpen(false)} />}
     </>
   )
 }
 
-function ShareItemModal({ unlocked, items, teammates, collections, shares, run, onClose }: {
-  unlocked: Unlocked; items: StoredItem[]; teammates: Teammate[]; collections: Collection[]; shares: MyShare[]
+function ShareItemModal({ unlocked, items, teammates, invited, collections, shares, run, onClose }: {
+  unlocked: Unlocked; items: StoredItem[]; teammates: Teammate[]; invited: string[]; collections: Collection[]; shares: MyShare[]
   run: Run; onClose: () => void
 }) {
   const [query, setQuery] = useState('')
@@ -445,9 +449,16 @@ function ShareItemModal({ unlocked, items, teammates, collections, shares, run, 
             {teammates.map((t) => (
               <label key={t.user_id} className="flex items-center gap-2 text-xs text-zinc-300">
                 <input type="checkbox" disabled={!t.public_key || hasUser(t.user_id)} checked={hasUser(t.user_id) || people.includes(t.user_id)} onChange={() => toggle(people, setPeople, t.user_id)} />
-                {t.email ?? t.user_id}{hasUser(t.user_id) ? <span className="text-zinc-600"> (shared)</span> : !t.public_key && <span className="text-zinc-600"> (not set up yet)</span>}
+                {t.email ?? t.user_id}{hasUser(t.user_id) ? <span className="text-zinc-600"> (shared)</span> : !t.public_key && <span className="text-zinc-600"> ({NOT_SET_UP})</span>}
               </label>
             ))}
+            {invited.map((email) => (
+              <label key={`invite:${email}`} className="flex items-center gap-2 text-xs text-zinc-500">
+                <input type="checkbox" disabled checked={false} readOnly />
+                {email}<span className="text-zinc-600"> ({INVITED})</span>
+              </label>
+            ))}
+            {(invited.length > 0 || teammates.some((t) => !t.public_key && !hasUser(t.user_id))) && <p className="text-xs text-zinc-600 pt-1">{WAITING_NOTE}</p>}
             {collections.map((c) => (
               <label key={c.id} className="flex items-center gap-2 text-xs text-zinc-300">
                 <input type="checkbox" disabled={hasColl(c.id)} checked={hasColl(c.id) || colls.includes(c.id)} onChange={() => toggle(colls, setColls, c.id)} />
