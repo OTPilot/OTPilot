@@ -151,7 +151,11 @@ async function openEditor(page, name = 'DigitalOcean') {
 
 test('Sharing in the editor: who, then what they get; Can edit only with everything; a recipient\'s sheet changes access, and Stop sharing asks first', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [site]);
-  await page.evaluate(() => refreshSharedItems());
+  await page.evaluate(async () => {
+    await refreshSharedItems();
+    // An invitation still waiting: listed, can't be picked yet, says why.
+    fakeShares.invites = [{ id: 'inv-1', email: 'lucia@acme.io', created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 864e5).toISOString() }];
+  });
   await openEditor(page);
   const section = page.locator('#acc-detail .sh-editor');
   await expect(section).toContainText('Not shared with anyone.');
@@ -164,7 +168,11 @@ test('Sharing in the editor: who, then what they get; Can edit only with everyth
   await expect(sheet.locator('.sh-steps b')).toHaveText('1 · Who');
   await expect(sheet.locator('.sh-pick-user')).toHaveCount(2); // Bob, and someone not set up (disabled, says why)
   await expect(sheet.locator('.sh-pick-user[value="user-new"]')).toBeDisabled();
-  await expect(sheet.locator('.sh-pi', { hasText: 'new@team.test' })).toContainText('Hasn\'t set up OTPilot 2.0 yet');
+  await expect(sheet.locator('.sh-pi', { hasText: 'new@team.test' })).toContainText('Can\'t add yet: hasn\'t signed in to OTPilot 2.0');
+  await expect(sheet.locator('.sh-invited')).toContainText('lucia@acme.io');
+  await expect(sheet.locator('.sh-invited')).toContainText('Invited · can\'t add until they accept');
+  await expect(sheet.locator('.sh-invited input')).toBeDisabled();
+  await expect(sheet.locator('.sh-waiting-note')).toContainText('Once they do, add them here');
   await expect(sheet.locator('[data-act=next]')).toBeDisabled();
   await sheet.locator('.sh-pick-user[value="user-bob"]').check();
   await expect(sheet.locator('.sh-sum')).toHaveText('1 selected · bob');

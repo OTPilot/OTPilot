@@ -78,6 +78,9 @@ async function loadItemSharing(itemId) {
   const myKey = await TeamKeys.getPublicKeyB64().catch(() => null);
   const all = await Sharing.getMembers(team.id);
   const members = all.filter(m => m.user_id !== myId && !(myKey && m.public_key === myKey));
+  // The owner's invitations still waiting: shown (greyed out) with why they
+  // can't be picked yet.
+  const invites = team.owner_id === myId ? await pendingInvites(team.id) : [];
   const mine = (await VaultShares.mine()).filter(s => s.item_id === itemId);
   let codes = [], codesFailed = false;
   if (item.totp?.secret) {
@@ -104,7 +107,7 @@ async function loadItemSharing(itemId) {
   const [newest, ...older] = codes;
   const within = (c, n) => c.recipient_ids.every(u => n.recipient_ids.includes(u)) && (c.collection_ids || []).every(x => (n.collection_ids || []).includes(x));
   const staleCodes = codesFailed || !newest ? [] : older.filter(c => within(c, newest));
-  return { item, team, members, allMembers: all, myId, rows, codes, codesFailed, staleCodes };
+  return { item, team, members, invites, allMembers: all, myId, rows, codes, codesFailed, staleCodes };
 }
 
 // How a row reads: { av, title, sub, what } (sub: what they have, and their access).
@@ -316,7 +319,7 @@ function openNewShareSheet(ctx, after, preset = {}) {
   const drawWho = () => {
     const personRow = m => {
       const off = !m.public_key;
-      const sub = off ? 'Hasn\'t set up OTPilot 2.0 yet' : `${esc(m.email || '')}${codeUsers.has(m.user_id) ? ' · has live 2FA codes now' : ''}`;
+      const sub = off ? esc(NOT_SET_UP) : `${esc(m.email || '')}${codeUsers.has(m.user_id) ? ' · has live 2FA codes now' : ''}`;
       return `<label class="sh-pi${off ? ' off' : ''}" data-search="${esc((m.email || '').toLowerCase())}"><input type="checkbox" class="sh-pick-user" value="${esc(m.user_id)}"${st.users.has(m.user_id) ? ' checked' : ''}${off ? ' disabled' : ''}>
         ${personAv(m.email)}<span class="ag-grow"><span class="ag-t1">${esc(m.email || 'A teammate')}</span><span class="ag-t2">${sub}</span></span></label>`;
     };
@@ -326,7 +329,9 @@ function openNewShareSheet(ctx, after, preset = {}) {
       <div class="ag-sheet-b">
         <input type="text" class="ag-search sh-search" placeholder="Search teammates and collections" aria-label="Search teammates and collections">
         <div class="ag-lbl">People</div>
-        ${people.length ? `<div class="sh-pick">${people.map(personRow).join('')}</div>` : `<div class="ag-note">${ctx.members.length ? 'Every teammate has it already.' : ctx.team.owner_id === ctx.myId ? 'No teammates yet. Invite them from the Team tab.' : 'No teammates to pick yet: you can share with the teammates you already share something with, or with a collection.'}</div>`}
+        ${people.length || ctx.invites?.length ? `<div class="sh-pick">${people.map(personRow).join('')}${(ctx.invites || []).map(invitedRowHTML).join('')}</div>`
+          : `<div class="ag-note">${ctx.members.length ? 'Every teammate has it already.' : ctx.team.owner_id === ctx.myId ? 'No teammates yet. Invite them from the Team tab.' : 'No teammates to pick yet: you can share with the teammates you already share something with, or with a collection.'}</div>`}
+        ${waitingNoteHTML(people, ctx.invites)}
         ${colls.length || writable.length ? `<div class="ag-lbl">Collections</div>
           ${colls.length ? `<div class="sh-pick">${colls.map(collRow).join('')}</div>` : '<div class="ag-note">Every collection you can add to has it already.</div>'}` : ''}
         <div class="ag-note sh-nomatch" hidden>Nothing matches.</div>
@@ -443,6 +448,22 @@ function openNewShareSheet(ctx, after, preset = {}) {
     sheet.querySelector('[data-act=cancel]')?.addEventListener('click', closeAgentsOverlays);
   };
   if (st.colls.size) drawWhat(); else drawWho();
+}
+
+// Someone who can't get anything yet: what's shared (an item, a live code's
+// share) is encrypted to their key, which exists once they sign in to OTPilot 2.0 — and an invited
+// person has none until they accept. They're listed, greyed out, saying so.
+const NOT_SET_UP = 'Can\'t add yet: hasn\'t signed in to OTPilot 2.0';
+const INVITED = 'Invited · can\'t add until they accept and sign in to OTPilot 2.0';
+async function pendingInvites(teamId) {
+  try { return (await Sharing.getTeam(teamId))?.invites || []; } catch { return []; }
+}
+const invitedRowHTML = i => `<div class="sh-pi off sh-invited" data-search="${esc((i.email || '').toLowerCase())}"><input type="checkbox" disabled aria-label="${esc(i.email)}: ${esc(INVITED)}">
+  ${personAv(i.email)}<span class="ag-grow"><span class="ag-t1">${esc(i.email)}</span><span class="ag-t2">${esc(INVITED)}</span></span></div>`;
+// Why some people are greyed out, once, under the list.
+function waitingNoteHTML(people, invites = []) {
+  if (!people.some(m => !m.public_key) && !invites?.length) return '';
+  return '<div class="ag-note sh-waiting-note">Greyed out: they can\'t be added yet. What you share with someone is encrypted to a key they get when they sign in to OTPilot 2.0 (after accepting the invitation). Once they do, add them here.</div>';
 }
 
 // Asks before sharing the parts `keys` of `item` when they hold a wallet's

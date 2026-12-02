@@ -256,7 +256,7 @@ function renderMembersTab(detail) {
     const you = m.user_id === d.myId;
     const direct = you ? 0 : directSharesWith(m.user_id).length;
     const n = inColls(m.user_id);
-    const sub = !m.public_key && !you ? 'Hasn\'t set up OTPilot 2.0 yet'
+    const sub = !m.public_key && !you ? 'Hasn\'t signed in to OTPilot 2.0 yet: nothing can be shared with them until then'
       : [n ? `In ${plural2(n, 'collection', 'collections')}` : 'In no collection yet', direct ? `${plural2(direct, 'item', 'items')} shared with them` : ''].filter(Boolean).join(' · ');
     const chip = `<span class="ag-pill${m.role === 'owner' ? '' : ' muted'}">${m.role === 'owner' ? 'Owner' : 'Member'}</span>`;
     const inner = `${personAv(m.email)}<span class="ag-grow"><span class="ag-t1">${esc(m.email || 'A teammate')}${you ? ' <span class="ag-t2 ag-inline">(you)</span>' : ''}</span><span class="ag-t2">${sub}</span></span>${chip}`;
@@ -300,7 +300,7 @@ function openInviteSheet() {
     <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Invite a teammate</div><div class="ag-t2 ag-wrap">They get an email with a link; it expires in 48 hours.</div></div>
       <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${SH_I.x}</button></div>
     <div class="ag-sheet-b"><input type="email" class="ag-search" id="team-invite-email" placeholder="teammate@email.com" autocomplete="off" aria-label="Their email">
-      <div class="ag-note">${left === null ? '' : left > 0 ? `Uses 1 of your ${d.seatLimit} seats (${d.usedSeats} used). ` : 'No seat left: add one on the web dashboard first. '}Nothing is shared with them until you share it.</div></div>
+      <div class="ag-note">${left === null ? '' : left > 0 ? `Uses 1 of your ${d.seatLimit} seats (${d.usedSeats} used). ` : 'No seat left: add one on the web dashboard first. '}Nothing is shared with them until you share it. You can add them to collections and share with them once they accept and sign in to OTPilot 2.0: until then they're listed, greyed out.</div></div>
     <div class="ag-foot"><button type="button" class="ag-btn" data-act="cancel">Cancel</button><span class="ag-grow"></span>
       <button type="button" class="ag-btn primary" id="team-invite-btn" data-act="send">Send invite</button></div>`);
   const input = sheet.querySelector('input');
@@ -460,7 +460,7 @@ function renderCollectionPage(detail, c) {
       <div class="ag-t2">${esc(plural2(c.members, 'member', 'members'))}${c.key ? ` · ${plural2(items.length, 'item', 'items')}` : ''} · you ${esc((ROLE_LABELS[c.role] || c.role).toLowerCase())}</div></div>
       <button type="button" class="ag-icbtn" data-act="menu" aria-label="Collection options" aria-haspopup="menu">${SH_I.dots}</button></div>
     ${_convertNotSynced ? '<div class="ag-banner coll-convert-sync"><div class="ag-grow ag-t2">Converted items haven\'t reached this device yet.</div><button type="button" class="ag-btn sm coll-sync-now">Sync now</button></div>' : ''}
-    <div class="ag-sec">Members <span class="ag-count">${members.length}</span>${manage && c.key && candidates.length ? `<button type="button" class="ag-btn link sm" data-act="add-member">${SH_I.plus}Add</button>` : ''}</div>
+    <div class="ag-sec">Members <span class="ag-count">${members.length}</span>${manage && c.key && (candidates.length || d.invites?.length) ? `<button type="button" class="ag-btn link sm" data-act="add-member">${SH_I.plus}Add</button>` : ''}</div>
     <div class="ag-card coll-members">${members.length ? members.map(m => {
       const you = m.user_id === d.myId;
       const inner = `${personAv(m.email)}<span class="ag-grow"><span class="ag-t1">${esc(m.email || m.user_id)}${you ? ' <span class="ag-t2 ag-inline">(you)</span>' : ''}</span></span>
@@ -622,7 +622,8 @@ function openAddMemberSheet(c, candidates) {
     <div class="ag-sheet-b">
       <div class="ag-lbl">People</div>
       <div class="sh-pick">${candidates.map(t => `<label class="sh-pi${t.public_key ? '' : ' off'}"><input type="checkbox" class="coll-add-user" value="${esc(t.user_id)}"${t.public_key ? '' : ' disabled'}>
-        ${personAv(t.email)}<span class="ag-grow"><span class="ag-t1">${esc(t.email || t.user_id)}</span><span class="ag-t2">${t.public_key ? (t.role === 'owner' ? 'Owner' : 'Member') : 'Hasn\'t set up OTPilot 2.0 yet'}</span></span></label>`).join('')}</div>
+        ${personAv(t.email)}<span class="ag-grow"><span class="ag-t1">${esc(t.email || t.user_id)}</span><span class="ag-t2">${t.public_key ? (t.role === 'owner' ? 'Owner' : 'Member') : esc(NOT_SET_UP)}</span></span></label>`).join('')}${(_teamData.invites || []).map(invitedRowHTML).join('')}</div>
+      ${waitingNoteHTML(candidates, _teamData.invites)}
       <div class="ag-lbl">They can</div>${collRoleCards('view', true)}
       <div class="ag-note coll-add-note">Nothing is picked yet. They'll see everything in "${esc(c.name)}", and what's added to it later.</div>
     </div>
