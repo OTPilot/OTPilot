@@ -3,11 +3,8 @@
 
 ## Unreleased
 
-### Web
 
-- The dashboard's first page load no longer stays loading: opening **Billing** from the 50%-off email (or any dashboard page as you arrive) showed disabled Upgrade buttons and no offer until you clicked something. The cache is now cleared only when the signed-in account changes.
-- The Team page says when a shared 2FA code reaches you through a collection.
-- The Team page lists the invitations still waiting, with Resend and Cancel.
+## v2.1.14
 
 ### Extension
 
@@ -17,26 +14,41 @@
 - A login's **Advanced settings** (auto-fill, sign in automatically) sit right under its sign-in fields (username, password, 2FA, websites), which is what they control.
 - **Home** shows who an item is shared with as a card (a row per person or collection, and what they have; live 2FA codes too), or "Not shared with anyone" with **Share…**; an item shared with you says who shared it, through what, and your access.
 - **Team, in two tabs** (Members | Collections), with the team on top (plan, seats used, a ⋯ menu: rename, the web dashboard, delete — saying the subscription is cancelled in Billing — or, for a member, leave). **Members**: each person with their role and collections; tap one for their collections and what you share with them directly, and (owner) **Remove from team**, which first says how many passwords and secrets they could see. Invitations still waiting are listed with when they expire, **Resend** and **Cancel**; **+ Invite a teammate** says how many seats it uses. **Collections**: each with its members, items and your role; a collection's page lists members (role and removal in a sheet — the passwords they could see are named *before* removing them now) and items (what members can do, Open in vault, Remove from collection, Convert for items stored in it), **+ Add** a teammate and **+ Add an item** from your vault. Anything taken away asks first.
-- **Security questions**: a login keeps the security questions a site asks (the question, and its answer hidden). Add them in the editor with **+ Security question** (common questions suggested), or let OTPilot save them: a form that sets your password and picks questions ("Mother's maiden name" + its answer) offers them with the login ("Also saves: 2 security questions"); answering again with a new answer updates it. When a site asks one of them ("What is your mother's maiden name?"), the answer field gets the OTPilot badge and fills the saved answer with a click, never submitted; a question that doesn't clearly match a saved one is never guessed. They show on Home in their own section, and their answers are never given to AI agents.
-- **Sign-in forms inside a frame of the same site** are filled and saved: App Store Connect's Apple ID sign-in (Apple's widget, `idmsa.apple.com`, in a frame of `appstoreconnect.apple.com`) gets the OTPilot badge and the login offer, and a sign-in typed there is offered on the page. A login fills there only when it covers both the page and the frame (one saved there does; signing in with one saved for the page offers to add the frame's site — never the page's site to one saved for the frame). Another site's frame never gets anything: "same site" is decided by the Public Suffix List, now bundled (`make psl` refreshes it), so each tenant of a shared host (x.github.io, a.uk.com) is its own site — the Gmail code check uses it too. "Open & sign in" goes over plain http only to this machine or a private network address, never a public IP.
 
 ### API
 
 - `GET /teams/:id` lists the invitations still waiting (`invites`: id, email, sent, expires) to the team's owner. `DELETE /teams/:id/invites/:invite_id` withdraws one (its seat is free again); `POST /teams/:id/invites/:invite_id/resend` sends it again with the same link, valid 48 hours from then (an expired one only if a seat is free). Both owner-only and in the team's activity.
 - `GET /teams/:id/codes/mine` says who has each shared 2FA code (`recipient_ids`), so the extension lists and stops them one person at a time.
-
 - **Live 2FA codes shared with a collection** (`shared_code_collections`): `POST /teams/:id/codes` takes `collections` (a collection of the team the sharer can edit: K2 here, K1 encrypted under the collection key); `GET /teams/:id/codes` lists them to the collection's members (`collection_id` + `encrypted_collection_share`); `POST …/codes/:cid/totp` with `collection_id` checks membership at that moment; `GET …/codes/mine` adds `collection_ids`; `DELETE /teams/:id/codes/:cid/collections/:coll` stops it.
+
+### Web
+
+- The Team page says when a shared 2FA code reaches you through a collection.
+- The Team page lists the invitations still waiting, with Resend and Cancel.
+
+### MCP (`@otpilot/mcp` 0.3.3)
+
+- `browser_login` on a site slow to answer the sign-in (a backend waking up, often the first sign-in after a few hours) waits while the page is still working on it (its sign-in request not answered yet, a busy or disabled submit), up to 60 s instead of giving up at 20 s. The password is still submitted once. One that never answers says so, and that calling again once is fine.
+- A sign-in that doesn't finish says why in the agent's activity in the extension ("Tried to sign in to … · the site didn't answer in time", "no sign-in form", "bot check", "2FA step it can't fill", "still asking (wrong password?)", "window closed"). Never a value.
+
+
+## v2.1.13
+
+### Extension
+
+- **Security questions**: a login keeps the security questions a site asks (the question, and its answer hidden). Add them in the editor with **+ Security question** (common questions suggested), or let OTPilot save them: a form that sets your password and picks questions ("Mother's maiden name" + its answer) offers them with the login ("Also saves: 2 security questions"); answering again with a new answer updates it. When a site asks one of them ("What is your mother's maiden name?"), the answer field gets the OTPilot badge and fills the saved answer with a click, never submitted; a question that doesn't clearly match a saved one is never guessed. They show on Home in their own section, and their answers are never given to AI agents.
+- **Sign-in forms inside a frame of the same site** are filled and saved: App Store Connect's Apple ID sign-in (Apple's widget, `idmsa.apple.com`, in a frame of `appstoreconnect.apple.com`) gets the OTPilot badge and the login offer, and a sign-in typed there is offered on the page. A login fills there only when it covers both the page and the frame (one saved there does; signing in with one saved for the page offers to add the frame's site — never the page's site to one saved for the frame). Another site's frame never gets anything: "same site" is decided by the Public Suffix List, now bundled (`make psl` refreshes it), so each tenant of a shared host (x.github.io, a.uk.com) is its own site — the Gmail code check uses it too. "Open & sign in" goes over plain http only to this machine or a private network address, never a public IP.
+
+### Web
+
+- The dashboard's first page load no longer stays loading: opening **Billing** from the 50%-off email (or any dashboard page as you arrive) showed disabled Upgrade buttons and no offer until you clicked something. The cache is now cleared only when the signed-in account changes.
+
 ### MCP (`@otpilot/mcp` 0.3.2)
 
 - **Connecting as the README says works with no extra flag.** `connect --name "Claude Code"` saved the agent under the profile `claude-code`, so the plain server (`claude mcp add otpilot -- npx -y @otpilot/mcp@latest`) and `status` answered "No agent connected here (profile default)". `--name` is now only the name OTPilot shows: the first agent connected on a computer is the default profile, a second one gets its own (`--name Codex` → `codex`, as before, never replacing the first) and `connect` prints its lines with `--profile codex`; connecting the same agent again replaces its own credentials.
 - Already connected: nothing to do. With a single agent on the computer, the plain server, `status` and `disconnect` find it whatever its profile; a `--profile` finds the agent connected under that name (the Claude Code plugin's `--profile claude-code` finds "Claude Code"). With several agents and none fitting, they list the ones saved and say which `--profile` to add — never another agent's identity.
 - `connect` says to press **Codes match · Continue** on the page it opens (until then nothing shows in the extension), reminds you after a minute if you haven't, and then says to approve it in the extension.
 - The Claude Code plugin is 0.3.2 too (`/plugin update otpilot` brings the updated setup steps in the skill).
-
-### MCP (`@otpilot/mcp` 0.3.3)
-
-- `browser_login` on a site slow to answer the sign-in (a backend waking up, often the first sign-in after a few hours) waits while the page is still working on it (its sign-in request not answered yet, a busy or disabled submit), up to 60 s instead of giving up at 20 s. The password is still submitted once. One that never answers says so, and that calling again once is fine.
-- A sign-in that doesn't finish says why in the agent's activity in the extension ("Tried to sign in to … · the site didn't answer in time", "no sign-in form", "bot check", "2FA step it can't fill", "still asking (wrong password?)", "window closed"). Never a value.
 
 
 ## v2.1.12
