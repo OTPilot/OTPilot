@@ -670,7 +670,11 @@ test('the encryption note never promises end-to-end encryption for live 2FA code
   const live = /server makes each code/;
   await expect(page.locator('#acc-detail .sh-editor')).toContainText(live);
   await page.locator('#acc-detail .sh-ed-add').click();
+  // The add sheet opens once the team is loaded: an Escape before it shows
+  // closes nothing, and the sheet then stays over the page (slow CI runners).
+  await expect(page.locator('.sh-newshare')).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(page.locator('.sh-newshare')).toHaveCount(0);
   await expect(page.locator('#share-sheet')).toContainText(live);
   await page.click('#share-sheet .ss-back');
   await page.locator('.acc-head', { hasText: 'NoCode' }).click();
