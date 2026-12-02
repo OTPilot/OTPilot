@@ -3743,6 +3743,7 @@ async function renderNotices(data) {
   const session = _noticesSession;
   if (data === undefined) data = await chrome.runtime.sendMessage({ action: 'refreshNotices' }).catch(() => null);
   if (session !== _noticesSession) return;
+  const invitesBefore = _notices.invites.map(i => i.token).join();
   if (data) _notices = { invites: data.invites || [], notices: data.notices || [], agents: data.agents || { pending: 0, requests: 0 } };
   const agentsWaiting = (_notices.agents?.pending || 0) + (_notices.agents?.requests || 0);
   updateAgentsDot(agentsWaiting);
@@ -3752,7 +3753,9 @@ async function renderNotices(data) {
   if (!n) closeNotices();
   else if (document.getElementById('notices-menu').style.display !== 'none') fillNotices();
   // The Team tab's intro (no team yet) shows invitations waiting on top.
-  if (data && document.getElementById('team-panel').style.display !== 'none' && document.querySelector('#team-detail .ti-hero')) renderTeamPanel();
+  // Only when they changed (a name being typed there stays).
+  if (data && _notices.invites.map(i => i.token).join() !== invitesBefore
+    && document.getElementById('team-panel').style.display !== 'none' && document.querySelector('#team-detail .ti-hero')) renderTeamPanel();
 }
 
 const INVITE_ERRORS = {

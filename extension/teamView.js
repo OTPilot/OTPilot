@@ -873,10 +873,11 @@ async function renderTeamIntro(detail) {
     <button type="button" class="ag-btn sm" data-act="decline">Decline</button><button type="button" class="ag-btn sm primary" data-act="accept">Accept</button></div>`).join('');
 
   if (teamPlan) {
-    // Paid for on the web, never named.
+    // Paid for on the web, never named. A name being typed survives a redraw.
+    const typed = detail.querySelector('#team-create-name')?.value || '';
     detail.innerHTML = `${inviteRows}${hero('Your Team plan is ready. Name your team, then invite people.')}
       <div class="ag-card" style="padding:12px;display:flex;flex-direction:column;gap:8px"><div class="ag-lbl" style="margin:0">Team name</div>
-        <input type="text" class="ag-search" id="team-create-name" maxlength="60" placeholder="e.g. Acme">
+        <input type="text" class="ag-search" id="team-create-name" maxlength="60" placeholder="e.g. Acme" value="${esc(typed)}">
         <button type="button" class="ag-btn primary" id="team-create" style="justify-content:center">Create team</button></div>${safe}`;
     const btn = detail.querySelector('#team-create');
     btn.addEventListener('click', async () => {

@@ -124,3 +124,14 @@ test('the intro never calls live 2FA codes end-to-end encrypted, and a note\'s t
   await page.locator('.acc-head', { hasText: 'Runbook' }).click();
   await expect(page.locator('#acc-detail .sh-teaser')).toContainText('Everything or chosen fields · Team plan');
 });
+
+test('the team name being typed stays when invitations load or change', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId, { plan: 'team_lite' });
+  await page.click('#nav-team');
+  await page.fill('#team-create-name', 'Acme');
+  await page.evaluate(() => renderNotices({ invites: [], notices: [] }));
+  await expect(page.locator('#team-create-name')).toHaveValue('Acme');
+  await page.evaluate(() => renderNotices({ invites: [{ token: 'tok-1', team_name: 'Other', inviter: 'x@y.io' }], notices: [] }));
+  await expect(page.locator('.ti-invite')).toContainText('invited you to Other');
+  await expect(page.locator('#team-create-name')).toHaveValue('Acme');
+});
