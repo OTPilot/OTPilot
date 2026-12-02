@@ -420,7 +420,7 @@ function openNewShareSheet(ctx, after, preset = {}) {
       return;
     }
     const whole = st.what === 'everything';
-    if (!riskyShareOk(item, chosenKeys)) return;
+    if (!(await riskyShareOk(item, chosenKeys))) return;
     const grants = [...users.map(u => ({ user: u, role: st.role })), ...cs.map(c => ({ collection: c, role: st.role }))];
     await shAct(sheet, async () => {
       const k = await VaultKeys.getKey();
@@ -448,11 +448,11 @@ function openNewShareSheet(ctx, after, preset = {}) {
 // Asks before sharing the parts `keys` of `item` when they hold a wallet's
 // recovery phrase or keys (whoever gets them controls its funds) or answers
 // to security questions (they reset the account).
-function riskyShareOk(item, keys) {
+async function riskyShareOk(item, keys) {
   const risky = VaultShares.parts(item).filter(p => (p.walletSecret || p.securityQuestion) && keys.includes(p.key));
   const wallet = risky.filter(p => p.walletSecret);
-  if (wallet.length && !confirm(`You're sharing this wallet's ${wallet.map(p => p.label.toLowerCase()).join(', ')}. Whoever gets it controls the wallet's funds, and can keep a copy even after you stop sharing. Share anyway?`)) return false;
-  if (risky.some(p => p.securityQuestion) && !confirm('You\'re sharing answers to security questions. With them someone can reset the account, and they can keep them even after you stop sharing. Share anyway?')) return false;
+  if (wallet.length && !(await askConfirm({ title: 'Share the wallet\'s secrets?', text: `You're sharing this wallet's ${wallet.map(p => p.label.toLowerCase()).join(', ')}. Whoever gets it controls the wallet's funds, and can keep a copy even after you stop sharing.`, confirm: 'Share anyway' }))) return false;
+  if (risky.some(p => p.securityQuestion) && !(await askConfirm({ title: 'Share security answers?', text: 'With them someone can reset the account, and they can keep them even after you stop sharing.', confirm: 'Share anyway' }))) return false;
   return true;
 }
 
@@ -634,9 +634,9 @@ function sharingSectionHTML(entry) {
 
 async function mountSharingSection(body, entry) {
   // Leaving the vault drops its draft: unsaved edits are asked about first.
-  body.querySelector('.sh-teaser-row')?.addEventListener('click', () => {
+  body.querySelector('.sh-teaser-row')?.addEventListener('click', async () => {
     syncOpenAccToDraft();
-    if (JSON.stringify(draft) !== JSON.stringify(_draftBase) && !confirm('Leave without saving your changes?')) return;
+    if (JSON.stringify(draft) !== JSON.stringify(_draftBase) && !(await askConfirm({ title: 'Leave without saving your changes?', text: 'What you changed here is lost.', confirm: 'Leave' }))) return;
     showView('team');
   });
   const box = body.querySelector('.sh-editor');

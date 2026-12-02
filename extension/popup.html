@@ -1286,6 +1286,10 @@
     .ag-bar > #team-seats, .ag-bar > #team-menu { margin-bottom: 7px; }
     #team-menu[hidden] { display: none; }
     .ag-layer > * { z-index: 30; }
+    /* askConfirm (agentsView.js): a question on top of an open sheet. */
+    .ag-layer > .ag-ask { position: absolute; inset: 0; z-index: 40; }
+    .ag-layer-own { position: fixed; inset: 0; z-index: 1000; }
+    .ag-confirm p { white-space: pre-line; }
     .ag-av { width: 24px; height: 24px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(var(--accent-2-rgb),.14); color: var(--accent-2); }
     .ag-av svg { width: 14px; height: 14px; }
     .ag-av.lg { width: 36px; height: 36px; border-radius: 10px; }
