@@ -684,3 +684,16 @@ test('the encryption note never promises end-to-end encryption for live 2FA code
   await expect(page.locator('#acc-detail .sh-editor')).toContainText('End-to-end encrypted');
   await expect(page.locator('#acc-detail .sh-editor')).not.toContainText(live);
 });
+
+test('Finish never removes the old live code once its replacement is gone', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  await page.evaluate(() => { window._revoke = Sharing.revokeCode; Sharing.revokeCode = async () => false; });
+  await addCarolCodes(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#share-sheet .sh-stale-codes')).toBeVisible();
+  // The newer code is revoked elsewhere (the web dashboard) meanwhile.
+  await page.evaluate(() => { Sharing.revokeCode = window._revoke; fakeShares.codes.pop(); });
+  await page.locator('#share-sheet .sh-stale-codes [data-act=finish]').click();
+  await expect(page.locator('#share-sheet .sh-stale-codes .ag-err')).toContainText('changed meanwhile');
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-bob']]);
+});

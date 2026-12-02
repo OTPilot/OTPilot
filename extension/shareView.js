@@ -475,8 +475,17 @@ async function shareLiveCodes(ctx, users) {
 // Removes the older codes of an unfinished replacement (their people all
 // have the newest).
 async function finishCodeReplacement(ctx) {
+  // As the server has them now: the replacement must still be there, still
+  // with everyone the old copies have (revoked elsewhere meanwhile, the old
+  // copy is the only one left and stays).
+  const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id), ctx.item);
+  const [newest] = now;
+  const stale = ctx.staleCodes.map(c => now.find(x => x.id === c.id)).filter(Boolean);
+  if (!newest || !Array.isArray(newest.recipient_ids) || stale.some(c => c === newest || !Array.isArray(c.recipient_ids) || !c.recipient_ids.every(u => newest.recipient_ids.includes(u)))) {
+    throw new Error('Its live codes changed meanwhile. Close this page and open it again.');
+  }
   let failed = 0;
-  for (const c of ctx.staleCodes) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
+  for (const c of stale) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
   mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
   refreshSharedBadges();
   sharingChanged();
