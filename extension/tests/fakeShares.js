@@ -98,16 +98,20 @@ export function installFakeShares(page) {
     };
     // The popup's team lookups (sharing.js has its own fetch) use the fake too.
     // Live 2FA codes (2-of-2, /teams/:id/codes): `S.codes`, my shared codes
-    // ({ id, account_name, account_email, secret, recipient_ids }).
+    // ({ id, account_name, account_email, secret, recipient_ids, collection_ids,
+    // collShares: { [cid]: K1 encrypted under the collection key } }).
     S.codes = [];
     if (typeof Sharing !== 'undefined') {
       Sharing.getMyTeam = async () => (await CloudSync.api('/teams')).json();
       Sharing.getMembers = async id => (await (await CloudSync.api(`/teams/${id}`)).json()).members;
       Sharing.getTeam = async id => (await CloudSync.api(`/teams/${id}`)).json();
-      Sharing.getMyCodes = async () => [...S.codes].reverse().map(({ secret, ...c }) => ({ ...c, recipients: c.recipient_ids.length, recipient_ids: [...c.recipient_ids] }));
-      Sharing.shareCode = async (teamId, name, email, secret, recipients) => {
+      Sharing.getMyCodes = async () => [...S.codes].reverse().map(({ secret, collShares, ...c }) => ({ ...c, recipients: c.recipient_ids.length, recipient_ids: [...c.recipient_ids], collection_ids: [...c.collection_ids] }));
+      Sharing.shareCode = async (teamId, name, email, secret, recipients, colls = []) => {
         if (recipients.some(r => !r.public_key)) throw new Error('not set up');
-        S.codes.push({ id: crypto.randomUUID(), account_name: name, account_email: email || null, secret, recipient_ids: recipients.map(r => r.user_id) });
+        if (colls.some(c => !c.key)) throw new Error('no key');
+        const collShares = {};
+        for (const c of colls) collShares[c.id] = await VaultCrypto.encryptName('k1', c.key, `code-share:${c.id}`);
+        S.codes.push({ id: crypto.randomUUID(), account_name: name, account_email: email || null, secret, recipient_ids: recipients.map(r => r.user_id), collection_ids: colls.map(c => c.id), collShares });
         S.calls.push('POST codes');
         return true;
       };
@@ -117,6 +121,13 @@ export function installFakeShares(page) {
         if (!c) return false;
         c.recipient_ids = c.recipient_ids.filter(u => u !== uid);
         S.calls.push('DELETE code access');
+        return true;
+      };
+      Sharing.revokeCollection = async (teamId, id, cid) => {
+        const c = S.codes.find(x => x.id === id);
+        if (!c?.collection_ids.includes(cid)) return false;
+        c.collection_ids = c.collection_ids.filter(x => x !== cid);
+        S.calls.push('DELETE code collection');
         return true;
       };
     }
