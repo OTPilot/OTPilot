@@ -599,3 +599,28 @@ test('one older item converts from its sheet; if this device can\'t sync after c
   const mine = await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.map(i => [i.title, (i.shares || []).length, !!i.shares?.[0]?.sk]));
   expect(mine).toEqual([['Old runbook', 1, true]]);
 });
+
+test('removing someone can\'t be confirmed before the passwords they could see are known', async ({ context, extensionId }) => {
+  const page = await teamPopup(context, extensionId);
+  await page.evaluate(async () => {
+    const c = await VaultCollections.create('team-1', 'Infra');
+    const db = Vault.newItem('server', { title: 'Prod DB' });
+    Vault.getField(db, 'password').value = 'pw';
+    await VaultCollections.save(c, db);
+    fake.collections.get(c.id).members.set('user-bob', { role: 'edit', wrapped_key: 'k' });
+  });
+  await openCollection(page, 'Infra');
+  // A slow check.
+  await page.evaluate(() => { const pull = VaultCollections.pull; VaultCollections.pull = async c => { await new Promise(r => setTimeout(r, 1200)); return pull(c); }; });
+  for (const open of [
+    async () => { await page.locator('button.coll-member', { hasText: 'bob@team.test' }).click(); await page.locator('.ag-sheet [data-act=remove]').click(); },
+    async () => { await page.locator('.ag-tab[data-tab=members]').click(); await page.locator('.team-member', { hasText: 'bob@team.test' }).click(); await page.locator('.ag-sheet [data-act=remove]').click(); },
+  ]) {
+    await open();
+    const confirm = page.locator('.sh-confirm [data-act=confirm]');
+    await expect(confirm).toBeDisabled();
+    await expect(page.locator('.sh-confirm .rotate-advice')).toContainText('Prod DB');
+    await expect(confirm).toBeEnabled();
+    await page.locator('.sh-confirm [data-act=cancel]').click();
+  }
+});

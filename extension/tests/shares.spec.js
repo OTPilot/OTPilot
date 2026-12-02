@@ -570,3 +570,117 @@ test('leaving a direct share keeps the item when a collection still gives access
   await expect(page.locator('#status-msg')).toContainText('still see it through a collection');
   await expect(page.locator('.acc-head', { hasText: 'Runbook' })).toHaveCount(1);
 });
+
+// ── Live 2FA codes: replacing a code safely (review) ──
+async function liveCodesSetup(context, extensionId) {
+  const page = await setup(context, extensionId, [site]);
+  await page.evaluate(async () => {
+    const members = await Sharing.getMembers('team-1');
+    const carol = { ...members.find(m => m.user_id === 'user-bob'), user_id: 'user-carol', email: 'carol@team.test' };
+    const getMembers = Sharing.getMembers;
+    Sharing.getMembers = async id => [...await getMembers(id), carol];
+    await Sharing.shareCode('team-1', 'DigitalOcean', 'me@example.com', 'S', [members.find(m => m.user_id === 'user-bob')]);
+    fakeShares.calls.length = 0;
+    await refreshSharedItems();
+  });
+  await openEditor(page);
+  await expect(page.locator('#acc-detail .sh-editor .sh-ed-row')).toHaveCount(1);
+  return page;
+}
+async function addCarolCodes(page) {
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await sheet.locator('[data-act=share]').click();
+  return sheet;
+}
+
+test('adding someone to live codes never gives them back to a person removed meanwhile on another device', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  // Bob is removed elsewhere while this sheet is open.
+  await page.evaluate(() => { fakeShares.codes[0].recipient_ids = []; });
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await sheet.locator('[data-act=share]').click();
+  await expect(sheet.locator('.ag-err')).toContainText('changed meanwhile');
+  expect(await page.evaluate(() => [fakeShares.codes.map(c => c.recipient_ids), fakeShares.calls.filter(c => c.includes('code'))])).toEqual([[[]], []]);
+});
+
+test('live codes whose people the server doesn\'t list (an older API) or who can\'t be found are never replaced', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  // Bob's member record can't be loaded now.
+  await page.evaluate(() => {
+    const getMembers = Sharing.getMembers;
+    Sharing.getMembers = async id => (await getMembers(id)).filter(m => m.user_id !== 'user-bob');
+  });
+  const sheet = await addCarolCodes(page);
+  await expect(sheet.locator('.ag-err')).toContainText('couldn\'t be found');
+  expect(await page.evaluate(() => [fakeShares.codes.map(c => c.recipient_ids), fakeShares.calls.filter(c => c.includes('code'))])).toEqual([[['user-bob']], []]);
+  await page.keyboard.press('Escape');
+  await page.click('#share-sheet .ss-back');
+
+  // An older API: who has the code is unknown, so Live 2FA codes isn't offered.
+  await page.evaluate(() => {
+    const get = Sharing.getMyCodes;
+    Sharing.getMyCodes = async () => (await get()).map(({ recipient_ids, ...c }) => c);
+  });
+  await page.locator('#acc-detail .sh-ed-add').click();
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await expect(sheet.locator('.sh-what[value=codes]')).toBeDisabled();
+  await expect(sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' })).toContainText('Couldn\'t check who gets its codes now');
+});
+
+test('a replaced live code that couldn\'t be removed is said, listed once per person, and Finish removes it', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  await page.evaluate(() => { window._revoke = Sharing.revokeCode; Sharing.revokeCode = async () => false; });
+  const sheet = await addCarolCodes(page);
+  await expect(sheet.locator('.ag-err')).toContainText('previous code couldn\'t be removed');
+  await page.keyboard.press('Escape');
+  // Bob once (he's in both codes), and a way to finish.
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(2);
+  await expect(page.locator('#share-sheet .sh-stale-codes')).toBeVisible();
+  await page.evaluate(() => { Sharing.revokeCode = window._revoke; });
+  await page.locator('#share-sheet .sh-stale-codes [data-act=finish]').click();
+  await expect(page.locator('#share-sheet .sh-stale-codes')).toHaveCount(0);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-bob', 'user-carol']]);
+  // Stopping Bob reaches every code he's in.
+  await page.evaluate(() => Sharing.shareCode('team-1', 'DigitalOcean', 'me@example.com', 'S', [{ user_id: 'user-bob', public_key: 'k' }]));
+  await page.click('#share-sheet .ss-back');
+  await page.locator('#acc-detail .sh-ed-row', { hasText: 'bob@team.test' }).locator('.ag-x').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('#acc-detail .sh-ed-row')).toHaveCount(1);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-carol']]);
+});
+
+test('back from the share page, the editor\'s Sharing card shows what changed there', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await openEditor(page);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-bob"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(1);
+  await page.click('#share-sheet .ss-back');
+  await expect(page.locator('#acc-detail .sh-editor .sh-ed-row', { hasText: 'bob@team.test' })).toContainText('Everything · can view');
+});
+
+test('the encryption note never promises end-to-end encryption for live 2FA codes', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site, { name: 'NoCode', email: 'x', secret: '', urls: 'n.example', password: 'p' }]);
+  await openEditor(page);
+  const live = /server makes each code/;
+  await expect(page.locator('#acc-detail .sh-editor')).toContainText(live);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#share-sheet')).toContainText(live);
+  await page.click('#share-sheet .ss-back');
+  await page.locator('.acc-head', { hasText: 'NoCode' }).click();
+  await expect(page.locator('#acc-detail .sh-editor')).toContainText('End-to-end encrypted');
+  await expect(page.locator('#acc-detail .sh-editor')).not.toContainText(live);
+});

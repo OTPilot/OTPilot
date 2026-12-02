@@ -81,12 +81,23 @@ async function loadItemSharing(itemId) {
   let codes = [], codesFailed = false;
   if (item.totp?.secret) {
     try { codes = codesOfItem(await Sharing.getMyCodes(team.id), item); } catch { codesFailed = true; }
+    // An older API says how many have a code, not who: nothing can be
+    // replaced safely then (it would drop them).
+    if (codes.some(c => !Array.isArray(c.recipient_ids))) codesFailed = true;
   }
+  // One row per person getting its codes, whatever code they're in: a
+  // replacement whose old code couldn't be removed leaves them in two.
+  const byUser = new Map();
+  for (const c of codes) for (const uid of c.recipient_ids || []) byUser.set(uid, [...(byUser.get(uid) || []), c]);
   const rows = [
     ...mine.flatMap(s => s.grants.map(g => ({ kind: g.user_id ? 'user' : 'collection', share: s, grant: g }))),
-    ...codes.flatMap(c => (c.recipient_ids || []).map(uid => ({ kind: 'code', code: c, userId: uid }))),
+    ...[...byUser].map(([uid, cs]) => ({ kind: 'code', codes: cs, userId: uid })),
   ];
-  return { item, team, members, allMembers: all, myId, rows, codes, codesFailed };
+  // The newest code first (the server's order): older ones whose people all
+  // have the newest are a replacement left unfinished.
+  const [newest, ...older] = codes;
+  const staleCodes = codesFailed || !newest ? [] : older.filter(c => c.recipient_ids.every(u => newest.recipient_ids.includes(u)));
+  return { item, team, members, allMembers: all, myId, rows, codes, codesFailed, staleCodes };
 }
 
 // How a row reads: { av, title, sub, what } (sub: what they have, and their access).
@@ -102,7 +113,13 @@ function sharingRowView(ctx, r, { lg = false } = {}) {
   return { av: collAv(lg ? 'lg' : ''), title: collName(c), sub: `${collSub(c)} · ${access}`, what, collection: c };
 }
 
-const rowKey = r => (r.kind === 'code' ? `code:${r.code.id}:${r.userId}` : `${r.share.id}:${r.grant.user_id || r.grant.collection_id}`);
+const rowKey = r => (r.kind === 'code' ? `code:${r.userId}` : `${r.share.id}:${r.grant.user_id || r.grant.collection_id}`);
+
+// What the share page and the editor say about encryption: item shares are
+// end-to-end encrypted; live 2FA codes aren't (the server makes each one).
+function sharingSafeText(item) {
+  return `End-to-end encrypted: OTPilot's servers never see the items and fields you share.${item?.totp?.secret ? ' Live 2FA codes are different: the server makes each code, and sees the secret while it does.' : ''} What someone has seen they can keep after you stop sharing.`;
+}
 
 // What someone loses access to, said in the confirmation: the secrets in
 // what they had (a copy of the whole item, or the parts shared).
@@ -128,15 +145,20 @@ async function shAct(box, fn, after) {
     const msg = e?.status === 404 ? 'That changed meanwhile (removed elsewhere?). Close and try again.' : e?.message || 'Could not reach OTPilot. Try again.';
     const foot = box.querySelector('.ag-foot, .ag-btns');
     (foot || box).insertAdjacentHTML(foot ? 'beforebegin' : 'beforeend', `<div class="ag-err" role="alert">${esc(msg)}</div>`);
+    // Done in part (a shared code whose old copy stayed): what's under the
+    // sheet shows it.
+    if (e?.partial) await after?.();
   }
 }
 
 // A confirmation dialog: { title, body (HTML), confirm, onConfirm, after }.
-function openConfirm({ label, title, body, confirm, onConfirm, after }) {
+// `pending`: its button stays disabled until the caller enables it (what it
+// says is still being checked).
+function openConfirm({ label, title, body, confirm, onConfirm, after, pending = false }) {
   setAgentsLayer(`<div class="ag-dim"></div><div class="ag-modal sh-confirm" role="alertdialog" aria-modal="true" aria-label="${esc(label || title)}">
     <div class="ag-t1 ag-lg ag-wrap">${esc(title)}</div>${body}
     <div class="ag-btns"><span class="ag-grow"></span><button type="button" class="ag-btn" data-act="cancel">Cancel</button>
-      <button type="button" class="ag-btn dangerfill" data-act="confirm">${esc(confirm)}</button></div></div>`);
+      <button type="button" class="ag-btn dangerfill" data-act="confirm"${pending ? ' disabled' : ''}>${esc(confirm)}</button></div></div>`);
   const modal = agentsLayer().querySelector('.ag-modal');
   agentsLayer().querySelector('.ag-dim').addEventListener('click', closeAgentsOverlays);
   modal.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
@@ -149,11 +171,17 @@ function openConfirm({ label, title, body, confirm, onConfirm, after }) {
 // One grant (a person or a collection), or one person's live codes.
 async function stopSharing(ctx, r) {
   if (r.kind === 'code') {
-    const last = (r.code.recipient_ids || []).filter(u => u !== r.userId).length === 0;
-    const ok = last ? await Sharing.revokeCode(ctx.team.id, r.code.id) : await Sharing.revokeAccess(ctx.team.id, r.code.id, r.userId);
-    if (!ok) throw new Error('Could not stop sharing. Check your connection.');
-    mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes.filter(c => c.id !== r.code.id || !last));
+    // Every code they're in; a code they're the last one of goes altogether.
+    let failed = 0;
+    for (const c of r.codes) {
+      const last = c.recipient_ids.every(u => u === r.userId);
+      const ok = await (last ? Sharing.revokeCode(ctx.team.id, c.id) : Sharing.revokeAccess(ctx.team.id, c.id, r.userId)).catch(() => false);
+      if (!ok) failed++;
+    }
+    mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
     refreshSharedBadges();
+    sharingChanged();
+    if (failed) throw new Error('Could not stop sharing. Check your connection.');
   } else {
     const k = await VaultKeys.getKey();
     const stored = await VaultStore.get(ctx.item.id, k);
@@ -332,7 +360,7 @@ function openNewShareSheet(ctx, after) {
           <div class="ag-lbl">They can</div>
           ${roleCardsHTML(st.role, st.what === 'everything')}
         </div>
-        <div class="ag-note sh-codes-note" hidden>They get each code when they need it, never the secret. Copies and fills are logged, and when you stop sharing they can't get codes anymore.</div>
+        <div class="ag-note sh-codes-note" hidden>They get each code when they need it, never the secret. Copies and fills are logged, and when you stop sharing they can't get codes anymore. Not end-to-end encrypted: OTPilot's server makes each code, and sees the secret while it does.</div>
       </div>
       <div class="ag-foot"><button type="button" class="ag-btn" data-act="back">${SH_I.back}Back</button><span class="sh-sum ag-grow"></span>
         <button type="button" class="ag-btn primary" data-act="share">Share</button></div>`;
@@ -420,14 +448,39 @@ async function shareLiveCodes(ctx, users) {
   const item = ctx.item;
   if (!item.totp?.secret) throw new Error('This item has no 2FA secret to share');
   if (ctx.codesFailed) throw new Error('Couldn\'t check who gets its codes now. Try again.');
-  const had = new Set(ctx.codes.flatMap(c => c.recipient_ids || []));
-  const recipients = [...ctx.members.filter(m => had.has(m.user_id) && m.public_key), ...users.filter(u => !had.has(u.user_id))];
+  // Who gets them must still be who this page showed: one removed on
+  // another device meanwhile would get them back.
+  const sig = cs => JSON.stringify(cs.map(c => [c.id, Array.isArray(c.recipient_ids) ? [...c.recipient_ids].sort() : null]).sort());
+  const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id), item);
+  if (sig(now) !== sig(ctx.codes)) throw new Error('Who gets its live codes changed meanwhile. Close this and try again.');
+  const had = new Set(ctx.codes.flatMap(c => c.recipient_ids));
+  // Never drop someone silently: everyone who has them must be shareable again.
+  const keep = ctx.members.filter(m => had.has(m.user_id) && m.public_key);
+  if (keep.length < had.size) throw new Error('Someone who gets its codes now couldn\'t be found in your team. Stop sharing with them first, or try again.');
+  const recipients = [...keep, ...users.filter(u => !had.has(u.user_id))];
   const ok = await Sharing.shareCode(ctx.team.id, item.title || '', Vault.getValue(item, 'username') || '', item.totp.secret, recipients);
   if (!ok) throw new Error('Share failed. Check your connection.');
-  for (const c of ctx.codes) await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false);
+  let failed = 0;
+  for (const c of ctx.codes) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
   mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
   refreshSharedBadges();
   sharingChanged();
+  if (failed) {
+    const e = new Error('Shared, but its previous code couldn\'t be removed (the same people have it twice). Use Finish on the share page.');
+    e.partial = true;
+    throw e;
+  }
+}
+
+// Removes the older codes of an unfinished replacement (their people all
+// have the newest).
+async function finishCodeReplacement(ctx) {
+  let failed = 0;
+  for (const c of ctx.staleCodes) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
+  mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
+  refreshSharedBadges();
+  sharingChanged();
+  if (failed) throw new Error('Could not remove it. Check your connection.');
 }
 
 // ── The share page (over the item editor) ──
@@ -457,6 +510,9 @@ function closeShareSheet() {
   const detail = sheet.parentElement;
   sheet.remove();
   if (detail) detail.scrollTop = Number(sheet.dataset.scrollTop) || 0;
+  // The editor's Sharing card shows what changed on the page (only that
+  // card: the editor may hold unsaved edits).
+  document.querySelector('#acc-detail .sh-editor')?._redraw?.();
 }
 
 async function renderSharePanel(page, entry, open = {}) {
@@ -488,7 +544,7 @@ async function renderSharePanel(page, entry, open = {}) {
   const n = ctx.rows.length;
   const head = `<div class="ag-head">${avatarHTML(entry, 'sh-item-av')}<div class="ag-grow"><div class="ag-t1 ag-lg">${esc(title)}</div>
     <div class="ag-t2">${esc(typeLabel(ctx.item.type))}${n ? ` · shared with ${n}` : ''}</div></div></div>`;
-  const SAFE = `<div class="ag-safe">${SH_I.shield}<span>End-to-end encrypted: OTPilot's servers never see what you share. What someone has seen they can keep after you stop sharing.</span></div>`;
+  const SAFE = `<div class="ag-safe sh-safe">${SH_I.shield}<span>${esc(sharingSafeText(ctx.item))}</span></div>`;
   if (!n) {
     page.innerHTML = `${back}<div class="ag-empty sh-empty"><span class="ag-av lg">${SH_I.share}</span>
       <div class="ag-empty-t">Share ${esc(title)} with your team</div>
@@ -504,6 +560,15 @@ async function renderSharePanel(page, entry, open = {}) {
         <button type="button" class="ag-row sh-addrow sh-add"><span class="sh-plus">${SH_I.plus}</span><span class="ag-grow">Share with a teammate or collection</span></button></div>
       ${ctx.codesFailed ? '<div class="ag-note">Who gets its live 2FA codes couldn\'t be loaded.</div>' : ''}
       ${SAFE}`;
+  }
+  if (ctx.staleCodes.length) {
+    page.querySelector('.ag-head, .ag-empty')?.insertAdjacentHTML('afterend', `<div class="ag-banner sh-stale-codes"><i class="ag-dot"></i><div class="ag-grow ag-t2">A previous copy of its live 2FA codes is still shared with the same people.</div>
+      <button type="button" class="ag-btn sm primary" data-act="finish">Finish</button></div>`);
+    const banner = page.querySelector('.sh-stale-codes');
+    banner.querySelector('[data-act=finish]').addEventListener('click', () => shAct(banner, async () => {
+      await finishCodeReplacement(ctx);
+      setStatus('Done: one copy of its live codes');
+    }, again));
   }
   wireBack();
   page.querySelectorAll('.sh-add, .sh-add-link').forEach(b => b.addEventListener('click', () => openNewShareSheet(ctx, again)));
@@ -544,7 +609,7 @@ async function mountSharingSection(body, entry) {
           <button type="button" class="ag-x" title="Stop sharing with ${esc(v.title)}" aria-label="Stop sharing with ${esc(v.title)}">✕</button></div>`;
       }).join('')}</div>` : '<div class="ag-note">Not shared with anyone.</div>'}
       <div class="ag-btns" style="margin-top:6px"><button type="button" class="ag-btn sm sh-ed-add">${SH_I.plus}Share with a teammate or collection</button></div>
-      <div class="ag-note">End-to-end encrypted. What someone has seen they can keep after you stop sharing.</div>`;
+      <div class="ag-note">${esc(sharingSafeText(ctx.item))}</div>`;
     box.querySelector('.sh-ed-add').addEventListener('click', () => { syncOpenAccToDraft(); openShareSheet(entry, ctx.team && ctx.item ? { add: true } : {}); });
     box.querySelectorAll('.sh-ed-row').forEach(row => {
       const r = rows.find(x => rowKey(x) === row.dataset.key);
@@ -552,6 +617,7 @@ async function mountSharingSection(body, entry) {
       row.querySelector('.ag-x').addEventListener('click', () => confirmStopSharing(ctx, r, draw));
     });
   };
+  box._redraw = draw;
   draw();
 }
 

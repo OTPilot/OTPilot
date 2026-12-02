@@ -401,12 +401,14 @@ async function confirmRemoveFromTeam(m, theirColls) {
       setStatus(`${who} is no longer in the team`);
     },
     after: async () => { await refreshSharedItems().catch(() => {}); renderTeamPanel(); },
+    pending: true, // what they could see is said before removing them
   });
   const titles = await secretsSeenBy(m.user_id, theirColls).catch(() => null);
   const note = modal.querySelector('.team-seen');
   if (!note?.isConnected) return;
-  note.outerHTML = titles === null ? `<p>${esc(who)} could see what's in their collections and what you shared. Consider changing those passwords.</p>`
+  note.outerHTML = titles === null ? `<p class="rotate-advice">${esc(who)} could see what's in their collections and what you shared. Consider changing those passwords.</p>`
     : secretsSentence(who, titles, 'Change the ones that matter.');
+  modal.querySelector('[data-act=confirm]').disabled = false;
 }
 
 // ── Collections ──
@@ -595,12 +597,14 @@ function openCollMemberSheet(c, m) {
         setStatus(`${who} is no longer in "${c.name}"`);
       },
       after: renderTeamPanel,
+      pending: true, // what they could see is said before removing them
     });
     const titles = await collectionSecrets(c).catch(() => null);
     const note = modal.querySelector('.team-seen');
     if (!note?.isConnected) return;
     note.outerHTML = titles === null ? `<p class="rotate-advice">${esc(who)} could see everything in "${esc(c.name)}". Consider changing the passwords and keys kept there.</p>`
       : secretsSentence(who, titles, `Consider changing ${titles.length === 1 ? 'it' : 'them'}.`);
+    modal.querySelector('[data-act=confirm]').disabled = false;
   });
   focusAgentsOverlay(sheet, sheet.querySelector('input[name=coll-role]:checked'));
 }
