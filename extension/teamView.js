@@ -41,6 +41,8 @@ function teamLeft(iso) {
 // seats and, for the owner, its invitations), my collections in it (their
 // members), my shares, my live-code shares, and the items of each collection.
 async function loadTeam() {
+  // Signed out: no team to look up (the intro shows).
+  if (!(await SupabaseAuth.getSession().catch(() => null))) return { team: null };
   const team = await Sharing.getMyTeam();
   if (!team?.id) return { team: null };
   let myId = null;
@@ -142,9 +144,7 @@ async function renderTeamPanel() {
     tabs.innerHTML = '';
     menuBtn.hidden = true;
     document.getElementById('team-seats').innerHTML = '';
-    detail.innerHTML = `<div class="ag-empty"><span class="ag-av lg">${SH_I.team}</span><div class="ag-empty-t">You're not in a team</div>
-      <p>A team shares logins, notes and 2FA codes end-to-end encrypted. Create one, or ask its owner to invite you.</p>
-      <a class="ag-btn primary" target="_blank" rel="noopener" href="${esc(`${CONFIG.DASHBOARD_URL}/dashboard/team`)}">Open the web dashboard</a></div>`;
+    await renderTeamIntro(detail);
     return;
   }
   if (_teamSel.coll && !data.colls.some(c => c.id === _teamSel.coll)) _teamSel = { tab: 'collections' };
@@ -842,4 +842,74 @@ async function convertOne(c, source, revision, key) {
     }));
   } catch { return 'error'; }
   return status === 200 ? 'ok' : status === 409 ? 'conflict' : status === 404 ? 'gone' : 'error';
+}
+
+// ── Before there's a team (docs/sharing/team-upsell-options.html, A) ──
+// The tab is always in the rail. Without a team it says what Team does and
+// how much it costs, with Start a team (the web's checkout); with a Team plan
+// but no team yet, a name to create it; an invitation waiting goes on top.
+const TEAM_FEATURES = [
+  ['share', 'Share logins, notes and keys', 'The whole item, only its sign-in, or chosen fields. They can view, or edit with you.'],
+  ['lock', 'Live 2FA codes, never the secret', 'Teammates get each code when they need it. Stop, and they can\'t get more.'],
+  ['folder', 'Collections', 'Ops, Billing, Clients: a folder the right people share, kept up to date for everyone.'],
+  ['door', 'Someone leaves? One tap', 'Remove them and OTPilot lists the passwords they saw, so you change what matters.'],
+];
+SH_I.door = AG_SVG('<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/>');
+
+const teamFeaturesHTML = (n = 4) => `<div class="ag-card">${TEAM_FEATURES.slice(0, n).map(([i, b, t]) => `<div class="ti-feat"><span class="ag-ai in">${SH_I[i]}</span>
+  <div class="ag-grow"><b>${b}</b><span>${t}</span></div></div>`).join('')}</div>`;
+
+async function renderTeamIntro(detail) {
+  const { userPlan } = await chrome.storage.local.get('userPlan');
+  const signedIn = !!(await SupabaseAuth.getSession().catch(() => null));
+  const invites = (typeof _notices !== 'undefined' && _notices.invites) || [];
+  const teamPlan = ['team_lite', 'team_pro'].includes(userPlan);
+  const safe = `<div class="ag-safe">${SH_I.shield}<span>Your vault stays yours: the team sees only what you share. Shared items are end-to-end encrypted; live 2FA codes are made by the server, which sees the secret while it does.</span></div>`;
+  const hero = sub => `<div class="ti-hero"><span class="ag-av lg" style="width:54px;height:54px;border-radius:15px">${SH_I.team}</span>
+    <div class="ag-empty-t">Share passwords and 2FA with your team</div><p>${sub}</p></div>`;
+  const inviteRows = invites.map((inv, i) => `<div class="ti-invite" data-i="${i}">${personAv(inv.inviter || inv.team_name)}
+    <div class="ag-grow"><div class="ag-t1">${esc(inv.inviter || 'A teammate')} invited you to <b>${esc(inv.team_name || 'a team')}</b></div>
+    <div class="ag-t2">Join to see what they share with you</div></div>
+    <button type="button" class="ag-btn sm" data-act="decline">Decline</button><button type="button" class="ag-btn sm primary" data-act="accept">Accept</button></div>`).join('');
+
+  if (teamPlan) {
+    // Paid for on the web, never named. A name being typed survives a redraw.
+    const typed = detail.querySelector('#team-create-name')?.value || '';
+    detail.innerHTML = `${inviteRows}${hero('Your Team plan is ready. Name your team, then invite people.')}
+      <div class="ag-card" style="padding:12px;display:flex;flex-direction:column;gap:8px"><div class="ag-lbl" style="margin:0">Team name</div>
+        <input type="text" class="ag-search" id="team-create-name" maxlength="60" placeholder="e.g. Acme" value="${esc(typed)}">
+        <button type="button" class="ag-btn primary" id="team-create" style="justify-content:center">Create team</button></div>${safe}`;
+    const btn = detail.querySelector('#team-create');
+    btn.addEventListener('click', async () => {
+      const name = detail.querySelector('#team-create-name').value.trim();
+      if (!name) { detail.querySelector('#team-create-name').focus(); return; }
+      btn.disabled = true;
+      const res = await CloudSync.api('/teams', { method: 'POST', body: JSON.stringify({ name }) }).catch(() => null);
+      if (!res?.ok) { btn.disabled = false; setStatus('Could not create the team — check your connection', false); return; }
+      await renderSharedCodes();
+      renderTeamPanel();
+    });
+  } else {
+    detail.innerHTML = invites.length
+      ? `${inviteRows}${hero('Joining is free for you: the team\'s plan covers it. Your vault stays yours.')}${teamFeaturesHTML(3)}`
+      : `${hero('Give teammates what they need, take it back when they leave. Nobody sends passwords over chat again.')}
+        ${teamFeaturesHTML()}
+        <div class="ag-card"><div class="ti-price"><div class="ti-amt">$8 <small>/ month per team</small></div>
+          <div class="ag-t2">or $80 / year · 5 people included · +$2 per extra person</div></div>
+          <div class="ti-cta">${signedIn
+            ? `<a class="ag-btn primary" id="team-start" target="_blank" rel="noopener" href="${esc(`${CONFIG.DASHBOARD_URL}/dashboard/billing`)}">${SH_I.team}Start a team</a>`
+            : `<button type="button" class="ag-btn primary" id="team-signin">${SH_I.team}Sign in to start a team</button>`}
+            <div class="ti-fine">Includes everything in Personal. Already in a team? Ask its owner to invite you.</div></div></div>
+        ${safe}`;
+  }
+  detail.querySelector('#team-signin')?.addEventListener('click', () => showView('sync'));
+  detail.querySelectorAll('.ti-invite').forEach(row => {
+    const inv = invites[+row.dataset.i];
+    row.querySelectorAll('[data-act]').forEach(b => b.addEventListener('click', async () => {
+      row.querySelectorAll('button').forEach(x => { x.disabled = true; });
+      const err = await answerInvite(inv, b.dataset.act).catch(() => 'Could not reach OTPilot. Try again.');
+      if (err) { setStatus(err, false); row.querySelectorAll('button').forEach(x => { x.disabled = false; }); return; }
+      renderTeamPanel();
+    }));
+  });
 }
