@@ -433,10 +433,57 @@ struct MemberRow {
 
 async fn get_my_team(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Value>> {
     match find_user_team(&state.db, auth.id).await? {
-        Some(t) => Ok(Json(json!(t))),
+        Some(t) => Ok(Json(team_json(&t, auth.id))),
         None => Ok(Json(json!(null))),
     }
 }
+
+/// The team as its owner sees it, or — for a member — without the billing
+/// details (seats, subscription): those are the owner's business.
+fn team_json(t: &TeamRow, viewer: Uuid) -> Value {
+    if t.owner_id == viewer {
+        json!(t)
+    } else {
+        json!({ "id": t.id, "name": t.name, "owner_id": t.owner_id })
+    }
+}
+
+/// The teammates a member (not the owner) may see: the owner, themselves and
+/// whoever they share something with — the members of their collections,
+/// whoever they share an item or a live 2FA code with, and whoever shares one
+/// with them (directly or through one of their collections). The rest of the
+/// team stays hidden: being added to one collection doesn't reveal everyone.
+const VISIBLE_TEAMMATES: &str = r#"
+    SELECT m.user_id, u.email, m.role, m.joined_at, u.public_key
+    FROM team_members m JOIN users u ON u.id = m.user_id
+    WHERE m.team_id = $1 AND (
+      m.user_id = $2 OR m.role = 'owner' OR m.user_id IN (
+        SELECT cm2.user_id FROM collection_members cm1
+          JOIN collections c ON c.id = cm1.collection_id AND c.team_id = $1
+          JOIN collection_members cm2 ON cm2.collection_id = cm1.collection_id
+         WHERE cm1.user_id = $2
+        UNION
+        SELECT g.user_id FROM shares s JOIN share_grants g ON g.share_id = s.id
+         WHERE s.team_id = $1 AND s.owner_id = $2 AND g.user_id IS NOT NULL
+        UNION
+        SELECT s.owner_id FROM shares s JOIN share_grants g ON g.share_id = s.id
+         WHERE s.team_id = $1 AND (g.user_id = $2 OR g.collection_id IN
+               (SELECT collection_id FROM collection_members WHERE user_id = $2))
+        UNION
+        SELECT sa.user_id FROM shared_codes sc JOIN share_access sa ON sa.shared_code_id = sc.id
+         WHERE sc.team_id = $1 AND sc.owner_id = $2 AND sc.active AND sa.revoked_at IS NULL
+        UNION
+        SELECT sc.owner_id FROM shared_codes sc JOIN share_access sa ON sa.shared_code_id = sc.id
+         WHERE sc.team_id = $1 AND sa.user_id = $2 AND sc.active AND sa.revoked_at IS NULL
+        UNION
+        SELECT sc.owner_id FROM shared_codes sc
+          JOIN shared_code_collections scc ON scc.shared_code_id = sc.id
+          JOIN collection_members cm ON cm.collection_id = scc.collection_id AND cm.user_id = $2
+         WHERE sc.team_id = $1 AND sc.active
+      )
+    )
+    ORDER BY m.joined_at
+"#;
 
 async fn get_team(
     State(state): State<AppState>,
@@ -451,6 +498,20 @@ async fn get_team(
     .fetch_optional(&state.db)
     .await?
     .ok_or(ApiError::NotFound)?;
+
+    // A member sees only the teammates they share something with (and the
+    // owner); seats and invitations are the owner's.
+    if team.owner_id != auth.id {
+        let members = sqlx::query_as::<_, MemberRow>(VISIBLE_TEAMMATES)
+            .bind(id)
+            .bind(auth.id)
+            .fetch_all(&state.db)
+            .await?;
+        return Ok(Json(json!({
+            "team": team_json(&team, auth.id),
+            "members": members,
+        })));
+    }
 
     let members = sqlx::query_as::<_, MemberRow>(
         r#"
@@ -469,32 +530,24 @@ async fn get_team(
             .fetch_one(&state.db)
             .await?;
 
-    // The invitations still waiting (they hold a seat), for the owner only:
-    // members don't see who else was invited.
-    let invites = if team.owner_id == auth.id {
-        sqlx::query_as::<_, InviteRow>(
-            r#"
-            SELECT id, email, created_at, expires_at FROM pending_invites
-            WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW()
-            ORDER BY created_at
-            "#,
-        )
-        .bind(id)
-        .fetch_all(&state.db)
-        .await?
-    } else {
-        Vec::new()
-    };
+    // The invitations still waiting (they hold a seat).
+    let invites = sqlx::query_as::<_, InviteRow>(
+        r#"
+        SELECT id, email, created_at, expires_at FROM pending_invites
+        WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW()
+        ORDER BY created_at
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
 
-    let mut body = json!({
+    Ok(Json(json!({
         "team": team,
         "members": members,
         "used_seats": used_seats,
-    });
-    if team.owner_id == auth.id {
-        body["invites"] = json!(invites);
-    }
-    Ok(Json(body))
+        "invites": invites,
+    })))
 }
 
 #[derive(sqlx::FromRow, Serialize)]
@@ -1904,6 +1957,75 @@ mod db_tests {
             .execute(db)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_member_sees_only_the_owner_and_the_teammates_they_share_with() {
+        let (app, db, _g) = app().await;
+        let (owner, ana, bo, cy, dan, eve) = (
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+        );
+        let t = team(&db, owner, &[ana, bo, cy, dan, eve], 10).await;
+        // Ana shares a collection with Bo; Cy shares an item with her; she
+        // shares a live code with Dan. Eve shares nothing with her.
+        collection(&db, t, &[(ana, "view"), (bo, "manage")]).await;
+        let share = Uuid::new_v4();
+        sqlx::query("INSERT INTO shares (id, team_id, owner_id, item_id, whole, encrypted_item) VALUES ($1, $2, $3, $4, true, 'x')")
+            .bind(share).bind(t).bind(cy).bind(Uuid::new_v4())
+            .execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO share_grants (share_id, user_id, role, wrapped_key) VALUES ($1, $2, 'view', 'k')")
+            .bind(share).bind(ana)
+            .execute(&db).await.unwrap();
+        let code: Uuid = sqlx::query_scalar("INSERT INTO shared_codes (owner_id, team_id, account_name, encrypted_secret, sharing_key_iv) VALUES ($1, $2, 'n', 's', 'iv') RETURNING id")
+            .bind(ana).bind(t)
+            .fetch_one(&db).await.unwrap();
+        sqlx::query("INSERT INTO share_access (shared_code_id, user_id) VALUES ($1, $2)")
+            .bind(code)
+            .bind(dan)
+            .execute(&db)
+            .await
+            .unwrap();
+
+        let ids = |b: &Value| -> std::collections::HashSet<String> {
+            b["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|m| m["user_id"].as_str().unwrap().to_string())
+                .collect()
+        };
+        let (s, b) = call(&app, ana, Method::GET, &format!("/teams/{t}"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        let want: std::collections::HashSet<String> = [owner, ana, bo, cy, dan]
+            .iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(ids(&b), want);
+        // No seats, subscription or invitations for a member.
+        assert!(b.get("used_seats").is_none() && b.get("invites").is_none());
+        assert!(
+            b["team"].get("seat_limit").is_none()
+                && b["team"].get("stripe_subscription_id").is_none()
+        );
+        let (_, mine) = call(&app, ana, Method::GET, "/teams", None).await;
+        assert!(mine.get("seat_limit").is_none() && mine["name"] == "Acme");
+
+        // Eve shares nothing: she sees the owner and herself only.
+        let (_, b) = call(&app, eve, Method::GET, &format!("/teams/{t}"), None).await;
+        let want: std::collections::HashSet<String> =
+            [owner, eve].iter().map(|u| u.to_string()).collect();
+        assert_eq!(ids(&b), want);
+
+        // The owner sees everyone, with the seats.
+        let (_, b) = call(&app, owner, Method::GET, &format!("/teams/{t}"), None).await;
+        assert_eq!(ids(&b).len(), 6);
+        assert_eq!(b["used_seats"], 6);
+        assert_eq!(b["team"]["seat_limit"], 10);
     }
 
     /// A real 2-of-2 payload for `secret`: (encrypted_secret, iv, K1, K2), base64.

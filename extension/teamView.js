@@ -267,6 +267,7 @@ function renderMembersTab(detail) {
   detail.innerHTML = `${teamHeadHTML(d)}
     <div class="ag-sec">Members ${`<span class="ag-count">${d.members.length}</span>`}${d.isOwner ? `<button type="button" class="ag-btn link sm" data-act="invite">${SH_I.plus}Invite</button>` : ''}</div>
     <div class="ag-card" id="team-members">${[...d.members].sort(ownerFirst).map(row).join('')}</div>
+    ${d.isOwner ? '' : '<div class="ag-note team-members-note">You see the owner and the teammates you share something with (a collection, an item or a live 2FA code), not the whole team.</div>'}
     ${d.isOwner && d.invites?.length ? `<div class="ag-sec">Invited <span class="ag-count">${d.invites.length}</span></div>
       <div class="ag-card team-invites">${d.invites.map(i => `<div class="ag-row team-invite" data-id="${esc(i.id)}"><span class="sh-pav" style="background:var(--surface-2, #eee);color:var(--ink-3, #666)">${SH_I.user}</span>
         <span class="ag-grow"><span class="ag-t1">${esc(i.email)}</span><span class="ag-t2">Invited ${esc(teamAgo(i.created_at))} · ${esc(teamLeft(i.expires_at))}</span></span>
