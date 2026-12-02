@@ -3743,6 +3743,7 @@ async function renderNotices(data) {
   const session = _noticesSession;
   if (data === undefined) data = await chrome.runtime.sendMessage({ action: 'refreshNotices' }).catch(() => null);
   if (session !== _noticesSession) return;
+  const invitesBefore = JSON.stringify(_notices.invites.map(i => [i.token, i.team_name, i.inviter]));
   if (data) _notices = { invites: data.invites || [], notices: data.notices || [], agents: data.agents || { pending: 0, requests: 0 } };
   const agentsWaiting = (_notices.agents?.pending || 0) + (_notices.agents?.requests || 0);
   updateAgentsDot(agentsWaiting);
@@ -3751,6 +3752,10 @@ async function renderNotices(data) {
   document.getElementById('notices-count').textContent = n > 99 ? '99+' : String(n);
   if (!n) closeNotices();
   else if (document.getElementById('notices-menu').style.display !== 'none') fillNotices();
+  // The Team tab's intro (no team yet) shows invitations waiting on top.
+  // Only when they changed (a name being typed there stays).
+  if (data && JSON.stringify(_notices.invites.map(i => [i.token, i.team_name, i.inviter])) !== invitesBefore
+    && document.getElementById('team-panel').style.display !== 'none' && document.querySelector('#team-detail .ti-hero')) renderTeamPanel();
 }
 
 const INVITE_ERRORS = {
@@ -5698,8 +5703,7 @@ async function renderSharedCodes() {
   try {
     team = await Sharing.getMyTeam();
     if (stale()) return;
-    // Show the Team nav tab whenever the user belongs to a team.
-    document.getElementById('nav-team').style.display = (team && team.id) ? '' : 'none';
+    // The Team tab is always there: without a team it says what Team does.
     if (!team || !team.id) { section.style.display = 'none'; return; }
     // Team name in the sync panel.
     const nameEl = document.getElementById('sync-team-name');
