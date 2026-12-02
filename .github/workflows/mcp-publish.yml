@@ -64,12 +64,14 @@ jobs:
           test "$(node -p 'require("./server.json").packages[0].version')" = "$v"
 
       # The registry checks the version on npm, which shows a new release a
-      # minute or two after it's published: wait for it (up to 10 min).
+      # minute or two after it's published: wait for it (up to 10 min; each
+      # request gives up after 15 s, and the step after 12 min whatever happens).
       - name: Wait for the version on npm
+        timeout-minutes: 12
         run: |
           v=$(node -p 'require("./package.json").version')
           for i in $(seq 1 60); do
-            curl -sSf "https://registry.npmjs.org/@otpilot%2Fmcp/$v" > /dev/null && exit 0
+            curl -sSf --connect-timeout 10 --max-time 15 "https://registry.npmjs.org/@otpilot%2Fmcp/$v" > /dev/null && exit 0
             echo "@otpilot/mcp@$v not on npm yet ($i)"; sleep 10
           done
           echo "@otpilot/mcp@$v never showed up on npm"; exit 1
