@@ -124,6 +124,27 @@ test('on: a single-page app showing its sign-in again (after the pause) is signe
   await expect(site.locator('#who')).toHaveText('me@example.com:pw-123');
 });
 
+test('on: a password confirmation (re-authentication, delete account) is never filled or submitted on its own', async ({ context, extensionId }) => {
+  const page = button => `<!doctype html><body><h1>Delete your account</h1><form action="deleted.html" method="get">
+    ${button.includes('email') ? '<input type="email" name="email" autocomplete="username">' : ''}
+    <input type="password" name="password" autocomplete="current-password"><button>${button.replace('email ', '')}</button></form></body>`;
+  await context.route('https://acct.example/**', route => {
+    const url = route.request().url();
+    const body = url.includes('deleted') ? '<p>Deleted</p>' : page(decodeURIComponent(new URL(url).searchParams.get('b') || 'Confirm'));
+    return route.fulfill({ contentType: 'text/html', body });
+  });
+  await popupWith(context, extensionId, [{ ...nav, urls: 'acct.example' }], { autoSignInOnLoad: true });
+  for (const b of ['Confirm', 'Continue', 'Delete account', 'email Delete account']) {
+    const site = await context.newPage();
+    await site.goto(`https://acct.example/confirm?b=${encodeURIComponent(b)}`);
+    await expect(site.locator('#otpilot-login-fill')).toBeVisible();
+    await site.waitForTimeout(800);
+    await expect(site.locator('input[name="password"]')).toHaveValue('');
+    await expect(site).not.toHaveURL(/deleted/);
+    await site.close();
+  }
+});
+
 test('off (the default), or with two logins for the site, nothing is filled without a click', async ({ context, extensionId }) => {
   const popup = await popupWith(context, extensionId, [nav]);
   const site = await context.newPage();

@@ -395,7 +395,7 @@
       _pageLogins = res.state === 'setup' ? null : res;
       syncBadges();
       const offered = forFields(autoOffered(res), fields);
-      if (res.state === 'unlocked' && offered.logins.length && await autoSignIn()) return;
+      if (res.state === 'unlocked' && offered.logins.length && await autoSignIn(fields)) return;
       // The corner offer opens on its own only for a login with a password
       // (a 2FA-only login is in the field's dropdown, not on every page).
       if (_dismissed || res.state === 'setup' || !offered.logins.some(l => l.hasPassword !== false)) return;
@@ -1927,8 +1927,25 @@
   // covers the page, once per tab and site) and, when it may, starts a launch
   // for this tab — filled and submitted like "Open & sign in", the password
   // released once. Top frame only.
-  async function autoSignIn() {
-    if (IN_FRAME || _launch === true) return false;
+  // Only with evidence the form signs in: a password field alone (a
+  // re-authentication: "confirm your password to delete the account") must
+  // never be submitted on its own. A username step was already found by its
+  // sign-in evidence (findUsernameOnlyField). A username + password form
+  // needs a button that reads like signing in (readsSignIn); a password
+  // alone, one that says so outright (not "Continue" / "Confirm").
+  const SIGNS_IN_OUTRIGHT = /\b(sign\s*in|log\s*in|login|log\s*on|iniciar|ingresar|acceder|entrar|connexion|se\s+connecter|anmelden|einloggen)\b/i;
+  const DESTRUCTIVE = /\b(delete|remove|deactivate|disable|close\s+account|eliminar|borrar|desactivar|dar\s+de\s+baja|supprimer)\b/i;
+  function signInEvidence(fields) {
+    if (!fields.password) return true;
+    const b = passwordButtonFor(fields.password);
+    if (!b || !isVisible(b)) return false;
+    const label = buttonLabel(b);
+    if (DESTRUCTIVE.test(label) || NOT_SUBMIT.test(label) || NOT_SIGN_IN.test(label)) return false;
+    return fields.username ? readsSignIn(b) : SIGNS_IN_OUTRIGHT.test(label);
+  }
+
+  async function autoSignIn(fields) {
+    if (IN_FRAME || _launch === true || !signInEvidence(fields)) return false;
     let res;
     try { res = await chrome.runtime.sendMessage({ action: 'vaultAutoSignIn' }); } catch { return false; }
     if (!res?.ok) return false;
