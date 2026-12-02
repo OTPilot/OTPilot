@@ -363,7 +363,7 @@ async fn create_team(
     Json(body): Json<CreateTeamRequest>,
 ) -> Result<Json<Value>> {
     if let Some(existing) = find_user_team(&state.db, auth.id).await? {
-        return Ok(Json(json!(existing)));
+        return Ok(Json(team_json(&existing, auth.id)));
     }
     let plan = user_plan(&state.db, auth.id).await?;
     if !is_team_plan(&plan) {
@@ -2014,6 +2014,12 @@ mod db_tests {
         );
         let (_, mine) = call(&app, ana, Method::GET, "/teams", None).await;
         assert!(mine.get("seat_limit").is_none() && mine["name"] == "Acme");
+        // POST /teams answers a member with their team, without billing too.
+        let (_, posted) = call(&app, ana, Method::POST, "/teams", Some(json!({}))).await;
+        assert!(
+            posted.get("seat_limit").is_none() && posted.get("stripe_subscription_id").is_none()
+        );
+        assert_eq!(posted["name"], "Acme");
 
         // Eve shares nothing: she sees the owner and herself only.
         let (_, b) = call(&app, eve, Method::GET, &format!("/teams/{t}"), None).await;
