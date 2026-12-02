@@ -97,9 +97,28 @@ export function installFakeShares(page) {
       return reply(400, {});
     };
     // The popup's team lookups (sharing.js has its own fetch) use the fake too.
+    // Live 2FA codes (2-of-2, /teams/:id/codes): `S.codes`, my shared codes
+    // ({ id, account_name, account_email, secret, recipient_ids }).
+    S.codes = [];
     if (typeof Sharing !== 'undefined') {
       Sharing.getMyTeam = async () => (await CloudSync.api('/teams')).json();
       Sharing.getMembers = async id => (await (await CloudSync.api(`/teams/${id}`)).json()).members;
+      Sharing.getTeam = async id => (await CloudSync.api(`/teams/${id}`)).json();
+      Sharing.getMyCodes = async () => [...S.codes].reverse().map(({ secret, ...c }) => ({ ...c, recipients: c.recipient_ids.length, recipient_ids: [...c.recipient_ids] }));
+      Sharing.shareCode = async (teamId, name, email, secret, recipients) => {
+        if (recipients.some(r => !r.public_key)) throw new Error('not set up');
+        S.codes.push({ id: crypto.randomUUID(), account_name: name, account_email: email || null, secret, recipient_ids: recipients.map(r => r.user_id) });
+        S.calls.push('POST codes');
+        return true;
+      };
+      Sharing.revokeCode = async (teamId, id) => { S.codes = S.codes.filter(c => c.id !== id); S.calls.push('DELETE code'); return true; };
+      Sharing.revokeAccess = async (teamId, id, uid) => {
+        const c = S.codes.find(x => x.id === id);
+        if (!c) return false;
+        c.recipient_ids = c.recipient_ids.filter(u => u !== uid);
+        S.calls.push('DELETE code access');
+        return true;
+      };
     }
     // Opens a share's copy as Bob would: his private key unwraps the SK.
     S.openAsBob = async shareId => {

@@ -1135,53 +1135,78 @@ function sharingChanged() {
 async function mySharesCached() {
   if (Date.now() - _mySharesCache.at < 30000 && _mySharesCache.list) return _mySharesCache;
   const list = await VaultShares.mine();
-  let members = [];
-  try { const team = await Sharing.getMyTeam(); members = team ? await Sharing.getMembers(team.id) : []; } catch { /* names fall back */ }
-  _mySharesCache = { at: Date.now(), list, members };
+  let members = [], codes = [];
+  try {
+    const team = await Sharing.getMyTeam();
+    members = team ? await Sharing.getMembers(team.id) : [];
+    if (team) codes = await Sharing.getMyCodes(team.id).catch(() => []);
+  } catch { /* names fall back */ }
+  _mySharesCache = { at: Date.now(), list, members, codes };
   return _mySharesCache;
 }
 
+// A card under the account: who shared it with this user (through what, and
+// their access), or — an own item — who it's shared with (each person or
+// collection, and what they have; its live 2FA codes too), and a way to the
+// share page. Team plans only.
 function homeSharingSection(acc) {
   const holder = document.createElement('div');
   if (!_teamPlan) return holder;
+  const card = html => {
+    const el = document.createElement('div');
+    el.innerHTML = html;
+    return el.firstElementChild;
+  };
   if (acc._shared) {
     const e = acc._shared;
-    const rows = [];
+    const access = e.role === 'edit' || e.role === 'manage' ? 'Can edit' : 'Can view';
+    let row;
     if (e.share) {
-      rows.push(homeRow({ label: 'Shared by', value: e.share.owner?.email || 'A teammate' }));
+      const owner = e.share.owner?.email || 'A teammate';
       const via = (e.share.via || []).filter(v => v.collection_id).map(v => collections.find(c => c.id === v.collection_id)?.name).filter(Boolean);
-      rows.push(homeRow({ label: 'Through', value: (e.share.via || []).some(v => v.user_id) ? ['You directly', ...via].join(', ') : via.join(', ') || 'A collection' }));
+      const direct = (e.share.via || []).some(v => v.user_id);
+      const through = [direct ? 'you directly' : '', ...via.map(n => `<b>${esc(n)}</b>`)].filter(Boolean).join(', ') || 'a collection';
+      row = homeShareRowHTML(personAv(owner), `${owner} shared it`, `through ${through}`);
     } else {
-      rows.push(homeRow({ label: 'Collection', value: e.collectionName }));
+      const c = collections.find(x => x.id === e.cid);
+      row = homeShareRowHTML(collAv(), e.collectionName || 'Collection', `In this collection${c ? ` · ${esc(peopleCount(c.members))}` : ''}`);
     }
-    rows.push(homeRow({ label: 'Access', value: e.role === 'edit' || e.role === 'manage' ? 'Can edit' : 'Can view' }));
-    holder.appendChild(homeSection('Shared with you', rows));
+    const what = e.share ? (e.share.whole ? 'Everything' : 'Some fields') : 'Everything';
+    holder.appendChild(homeSection('Shared with you', [card(`<div class="home-sh">${row}
+      <div class="home-sh-row home-sh-access"><span class="home-cred-label">Access</span><span class="ag-grow ag-t1">${access}</span><span class="ag-pill">${what}</span></div></div>`)]));
     return holder;
   }
   const id = acc._id;
   (async () => {
     let cache;
     try { cache = await mySharesCached(); } catch { return; }
+    const key = await VaultKeys.getKey().catch(() => null);
+    const stored = key && await VaultStore.get(id, key).catch(() => null);
     if (!holder.isConnected || homeAccount()?._id !== id) return;
-    const grants = cache.list.filter(s => s.item_id === id).flatMap(s => s.grants.map(g => ({ g, whole: s.whole })));
-    const rows = grants.map(({ g, whole }) => homeRow({
-      label: g.role === 'edit' ? 'Can edit' : 'Can view',
-      value: g.user_id
-        ? (cache.members.find(m => m.user_id === g.user_id)?.email || 'A teammate')
-        : `Collection "${collections.find(c => c.id === g.collection_id)?.name || 'collection'}"`
-          + (whole ? '' : ' · some fields'),
-    }));
+    const email = uid => cache.members.find(m => m.user_id === uid)?.email || 'A teammate';
+    const rows = [];
+    for (const s of cache.list.filter(x => x.item_id === id)) {
+      for (const g of s.grants) {
+        const what = `${stored ? shareWhat(stored, s).label : s.whole ? 'Everything' : 'Some fields'} · can ${g.role === 'edit' ? 'edit' : 'view'}`;
+        if (g.user_id) rows.push(homeShareRowHTML(personAv(email(g.user_id)), email(g.user_id), esc(what)));
+        else {
+          const c = collections.find(x => x.id === g.collection_id);
+          rows.push(homeShareRowHTML(collAv(), collName(c), esc(`${collSub(c)} · ${what}`)));
+        }
+      }
+    }
+    // Its live 2FA codes (matched by name + username, like the badges).
+    const codes = stored ? codesOfItem(cache.codes, stored) : (cache.codes || []).filter(x => x.account_name === (acc.name || '') && (x.account_email || '') === (acc.email || ''));
+    for (const c of codes) {
+      for (const uid of c.recipient_ids || []) rows.push(homeShareRowHTML(personAv(email(uid)), email(uid), 'Live 2FA codes only'));
+    }
     const manage = document.createElement('button');
     manage.className = 'home-sec-link';
     manage.textContent = rows.length ? 'Manage…' : 'Share…';
     manage.addEventListener('click', () => showView('accounts', { openItemId: id, openShare: true }));
-    if (!rows.length) {
-      const none = document.createElement('div');
-      none.className = 'home-rel-empty';
-      none.textContent = 'Not shared with anyone';
-      rows.push(none);
-    }
-    holder.appendChild(homeSection(grants.length ? `Shared with · ${grants.length}` : 'Sharing', rows, manage));
+    const body = rows.length ? card(`<div class="home-sh">${rows.join('')}</div>`)
+      : card('<div class="home-rel-empty">Not shared with anyone</div>');
+    holder.appendChild(homeSection(rows.length ? `Shared with · ${rows.length}` : 'Sharing', [body], manage));
   })();
   return holder;
 }
@@ -1667,8 +1692,12 @@ ${esc(acc.urls || '')}</textarea>
       <textarea class="acc-notes" placeholder="Anything else worth keeping: recovery codes, security answers…">
 ${esc(acc.notes || '')}</textarea>
     </div>`;
+  // Name · Username · Password · 2FA · Websites → Advanced settings (what
+  // they control) → Tags · Notes · Custom fields · Related → AI agents → Sharing.
   const extras = notesField + customFieldsHTML(acc.customFields) + relatedHTML(acc)
-    + (_draftBase.some(b => b._id === acc._id) ? agentsSectionHTML(acc) : '');
+    + (_draftBase.some(b => b._id === acc._id) ? agentsSectionHTML(acc) : '')
+    + sharingSectionHTML(acc);
+  const advanced = advancedSettingsHTML(acc.autofill, acc.autoLogin);
   const body = document.createElement('div');
   body.className = 'acc-body open';
   body.innerHTML = `
@@ -1680,15 +1709,8 @@ ${esc(acc.notes || '')}</textarea>
       </span>
     </div>
     ${compact
-      ? nameField + secretField + userField + urlsField + passwordField + tagFieldsHTML(acc) + extras
-      : nameField + userField + passwordField + tagFieldsHTML(acc) + secretField + urlsField + extras}
-    ${advancedSettingsHTML(acc.autofill, acc.autoLogin)}
-    <div class="acc-share">
-      <button type="button" class="btn-share-team" title="Teammates get live codes; the 2FA secret itself is never revealed">↗ Share 2FA code only</button>
-      <div class="share-hint share-hint-codes">Teammates get live codes only, never the secret. Copies, fills and refreshes are logged (just viewing, at most every 10 minutes), and when you revoke it they can't make codes anymore.</div>
-      <div class="share-picker" style="display:none"></div>
-    </div>
-    ${collectionControlsHTML(acc)}`;
+      ? nameField + secretField + userField + urlsField + passwordField + advanced + tagFieldsHTML(acc) + extras
+      : nameField + userField + passwordField + secretField + urlsField + advanced + tagFieldsHTML(acc) + extras}`;
 
   body.querySelector('.btn-add-password')?.addEventListener('click', e => {
     acc._showPassword = true;
@@ -1745,18 +1767,11 @@ ${esc(acc.notes || '')}</textarea>
     if (head) head.innerHTML = esc(e.target.value.trim() || `Account ${idx + 1}`) + sharedBadgeHTML(findSharedCode(draft[idx]));
   });
 
-  mountCollectionControls(body, acc);
-
-  // ── Share with team ──
-  body.querySelector('.btn-share-team').addEventListener('click', () => {
-    syncOpenAccToDraft();
-    openSharePicker(body.querySelector('.share-picker'), draft[idx]);
-  });
-
   mountCategoryChooser(body);
   mountCustomFields(body);
   mountRelated(body, acc);
   mountAgentsSection(body);
+  mountSharingSection(body, acc);
 
   container.innerHTML = '';
   container.appendChild(body);
@@ -2548,7 +2563,8 @@ ${esc(item.notes || '')}</textarea>
     ${customFieldsHTML(VaultAccounts.customFieldsOf(item), isSharedEntry(entry) && entry.role === 'view')}
     ${relatedHTML(entry)}
     ${tagFieldsHTML(entry)}
-    ${collectionControlsHTML(entry)}`;
+    ${collectionControlsHTML(entry)}
+    ${sharingSectionHTML(entry)}`;
 
   body.querySelectorAll('.item-field').forEach(inp => inp.addEventListener('input', () => { inp.dataset.dirty = '1'; }));
   const shared = isSharedEntry(entry);
@@ -2567,7 +2583,7 @@ ${esc(item.notes || '')}</textarea>
     inp.type = reveal ? 'text' : 'password';
     e.currentTarget.innerHTML = reveal ? SVG_EYE_OFF : SVG_EYE;
   });
-  mountCollectionControls(body, entry);
+  mountSharingSection(body, entry);
 
   // An item shared with me: its owner deletes it. Given to me directly, I
   // can leave it; through a collection, the collection's managers decide.
@@ -3007,223 +3023,19 @@ async function sshKeyChanged(idx, value) {
 }
 
 // ── Collections in the editor ──
-// A shared item: "Save to <collection>" (edit/manage). A saved personal item
-// or login: "Move to collection…" (re-encrypted under the collection key,
-// then removed from the personal vault).
+// A shared item: where Save writes it ("Save to <collection>", edit/manage).
+// An own item's sharing is its "Sharing" section (shareView.js).
 function collectionControlsHTML(entry) {
-  if (isSharedEntry(entry)) {
-    // Saved with the footer's Save (syncVaultFooter): just say where.
-    if (entry.share) {
-      return entry.role === 'view'
-        ? `<div class="coll-meta">Shared with you by ${esc(entry.collectionName)} — view only.</div>`
-        : `<div class="coll-meta">Shared with you by ${esc(entry.collectionName)} — Save updates it for everyone it's shared with.</div>`;
-    }
+  if (!isSharedEntry(entry)) return '';
+  // Saved with the footer's Save (syncVaultFooter): just say where.
+  if (entry.share) {
     return entry.role === 'view'
-      ? `<div class="coll-meta">View only — ask a manager of "${esc(entry.collectionName)}" for edit access.</div>`
-      : `<div class="coll-meta">In the collection "${esc(entry.collectionName)}" — Save updates it there.</div>`;
+      ? `<div class="coll-meta">Shared with you by ${esc(entry.collectionName)} — view only.</div>`
+      : `<div class="coll-meta">Shared with you by ${esc(entry.collectionName)} — Save updates it for everyone it's shared with.</div>`;
   }
-  // A saved personal item, on a team plan: share it.
-  if (!_teamPlan || !entry._id || !_draftBase.some(b => b._id === entry._id)) return '';
-  return `<div class="acc-field share-item-field">
-    <button type="button" class="btn-share-team btn-share-item">Share…</button>
-    <div class="share-hint share-hint-item">Teammates get a copy of the item (or the parts you pick), end-to-end encrypted. What they've seen they can keep, even after you stop sharing.</div>
-  </div>`;
-}
-
-function mountCollectionControls(body, entry) {
-  body.querySelector('.btn-share-item')?.addEventListener('click', () => openShareSheet(entry));
-}
-
-// Sharing has its own sheet over the item editor, with its own Share button:
-// the vault's Cancel / Save are hidden meanwhile (they'd save the item, not
-// the share), and ← goes back to the item as it was.
-function openShareSheet(entry) {
-  closeShareSheet();
-  const sheet = document.createElement('div');
-  sheet.id = 'share-sheet';
-  sheet.innerHTML = `<div class="ss-head">
-      <button type="button" class="ss-back" aria-label="Back to the item">←</button>
-      <div class="ss-grow"><div class="ss-title">Share “${esc(entry.name || 'this item')}”</div>
-        <div class="ss-sub">Nothing is shared until you press Share</div></div>
-    </div>
-    <div class="share-panel"></div>`;
-  // #acc-detail is the scroll container: the sheet covers its top, so bring
-  // that into view (and back to where the user was on close).
-  const detail = document.getElementById('acc-detail');
-  sheet.dataset.scrollTop = detail.scrollTop;
-  detail.scrollTop = 0;
-  detail.appendChild(sheet);
-  sheet.querySelector('.ss-back').addEventListener('click', closeShareSheet);
-  renderSharePanel(sheet.querySelector('.share-panel'), entry._id);
-}
-
-function closeShareSheet() {
-  const sheet = document.getElementById('share-sheet');
-  if (!sheet) return;
-  const detail = sheet.parentElement;
-  sheet.remove();
-  if (detail) detail.scrollTop = Number(sheet.dataset.scrollTop) || 0;
-}
-
-// ── Share an item (docs/sharing.md) ──
-// Who it's shared with now (each grant removable), then a new share:
-// teammates and collections, what to share (everything by default), and
-// whether they can edit (only when everything is shared).
-async function renderSharePanel(panel, itemId) {
-  sharingChanged(); // Home's Sharing section reads the shares again
-  panel.innerHTML = '<div class="share-msg">Loading…</div>';
-  const key = await VaultKeys.getKey();
-  const item = key && await VaultStore.get(itemId, key).catch(() => null);
-  if (!item) { panel.innerHTML = '<div class="share-msg">Save this item first.</div>'; return; }
-  let team, members = [], mine = [];
-  let myId = null;
-  try { myId = (await SupabaseAuth.getSession())?.user?.id ?? null; } catch { /* ignore */ }
-  try {
-    team = await Sharing.getMyTeam();
-    // Not me (by id, or by my public key when the session isn't loaded yet).
-    const myKey = await TeamKeys.getPublicKeyB64().catch(() => null);
-    members = team ? (await Sharing.getMembers(team.id)).filter(m => m.user_id !== myId && !(myKey && m.public_key === myKey)) : [];
-    mine = (await VaultShares.mine()).filter(s => s.item_id === itemId);
-  } catch { panel.innerHTML = '<div class="share-msg">Could not load your team — check your connection.</div>'; return; }
-  const who = g => (g.user_id
-    ? (members.find(m => m.user_id === g.user_id)?.email || 'a teammate')
-    : `Collection "${collections.find(c => c.id === g.collection_id)?.name || 'collection'}"`);
-  const parts = VaultShares.parts(item);
-  // A login's sign-in: username, password, 2FA, websites.
-  const signinParts = item.type === 'login'
-    ? parts.filter(p => ['f:username', 'f:password', 'totp', 'urls'].includes(p.key)).map(p => p.key) : [];
-  const label = s => {
-    const mineShare = (item.shares || []).find(x => x.id === s.id);
-    if (!mineShare) return s.whole ? 'everything' : 'some fields';
-    if (mineShare.whole) return 'everything';
-    return parts.filter(p => (mineShare.parts || []).includes(p.key)).map(p => p.label).join(', ') || 'the name only';
-  };
-  const current = mine.flatMap(s => s.grants.map(g => ({ s, g })));
-  const writable = collections.filter(c => c.key && c.role !== 'view');
-  // Who already has it: listed under "Shared with" (where their access is
-  // changed), not offered again — sharing again used to rewrite their grant
-  // with whatever role was picked below.
-  const hasUser = new Set(current.map(({ g }) => g.user_id).filter(Boolean));
-  const hasColl = new Set(current.map(({ g }) => g.collection_id).filter(Boolean));
-  const offer = (cls, id, text, { off = false, note = '' } = {}) => `<label class="share-recip"><input type="checkbox" class="${cls}" value="${esc(id)}" ${off ? 'checked disabled' : ''}${!off && note ? 'disabled' : ''}> ${esc(text)}${off ? ' <span class="share-dim">(shared)</span>' : note ? ` <span class="share-dim">(${note})</span>` : ''}</label>`;
-  // The role of a grant changes in place (no key involved); editing is for
-  // a whole-item copy.
-  const roleSelect = ({ s, g }, i) => `<select class="share-grant-role" data-i="${i}" title="Change their access">
-      <option value="view" ${g.role === 'view' ? 'selected' : ''}>can view</option>
-      <option value="edit" ${g.role === 'edit' ? 'selected' : ''} ${s.whole ? '' : 'disabled'}>can edit</option>
-    </select>`;
-  panel.innerHTML = `
-    <div class="ss-body">
-    ${current.length ? `<div class="share-section"><div class="share-title">Already has it</div>
-      ${current.map(({ s, g }, i) => `<div class="share-grant" data-i="${i}">
-        <span><b>${esc(who(g))}</b> · ${roleSelect({ s, g }, i)} · ${esc(label(s))}</span>
-        <button type="button" class="btn-del share-remove" data-i="${i}">Remove</button></div>`).join('')}</div>` : ''}
-    <div class="share-section"><div class="share-title">1 · With</div>
-      ${members.length ? members.map(m => offer('share-user', m.user_id, m.email || m.user_id, { off: hasUser.has(m.user_id), note: m.public_key ? '' : 'not set up' })).join('') : '<div class="share-msg">No teammates yet.</div>'}
-      ${writable.map(c => offer('share-coll', c.id, `Collection "${c.name || 'collection'}"`, { off: hasColl.has(c.id) })).join('')}
-    </div>
-    <div class="share-section"><div class="share-title">2 · What</div>
-      <div class="ss-presets">
-        <button type="button" class="ss-preset" data-preset="all">Everything</button>
-        ${signinParts.length && signinParts.length < parts.length ? '<button type="button" class="ss-preset" data-preset="signin">Sign-in only</button>' : ''}
-        <button type="button" class="ss-preset" data-preset="none">Name only</button>
-      </div>
-      <label class="share-recip"><input type="checkbox" class="share-part" value="" checked disabled> Name</label>
-      ${parts.map(p => `<label class="share-recip"><input type="checkbox" class="share-part" value="${esc(p.key)}" checked> ${esc(p.label)}</label>`).join('')}
-      ${parts.some(p => p.key === 'totp') ? '<div class="share-hint share-hint-totp">"2FA code" gives the secret itself: they can keep making codes. To give live codes without the secret, use "Share 2FA code only".</div>' : ''}
-    </div>
-    <div class="share-section ss-can"><div class="share-title">3 · They can</div>
-      <select class="share-role"><option value="view">View</option><option value="edit">Edit</option></select>
-    </div>
-    </div>
-    <div class="ss-foot">
-      <div class="ss-summary"></div>
-      <button type="button" class="btn-cancel ss-cancel">Cancel</button>
-      <button type="button" class="btn-crypto-ok share-confirm">Share</button>
-    </div>`;
-  const role = panel.querySelector('.share-role');
-  const chosenParts = () => [...panel.querySelectorAll('.share-part:checked')].map(c => c.value).filter(Boolean);
-  const everything = () => chosenParts().length === parts.length;
-  // Editing is for a copy of the whole item.
-  const syncRole = () => {
-    const editOpt = role.querySelector('option[value="edit"]');
-    editOpt.disabled = !everything();
-    if (!everything()) role.value = 'view';
-  };
-  // What pressing Share will do, said before it's pressed.
-  const summary = () => {
-    const n = panel.querySelectorAll('.share-user:checked:not(:disabled)').length;
-    const c = panel.querySelectorAll('.share-coll:checked:not(:disabled)').length;
-    const to = [n ? `${n} ${n === 1 ? 'person' : 'people'}` : '', c ? `${c} collection${c === 1 ? '' : 's'}` : ''].filter(Boolean).join(' + ');
-    const what = everything() ? 'Everything'
-      : signinParts.length && chosenParts().length === signinParts.length && signinParts.every(k => chosenParts().includes(k)) ? 'Sign-in'
-        : chosenParts().length ? `${chosenParts().length} field${chosenParts().length === 1 ? '' : 's'}` : 'The name';
-    panel.querySelector('.ss-summary').innerHTML = to ? `${esc(what)} → <b>${esc(to)}</b>, can ${role.value}` : 'Pick who gets it';
-    panel.querySelector('.share-confirm').disabled = !to;
-  };
-  panel.querySelectorAll('.ss-preset').forEach(b => b.addEventListener('click', () => {
-    const want = b.dataset.preset === 'all' ? parts.map(p => p.key) : b.dataset.preset === 'signin' ? signinParts : [];
-    panel.querySelectorAll('.share-part:not(:disabled)').forEach(c => { c.checked = want.includes(c.value); });
-    syncRole();
-    summary();
-  }));
-  panel.querySelectorAll('.share-part').forEach(c => c.addEventListener('change', () => { syncRole(); summary(); }));
-  panel.querySelectorAll('.share-user, .share-coll').forEach(c => c.addEventListener('change', summary));
-  role.addEventListener('change', summary);
-  panel.querySelector('.ss-cancel').addEventListener('click', closeShareSheet);
-  summary();
-  panel.querySelectorAll('.share-remove').forEach(btn => btn.addEventListener('click', async () => {
-    const { s, g } = current[+btn.dataset.i];
-    btn.disabled = true;
-    try {
-      const k = await VaultKeys.getKey();
-      const stored = await VaultStore.get(itemId, k);
-      const next = await VaultShares.unshare(stored, s.id, g);
-      if (next !== stored) await VaultShares.attach(itemId, next.shares, k);
-      setStatus(`Stopped sharing with ${who(g)}`);
-    } catch { setStatus('Could not remove — check your connection', false); }
-    renderSharePanel(panel, itemId);
-  }));
-  panel.querySelectorAll('.share-grant-role').forEach(sel => sel.addEventListener('change', async () => {
-    const { s, g } = current[+sel.dataset.i];
-    sel.disabled = true;
-    try {
-      // Just this grant's role (no key involved): the item isn't rewritten,
-      // and a grant removed meanwhile isn't brought back.
-      await VaultShares.setRole(s.id, g.user_id ? { user_id: g.user_id } : { collection_id: g.collection_id }, sel.value);
-      setStatus(`${who(g)} ${sel.value === 'edit' ? 'can edit' : 'can view'} it now`);
-    } catch (err) {
-      setStatus(err?.status === 404 ? 'They were removed from it meanwhile' : 'Could not change it — check your connection', false);
-    }
-    renderSharePanel(panel, itemId);
-  }));
-  panel.querySelector('.share-confirm').addEventListener('click', async e => {
-    const btn = e.currentTarget;
-    const users = [...panel.querySelectorAll('.share-user:checked:not(:disabled)')].map(c => members.find(m => m.user_id === c.value));
-    const colls = [...panel.querySelectorAll('.share-coll:checked:not(:disabled)')].map(c => collections.find(x => x.id === c.value));
-    const grants = [...users.map(u => ({ user: u, role: role.value })), ...colls.map(c => ({ collection: c, role: role.value }))];
-    if (!grants.length) { setStatus('Pick at least one teammate or collection', false); return; }
-    // A wallet's recovery phrase or keys: whoever gets them controls its funds.
-    const risky = parts.filter(p => p.walletSecret && (everything() || chosenParts().includes(p.key)));
-    if (risky.length && !confirm(`You're sharing this wallet's ${risky.map(p => p.label.toLowerCase()).join(', ')}. Whoever gets it controls the wallet's funds, and can keep a copy even after you stop sharing. Share anyway?`)) return;
-    btn.disabled = true;
-    try {
-      const k = await VaultKeys.getKey();
-      await VaultSync.sync(k); // the item has to be on the server to be shared
-      const stored = await VaultStore.get(itemId, k);
-      const next = await VaultShares.share(stored, everything() ? null : chosenParts(), grants);
-      if (next !== stored) {
-        await VaultShares.attach(itemId, next.shares, k);
-        // Upload the item with its new share key right away, so another of
-        // my devices gets it before it can save a version without it.
-        await VaultSync.sync(k).catch(() => {});
-      }
-      setStatus(`Shared "${stored.title || 'item'}" ✓`);
-    } catch (err) {
-      setStatus(err?.message || 'Share failed', false);
-    }
-    renderSharePanel(panel, itemId);
-  });
+  return entry.role === 'view'
+    ? `<div class="coll-meta">View only — ask a manager of "${esc(entry.collectionName)}" for edit access.</div>`
+    : `<div class="coll-meta">In the collection "${esc(entry.collectionName)}" — Save updates it there.</div>`;
 }
 
 // Replaces the rows of the given ids (in the draft and its base) with fresh
@@ -3640,6 +3452,7 @@ function planOtherItems(merged) {
 }
 
 function showView(view, opts = {}) {
+  if (typeof closeAgentsOverlays === 'function') closeAgentsOverlays(); // a sheet of the view being left
   if (view !== 'settings') { clearRevealedKey(); hideCsvExport(); }
   document.getElementById('home-view').style.display      = view === 'home'     ? '' : 'none';
   document.getElementById('settings-panel').style.display = view === 'accounts' ? '' : 'none';
@@ -3658,7 +3471,7 @@ function showView(view, opts = {}) {
   if (view === 'accounts') {
     renderAccountsList(opts.openAccountIdx ?? -1, { preserveSearch: opts.preserveSearch, openItemId: opts.openItemId });
     // From Home's Sharing section: straight to the item's Share panel.
-    if (opts.openShare) document.querySelector('#acc-detail .btn-share-item')?.click();
+    if (opts.openShare && draft[openAccIdx]?._id === opts.openItemId) openShareSheet(draft[openAccIdx]);
   }
   if (view === 'sync') renderSyncPanel();
   if (view === 'team') renderTeamPanel();
@@ -5841,10 +5654,10 @@ async function silentPullSync() {
 
 // Re-renders the list rows (Home + Accounts) so a share/revoke's effect on the
 // "shared" badge shows up immediately. Deliberately does NOT touch #acc-detail:
-// renderAccDetail() would tear down and rebuild it, orphaning the very
-// .share-picker container a share/revoke handler may still be writing into
-// mid-flow. The detail header's own badge catches up next time the row is
-// (re)selected — renderAccDetail() always runs then anyway.
+// renderAccDetail() would tear down and rebuild it under the share page or
+// sheet a share/revoke handler may still be writing into mid-flow. The detail
+// header's own badge catches up next time the row is (re)selected —
+// renderAccDetail() always runs then anyway.
 function refreshSharedBadges() {
   renderAccountBar();
   if (document.getElementById('settings-panel')?.style.display !== 'none') {
@@ -5853,507 +5666,7 @@ function refreshSharedBadges() {
   }
 }
 
-// The visible-toggle entry point (bound to the "Share with team" button).
-async function openSharePicker(container, acc) {
-  if (!container) return;
-  if (container.style.display !== 'none') { container.style.display = 'none'; return; }
-  if (!acc?.secret) { setStatus('This account has no secret to share', false); return; }
-  container.style.display = '';
-  await renderSharePicker(container, acc);
-}
-
-// The actual render, reusable from the revoke handler without re-toggling
-// visibility (openSharePicker's toggle is only for the button click).
-async function renderSharePicker(container, acc) {
-  container.innerHTML = '<div class="share-msg">Loading…</div>';
-
-  const team = await Sharing.getMyTeam().catch(() => null);
-  if (!team || !team.id) {
-    container.innerHTML = `<div class="share-msg">You're not in a team. <a href="${CONFIG.DASHBOARD_URL}/dashboard/team" target="_blank">Manage team ↗</a></div>`;
-    return;
-  }
-
-  // Fetch fresh rather than trusting the startup-cached mySharedCodes — the
-  // user may have just shared/revoked this exact account from the web
-  // dashboard in another tab. A failed fetch must NOT silently fall through
-  // to the "not shared" picker — that could let an already-shared account
-  // get shared a second time (the server doesn't dedupe shared_codes rows).
-  myTeamId = team.id;
-  let freshCodes;
-  try {
-    freshCodes = await Sharing.getMyCodes(team.id);
-  } catch {
-    container.innerHTML = `<div class="share-msg">Couldn't check sharing status. <a href="#" class="share-retry">Retry ↗</a></div>`;
-    container.querySelector('.share-retry').addEventListener('click', e => { e.preventDefault(); renderSharePicker(container, acc); });
-    return;
-  }
-  mySharedCodes = freshCodes;
-  const existing = findSharedCode(acc);
-
-  if (existing) {
-    const n = existing.recipients ?? 0;
-    container.innerHTML = `
-      <div class="share-status">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-        <span class="share-status-text">Already shared with <b>${n} teammate${n === 1 ? '' : 's'}</b>. Manage individual recipients on the <a href="${CONFIG.DASHBOARD_URL}/dashboard/team" target="_blank" style="color:var(--accent-2)">web dashboard ↗</a>.</span>
-        <button type="button" class="btn-share-revoke">Revoke</button>
-      </div>`;
-    container.querySelector('.btn-share-revoke').addEventListener('click', async () => {
-      const ok = await Sharing.revokeCode(team.id, existing.id).catch(() => false);
-      if (!ok) { setStatus('Revoke failed', false); return; }
-      setStatus(`Stopped sharing "${acc.name}"`);
-      mySharedCodes = mySharedCodes.filter(c => c.id !== existing.id);
-      refreshSharedBadges();
-      renderSharePicker(container, acc); // re-render straight into the normal picker below
-    });
-    return;
-  }
-
-  let myId = null;
-  try { myId = (await SupabaseAuth.getSession())?.user?.id ?? null; } catch { /* ignore */ }
-  const members = (await Sharing.getMembers(team.id).catch(() => [])).filter(m => m.user_id !== myId);
-
-  if (!members.length) {
-    container.innerHTML = `<div class="share-msg">No teammates yet. <a href="${CONFIG.DASHBOARD_URL}/dashboard/team" target="_blank">Invite ↗</a></div>`;
-    return;
-  }
-
-  container.innerHTML = `<div class="share-recip-list">${members.map(m => `
-    <label class="share-recip">
-      <input type="checkbox" value="${esc(m.user_id)}" ${m.public_key ? '' : 'disabled'}>
-      ${esc(m.email || m.user_id)}${m.public_key ? '' : ' <span class="share-dim">(not set up)</span>'}
-    </label>`).join('')}</div>` +
-    `<button type="button" class="btn-share-confirm">Share</button>`;
-
-  container.querySelector('.btn-share-confirm').addEventListener('click', async () => {
-    const picked = [...container.querySelectorAll('input:checked')].map(cb => cb.value);
-    const recipients = members.filter(m => picked.includes(m.user_id));
-    if (!recipients.length) { setStatus('Pick at least one teammate', false); return; }
-    try {
-      const ok = await Sharing.shareCode(team.id, acc.name, acc.email, acc.secret, recipients);
-      if (ok) {
-        setStatus(`Shared "${acc.name}" ✓`);
-        container.style.display = 'none';
-        mySharedCodes = await Sharing.getMyCodes(team.id).catch(() => mySharedCodes);
-        refreshSharedBadges();
-      } else setStatus('Share failed', false);
-    } catch (e) {
-      setStatus(e?.message || 'Share failed', false);
-    }
-  });
-}
-
-// ── Team panel (nav tab) ────────────────────────────────────────────────────────
-
-async function renderTeamPanel() {
-  const nameEl = document.getElementById('team-panel-name');
-  const membersEl = document.getElementById('team-members');
-  const inviteRow = document.getElementById('team-invite-row');
-  document.getElementById('team-web-link').href = CONFIG.DASHBOARD_URL + '/dashboard/team';
-  nameEl.textContent = 'Loading…';
-  membersEl.innerHTML = '';
-  inviteRow.style.display = 'none';
-
-  const team = await Sharing.getMyTeam().catch(() => null);
-  if (!team || !team.id) { nameEl.textContent = 'No team'; return; }
-  nameEl.textContent = team.name;
-
-  let myId = null;
-  try { myId = (await SupabaseAuth.getSession())?.user?.id ?? null; } catch { /* ignore */ }
-  const isOwner = team.owner_id === myId;
-
-  const members = await Sharing.getMembers(team.id).catch(() => []);
-  renderTeamCollections(team, members, myId);
-  membersEl.innerHTML = members.map(m => `
-    <div class="acc-overflow-item" style="cursor:default">
-      <span class="acc-av acc-av-md" style="background:${accentColor(m.email || m.user_id)}">${esc(nameInitials(m.email || '?'))}</span>
-      <span class="acc-overflow-text">
-        <span class="acc-overflow-name">${esc(m.email || m.user_id)}${m.user_id === myId ? ' (you)' : ''}</span>
-        <span class="acc-overflow-email">${esc(m.role)}</span>
-      </span>
-    </div>`).join('');
-
-  if (isOwner) {
-    inviteRow.style.display = 'flex';
-    const btn = document.getElementById('team-invite-btn');
-    const input = document.getElementById('team-invite-email');
-    btn.onclick = async () => {
-      const email = input.value.trim();
-      if (!email) return;
-      btn.disabled = true;
-      try {
-        const res = await fetch(`${CONFIG.API_URL}/teams/${team.id}/invite`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await SupabaseAuth.getAccessToken()}` },
-          body: JSON.stringify({ email }),
-        });
-        if (res.ok) { input.value = ''; setStatus(`Invited ${email}`); renderTeamPanel(); }
-        else {
-          const j = await res.json().catch(() => ({}));
-          const msg = j.error === 'seat_limit_reached' ? 'Seat limit reached'
-            : j.error === 'user_already_in_team' ? 'Already in a team'
-            : 'Invite failed';
-          setStatus(msg, false);
-        }
-      } catch { setStatus('Invite failed', false); }
-      btn.disabled = false;
-    };
-  }
-}
-
-// ── Team collections (manage) ──────────────────────────────────────────────────
-// Listed in the Team tab: create, rename/delete (manage), members and roles
-// (manage), leave. Their items show in the Vault view (see sharedEntries).
-
-const ROLE_LABELS = { manage: 'Can manage', edit: 'Can edit', view: 'Can view' };
-let _openCollectionId = null;
-
-async function renderTeamCollections(team, members, myId) {
-  const box = document.getElementById('team-collections');
-  const createRow = document.getElementById('collection-create-row');
-  createRow.style.display = 'flex';
-  let list;
-  try { list = await VaultCollections.list(); } catch { box.innerHTML = '<div class="coll-meta">Could not load collections.</div>'; return; }
-  collections = list;
-  const mine = list.filter(c => c.teamId === team.id);
-  box.innerHTML = mine.length ? '' : '<div class="coll-meta">No collections yet.</div>';
-  for (const c of mine) box.appendChild(collectionRow(c, team, members, myId));
-
-  const input = document.getElementById('collection-new-name');
-  const createBtn = document.getElementById('collection-create');
-  createBtn.onclick = async () => {
-    const name = input.value.trim();
-    if (!name) { input.focus(); return; }
-    if (createBtn.disabled) return; // one at a time: a double click would make two
-    createBtn.disabled = true;
-    try {
-      const c = await VaultCollections.create(team.id, name);
-      input.value = '';
-      _openCollectionId = c.id;
-      setStatus(`Created "${name}"`);
-      await renderTeamCollections(team, members, myId);
-    } catch { setStatus('Could not create the collection', false); }
-    finally { createBtn.disabled = false; }
-  };
-}
-
-function collectionRow(c, team, members, myId) {
-  const row = document.createElement('div');
-  row.className = 'coll-row';
-  row.dataset.cid = c.id;
-  const name = c.name ?? 'Collection (key not on this device)';
-  row.innerHTML = `
-    <button class="coll-head">
-      <span class="coll-name">${esc(name)}</span>
-      <span class="coll-meta">${c.members} member${c.members === 1 ? '' : 's'} · ${esc(ROLE_LABELS[c.role] || c.role)}</span>
-    </button>
-    <div class="coll-body" style="display:none"></div>`;
-  const body = row.querySelector('.coll-body');
-  row.querySelector('.coll-head').addEventListener('click', async () => {
-    const open = body.style.display === 'none';
-    _openCollectionId = open ? c.id : null;
-    body.style.display = open ? '' : 'none';
-    if (open) await renderCollectionBody(body, c, team, members, myId);
-  });
-  if (_openCollectionId === c.id) {
-    body.style.display = '';
-    renderCollectionBody(body, c, team, members, myId);
-  }
-  return row;
-}
-
-// What's in a collection: my items shared there (removable), teammates'
-// items shared there (with their owner), and items stored in the collection
-// itself (shared before items stayed in their owner's vault).
-// The role select of an item of mine shared into collection `c` (edit only
-// for a whole copy; a member's own role still caps it).
-function collRoleSelect(share, c, i) {
-  const role = share.grants.find(g => g.collection_id === c.id)?.role || 'view';
-  return `<select class="share-grant-role coll-item-role" data-i="${i}" title="What its members can do">
-    <option value="view" ${role === 'view' ? 'selected' : ''}>can view</option>
-    <option value="edit" ${role === 'edit' ? 'selected' : ''} ${share.whole ? '' : 'disabled'}>can edit</option>
-  </select>`;
-}
-
-async function collectionItemsSection(c) {
-  const box = document.createElement('div');
-  box.className = 'coll-items';
-  box.innerHTML = '<div class="share-title">Items</div><div class="coll-meta">Loading…</div>';
-  (async () => {
-    // Teammates' items come from the shared items being loaded: wait for them.
-    await _sharedItemsLoad?.catch(() => {});
-    const rows = [];
-    let mineFailed = false;
-    try {
-      const mine = (await VaultShares.mine()).filter(s => s.grants.some(g => g.collection_id === c.id));
-      const titles = new Map([...accounts.map(a => [a._id, a.name]), ...otherItems.map(i => [i.id, i.title])]);
-      for (const s of mine) rows.push({ title: titles.get(s.item_id) || 'An item of yours', by: 'you', share: s });
-    } catch { mineFailed = true; }
-    for (const x of sharedItems) {
-      if (x.share && (x.share.via || []).some(v => v.collection_id === c.id)) rows.push({ title: x.item.title, by: x.share.owner?.email || 'a teammate' });
-      if (x.collection?.id === c.id) rows.push({ title: x.item.title, by: 'the collection' });
-    }
-    rows.sort((a, b) => (a.title || '').localeCompare(b.title || ''));
-    box.innerHTML = '<div class="share-title">Items</div>'
-      + (mineFailed ? '<div class="coll-meta coll-items-error">Your items in it could not be loaded. <button type="button" class="coll-link coll-items-retry">Retry</button></div>' : '')
-      + (rows.length
-        ? rows.map((r, i) => `<div class="share-grant"><span><b>${esc(r.title || 'Untitled')}</b> · ${esc(r.by)}${r.share ? ` · ${collRoleSelect(r.share, c, i)}` : ''}</span>${r.share ? `<button type="button" class="btn-del coll-unshare" data-i="${i}">Remove from collection</button>` : ''}</div>`).join('')
-        : (mineFailed ? '' : '<div class="coll-meta">Nothing here yet. Share items into it from their editor in the Vault (Share…).</div>'));
-    box.querySelector('.coll-items-retry')?.addEventListener('click', async () => box.replaceWith(await collectionItemsSection(c)));
-    // What the collection's members can do with an item of mine in it.
-    box.querySelectorAll('.coll-item-role').forEach(sel => sel.addEventListener('change', async () => {
-      sel.disabled = true;
-      try {
-        await VaultShares.setRole(rows[+sel.dataset.i].share.id, { collection_id: c.id }, sel.value);
-        sharingChanged();
-        setStatus(`"${c.name}" ${sel.value === 'edit' ? 'can edit' : 'can view'} it now`);
-      } catch (err) {
-        setStatus(err?.status === 404 ? 'It was removed from the collection meanwhile' : 'Could not change it — check your connection', false);
-      }
-      box.replaceWith(await collectionItemsSection(c));
-    }));
-    if (_convertNotSynced) {
-      const note = document.createElement('div');
-      note.className = 'coll-meta coll-items-error coll-convert-sync';
-      note.innerHTML = 'Converted items haven\'t reached this device yet. <button type="button" class="coll-link coll-sync-now">Sync now</button>';
-      note.querySelector('.coll-sync-now').addEventListener('click', async () => {
-        try {
-          const key = await VaultKeys.getKey();
-          await VaultSync.sync(key);
-          await reloadFromVault(key);
-          _convertNotSynced = false;
-          setStatus('Synced');
-        } catch { setStatus('Sync failed — check your connection', false); }
-        box.replaceWith(await collectionItemsSection(c));
-      });
-      box.prepend(note);
-    }
-    // Items stored in the collection (the older model): a manager converts
-    // them into shares of items of their own.
-    const older = rows.filter(r => r.by === 'the collection').length;
-    if (older && c.role === 'manage') {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'coll-link coll-convert';
-      btn.textContent = `Convert ${older} older item${older === 1 ? '' : 's'}`;
-      btn.title = 'They become items of yours, shared back to this collection (teammates keep seeing and editing them)';
-      btn.addEventListener('click', async () => {
-        if (!confirm(`Convert ${older} item${older === 1 ? '' : 's'} stored in "${c.name}"?\n\nThey move into your vault and are shared back to "${c.name}" — teammates keep seeing and editing them. If you leave the team, they leave the collection with you.`)) return;
-        btn.disabled = true;
-        const res = await convertCollectionItems(c);
-        setStatus(res.failed ? `Converted ${res.done}; ${res.failed} could not be — check your connection and try again`
-          : !res.refreshed ? `Converted ${res.done}, but they haven't reached this device yet — use Sync now`
-          : `Converted ${res.done} item${res.done === 1 ? '' : 's'}`, !res.failed && res.refreshed);
-        await refreshSharedItems();
-        box.replaceWith(await collectionItemsSection(c));
-      });
-      box.appendChild(btn);
-    }
-    box.querySelectorAll('.coll-unshare').forEach(btn => btn.addEventListener('click', async () => {
-      const r = rows[+btn.dataset.i];
-      btn.disabled = true;
-      try {
-        const key = await VaultKeys.getKey();
-        const item = await VaultStore.get(r.share.item_id, key);
-        const next = await VaultShares.unshare(item, r.share.id, { collection_id: c.id });
-        if (next !== item) await VaultShares.attach(item.id, next.shares, key);
-        setStatus(`"${r.title}" is no longer shared in "${c.name}"`);
-      } catch { setStatus('Could not remove it — check your connection', false); }
-      box.replaceWith(await collectionItemsSection(c));
-    }));
-  })();
-  return box;
-}
-
-// The older model's items of collection `c` become shares (docs/sharing.md).
-// Each conversion is one server transaction (POST …/items/:id/convert): my
-// new personal item — carrying its share key — its whole copy and the
-// collection's edit grant are created and the source deleted together, only
-// if the source is still the revision read here. A 409 (a teammate changed
-// it) is retried once with their version; a 404 means it's already
-// converted (an answer lost, or another manager) and counts as done.
-// Returns { done, failed }.
-async function convertCollectionItems(c) {
-  const key = await VaultKeys.getKey();
-  let done = 0, failed = 0;
-  for (const { item, revision } of await VaultCollections.snapshot(c)) {
-    let res = await convertOne(c, item, revision, key);
-    if (res === 'conflict') {
-      await VaultCollections.pull(c).catch(() => {});
-      const fresh = (await VaultCollections.snapshot(c)).find(x => x.item.id === item.id);
-      res = fresh ? await convertOne(c, fresh.item, fresh.revision, key) : 'gone';
-    }
-    if (res === 'ok') done++;
-    else if (res !== 'gone') failed++;
-  }
-  // My new items (with their share keys) come in through sync; the sources
-  // leave the collection's local copy. Reloaded whatever happened; a failed
-  // sync is reported (the items are on the server, not here yet).
-  let refreshed = true;
-  try { await VaultSync.sync(key); } catch { refreshed = false; }
-  await VaultCollections.pull(c).catch(() => {});
-  await reloadFromVault(key);
-  _convertNotSynced = !refreshed && done > 0;
-  return { done, failed, refreshed };
-}
-
-// Converted items that haven't reached this device (its sync failed after
-// the conversion): the collection's Items offer to sync again.
-let _convertNotSynced = false;
-
-async function convertOne(c, source, revision, key) {
-  const s = { id: crypto.randomUUID(), sk: VaultCrypto.b64e(VaultCrypto.generateKey()), whole: true, parts: null };
-  const mine = { ...source, id: crypto.randomUUID(), tags: source.tags || [], shares: [s], updatedAt: source.updatedAt || new Date().toISOString() };
-  let status;
-  try {
-    ({ status } = await CloudSync.api(`/collections/${c.id}/items/${source.id}/convert`, {
-      method: 'POST',
-      body: JSON.stringify({
-        base_revision: revision,
-        item: { id: mine.id, record: await VaultCrypto.encryptItem(mine, key), counts_for_limit: Vault.countsForLimit(mine) },
-        share: {
-          id: s.id,
-          record: await VaultCrypto.encryptItem(VaultShares.project(mine, s), s.sk),
-          wrapped_key: await VaultCrypto.encryptName(s.sk, c.key, s.id),
-        },
-      }),
-    }));
-  } catch { return 'error'; }
-  return status === 200 ? 'ok' : status === 409 ? 'conflict' : status === 404 ? 'gone' : 'error';
-}
-
-async function renderCollectionBody(body, c, team, teamMembers, myId) {
-  const manage = c.role === 'manage';
-  body.innerHTML = '<div class="coll-meta">Loading…</div>';
-  let inCollection = [];
-  try { inCollection = await VaultCollections.members(c); } catch { /* shown empty */ }
-  const rerender = () => renderTeamPanel();
-  body.innerHTML = '';
-  if (c.key) body.appendChild(await collectionItemsSection(c));
-  for (const m of inCollection) {
-    const el = document.createElement('div');
-    el.className = 'coll-member';
-    el.dataset.uid = m.user_id;
-    const you = m.user_id === myId;
-    el.innerHTML = `<span class="who">${esc(m.email || m.user_id)}${you ? ' (you)' : ''}</span>`;
-    if (manage && !you) {
-      const sel = document.createElement('select');
-      sel.className = 'coll-role';
-      for (const r of ['view', 'edit', 'manage']) sel.add(new Option(ROLE_LABELS[r], r, false, r === m.role));
-      sel.addEventListener('change', async () => {
-        try { await VaultCollections.setRole(c, m.user_id, sel.value); setStatus('Role updated'); } catch { setStatus('Could not change the role', false); rerender(); }
-      });
-      const rm = document.createElement('button');
-      rm.className = 'coll-link danger coll-remove';
-      rm.textContent = 'Remove';
-      rm.addEventListener('click', async () => {
-        if (!confirm(`Remove ${m.email || 'this teammate'} from "${c.name}"?`)) return;
-        try {
-          await VaultCollections.removeMember(c, m.user_id);
-          el.remove();
-          await showRotationAdvice(body, c, m.email);
-        } catch { setStatus('Could not remove them', false); }
-      });
-      el.append(sel, rm);
-    } else {
-      el.insertAdjacentHTML('beforeend', `<span class="coll-meta">${esc(ROLE_LABELS[m.role] || m.role)}</span>`);
-    }
-    body.appendChild(el);
-  }
-
-  if (manage && c.key) {
-    const candidates = teamMembers.filter(t => !inCollection.some(m => m.user_id === t.user_id));
-    if (candidates.length) {
-      const add = document.createElement('div');
-      add.className = 'coll-add';
-      // Nothing picked up front and view by default: adding someone gives
-      // them everything in the collection, so it's never one stray click.
-      const who = document.createElement('select');
-      who.className = 'who';
-      who.add(new Option('Add a teammate…', '', true, true));
-      who.options[0].disabled = true;
-      for (const t of candidates) who.add(new Option(`${t.email || t.user_id}${t.public_key ? '' : ' (not signed in yet)'}`, t.user_id));
-      const role = document.createElement('select');
-      role.className = 'coll-new-role';
-      for (const r of ['view', 'edit', 'manage']) role.add(new Option(ROLE_LABELS[r], r, false, r === 'view'));
-      const btn = document.createElement('button');
-      btn.className = 'btn-crypto-ok coll-add-btn';
-      btn.textContent = 'Add';
-      btn.disabled = true;
-      const note = document.createElement('div');
-      note.className = 'coll-meta coll-add-note';
-      const say = () => {
-        const user = candidates.find(t => t.user_id === who.value);
-        btn.disabled = !user;
-        note.textContent = user
-          ? `${user.email || 'They'} will see everything in "${c.name || 'this collection'}", and what's added to it later (${ROLE_LABELS[role.value].toLowerCase()}).`
-          : '';
-      };
-      who.addEventListener('change', say);
-      role.addEventListener('change', say);
-      btn.addEventListener('click', async () => {
-        const user = candidates.find(t => t.user_id === who.value);
-        if (!user) return;
-        btn.disabled = true;
-        try { await VaultCollections.addMember(c, user, role.value); setStatus(`Added ${user.email || 'teammate'}`); rerender(); }
-        catch (e) { setStatus(e.message || 'Could not add them', false); btn.disabled = false; }
-      });
-      add.append(who, role, btn);
-      body.append(add, note);
-    }
-  }
-
-  const actions = document.createElement('div');
-  actions.className = 'coll-actions';
-  if (manage && c.key) {
-    const rename = document.createElement('button');
-    rename.className = 'coll-link coll-rename';
-    rename.textContent = 'Rename';
-    rename.addEventListener('click', async () => {
-      const name = prompt('New name', c.name || '')?.trim();
-      if (!name) return;
-      try { await VaultCollections.rename(c, name); await refreshSharedItems(); rerender(); } catch { setStatus('Could not rename it', false); }
-    });
-    const del = document.createElement('button');
-    del.className = 'coll-link danger coll-delete';
-    del.textContent = 'Delete collection';
-    del.addEventListener('click', async () => {
-      if (!confirm(`Delete "${c.name}" and everything in it, for everyone?`)) return;
-      try { await VaultCollections.remove(c); _openCollectionId = null; await refreshSharedItems(); rerender(); } catch { setStatus('Could not delete it', false); }
-    });
-    actions.append(rename, del);
-  }
-  const leave = document.createElement('button');
-  leave.className = 'coll-link danger coll-leave';
-  leave.textContent = 'Leave';
-  leave.addEventListener('click', async () => {
-    if (!confirm(`Leave "${c.name}"? Its items disappear from your vault (yours are untouched).`)) return;
-    try { await VaultCollections.removeMember(c, myId); await VaultCollections.forget(c.id); await refreshSharedItems(); rerender(); }
-    catch { setStatus('Could not leave it', false); }
-  });
-  actions.append(leave);
-  body.appendChild(actions);
-}
-
-// Someone removed from a collection may have copied what they saw: suggest
-// changing the passwords they had access to.
-async function showRotationAdvice(body, c, who) {
-  const note = document.createElement('div');
-  note.className = 'coll-note rotate-advice';
-  let titles;
-  try {
-    await VaultCollections.pull(c); // what's in it now, not what this popup saw
-    titles = (await VaultCollections.items(c)).filter(i => Vault.getValue(i, 'password') || Vault.getValue(i, 'clientSecret') || Vault.getValue(i, 'apiKey')).map(i => i.title);
-  } catch { titles = null; }
-  if (titles === null) {
-    note.textContent = `${who || 'They'} could see everything in "${c.name}". Consider changing the passwords and keys kept there.`;
-  } else if (!titles.length) {
-    return;
-  } else {
-    note.textContent = `${who || 'They'} could see ${titles.length} secret${titles.length === 1 ? '' : 's'} here: ${titles.slice(0, 5).join(', ')}${titles.length > 5 ? '…' : ''}. Consider changing ${titles.length === 1 ? 'it' : 'them'}.`;
-  }
-  body.prepend(note);
-}
+// The Team view is teamView.js.
 
 // ── Team shared codes ("Shared with you") ──────────────────────────────────────
 

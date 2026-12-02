@@ -1,0 +1,864 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>Compartir · opciones con el estilo de Agents</title>
+<style>
+
+:root {
+  --bg:#faf9f5; --bg-deep:#f1efe7; --surface:#ffffff; --surface-2:#eeece3; --border:#e3ded1;
+  --ink-0:#171c17; --ink-1:#262b25; --ink-2:#454b42; --ink-3:#6b7268; --ink-4:#8b9184; --ink-5:#a8ac9e;
+  --accent:#2f6f4f; --accent-2:#3d8a63; --on-accent:#ffffff; --danger:#c94f3f; --warning:#b8792c;
+  --accent-2-rgb:61,138,99; --danger-rgb:201,79,63; --warning-rgb:184,121,44;
+  --font-ui:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:#e7e3d8;font-family:var(--font-ui);color:var(--ink-2);-webkit-font-smoothing:antialiased}
+.page{max-width:1290px;margin:0 auto;padding:28px 24px 80px}
+.top h1{font-size:24px;color:var(--ink-0);margin:0 0 6px}
+.top p{margin:0;color:var(--ink-3);font-size:14px;line-height:1.5;max-width:900px}
+nav.jump{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 0}
+nav.jump a{font-size:12.5px;font-weight:600;color:var(--accent);background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:6px 12px;text-decoration:none}
+.box{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:16px 20px;margin:18px 0 0;font-size:13px;line-height:1.55;color:var(--ink-2)}
+.box h3{margin:0 0 8px;font-size:14px;color:var(--ink-0)}
+.box ol{margin:0;padding-left:18px;columns:2;column-gap:34px}
+.box li{break-inside:avoid;margin-bottom:5px}
+.box.rec{border-color:rgba(var(--accent-2-rgb),.5);background:#f3f8f4}
+section.opt{margin-top:46px}
+.opt-h{display:flex;align-items:center;gap:10px}
+.opt-h .tag{font-size:12px;font-weight:800;color:var(--on-accent);background:var(--accent);border-radius:6px;padding:2px 8px}
+.opt-h h2{margin:0;font-size:19px;color:var(--ink-0)}
+.desc{font-size:13.5px;color:var(--ink-2);line-height:1.55;max-width:1050px;margin:6px 0 4px}
+.pc{display:flex;gap:34px;font-size:12.5px;line-height:1.5;margin:6px 0 14px;color:var(--ink-3)}
+.pc b{color:var(--ink-1)} .pc ul{margin:2px 0 0;padding-left:16px}
+.frames{display:flex;gap:22px;flex-wrap:wrap;align-items:flex-start}
+figure{margin:0}
+figcaption{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-4);margin:0 0 7px}
+.note{font-size:12px;color:var(--ink-3);max-width:600px;margin:8px 0 0;line-height:1.5}
+
+/* ── popup chrome (600 × 580, like popup.html) ── */
+.pop{width:600px;height:580px;background:var(--bg);border-radius:10px;box-shadow:0 1px 0 rgba(0,0,0,.04),0 12px 32px rgba(40,35,20,.18);display:flex;flex-direction:column;overflow:hidden;font-size:12px}
+.hdr{display:flex;align-items:center;gap:8px;padding:12px 16px;background:var(--surface);border-bottom:1px solid var(--border);flex-shrink:0}
+.hdr h1{font-size:15px;font-weight:700;color:var(--ink-0);margin:0}
+.hdr-r{margin-left:auto;display:flex;gap:12px;color:var(--ink-4)} .hdr-r svg{width:16px;height:16px}
+.prow{flex:1;display:flex;min-height:0}
+.rail{width:56px;flex-shrink:0;background:var(--bg-deep);border-right:1px solid var(--border);display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:3px}
+.rb{width:44px;height:42px;border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:var(--ink-5);font-size:8px;font-weight:700}
+.rb svg{width:17px;height:17px}
+.rb.on{color:var(--accent-2);background:rgba(var(--accent-2-rgb),.1)}
+.main{flex:1;min-width:0;display:flex;min-height:0;position:relative}
+.dcol{flex:1;min-width:0;display:flex;flex-direction:column;min-height:0}
+.scroll{flex:1;min-width:0;overflow-y:auto;padding:14px 16px 18px;display:flex;flex-direction:column;gap:12px}
+.foot{display:flex;gap:8px;align-items:center;padding:10px 16px;border-top:1px solid var(--border);background:var(--surface);flex-shrink:0}
+
+/* ── pieces ── */
+.grow{flex:1;min-width:0}
+.ell{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agav{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:rgba(var(--accent-2-rgb),.14);color:var(--accent-2)}
+.agav svg{width:15px;height:15px}
+.agav.lg{width:36px;height:36px;border-radius:10px} .agav.lg svg{width:20px;height:20px}
+.agav.xl{width:54px;height:54px;border-radius:15px} .agav.xl svg{width:30px;height:30px}
+.agav.warn{background:rgba(var(--warning-rgb),.15);color:var(--warning)}
+.fav{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;color:#fff;font-weight:700;font-size:12px}
+.t1{font-size:12.5px;font-weight:600;color:var(--ink-0)}
+.t1.lg{font-size:15px;font-weight:700}
+.t2{font-size:11px;color:var(--ink-4);margin-top:1px}
+.t2 b{color:var(--ink-2);font-weight:600}
+.ahead{display:flex;align-items:center;gap:10px}
+.btn{font:inherit;font-size:11.5px;font-weight:600;padding:6px 12px;border-radius:7px;border:1px solid var(--border);background:var(--surface);color:var(--ink-1);white-space:nowrap;display:inline-flex;align-items:center;gap:5px}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.btn.ghost{background:none;border-color:transparent;color:var(--accent-2);padding:2px 4px}
+.btn.danger{color:var(--danger);border-color:rgba(var(--danger-rgb),.35)}
+.btn.sm{font-size:11px;padding:4px 9px}
+.btn svg{width:13px;height:13px}
+.icbtn{width:28px;height:28px;border-radius:7px;border:1px solid var(--border);background:var(--surface);display:inline-flex;align-items:center;justify-content:center;color:var(--ink-3);flex-shrink:0}
+.icbtn svg{width:15px;height:15px}
+.icbtn.on{border-color:var(--accent-2);color:var(--accent-2);box-shadow:0 0 0 2px rgba(var(--accent-2-rgb),.15)}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;background:rgba(var(--accent-2-rgb),.12);color:var(--accent);white-space:nowrap;flex-shrink:0}
+.chip svg{width:10px;height:10px}
+.chip.warn{background:rgba(var(--warning-rgb),.14);color:var(--warning)}
+.chip.muted{background:var(--surface-2);color:var(--ink-3);font-weight:600}
+.sec{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-4);margin-bottom:-5px;min-height:20px}
+.sec .n{background:var(--surface-2);color:var(--ink-3);border-radius:999px;padding:0 6px;font-size:9.5px;letter-spacing:0}
+.sec .r{margin-left:auto;text-transform:none;letter-spacing:0}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;flex-shrink:0}
+.acc{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 12px;border-bottom:1px solid var(--bg-deep)}
+.acc:last-child{border-bottom:0}
+.x{width:24px;height:24px;border-radius:6px;display:inline-flex;align-items:center;justify-content:center;color:var(--ink-5);flex-shrink:0}
+.x svg{width:13px;height:13px}
+.addrow{display:flex;align-items:center;gap:10px;padding:9px 12px;color:var(--accent-2);font-weight:600;font-size:12px}
+.addrow .plus{width:26px;height:26px;border-radius:7px;border:1.5px dashed rgba(var(--accent-2-rgb),.55);display:inline-flex;align-items:center;justify-content:center}
+.addrow .plus svg{width:13px;height:13px}
+.day{font-size:10px;font-weight:700;letter-spacing:.04em;color:var(--ink-4);padding:6px 12px 4px;background:var(--bg);border-top:1px solid var(--bg-deep)}
+.card .day:first-child{border-top:0}
+.act{display:flex;align-items:center;gap:10px;padding:7px 12px}
+.ai{width:24px;height:24px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.ai svg{width:13px;height:13px}
+.ai.in{background:rgba(var(--accent-2-rgb),.12);color:var(--accent-2)}
+.ai.run{background:rgba(74,95,160,.1);color:#4a5fa0}
+.ai.k2{background:rgba(var(--warning-rgb),.13);color:var(--warning)}
+.ai.bad{background:rgba(var(--danger-rgb),.1);color:var(--danger)}
+.act .t1{font-weight:500}
+.act time{font-size:10.5px;color:var(--ink-4);font-variant-numeric:tabular-nums;flex-shrink:0}
+.more-row{text-align:center;font-size:11.5px;font-weight:600;color:var(--accent-2);padding:8px;border-top:1px solid var(--bg-deep)}
+code{font-family:ui-monospace,Menlo,monospace;font-size:10.5px;background:var(--surface-2);padding:1px 5px;border-radius:4px;color:var(--ink-1);font-style:normal}
+.banner{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 12px;border-radius:10px;background:rgba(var(--warning-rgb),.09);border:1px solid rgba(var(--warning-rgb),.35);flex-shrink:0}
+.banner .dot{width:8px;height:8px;border-radius:50%;background:var(--warning);flex-shrink:0;box-shadow:0 0 0 3px rgba(var(--warning-rgb),.2)}
+.banner .t1{font-weight:500}
+.use{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:600;color:var(--ink-3);background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:3px 9px;white-space:nowrap;flex-shrink:0}
+.use i{display:inline-block;width:30px;height:4px;border-radius:2px;background:var(--surface-2);position:relative;overflow:hidden}
+.use i::after{content:'';position:absolute;top:0;bottom:0;left:0;width:70%;background:var(--warning)}
+.menu{position:absolute;right:16px;top:54px;width:250px;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 10px 28px rgba(40,35,20,.2);padding:5px;z-index:5}
+.menu div{display:flex;align-items:center;gap:9px;padding:7px 9px;border-radius:7px;font-size:12px;color:var(--ink-1)}
+.menu div.hl{background:var(--bg)}
+.menu svg{width:14px;height:14px;color:var(--ink-4);flex-shrink:0}
+.menu hr{border:0;border-top:1px solid var(--border);margin:4px 2px}
+.menu .red,.menu .red svg{color:var(--danger)}
+.switch{display:inline-flex;align-items:center;gap:4px;font:inherit;font-size:15px;font-weight:700;color:var(--ink-0);background:none;border:0;padding:0}
+.switch svg{width:14px;height:14px;color:var(--ink-4)}
+.safe{font-size:10.5px;color:var(--ink-4);display:flex;gap:6px;align-items:flex-start;line-height:1.45}
+.safe svg{width:12px;height:12px;color:var(--accent-2);flex-shrink:0;margin-top:1px}
+
+/* add-account sheet + access form */
+.dim{position:absolute;inset:0;background:rgba(23,28,23,.3);z-index:4}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:94%;background:var(--surface);border-radius:14px 14px 0 0;box-shadow:0 -8px 30px rgba(0,0,0,.18);z-index:5;display:flex;flex-direction:column}
+.sheet-h{display:flex;align-items:flex-start;gap:8px;padding:14px 16px 10px}
+.sheet-b{padding:0 16px 12px;overflow-y:auto;display:flex;flex-direction:column;gap:10px}
+.search{display:flex;align-items:center;gap:7px;border:1px solid var(--accent-2);box-shadow:0 0 0 2px rgba(var(--accent-2-rgb),.12);border-radius:8px;padding:7px 10px;background:var(--surface);color:var(--ink-1);font-size:12px}
+.search svg{width:13px;height:13px;color:var(--ink-4)}
+.pick-list{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:9px;overflow:hidden;flex-shrink:0}
+.pi{display:flex;align-items:center;gap:10px;padding:7px 10px;border-bottom:1px solid var(--bg-deep);background:var(--surface)}
+.pi:last-child{border-bottom:0}
+.pi.on{background:rgba(var(--accent-2-rgb),.07)}
+.radio{width:15px;height:15px;border-radius:50%;border:1.5px solid var(--ink-5);flex-shrink:0;position:relative}
+.pi.on .radio,.radio.on{border-color:var(--accent-2)}
+.pi.on .radio::after,.radio.on::after{content:'';position:absolute;inset:2.5px;border-radius:50%;background:var(--accent-2)}
+.lbl{font-size:10px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-4);margin-bottom:-4px}
+.seg3{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.seg3 .o{border:1px solid var(--border);border-radius:9px;padding:8px 10px;background:var(--surface)}
+.seg3 .o b{display:block;font-size:12px;color:var(--ink-0)}
+.seg3 .o span{display:block;font-size:10.5px;color:var(--ink-4);margin-top:2px}
+.seg3 .o.on{border-color:var(--accent-2);box-shadow:0 0 0 1px var(--accent-2) inset;background:rgba(var(--accent-2-rgb),.06)}
+.vopts{display:flex;flex-direction:column;border:1px solid var(--border);border-radius:9px;overflow:hidden;flex-shrink:0}
+.vo{display:flex;align-items:center;gap:9px;padding:7px 10px;border-bottom:1px solid var(--bg-deep);background:var(--surface)}
+.vo:last-child{border-bottom:0}
+.vo b{display:block;font-size:12px;color:var(--ink-0)}
+.vo .grow span{display:block;font-size:10.5px;color:var(--ink-4)}
+.vo.on{background:rgba(var(--accent-2-rgb),.06)}
+.def{font-style:normal;font-size:9px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--accent);background:rgba(var(--accent-2-rgb),.13);border-radius:4px;padding:1px 5px;display:inline-block}
+.seg3 .def{margin-bottom:3px}
+.picks{display:flex;gap:6px;flex-wrap:wrap}
+.pk{font-size:11.5px;font-weight:600;padding:5px 10px;border-radius:999px;border:1px solid var(--border);color:var(--ink-2);background:var(--surface);white-space:nowrap}
+.pk.on{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}
+.more{font-size:12px;color:var(--ink-3)}
+.more summary{color:var(--accent-2);font-weight:600;list-style:none;cursor:pointer}
+.more summary::-webkit-details-marker{display:none}
+.more summary::before{content:'▸ '}
+.more[open] summary::before{content:'▾ '}
+.mrow{display:flex;align-items:center;gap:8px;margin-top:8px}
+.cbx{width:14px;height:14px;border:1.5px solid var(--ink-5);border-radius:4px;flex-shrink:0}
+.inp{flex:1;border:1px solid var(--border);border-radius:7px;padding:6px 9px;color:var(--ink-5);font-size:11.5px;background:var(--bg)}
+.quote{font-size:12.5px;color:var(--ink-1);font-style:italic;background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--accent-2);border-radius:8px;padding:8px 10px;flex-shrink:0}
+.quote span{display:block;font-style:normal;font-size:10.5px;color:var(--ink-4);margin-top:3px}
+
+/* list column (B, C) */
+.lcol{width:184px;flex-shrink:0;border-right:1px solid var(--border);background:var(--bg-deep);display:flex;flex-direction:column}
+.lsec{font-size:9.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-4);padding:12px 12px 4px;display:flex;align-items:center;gap:6px}
+.lsec .chip{padding:0 6px}
+.lr{display:flex;align-items:center;gap:8px;margin:1px 6px;padding:7px 8px;border-radius:8px;border-left:2px solid transparent}
+.lr .agav{width:24px;height:24px}
+.lr .t1{font-size:11.5px} .lr .t2{font-size:10px}
+.lr.sel{background:rgba(var(--accent-2-rgb),.1);border-left-color:var(--accent-2)}
+.lr.need{background:rgba(var(--warning-rgb),.07)}
+.lr.need.sel{border-left-color:var(--warning);background:rgba(var(--warning-rgb),.15)}
+.lfoot{margin-top:auto;padding:10px;display:flex;flex-direction:column;gap:8px}
+.meter{font-size:10.5px;color:var(--ink-3);display:flex;flex-direction:column;gap:4px}
+.bar{height:4px;border-radius:2px;background:var(--surface-2);overflow:hidden}
+.bar i{display:block;height:100%;width:70%;background:var(--warning)}
+.lfoot .btn{justify-content:center}
+
+/* tabs (B segmented, D top tabs) */
+.segt{display:flex;gap:2px;background:var(--surface-2);border-radius:9px;padding:3px;flex-shrink:0}
+.segt span{flex:1;text-align:center;font-size:11.5px;font-weight:600;color:var(--ink-3);padding:5px 0;border-radius:7px}
+.segt span.on{background:var(--surface);color:var(--ink-0);box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.segt .c{font-size:10px;color:var(--ink-4);margin-left:4px}
+.ttabs{display:flex;align-items:flex-end;gap:2px;padding:0 12px 0 10px;border-bottom:1px solid var(--border);background:var(--surface);flex-shrink:0}
+.tt{font-size:12px;font-weight:600;color:var(--ink-3);padding:11px 9px 9px;border-bottom:2px solid transparent;display:inline-flex;gap:5px;align-items:center;margin-bottom:-1px}
+.tt.on{color:var(--ink-0);border-bottom-color:var(--accent-2)}
+.tt .c{font-size:10px;font-weight:700;background:var(--surface-2);color:var(--ink-3);border-radius:999px;padding:0 6px}
+.tt .c.warn{background:rgba(var(--warning-rgb),.18);color:var(--warning)}
+.ttabs .r{margin-left:auto;display:flex;gap:8px;align-items:center;padding-bottom:7px}
+
+/* C: new agent */
+.codetile{background:var(--ink-0);color:#f6f4ee;border-radius:12px;padding:16px;text-align:center;flex-shrink:0}
+.codetile .c{font-family:ui-monospace,Menlo,monospace;font-size:30px;font-weight:700;letter-spacing:.14em}
+.codetile .h{font-size:11px;color:#b9bcae;margin-top:4px}
+.check{display:flex;gap:8px;align-items:flex-start;font-size:12px;color:var(--ink-2);line-height:1.45}
+.check svg{width:14px;height:14px;color:var(--accent-2);flex-shrink:0;margin-top:2px}
+.check b{color:var(--ink-0)}
+
+/* D: agent cards */
+.acard{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:12px;flex-shrink:0}
+.acard .hd{display:flex;align-items:center;gap:10px}
+.accchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.ac{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:8px;padding:3px 8px 3px 3px;font-size:11.5px;color:var(--ink-1);background:var(--bg);max-width:250px;min-width:0}
+.ac .fav{width:20px;height:20px;font-size:10px;border-radius:5px}
+.ac .w{width:7px;height:7px;border-radius:50%;background:var(--warning);flex-shrink:0}
+.ac.add{color:var(--accent-2);font-weight:600;border-style:dashed;padding:3px 9px;background:none}
+.ac.add svg{width:12px;height:12px}
+.mini{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:10px;padding-top:9px;border-top:1px solid var(--bg-deep);font-size:11px;color:var(--ink-4)}
+.mini b{color:var(--ink-2);font-weight:600}
+.mini a{color:var(--accent-2);font-weight:600;flex-shrink:0}
+
+/* E: empty */
+.empty{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:20px 40px;gap:12px}
+.steps{display:flex;flex-direction:column;gap:9px;text-align:left;width:100%;max-width:410px;margin-top:4px}
+.step{display:flex;gap:10px;align-items:center;font-size:12px;color:var(--ink-2);line-height:1.45}
+.step i{font-style:normal;width:20px;height:20px;border-radius:50%;background:var(--surface-2);color:var(--ink-1);font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+.cmd{display:flex;align-items:center;gap:8px;background:var(--ink-0);color:#eef0e8;border-radius:9px;padding:8px 8px 8px 12px;font-family:ui-monospace,Menlo,monospace;font-size:12px;margin-left:30px}
+.cmd .btn{margin-left:auto;background:#2b312a;border-color:#3a4238;color:#eef0e8;font-family:var(--font-ui)}
+.works{font-size:11px;color:var(--ink-4)}
+.works a{color:var(--accent-2);font-weight:600}
+
+.grp{font-size:12.5px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3);margin:30px 0 12px;border-top:1px solid #d6d1c3;padding-top:14px}
+.flow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12.5px;margin:10px 0 0}
+.flow span{background:var(--surface);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-weight:600;color:var(--ink-1)}
+.flow i{color:var(--ink-4);font-style:normal}
+.back{display:inline-flex;align-items:center;gap:2px;font-size:12px;font-weight:600;color:var(--accent-2);margin-bottom:-4px;align-self:flex-start}
+.back svg{width:14px;height:14px}
+.arow,.nrow{display:flex;align-items:center;gap:10px;padding:10px 12px;border-bottom:1px solid var(--bg-deep)}
+.arow:last-child,.nrow:last-child{border-bottom:0}
+.arow.hov{background:var(--bg)}
+.chev{color:var(--ink-5);display:inline-flex;flex-shrink:0}
+.chev svg{width:15px;height:15px}
+.lastuse{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.modal{position:absolute;left:50%;top:46%;transform:translate(-50%,-50%);width:340px;background:var(--surface);border-radius:14px;box-shadow:0 18px 50px rgba(0,0,0,.25);padding:18px;z-index:6;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
+.modal p{margin:0;font-size:12px;color:var(--ink-3);line-height:1.5}
+.mbtns{display:flex;gap:8px;justify-content:flex-end;width:100%;margin-top:6px}
+.btn.dangerfill{background:var(--danger);border-color:var(--danger);color:#fff}
+.srow{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid var(--bg-deep)}
+.srow:last-child{border-bottom:0}
+.codeb{margin:6px 0 0;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;background:var(--bg-deep);border-radius:6px;padding:7px 9px;white-space:pre-wrap;word-break:break-all;color:var(--ink-1)}
+.limit{border:1px solid rgba(var(--warning-rgb),.45);background:rgba(var(--warning-rgb),.07);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:7px;flex-shrink:0}
+.bar.full i{width:100%;background:var(--danger)}
+.use.full{color:var(--danger);border-color:rgba(var(--danger-rgb),.4)}
+.use.full i::after{width:100%;background:var(--danger)}
+.cbx.on{background:var(--accent-2);border-color:var(--accent-2);position:relative}
+.cbx.on::after{content:'';position:absolute;left:3.5px;top:.5px;width:3px;height:7px;border:solid #fff;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.menu .grow,.menu .grow div{display:block;padding:0;border-radius:0}
+.menu .lsec2{font-size:9.5px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-4);padding:6px 9px 2px;display:block}
+.menu .agav{width:24px;height:24px}
+.menu .agav svg{width:14px;height:14px;color:var(--accent-2)}
+.menu .t1{font-size:12px}
+.menu .t2{font-size:10.5px}
+
+/* ── sharing pieces ── */
+.pav{width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;font-size:10.5px;font-weight:700;color:#fff}
+.pav.lg{width:36px;height:36px;font-size:13px}
+.pav.sm{width:20px;height:20px;font-size:9px;border:2px solid var(--surface)}
+.cav{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:rgba(74,95,160,.12);color:#4a5fa0}
+.cav svg{width:14px;height:14px}
+.cav.lg{width:36px;height:36px;border-radius:10px} .cav.lg svg{width:19px;height:19px}
+.stack{display:inline-flex} .stack>*+*{margin-left:-6px}
+.stack .cav{border-radius:50%} .stack .cav svg{width:10px;height:10px}
+.pi.off{opacity:.55}
+.pi .cbx{margin-right:2px}
+.parts{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.pt{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;padding:4px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--ink-2)}
+.pt.on{background:rgba(var(--accent-2-rgb),.1);border-color:rgba(var(--accent-2-rgb),.5);color:var(--accent)}
+.pt.lock{background:var(--surface-2);color:var(--ink-3);border-color:transparent}
+.pt svg{width:11px;height:11px}
+.warnbox{display:flex;gap:8px;align-items:flex-start;font-size:11px;line-height:1.45;color:var(--ink-2);background:rgba(var(--warning-rgb),.08);border:1px solid rgba(var(--warning-rgb),.3);border-radius:8px;padding:7px 9px;flex-shrink:0}
+.warnbox svg{width:13px;height:13px;color:var(--warning);flex-shrink:0;margin-top:1px}
+.steps2{display:flex;gap:6px;align-items:center;font-size:10.5px;font-weight:700;color:var(--ink-4);text-transform:uppercase;letter-spacing:.06em}
+.steps2 b{color:var(--accent);font-weight:800}
+.steps2 i{width:16px;height:1px;background:var(--border)}
+.seg2{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.seg2 .o{border:1px solid var(--border);border-radius:9px;padding:7px 10px;background:var(--surface)}
+.seg2 .o b{display:block;font-size:12px;color:var(--ink-0)}
+.seg2 .o span{display:block;font-size:10.5px;color:var(--ink-4);margin-top:2px}
+.seg2 .o.on{border-color:var(--accent-2);box-shadow:0 0 0 1px var(--accent-2) inset;background:rgba(var(--accent-2-rgb),.06)}
+.seg2 .o.dis{opacity:.5}
+.sumline{font-size:11px;color:var(--ink-3)} .sumline b{color:var(--ink-0)}
+/* editor (behind the sheet) */
+.ed{display:flex;flex-direction:column;gap:10px}
+.edrow{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--bg-deep);font-size:12px}
+.edrow:last-child{border-bottom:0}
+.edrow .k{width:84px;color:var(--ink-4);font-size:11px;flex-shrink:0}
+.edrow .v{flex:1;color:var(--ink-1);min-width:0}
+.dots{letter-spacing:2px;color:var(--ink-2)}
+.pill{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:600;padding:4px 9px;border-radius:999px;border:1px solid var(--border);background:var(--surface);color:var(--ink-2);white-space:nowrap;flex-shrink:0}
+.pill svg{width:11px;height:11px;color:var(--ink-4)}
+.pill.on{border-color:rgba(var(--accent-2-rgb),.5);color:var(--accent);background:rgba(var(--accent-2-rgb),.07)}
+.pill.add{color:var(--accent-2);border-style:dashed}
+/* today's screen (to compare) */
+.old{font-size:12px;color:var(--ink-2)}
+.old .ttl2{font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;color:var(--ink-5);margin:6px 0 4px}
+.old label{display:flex;align-items:center;gap:6px;padding:3px 4px}
+.old input{accent-color:var(--accent-2);margin:0}
+.old select{font:inherit;font-size:11px;padding:1px 4px;border:1px solid var(--border);border-radius:5px;background:var(--surface)}
+.old .pre{font-size:11px;border:1px solid var(--border);border-radius:14px;padding:3px 9px;color:var(--ink-3);display:inline-block;margin-right:4px}
+.old .del{font-size:11px;color:var(--danger);border:1px solid rgba(var(--danger-rgb),.35);border-radius:6px;padding:2px 8px;background:none}
+.old .hint{font-size:10.5px;color:var(--ink-3);line-height:1.4;margin-top:4px}
+
+
+/* ── Home (list + details) ── */
+.hlist{width:205px;flex-shrink:0;border-right:1px solid var(--border);background:var(--bg);display:flex;flex-direction:column;gap:2px;padding:10px 8px;overflow:hidden}
+.hsearch{display:flex;gap:6px;margin-bottom:4px}
+.hsearch .search{flex:1;border-color:var(--border);box-shadow:none;color:var(--ink-4);padding:6px 9px;font-size:11.5px}
+.hcount{font-size:10px;color:var(--ink-4);padding:2px 4px 4px}
+.hli{display:flex;align-items:center;gap:8px;padding:6px 6px;border-radius:8px}
+.hli .fav{width:22px;height:22px;font-size:10px;border-radius:6px}
+.hli .t1{font-size:11.5px} .hli .t2{font-size:10px}
+.hli.sel{background:rgba(var(--accent-2-rgb),.1)}
+.hdet{flex:1;min-width:0;display:flex;flex-direction:column;gap:9px;padding:12px 14px;overflow:hidden}
+.hlogo{display:flex;flex-direction:column;align-items:center;gap:6px;margin-bottom:2px}
+.hlogo .fav{width:44px;height:44px;border-radius:12px;font-size:20px}
+.hlogo .nm{font-size:15px;font-weight:700;color:var(--ink-0)}
+.hlogo .btn{border-radius:999px;color:var(--accent);border-color:rgba(var(--accent-2-rgb),.5);background:rgba(var(--accent-2-rgb),.06)}
+.hsec{display:flex;align-items:center;gap:6px;font-size:10px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;color:var(--ink-4);margin-bottom:-5px}
+.hsec a{margin-left:auto;text-transform:none;letter-spacing:0;font-size:11px;font-weight:600;color:var(--accent-2)}
+.hcard{background:var(--surface);border:1px solid var(--border);border-radius:10px;overflow:hidden;flex-shrink:0}
+.hrow{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px solid var(--bg-deep);font-size:11.5px}
+.hrow:last-child{border-bottom:0}
+.hrow .k{width:62px;color:var(--ink-4);flex-shrink:0}
+.hrow .v{flex:1;min-width:0;color:var(--ink-0);font-weight:600}
+.hrow .a{font-size:11px;color:var(--ink-4)}
+.hrow .pav,.hrow .cav{width:22px;height:22px;font-size:9.5px} .hrow .cav svg{width:12px;height:12px}
+.hrow .t1{font-size:11.5px} .hrow .t2{font-size:10px}
+.hempty{font-size:11px;color:var(--ink-4);padding:8px 10px}
+/* ── editor (label over field) ── */
+.ecol{flex:1;min-width:0;display:flex;flex-direction:column}
+.escroll{flex:1;overflow:hidden;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.ef .fl{font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-4);margin-bottom:4px}
+.ef .fi{border:1px solid var(--border);border-radius:7px;padding:6px 9px;background:var(--surface);font-size:11.5px;color:var(--ink-1)}
+.ef.hl .fl{color:var(--accent)}
+.ef.hl{background:rgba(var(--accent-2-rgb),.05);border-radius:9px;padding:6px 8px;margin:0 -8px;outline:1px dashed rgba(var(--accent-2-rgb),.5)}
+.tg{display:flex;align-items:center;gap:8px;font-size:11.5px;color:var(--ink-1);padding:3px 0}
+.tg i{width:26px;height:15px;border-radius:999px;background:var(--accent-2);position:relative;flex-shrink:0}
+.tg i::after{content:'';position:absolute;right:2px;top:2px;width:11px;height:11px;border-radius:50%;background:#fff}
+.ecard{background:var(--surface);border:1px solid var(--border);border-radius:9px;overflow:hidden}
+.erow{display:flex;align-items:center;gap:8px;padding:7px 9px;border-bottom:1px solid var(--bg-deep)}
+.erow:last-child{border-bottom:0}
+.erow .t1{font-size:11.5px} .erow .t2{font-size:10px}
+.erow .agav,.erow .pav,.erow .cav{width:24px;height:24px} .erow .pav{font-size:9.5px} .erow .cav svg,.erow .agav svg{width:13px;height:13px}
+.elink{font-size:11px;font-weight:600;color:var(--accent-2)}
+.enote{font-size:10.5px;color:var(--ink-4);line-height:1.45}
+.ebtns{display:flex;gap:8px;align-items:center;margin-top:6px}
+.ex{color:var(--ink-4);font-size:12px;padding:0 2px}
+.typechip{font-size:9px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;border-radius:4px;padding:1px 5px;background:rgba(74,95,160,.12);color:#4a5fa0;flex-shrink:0}
+.legend{display:flex;gap:18px;align-items:center;font-size:12.5px;color:var(--ink-2);flex-wrap:wrap}
+.legend span{display:inline-flex;gap:8px;align-items:center}
+</style></head>
+<body>
+<div class="page">
+  <div class="top">
+    <h1>Compartir: opciones con el estilo de Agents</h1>
+    <p>Cada pantalla a tamaño real del popup, con los mismos componentes que la vista Agents: listas con › que abren una hoja de abajo, opciones como tarjetas, Default marcado y confirmación antes de quitar algo. El ejemplo es un login, <b>GitHub</b> (usuario, contraseña, 2FA y sitio), en un equipo con María, Juan, Pedro (todavía sin OTPilot 2.0) y la colección <b>Ops</b>.</p>
+    <nav class="jump"><a href="#hoy">Hoy</a><a href="#home">Home</a><a href="#editor">Editor</a><a href="#team">Team</a><a href="#a">A · Como Agents: lista → hoja</a><a href="#b">B · Una sola hoja</a><a href="#c">C · Todo el equipo, con estado</a></nav>
+  </div>
+
+  <div class="box rec">
+    <h3>Lo que cambia en las tres</h3>
+    <ol>
+      <li><b>Un solo lugar para compartir.</b> "Share…" y "Share 2FA code only" se unen: <i>Live 2FA codes</i> pasa a ser una opción más de "What they get", explicada al lado de "2FA secret".</li>
+      <li><b>Qué se comparte, en tarjetas</b>, como "What it can use" en Agents: <i>Everything</i> (Default), <i>Sign-in</i>, <i>Live 2FA codes</i>, <i>Choose fields</i>. Ya no es una lista de checkboxes con atajos arriba.</li>
+      <li><b>Can view / Can edit</b> en dos tarjetas; <i>Can edit</i> aparece deshabilitada con el motivo cuando no se comparte todo.</li>
+      <li><b>Quitar a alguien pide confirmación</b> y recuerda que lo que ya vio lo puede conservar (con un enlace para cambiar la contraseña).</li>
+      <li><b>Quién no puede recibirlo lo dice</b> en su fila ("hasn't set up OTPilot 2.0 yet"), en vez de un checkbox gris sin motivo.</li>
+      <li><b>En el editor</b>, el bloque "Sharing" muestra con quién está compartido (avatares) y abre la pantalla con un toque, como "AI agents" en un login.</li>
+    </ol>
+  </div>
+
+  <div class="box">
+    <h3>Mi recomendación: A</h3>
+    <ol>
+      <li>Es la misma forma que Agents (lista → hoja → confirmación): quien ya usó una sabe usar la otra.</li>
+      <li>Separa lo que ya está compartido de compartir con alguien nuevo: hoy están en la misma pantalla y es fácil tocar lo que no era.</li>
+      <li>Cada paso pregunta una sola cosa, y "What they get" queda con espacio para explicar cada opción (sobre todo la diferencia entre el secreto del 2FA y los códigos en vivo).</li>
+      <li>De B tomaría el resumen del pie ("Everything → Lucía, Billing · can view"), que ya está en A. De C, "Remind" para quien todavía no puede recibirlo.</li>
+    </ol>
+  </div>
+
+  <div class="box">
+    <h3>Personas y colecciones, siempre distintas</h3>
+    <div class="legend" id="legend"></div>
+    <p style="margin:8px 0 0;color:var(--ink-3)">La forma lo dice sin leer: <b>círculo con iniciales = una persona</b> (debajo, su email); <b>cuadrado con carpeta = una colección</b> (debajo, "Collection · N people"). Igual en Home, el editor, la lista de compartir, el selector y los chips. En el selector, además, van en dos grupos: <i>People</i> y <i>Collections</i>.</p>
+  </div>
+
+  <section class="opt" id="hoy">
+    <div class="opt-h"><span class="tag" style="background:var(--ink-4)">Hoy</span><h2>La pantalla actual, para comparar</h2></div>
+    <div id="hoygroups"></div>
+  </section>
+
+  <section class="opt" id="home">
+    <div class="opt-h"><span class="tag">1</span><h2>Home: los detalles de la cuenta</h2></div>
+    <p class="desc">Hoy "Shared with" usa las filas de los campos (etiqueta · valor · <b>Copy</b>), que no corresponden: no hay nada que copiar. Pasa a ser una tarjeta con una fila por persona o colección, como las cuentas de un agente, y "Manage…" abre la pantalla de compartir.</p>
+    <div id="homegroups"></div>
+  </section>
+
+  <section class="opt" id="editor">
+    <div class="opt-h"><span class="tag">2</span><h2>Editor: Sharing igual que AI agents, y Advanced settings más arriba</h2></div>
+    <p class="desc"><b>Advanced settings</b> (auto-fill, iniciar sesión solo) sube justo debajo de los campos de inicio de sesión, que es lo que controla: hoy queda entre AI agents y los botones de compartir. Al final, <b>AI agents</b> y <b>Sharing</b> con la misma tarjeta: una fila por quien lo tiene, <i>Edit</i> y ✕, y un botón para agregar. Los dos botones de compartir de hoy ("Share 2FA code only" y "Share…") quedan en uno.</p>
+    <div class="flow"><span>Name · Username · Password · 2FA · Websites</span><i>→</i><span>Advanced settings</span><i>→</i><span>Tags · Notes · Custom fields · Related</span><i>→</i><span>AI agents</span><i>→</i><span>Sharing</span></div>
+    <div id="editorgroups"></div>
+  </section>
+
+  <section class="opt" id="team">
+    <div class="opt-h"><span class="tag">3</span><h2>Team: dos pestañas, como Agents</h2></div>
+    <p class="desc">Hoy es una sola página larga: miembros como texto ("owner", "member"), y al abrir una colección, cada ítem con su select y "Remove from collection" en la misma fila, y los miembros con select y Remove sin confirmación. Pasa a dos pestañas, <b>Members</b> y <b>Collections</b>, con el equipo arriba (cupos y un menú ⋯). Todo lo que se cambia se toca en una fila con › y se hace en una hoja; quitar algo pide confirmación.</p>
+    <div class="flow"><span>Members</span><i>→</i><span>una persona: sus colecciones y qué le compartiste</span><i>&nbsp;·&nbsp;</i><span>+ Invite</span></div>
+    <div class="flow"><span>Collections</span><i>→</i><span>una colección: ítems y miembros</span><i>→</i><span>un ítem o un miembro: su acceso</span></div>
+    <div class="pc"><div><b>Nuevo en el popup</b> (hoy solo en la web)<ul><li>Cupos del plan (4 de 5) e invitaciones pendientes, con reenviar o cancelar.</li><li>Quitar a alguien del equipo, renombrar el equipo, salir.</li></ul></div><div><b>Igual que hoy</b><ul><li>Las mismas acciones de colecciones: crear, renombrar, borrar, salir, roles, quitar ítems, convertir los guardados en la colección.</li></ul></div></div>
+    <div id="teamgroups"></div>
+  </section>
+
+  <section class="opt" id="a">
+    <div class="opt-h"><span class="tag">A</span><h2>Como Agents: la lista de quién lo tiene, y una hoja para cada cosa</h2></div>
+    <p class="desc">La pantalla de compartir es como la página de un agente: arriba el ítem, después "Shared with" con una fila por persona o colección (qué tiene y si puede editar) y "+ Share with…". Tocar una fila abre su hoja (cambiar acceso o quitarlo). Compartir con alguien nuevo es una hoja en dos pasos: <b>quién</b> y <b>qué recibe</b>.</p>
+    <div class="pc"><div><b>A favor</b><ul><li>Igual que Agents: lo que ya se aprendió ahí sirve acá.</li><li>Cada paso tiene una sola pregunta.</li><li>Lo compartido y lo nuevo no se mezclan en la misma pantalla.</li></ul></div><div><b>En contra</b><ul><li>Un toque más para compartir (Next).</li></ul></div></div>
+    <div class="flow"><span>editor o Home: Sharing</span><i>→</i><span>Shared with (lista)</span><i>→</i><span>una persona: su acceso</span><i>&nbsp;·&nbsp;</i><span>+ Share with…</span><i>→</i><span>quién</span><i>→</i><span>qué recibe</span></div>
+    <div id="agroups"></div>
+  </section>
+
+  <section class="opt" id="b">
+    <div class="opt-h"><span class="tag">B</span><h2>Una sola hoja sobre el editor</h2></div>
+    <p class="desc">Todo en una hoja que sube sobre el ítem: arriba quién ya lo tiene, como chips (los de las cuentas en la tarjeta de un agente); abajo, compartir con alguien nuevo en la misma vista. Tocar un chip abre un menú con el acceso y "Stop sharing".</p>
+    <div class="pc"><div><b>A favor</b><ul><li>Compartir en una sola pantalla.</li><li>El ítem queda a la vista detrás.</li></ul></div><div><b>En contra</b><ul><li>Pantalla más cargada con 3 o más personas.</li><li>Los chips no muestran qué tiene cada uno sin tocarlos.</li></ul></div></div>
+    <div id="bgroups"></div>
+  </section>
+
+  <section class="opt" id="c">
+    <div class="opt-h"><span class="tag">C</span><h2>Todo el equipo, cada uno con su estado</h2></div>
+    <p class="desc">La lista es el equipo entero (personas y colecciones), y cada fila dice si lo tiene: "Not shared" con un botón <b>Share</b>, o lo que tiene con ▾ para cambiarlo. Lo que recibe alguien nuevo sale de "New shares get" arriba (Everything · Can view por defecto).</p>
+    <div class="pc"><div><b>A favor</b><ul><li>Se ve de un vistazo quién lo tiene y quién no.</li><li>Compartir con uno es un toque.</li></ul></div><div><b>En contra</b><ul><li>Con equipos grandes es una lista larga.</li><li>Elegir campos para una sola persona queda escondido.</li></ul></div></div>
+    <div id="cgroups"></div>
+  </section>
+</div>
+
+<script>
+
+const S = p => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${p}</svg>`;
+const P = {
+  robot:'<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4"/><circle cx="9" cy="14" r="1.2" fill="currentColor"/><circle cx="15" cy="14" r="1.2" fill="currentColor"/>',
+  home:'<path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/>',
+  vault:'<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+  key:'<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L21 2M16 7l3 3M18.5 4.5l2 2"/>',
+  team:'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  gear:'<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
+  sync:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M17 8l-5-5-5 5"/><path d="M12 3v12"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  help:'<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
+  power:'<path d="M18.4 6.6a9 9 0 1 1-12.8 0"/><path d="M12 2v10"/>',
+  caret:'<path d="M6 9l6 6 6-6"/>',
+  chev:'<path d="M9 18l6-6-6-6"/>',
+  back:'<path d="M15 18l-6-6 6-6"/>',
+  dots:'<circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/>',
+  x:'<path d="M18 6L6 18M6 6l12 12"/>',
+  signin:'<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/>',
+  run:'<path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>',
+  lock:'<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/>',
+  check:'<path d="M20 6L9 17l-5-5"/>',
+  warn:'<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  edit:'<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  terminal:'<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/>',
+  trash:'<path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/>',
+  copy:'<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+  shield:'<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  pulse:'<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+};
+
+const LOGO = `<svg width="20" height="20" viewBox="0 0 128 128"><path d="M64 18 L98 33 V66 Q98 92 64 110 Q30 92 30 66 V33 Z" fill="var(--border)"/><path d="M64 18 L98 33 V66 Q98 92 64 110 Q30 92 30 66 V33 Z" fill="none" stroke="var(--accent-2)" stroke-width="4.5" stroke-linejoin="round"/><circle cx="64" cy="68" r="20" fill="var(--bg)" stroke="var(--accent-2)" stroke-width="4"/><line x1="64" y1="68" x2="57" y2="54" stroke="var(--accent-2)" stroke-width="4" stroke-linecap="round"/><line x1="64" y1="68" x2="78" y2="72" stroke="var(--accent-2)" stroke-width="3" stroke-linecap="round"/><circle cx="64" cy="68" r="3" fill="var(--accent-2)"/></svg>`;
+
+Object.assign(P, {
+  folder:'<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  share:'<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  eye:'<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12z"/><circle cx="12" cy="12" r="3"/>',
+});
+let RAIL_ON = 'Vault';
+const rail = () => `<div class="rail">${[['home','Home'],['vault','Vault'],['key','Generate'],['team','Team'],['robot','Agents'],['gear','Settings'],['sync','Sync']]
+  .map(([i, l]) => `<div class="rb${l === RAIL_ON ? ' on' : ''}">${S(P[i])}<span>${l}</span></div>`).join('')}</div>`;
+const pop = content => `<div class="pop"><div class="hdr">${LOGO}<h1>OTPilot</h1><div class="hdr-r">${S(P.plus)}${S(P.help)}${S(P.power)}</div></div><div class="prow">${rail()}<div class="main">${content}</div></div></div>`;
+const frame = (cap, content, note, on = 'Vault') => { RAIL_ON = on; return `<figure><figcaption>${cap}</figcaption>${pop(content)}<p class="note">${note}</p></figure>` };
+const group = (title, frames) => `<h3 class="grp">${title}</h3><div class="frames">${frames.join('')}</div>`;
+const page = (top, body, foot) => `<div class="dcol">${top || ''}<div class="scroll">${body}</div>${foot || ''}</div>`;
+
+// ── data ──
+const fav = (l, c) => `<span class="fav" style="background:${c}">${l}</span>`;
+const GH = fav('G', '#24292f');
+const pav = (p, cls = '') => `<span class="pav ${cls}" style="background:${p.c}">${p.i}</span>`;
+const cav = (cls = '') => `<span class="cav ${cls}">${S(P.folder)}</span>`;
+const back = l => `<div class="back">${S(P.back)}${l}</div>`;
+const MARIA = { n: 'María Ruiz', e: 'maria@acme.io', i: 'MR', c: '#b5643f' };
+const JUAN = { n: 'Juan Pérez', e: 'juan@acme.io', i: 'JP', c: '#3f6fb5' };
+const PEDRO = { n: 'Pedro Gómez', e: 'pedro@acme.io', i: 'PG', c: '#7b5cb5' };
+const LUCIA = { n: 'Lucía Sosa', e: 'lucia@acme.io', i: 'LS', c: '#2f8a6b' };
+const SAFE = `<div class="safe">${S(P.shield)}<span>End-to-end encrypted: OTPilot's servers never see what you share. What someone has seen they can keep after you stop sharing.</span></div>`;
+const itemHead = sub => `<div class="ahead"><span class="fav" style="width:36px;height:36px;border-radius:10px;font-size:15px;background:#24292f">G</span><div class="grow"><div class="t1 lg ell">GitHub</div><div class="t2 ell">${sub}</div></div></div>`;
+
+// who has it
+const GRANTS = [
+  { av: pav(MARIA), t: MARIA.n, s: `Everything · <b>can edit</b>` },
+  { av: cav(), t: 'Ops', s: `Collection · 4 people · Sign-in · <b>can view</b>` },
+  { av: pav(JUAN), t: JUAN.n, s: `Live 2FA codes (not the secret)` },
+];
+const grantRow = (g, hov) => `<div class="arow${hov ? ' hov' : ''}">${g.av}<div class="grow"><div class="t1 ell">${g.t}</div><div class="t2 ell">${g.s}</div></div><span class="chev">${S(P.chev)}</span></div>`;
+const addRow = t => `<div class="addrow"><span class="plus">${S(P.plus)}</span>${t}</div>`;
+const sharedCard = (hov = -1) => `<div class="card">${GRANTS.map((g, i) => grantRow(g, i === hov)).join('')}${addRow('Share with a teammate or collection')}</div>`;
+
+// what they get
+const WHAT = [
+  ['Everything', 'All fields, notes and websites · they can be allowed to edit', 1],
+  ['Sign-in', 'Username, password, 2FA and websites'],
+  ['Live 2FA codes', 'Codes as they need them: they never get the secret'],
+  ['Choose fields', 'Pick exactly what'],
+];
+const whatList = (on = 0, o = {}) => `<div class="vopts">${WHAT.map(([b, s], i) => `<div class="vo${i === on ? ' on' : ''}"><span class="radio${i === on ? ' on' : ''}"></span><div class="grow"><b>${b}</b><span>${s}</span></div>${i === 0 && !o.noDef ? '<em class="def">Default</em>' : ''}</div>`).join('')}</div>`;
+const fieldsPicked = `<div class="parts"><span class="pt lock">${S(P.lock)}Name</span><span class="pt on">${S(P.check)}Username</span><span class="pt on">${S(P.check)}Website</span><span class="pt">Password</span><span class="pt">2FA secret</span><span class="pt">Notes</span><span class="pt">Recovery codes</span></div>`;
+const access = (edit, disabled) => `<div class="seg2"><div class="o${edit ? '' : ' on'}"><b>Can view</b><span>Use and copy it</span></div><div class="o${edit ? ' on' : ''}${disabled ? ' dis' : ''}"><b>Can edit</b><span>${disabled ? 'Only when you share everything' : 'Changes reach you and everyone'}</span></div></div>`;
+const SECRET_WARN = `<div class="warnbox">${S(P.warn)}<span>Includes the <b>2FA secret</b>: they can keep making codes, even after you stop sharing. For codes only, pick <b>Live 2FA codes</b>.</span></div>`;
+
+// pick who
+const whoList = picks => `<div class="lbl">People</div><div class="pick-list">
+  <div class="pi${picks.includes('lucia') ? ' on' : ''}"><span class="cbx${picks.includes('lucia') ? ' on' : ''}"></span>${pav(LUCIA)}<div class="grow"><div class="t1 ell">${LUCIA.n}</div><div class="t2 ell">${LUCIA.e}</div></div></div>
+  <div class="pi${picks.includes('juan') ? ' on' : ''}"><span class="cbx${picks.includes('juan') ? ' on' : ''}"></span>${pav(JUAN)}<div class="grow"><div class="t1 ell">${JUAN.n}</div><div class="t2 ell">${JUAN.e} · has live 2FA codes now</div></div></div>
+  <div class="pi off"><span class="cbx"></span>${pav(PEDRO)}<div class="grow"><div class="t1 ell">${PEDRO.n}</div><div class="t2 ell">Hasn't set up OTPilot 2.0 yet · <b>Remind</b></div></div></div>
+</div><div class="lbl">Collections</div><div class="pick-list">
+  <div class="pi${picks.includes('billing') ? ' on' : ''}"><span class="cbx${picks.includes('billing') ? ' on' : ''}"></span>${cav()}<div class="grow"><div class="t1 ell">Billing</div><div class="t2 ell">Collection · 3 people</div></div></div>
+</div>
+<div class="t2" style="margin-top:-4px">Already have it: María Ruiz, Ops</div>`;
+
+// editor behind
+const editor = (sharing) => page(null, `${itemHead('Login · github.com')}
+  <div class="card ed"><div>
+    <div class="edrow"><span class="k">Username</span><span class="v">alberto@acme.io</span></div>
+    <div class="edrow"><span class="k">Password</span><span class="v dots">••••••••••••</span></div>
+    <div class="edrow"><span class="k">2FA</span><span class="v" style="font-family:ui-monospace,Menlo,monospace;letter-spacing:1px">482 913</span></div>
+    <div class="edrow"><span class="k">Website</span><span class="v">github.com</span></div>
+  </div></div>${sharing || ''}`,
+  `<div class="foot"><button class="btn">Cancel</button><span class="grow"></span><button class="btn pri">Save</button></div>`);
+
+const sharingBlock = shared => `<div class="sec">Sharing${shared ? ' <span class="n">3</span>' : ''}</div>
+  <div class="card">${shared
+    ? `<div class="arow"><span class="stack">${pav(MARIA, 'sm')}${`<span class="cav" style="width:20px;height:20px;border:2px solid var(--surface)">${S(P.folder)}</span>`}${pav(JUAN, 'sm')}</span><div class="grow"><div class="t1 ell">María Ruiz, Ops and Juan Pérez</div><div class="t2 ell">María can edit · Ops can view · Juan gets live 2FA codes</div></div><span class="chev">${S(P.chev)}</span></div>`
+    : addRow('Share with a teammate or collection')}</div>`;
+
+// ── today ──
+const today = page(`<div class="hdr" style="padding:10px 12px"><span style="font-size:16px;color:var(--ink-2)">←</span><div class="grow"><div class="t1">Share “GitHub”</div><div class="t2">Nothing is shared until you press Share</div></div></div>`,
+  `<div class="old">
+    <div class="ttl2">Already has it</div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0"><span><b>maria@acme.io</b> · <select><option>can edit</option></select> · everything</span><button class="del">Remove</button></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0"><span><b>Collection "Ops"</b> · <select><option>can view</option></select> · Username, Password, 2FA code, Websites</span><button class="del">Remove</button></div>
+    <div class="ttl2">1 · With</div>
+    <label><input type="checkbox"> lucia@acme.io</label><label><input type="checkbox"> juan@acme.io</label><label style="color:var(--ink-5)"><input type="checkbox" disabled> pedro@acme.io (not set up)</label>
+    <label><input type="checkbox" checked disabled> maria@acme.io <span style="color:var(--ink-5)">(shared)</span></label><label><input type="checkbox" checked disabled> Collection "Ops" <span style="color:var(--ink-5)">(shared)</span></label>
+    <div class="ttl2">2 · What</div>
+    <span class="pre">Everything</span><span class="pre">Sign-in only</span><span class="pre">Name only</span>
+    <label><input type="checkbox" checked disabled> Name</label><label><input type="checkbox" checked> Username</label><label><input type="checkbox" checked> Password</label><label><input type="checkbox" checked> 2FA code</label><label><input type="checkbox" checked> Websites</label><label><input type="checkbox" checked> Notes</label>
+    <div class="hint">"2FA code" gives the secret itself: they can keep making codes. To give live codes without the secret, use "Share 2FA code only".</div>
+    <div class="ttl2" style="display:flex;align-items:center;gap:8px">3 · They can <select style="margin-left:auto"><option>View</option></select></div>
+  </div>`,
+  `<div class="foot" style="background:var(--bg-deep)"><span class="sumline grow">Pick who gets it</span><button class="btn">Cancel</button><button class="btn pri" style="opacity:.5">Share</button></div>`);
+
+// ── A ──
+const aList = (hov) => page(null, `${back('GitHub')}${itemHead('Login · shared with 3')}
+  <div class="sec">Shared with <span class="n">3</span><span class="r"><button class="btn ghost sm">${S(P.plus)}Share with…</button></span></div>
+  ${sharedCard(hov)}${SAFE}`);
+const aEmpty = page(null, `${back('GitHub')}<div class="empty" style="padding:10px 30px">
+  <span class="agav xl">${S(P.share)}</span>
+  <div class="t1 lg">Share GitHub with your team</div>
+  <div class="t2" style="font-size:12px;line-height:1.5;max-width:360px">Give a teammate or a collection the whole login, only its sign-in, or just live 2FA codes. You can change it or stop any time.</div>
+  <button class="btn pri">${S(P.plus)}Share with a teammate or collection</button>
+  ${SAFE}</div>`);
+const sheet = (head, body, foot) => `<div class="dim"></div><div class="sheet"><div class="sheet-h">${head}<span class="x">${S(P.x)}</span></div><div class="sheet-b">${body}</div>${foot}</div>`;
+const steps = n => `<div class="steps2">${n === 1 ? '<b>1 · Who</b>' : '1 · Who'}<i></i>${n === 2 ? '<b>2 · What they get</b>' : '2 · What they get'}</div>`;
+const aWho = aList() + sheet(`<div class="grow"><div class="t1 lg">Share GitHub</div>${steps(1)}</div>`,
+  `<div class="search">${S(P.search)}Search teammates and collections</div>${whoList(['lucia', 'billing'])}`,
+  `<div class="foot"><span class="sumline grow"><b>2 selected</b> · Lucía Sosa, Billing</span><button class="btn">Cancel</button><button class="btn pri">Next</button></div>`);
+const aWhat = (on, edit) => aList() + sheet(`<div class="grow"><div class="t1 lg">Share GitHub</div>${steps(2)}</div>`,
+  `<div class="lbl">What they get</div>${whatList(on)}${on === 3 ? fieldsPicked : ''}${on === 0 ? SECRET_WARN : ''}
+   <div class="lbl">They can</div>${access(edit, on !== 0)}`,
+  `<div class="foot"><button class="btn">${S(P.back)}Back</button><span class="grow"></span><span class="sumline">${on === 3 ? '2 fields' : WHAT[on][0]} → <b>Lucía, Billing</b> · can ${edit ? 'edit' : 'view'}</span><button class="btn pri">Share</button></div>`);
+const aGrant = aList(0) + sheet(`${pav(MARIA, 'lg')}<div class="grow"><div class="t1 lg">${MARIA.n}</div><div class="t2">${MARIA.e} · since Oct 14</div></div>`,
+  `<div class="lbl">What she has</div>
+   <div class="card"><div class="arow"><span class="ai in">${S(P.check)}</span><div class="grow"><div class="t1">Everything</div><div class="t2">Username, password, 2FA secret, website, notes</div></div></div></div>
+   <div class="t2" style="margin-top:-4px">To give her less, stop sharing and share again with less.</div>
+   <div class="lbl">She can</div>${access(true, false)}`,
+  `<div class="foot"><button class="btn danger">${S(P.trash)}Stop sharing</button><span class="grow"></span><button class="btn">Cancel</button><button class="btn pri">Save</button></div>`);
+const aConfirm = aList(0) + `<div class="dim" style="z-index:5"></div><div class="modal">
+  <div class="t1 lg">Stop sharing GitHub with María?</div>
+  <p>She won't see it anymore, or get its changes. What she has already seen (the password and the 2FA secret) she may still have.</p>
+  <p><b style="color:var(--ink-1)">To be safe, change the password</b> and reset the 2FA on github.com afterwards.</p>
+  <div class="mbtns"><button class="btn">Cancel</button><button class="btn dangerfill">Stop sharing</button></div></div>`;
+const aNoTeam = page(null, `${back('GitHub')}<div class="empty" style="padding:10px 30px">
+  <span class="agav xl">${S(P.team)}</span>
+  <div class="t1 lg">Sharing needs a team</div>
+  <div class="t2" style="font-size:12px;line-height:1.5;max-width:360px">Create a team to share logins, notes and 2FA codes with the people you work with, end-to-end encrypted.</div>
+  <button class="btn pri">See Team plans</button></div>`);
+
+// ── B ──
+const bSheet = (menuOn) => editor(sharingBlock(true)) + sheet(`<div class="grow"><div class="t1 lg">Share GitHub</div><div class="t2">End-to-end encrypted · nothing is shared until you press Share</div></div>`,
+  `<div class="lbl">Shared with</div>
+   <div class="accchips" style="margin-top:0">
+     <span class="ac"${menuOn ? ' style="border-color:var(--accent-2);box-shadow:0 0 0 2px rgba(var(--accent-2-rgb),.15)"' : ''}><span class="pav" style="width:20px;height:20px;font-size:9px;background:#b5643f">MR</span>María · edit</span>
+     <span class="ac"><span class="cav" style="width:20px;height:20px;border-radius:5px">${S(P.folder)}</span>Ops · view</span>
+     <span class="ac"><span class="pav" style="width:20px;height:20px;font-size:9px;background:#3f6fb5">JP</span>Juan · 2FA codes</span>
+   </div>
+   <div class="lbl">Share with</div>
+   <div class="picks"><span class="pk on">Lucía Sosa ✕</span><span class="pk on">Billing ✕</span><span class="pk" style="border-style:dashed;color:var(--accent-2)">+ Add</span></div>
+   <div class="lbl">What they get</div>
+   <div class="picks"><span class="pk on">Everything</span><span class="pk">Sign-in</span><span class="pk">Live 2FA codes</span><span class="pk">Choose fields</span></div>
+   ${SECRET_WARN}
+   <div class="lbl">They can</div><div class="picks"><span class="pk on">View</span><span class="pk">Edit</span></div>`,
+  `<div class="foot"><span class="sumline grow">Everything → <b>Lucía, Billing</b> · can view</span><button class="btn">Cancel</button><button class="btn pri">Share</button></div>`)
+  + (menuOn ? `<div class="menu" style="left:16px;right:auto;top:112px;width:240px;z-index:7"><span class="lsec2">María Ruiz · everything</span><div>${S(P.eye)}Can view</div><div class="hl">${S(P.edit)}Can edit <span style="margin-left:auto;color:var(--accent-2);display:inline-flex">${S(P.check)}</span></div><hr><div class="red">${S(P.trash)}Stop sharing…</div></div>` : '');
+
+// ── C ──
+const cRow = (av, t, sub, right) => `<div class="arow">${av}<div class="grow"><div class="t1 ell">${t}</div><div class="t2 ell">${sub}</div></div>${right}</div>`;
+const cList = menuOn => page(null, `${back('GitHub')}${itemHead('Login · shared with 3')}
+  <div class="card" style="padding:9px 12px;display:flex;align-items:center;gap:8px"><span class="t2" style="margin:0">New shares get</span><span class="pill on">Everything ${S(P.caret)}</span><span class="pill on">Can view ${S(P.caret)}</span></div>
+  <div class="sec">Your team <span class="n">6</span></div>
+  <div class="card">
+    ${cRow(pav(MARIA), MARIA.n, MARIA.e, `<span class="pill on"${menuOn ? ' style="box-shadow:0 0 0 2px rgba(var(--accent-2-rgb),.2)"' : ''}>Everything · edit ${S(P.caret)}</span>`)}
+    ${cRow(cav(), 'Ops', 'Collection · 4 people', `<span class="pill on">Sign-in · view ${S(P.caret)}</span>`)}
+    ${cRow(pav(JUAN), JUAN.n, JUAN.e, `<span class="pill on">Live 2FA codes ${S(P.caret)}</span>`)}
+    ${cRow(pav(LUCIA), LUCIA.n, LUCIA.e, `<button class="btn sm">${S(P.plus)}Share</button>`)}
+    ${cRow(cav(), 'Billing', 'Collection · 3 people', `<button class="btn sm">${S(P.plus)}Share</button>`)}
+    ${cRow(pav(PEDRO), PEDRO.n, "Hasn't set up OTPilot 2.0 yet", `<button class="btn ghost sm">Remind</button>`)}
+  </div>${SAFE}`)
+  + (menuOn ? `<div class="menu" style="right:16px;top:178px;width:250px;z-index:7"><span class="lsec2">María gets</span><div class="hl">${S(P.check)}Everything</div><div>Sign-in</div><div>Live 2FA codes</div><div>Choose fields…</div><hr><span class="lsec2">She can</span><div>${S(P.eye)}View</div><div class="hl">${S(P.edit)}Edit <span style="margin-left:auto;color:var(--accent-2);display:inline-flex">${S(P.check)}</span></div><hr><div class="red">${S(P.trash)}Stop sharing…</div></div>` : '');
+
+
+// ── Home ──
+const HLIST = [['B', '#1f4f5a', 'Broker Portal QA', 'alberto+broker@yourcounterpart.com'], ['G', '#24292f', 'GitHub', 'alberto@acme.io', 1], ['C', '#1a8fd8', 'counterpart-claims', 'alberto@yourcounterpart.com'], ['D', '#a07cd8', 'Dentist · Agent', 'repro-agent@example.com'], ['G', '#4285f4', 'Google', 'alberto@yourcounterpart.com'], ['K', '#e8b923', 'Keeper', 'alberto@yourcounterpart.com'], ['L', '#d32d27', 'LastPass', 'alberto@yourcounterpart.com'], ['R', '#3b3b3b', 'Roam', 'alberto@yourcounterpart.com'], ['S', '#6c5fc7', 'Sentry', 'alberto@yourcounterpart.com']];
+const homeList = `<div class="hlist"><div class="hsearch"><div class="search">${S(P.search)}Search…</div></div><div class="hcount">16 accounts</div>
+  ${HLIST.map(([l, c, t, u, sel]) => `<div class="hli${sel ? ' sel' : ''}">${fav(l, c)}<div class="grow"><div class="t1 ell">${t}</div><div class="t2 ell">${u}</div></div></div>`).join('')}</div>`;
+const signinCard = `<div class="hsec">Sign-in</div><div class="hcard">
+  <div class="hrow"><span class="k">Username</span><span class="v ell">alberto@acme.io</span><span class="a">Copy</span></div>
+  <div class="hrow"><span class="k">Password</span><span class="v dots">•••••••••</span><span class="a">Show&nbsp;&nbsp;Copy</span></div>
+  <div class="hrow"><span class="k">Website</span><span class="v ell">github.com</span><span class="a">Open&nbsp;&nbsp;Copy</span></div></div>`;
+const hGrant = (av, t, sub) => `<div class="hrow">${av}<div class="grow"><div class="t1 ell">${t}</div><div class="t2 ell">${sub}</div></div></div>`;
+const homeShared = kind => kind === 'mine'
+  ? `<div class="hsec">Shared with <span class="n" style="background:var(--surface-2);color:var(--ink-3);border-radius:999px;padding:0 6px;font-size:9.5px;letter-spacing:0">3</span><a>Manage…</a></div><div class="hcard">
+      ${hGrant(pav(MARIA), MARIA.n, 'Everything · can edit')}
+      ${hGrant(cav(), 'Ops', 'Collection · 4 people · Sign-in · can view')}
+      ${hGrant(pav(JUAN), JUAN.n, 'Live 2FA codes only')}</div>`
+  : kind === 'none'
+  ? `<div class="hsec">Sharing<a>Share…</a></div><div class="hcard"><div class="hempty">Not shared with anyone</div></div>`
+  : `<div class="hsec">Shared with you</div><div class="hcard">
+      ${hGrant(pav(MARIA), 'María Ruiz shared it', `${MARIA.e} · through ${'<b>Ops</b>'}`)}
+      <div class="hrow"><span class="k">Access</span><span class="v">Can edit</span><span class="chip">Everything</span></div></div>`;
+const home = kind => `<div class="dcol" style="flex-direction:row">${homeList}<div class="hdet">
+  <div class="hlogo">${fav('G', '#24292f')}<div class="nm">GitHub</div><button class="btn sm">${S(P.signin)}Open &amp; sign in</button></div>
+  ${signinCard}${homeShared(kind)}</div></div>`;
+const homeToday = `<div class="dcol" style="flex-direction:row">${homeList}<div class="hdet">
+  <div class="hlogo">${fav('G', '#24292f')}<div class="nm">GitHub</div><button class="btn sm">${S(P.signin)}Open &amp; sign in</button></div>
+  ${signinCard}<div class="hsec">Shared with · 2<a>Manage…</a></div><div class="hcard">
+  <div class="hrow"><span class="k">Can edit</span><span class="v ell">maria@acme.io</span><span class="a">Copy</span></div>
+  <div class="hrow"><span class="k">Can view</span><span class="v ell">Collection "Ops" · some fields</span><span class="a">Copy</span></div></div></div></div>`;
+
+// ── Editor ──
+const ef = (l, v, cls = '') => `<div class="ef ${cls}"><div class="fl">${l}</div><div class="fi">${v}</div></div>`;
+const advanced = hl => `<div class="ef${hl ? ' hl' : ''}"><div class="fl">Advanced settings</div>
+  <div class="tg"><i></i>Auto-fill: offer this login on sign-in forms and fill its 2FA code</div>
+  <div class="tg"><i></i>Sign in automatically after filling</div></div>`;
+const agentsBlock = `<div class="ef"><div class="fl">AI agents</div><div class="ecard">
+  <div class="erow"><span class="agav">${S(P.robot)}</span><div class="grow"><div class="t1">Claude Code</div><div class="t2">Username &amp; password</div></div><span class="elink">Edit</span><span class="ex">✕</span></div>
+  <div class="erow"><span class="agav">${S(P.robot)}</span><div class="grow"><div class="t1">Pilot</div><div class="t2">Username &amp; password</div></div><span class="elink">Edit</span><span class="ex">✕</span></div></div>
+  <div class="ebtns"><span class="elink">Manage in Agents</span></div><div class="enote">Agents never see these values. Changes here apply now.</div></div>`;
+const sharingEd = (shared, hl) => `<div class="ef${hl ? ' hl' : ''}"><div class="fl">Sharing</div>${shared ? `<div class="ecard">
+  <div class="erow">${pav(MARIA)}<div class="grow"><div class="t1">${MARIA.n}</div><div class="t2">Everything · can edit</div></div><span class="elink">Edit</span><span class="ex">✕</span></div>
+  <div class="erow">${cav()}<div class="grow"><div class="t1">Ops</div><div class="t2">Collection · 4 people · Sign-in · can view</div></div><span class="elink">Edit</span><span class="ex">✕</span></div>
+  <div class="erow">${pav(JUAN)}<div class="grow"><div class="t1">${JUAN.n}</div><div class="t2">Live 2FA codes only</div></div><span class="elink">Edit</span><span class="ex">✕</span></div></div>` : '<div class="enote" style="font-size:11px">Not shared with anyone.</div>'}
+  <div class="ebtns"><button class="btn sm">${S(P.plus)}Share with a teammate or collection</button></div>
+  <div class="enote">End-to-end encrypted. What someone has seen they can keep after you stop sharing.</div></div>`;
+const editorCol = (top, bottom) => `<div class="dcol" style="flex-direction:row"><div class="hlist">${HLIST.slice(0, 9).map(([l, c, t, u, sel]) => `<div class="hli${sel ? ' sel' : ''}">${fav(l, c)}<div class="grow"><div class="t1 ell">${t}</div><div class="t2 ell">${u}</div></div></div>`).join('')}</div>
+  <div class="ecol"><div class="escroll">${top}${bottom}</div><div class="foot"><button class="btn">Cancel</button><span class="grow"></span><button class="btn pri">Save</button></div></div></div>`;
+const edTop = ef('Name', 'GitHub') + ef('Username or email', 'alberto@acme.io') + ef('Password', '<span class="dots">••••••••••••</span>') + ef('2FA secret', '<span class="dots">••••••••••••••••</span>') + ef('Websites', 'github.com');
+const editorTop = editorCol(edTop + advanced(true), ef('Tags', 'Work'));
+const editorBottom = shared => editorCol(`<div class="t2" style="text-align:center">… Tags · Notes · Custom fields · Related …</div>`, agentsBlock + sharingEd(shared, true));
+const editorTodayBottom = editorCol(`<div class="t2" style="text-align:center">… Notes · Custom fields · Related …</div>`, agentsBlock + advanced(false)
+  + `<div class="ef"><button class="btn" style="width:100%;justify-content:center">↗ Share 2FA code only</button><div class="enote" style="margin-top:4px">Teammates get live codes only, never the secret. Copies, fills and refreshes are logged…</div></div>
+  <div class="ef"><button class="btn" style="width:100%;justify-content:center">Share…</button><div class="enote" style="margin-top:4px">Teammates get a copy of the item (or the parts you pick), end-to-end encrypted…</div></div>`);
+
+document.getElementById('legend').innerHTML = `<span>${pav(MARIA)}<b>María Ruiz</b> <span class="t2" style="margin:0">maria@acme.io</span></span><span>${cav()}<b>Ops</b> <span class="t2" style="margin:0">Collection · 4 people</span></span>`;
+document.getElementById('homegroups').innerHTML = [
+  group('Home', [
+    frame('Hoy', homeToday, 'Las filas de los campos, con “Copy” que no copia nada útil; una colección se lee como texto ("Collection “Ops”").', 'Home'),
+    frame('Compartido por vos', home('mine'), 'Una fila por persona o colección: quién (la forma dice qué es) y qué tiene. “Manage…” abre la pantalla de compartir.', 'Home'),
+  ]),
+  group('Home · otros casos', [
+    frame('Sin compartir', home('none'), 'Sin compartir: una línea y “Share…”.', 'Home'),
+    frame('Compartido con vos', home('withme'), 'Lo que un compañero te compartió: quién, por dónde (una colección) y tu acceso.', 'Home'),
+  ]),
+].join('');
+document.getElementById('editorgroups').innerHTML = [
+  group('Advanced settings, más arriba', [
+    frame('Hoy · el final del editor', editorTodayBottom, 'Advanced settings queda entre AI agents y dos botones de compartir con sus textos largos.'),
+    frame('Propuesta · debajo del inicio de sesión', editorTop, 'Auto-fill e iniciar sesión solo, justo debajo de usuario, contraseña, 2FA y sitios (marcado en verde).'),
+  ]),
+  group('Sharing, igual que AI agents', [
+    frame('Propuesta · el final del editor', editorBottom(true), 'AI agents y Sharing con la misma tarjeta: quién lo tiene, Edit (abre su hoja) y ✕ (con confirmación). Un solo botón para compartir.'),
+    frame('Propuesta · sin compartir', editorBottom(false), 'Sin compartir: una línea y el botón.'),
+  ]),
+].join('');
+
+
+// ── Team ──
+const menu = (items, style = '') => `<div class="menu" style="${style}">${items}</div>`;
+const ME = { n: 'Alberto Paparelli', e: 'alberto@paparelli.com.ar', i: 'AP', c: '#1f9e8a' };
+const CECI = { n: 'Ceci Navarrete', e: 'navarrete.ceci@gmail.com', i: 'CN', c: '#3f6fb5' };
+const ACP = { n: 'alberto@yourcounterpart.com', e: 'alberto@yourcounterpart.com', i: 'AY', c: '#c2417f' };
+const MARTIN = { n: 'Martín', e: 'martin@clearsystem.com.ar', i: 'M', c: '#e0901f' };
+const teamTabs = on => `<div class="ttabs"><span class="tt${on === 'm' ? ' on' : ''}">Members <span class="c">4</span></span><span class="tt${on === 'c' ? ' on' : ''}">Collections <span class="c">3</span></span><span class="r"><span class="chip muted">4 of 5 seats</span><span class="icbtn">${S(P.dots)}</span></span></div>`;
+const teamHead = `<div class="ahead"><span class="agav lg">${S(P.team)}</span><div class="grow"><div class="t1 lg ell">Paparelli &amp; co</div><div class="t2 ell">Team Lite · you're the owner</div></div></div>`;
+const roleChip = r => `<span class="chip${r === 'Owner' ? '' : ' muted'}">${r}</span>`;
+const memberRow = (m, sub, role, hov) => `<div class="arow${hov ? ' hov' : ''}">${pav(m)}<div class="grow"><div class="t1 ell">${m.n}${m === ME ? ' <span class="t2" style="display:inline">(you)</span>' : ''}</div><div class="t2 ell">${sub}</div></div>${roleChip(role)}<span class="chev">${S(P.chev)}</span></div>`;
+const members = hov => page(teamTabs('m'), `${teamHead}
+  <div class="sec">Members <span class="n">4</span><span class="r"><button class="btn ghost sm">${S(P.plus)}Invite</button></span></div>
+  <div class="card">
+    ${memberRow(ME, ME.e, 'Owner')}
+    ${memberRow(CECI, `${CECI.e} · in 3 collections`, 'Member', hov === 1)}
+    ${memberRow(ACP, 'In 1 collection · 2 items shared with them', 'Member')}
+    ${memberRow(MARTIN, `${MARTIN.e} · hasn't set up OTPilot 2.0 yet`, 'Member')}
+  </div>
+  <div class="sec">Invited <span class="n">1</span></div>
+  <div class="card"><div class="arow"><span class="pav" style="background:var(--surface-2);color:var(--ink-3)">${S(P.user).replace('<svg', '<svg style="width:13px;height:13px"')}</span><div class="grow"><div class="t1 ell">lucia@acme.io</div><div class="t2 ell">Invited 2 h ago · expires in 46 h</div></div><button class="btn sm">Resend</button><button class="btn ghost sm" style="color:var(--danger)">Cancel</button></div></div>
+  ${addRowCard('Invite a teammate', '1 seat left')}`);
+const addRowCard = (t, sub) => `<div class="card"><div class="addrow"><span class="plus">${S(P.plus)}</span><div class="grow"><div>${t}</div>${sub ? `<div class="t2" style="font-weight:400">${sub}</div>` : ''}</div></div></div>`;
+const teamMenu = menu(`<div class="hl">${S(P.edit)}Rename team</div><div>${S(P.share)}Manage on the web dashboard ↗</div><hr><div class="red">${S(P.trash)}Delete team…</div>`, 'top:92px');
+const inviteSheet = members() + sheet(`<div class="grow"><div class="t1 lg">Invite a teammate</div><div class="t2">They get an email with a link; it expires in 48 hours.</div></div>`,
+  `<div class="search" style="color:var(--ink-1)">${S(P.user)}lucia@acme.io<span style="width:1px;height:14px;background:var(--ink-1)"></span></div>
+   <div class="t2">Uses 1 of your 5 seats (4 used). Nothing is shared with them until you share it.</div>`,
+  `<div class="foot"><button class="btn">Cancel</button><span class="grow"></span><button class="btn pri">Send invite</button></div>`);
+const memberSheet = members(1) + sheet(`${pav(CECI, 'lg')}<div class="grow"><div class="t1 lg">${CECI.n}</div><div class="t2">${CECI.e} · member since Jun 24</div></div>`,
+  `<div class="lbl">In collections</div><div class="card">
+     <div class="arow">${cav()}<div class="grow"><div class="t1">Ceci&amp;Alberto</div><div class="t2">Can manage</div></div></div>
+     <div class="arow">${cav()}<div class="grow"><div class="t1">Diario Mi Ciudad</div><div class="t2">Can edit</div></div></div></div>
+   <div class="lbl">You share with them directly</div><div class="card">
+     <div class="arow">${fav('G', '#24292f')}<div class="grow"><div class="t1">GitHub</div><div class="t2">Everything · can edit</div></div></div></div>`,
+  `<div class="foot"><button class="btn danger">${S(P.trash)}Remove from team</button><span class="grow"></span><button class="btn">Close</button></div>`);
+const removeMember = members(1) + `<div class="dim" style="z-index:5"></div><div class="modal">
+  <div class="t1 lg">Remove Ceci from the team?</div>
+  <p>She leaves its 3 collections and loses what you shared with her. Her own vault stays hers.</p>
+  <p><b style="color:var(--ink-1)">She has seen 11 passwords and 2FA secrets</b> (GitHub, ABANCA, BBVA…). Change the ones that matter: OTPilot lists them after removing her.</p>
+  <div class="mbtns"><button class="btn">Cancel</button><button class="btn dangerfill">Remove Ceci</button></div></div>`;
+
+const COLLS = [['Ceci&amp;Alberto', '2 members · 8 items', 'Can manage'], ['Counterpart', '2 members · 3 items', 'Can manage'], ['Diario Mi Ciudad', '2 members · 5 items', 'Can edit']];
+const collections = hov => page(teamTabs('c'), `${teamHead}
+  <div class="sec">Collections <span class="n">3</span><span class="r"><button class="btn ghost sm">${S(P.plus)}New collection</button></span></div>
+  <div class="card">${COLLS.map(([n, sub, r], i) => `<div class="arow${hov === i ? ' hov' : ''}">${cav()}<div class="grow"><div class="t1 ell">${n}</div><div class="t2 ell">${sub}</div></div>${roleChip(r)}<span class="chev">${S(P.chev)}</span></div>`).join('')}
+  <div class="addrow"><span class="plus">${S(P.plus)}</span>New collection</div></div>
+  <div class="safe">${S(P.shield)}<span>Everything in a collection is shared end-to-end with its members. Removing someone takes away the collection only, never their own vault.</span></div>`);
+const newColl = collections() + sheet(`<div class="grow"><div class="t1 lg">New collection</div><div class="t2">You'll manage it. Add teammates and items next.</div></div>`,
+  `<div class="search" style="color:var(--ink-1)">${S(P.folder)}Infra<span style="width:1px;height:14px;background:var(--ink-1)"></span></div>`,
+  `<div class="foot"><button class="btn">Cancel</button><span class="grow"></span><button class="btn pri">Create</button></div>`);
+
+const ITEMS = [['A', '#e2231a', 'ABANCA (ES) Alberto', 'Yours · members can edit'], ['A', '#0b2a4a', 'APEX (Ex Fenix)', 'Yours · members can edit'], ['B', '#004481', 'BBVA (Alberto – Argentina)', 'Yours · members can edit'], ['S', '#ec0000', 'Santander (AR – Alberto)', 'Yours · members can view'], ['N', '#5a6b7b', 'Norauto (España)', "Ceci's · you can edit"]];
+const collPage = (hov, menuOn) => page(teamTabs('c'), `${back('Collections')}
+  <div class="ahead">${cav('lg')}<div class="grow"><div class="t1 lg ell">Ceci&amp;Alberto</div><div class="t2 ell">2 members · 8 items · you can manage</div></div><span class="icbtn${menuOn ? ' on' : ''}">${S(P.dots)}</span></div>
+  <div class="sec">Members <span class="n">2</span><span class="r"><button class="btn ghost sm">${S(P.plus)}Add</button></span></div>
+  <div class="card">
+    <div class="arow">${pav(ME)}<div class="grow"><div class="t1 ell">${ME.n} <span class="t2" style="display:inline">(you)</span></div><div class="t2 ell">${ME.e}</div></div>${roleChip('Can manage')}</div>
+    <div class="arow${hov === 'm' ? ' hov' : ''}">${pav(CECI)}<div class="grow"><div class="t1 ell">${CECI.n}</div><div class="t2 ell">${CECI.e}</div></div>${roleChip('Can manage')}<span class="chev">${S(P.chev)}</span></div>
+  </div>
+  <div class="sec">Items <span class="n">8</span><span class="r"><button class="btn ghost sm">${S(P.plus)}Add an item</button></span></div>
+  <div class="card">${ITEMS.map(([l, c, t, sub], i) => `<div class="arow${hov === i ? ' hov' : ''}">${fav(l, c)}<div class="grow"><div class="t1 ell">${t}</div><div class="t2 ell">${sub}</div></div><span class="chev">${S(P.chev)}</span></div>`).join('')}
+  <div class="more-row">Show all 8</div></div>`)
+  + (menuOn ? menu(`<div class="hl">${S(P.edit)}Rename</div><div>${S(P.signin)}Leave collection…</div><hr><div class="red">${S(P.trash)}Delete collection…</div>`, 'top:118px') : '');
+const collItemSheet = collPage(0) + sheet(`${fav('A', '#e2231a')}<div class="grow"><div class="t1 lg">ABANCA (ES) Alberto</div><div class="t2">Yours, shared with Ceci&amp;Alberto · everything</div></div>`,
+  `<div class="lbl">Members can</div>${access(true, false)}
+   <div class="t2">Ceci&amp;Alberto has 2 members: you and Ceci Navarrete.</div>`,
+  `<div class="foot"><button class="btn danger">${S(P.trash)}Remove from collection</button><span class="grow"></span><button class="btn">Open in vault</button><button class="btn pri">Save</button></div>`);
+const collMemberSheet = collPage('m') + sheet(`${pav(CECI, 'lg')}<div class="grow"><div class="t1 lg">${CECI.n}</div><div class="t2">${CECI.e} · in Ceci&amp;Alberto</div></div>`,
+  `<div class="lbl">Can</div><div class="seg3">
+     <div class="o"><b>View</b><span>Use and copy items</span></div>
+     <div class="o"><b>Edit</b><span>Also change items</span></div>
+     <div class="o on"><b>Manage</b><span>Also members and the collection</span></div></div>`,
+  `<div class="foot"><button class="btn danger">${S(P.trash)}Remove from collection</button><span class="grow"></span><button class="btn">Cancel</button><button class="btn pri">Save</button></div>`);
+const addMemberSheet = collPage() + sheet(`<div class="grow"><div class="t1 lg">Add to Ceci&amp;Alberto</div><div class="t2">They get every item in it, end-to-end encrypted.</div></div>`,
+  `<div class="lbl">People</div><div class="pick-list">
+     <div class="pi on"><span class="cbx on"></span>${pav(ACP)}<div class="grow"><div class="t1 ell">${ACP.n}</div><div class="t2 ell">Member</div></div></div>
+     <div class="pi off"><span class="cbx"></span>${pav(MARTIN)}<div class="grow"><div class="t1 ell">${MARTIN.e}</div><div class="t2 ell">Hasn't set up OTPilot 2.0 yet · <b>Remind</b></div></div></div></div>
+   <div class="lbl">They can</div><div class="seg3">
+     <div class="o on"><em class="def">Default</em><b>View</b><span>Use and copy items</span></div>
+     <div class="o"><b>Edit</b><span>Also change items</span></div>
+     <div class="o"><b>Manage</b><span>Also members and the collection</span></div></div>`,
+  `<div class="foot"><button class="btn">Cancel</button><span class="grow"></span><button class="btn pri">Add 1 person</button></div>`);
+
+// today (approximations of the screenshots)
+const teamToday = page(null, `<div class="t1 lg">My Team</div>
+  <div style="display:flex;gap:8px"><div class="inp" style="flex:1">teammate@email.com</div><button class="btn pri">Invite</button></div>
+  <div class="sec">Members</div>
+  <div style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--ink-1)">
+    ${[ME, CECI, ACP, MARTIN].map((m, i) => `<div style="display:flex;gap:6px;align-items:center">${pav(m).replace('class="pav ', 'class="pav sm ').replace('border:2px', '')}${m.e} ${i ? 'member' : '(you) owner'}</div>`).join('')}</div>
+  <div class="sec">Shared collections</div>
+  <div class="t2" style="font-size:11px;line-height:1.5">Everything in a collection — passwords, notes, 2FA — is shared end-to-end with the teammates you add…</div>
+  ${COLLS.map(([n, sub, r]) => `<div class="card" style="padding:9px 12px;display:flex"><b class="t1">${n}</b><span class="t2" style="margin-left:auto">2 members · ${r}</span></div>`).join('')}
+  <div style="display:flex;gap:8px"><div class="inp" style="flex:1">New collection, e.g. Infra</div><button class="btn pri">Create</button></div>`);
+const collToday = page(null, `<div class="card" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;font-size:12px">
+  <div style="display:flex"><b class="t1">Ceci&amp;Alberto</b><span class="t2" style="margin-left:auto">2 members · Can manage</span></div>
+  <div class="sec" style="margin:0">Items</div>
+  ${['ABANCA (ES) Alberto', 'APEX (Ex Fenix)', 'BBVA (Alberto - Argentina)', 'BBVA (Alberto - España)', 'Inmuebles (Localhost)', 'Norauto (España)', 'Santander (AR - Alberto)'].map(t => `<div class="old" style="display:flex;align-items:center;gap:6px"><b style="color:var(--ink-0)">${t}</b> · you · <select><option>can edit</option></select><button class="del" style="margin-left:auto;color:var(--ink-4);border-color:var(--border)">Remove from collection</button></div>`).join('')}
+  <div class="old" style="display:flex;gap:6px;align-items:center;margin-top:4px">alberto@paparelli.com.ar (you)<span class="t2" style="margin-left:auto">Can manage</span></div>
+  <div class="old" style="display:flex;gap:6px;align-items:center">navarrete.ceci@gmail.com<select style="margin-left:auto"><option>Can manage</option></select><span style="color:var(--danger);font-size:11px">Remove</span></div>
+  <div style="display:flex;gap:6px"><div class="inp">Add a teammate…</div><div class="inp" style="flex:0 0 90px">Can view</div><button class="btn pri sm">Add</button></div></div>`);
+
+document.getElementById('teamgroups').innerHTML = [
+  group('Hoy', [
+    frame('Team (hoy)', teamToday, 'Miembros como texto, invitar arriba, colecciones como cajas.', 'Team'),
+    frame('Una colección abierta (hoy)', collToday, 'Cada ítem con su select y “Remove from collection” en la fila; miembros con Remove sin confirmar.', 'Team'),
+  ]),
+  group('Members', [
+    frame('Members', members(), 'El equipo arriba (plan, cupos, ⋯). Cada persona con su rol y en cuántas colecciones está; quien no puede recibir nada lo dice. Invitaciones pendientes con Resend / Cancel.', 'Team'),
+    frame('Invitar', inviteSheet, 'Una hoja con el email y cuántos cupos usa.', 'Team'),
+    frame('⋯ del equipo', members() + teamMenu, 'Renombrar, la web, y borrar el equipo (con confirmación). Un miembro ve “Leave team…” en su lugar.', 'Team'),
+  ]),
+  group('Members · una persona', [
+    frame('Una persona', memberSheet, 'Sus colecciones y lo que le compartiste directamente. Quitarla del equipo, abajo a la izquierda.', 'Team'),
+    frame('Quitar del equipo · confirmación', removeMember, 'Qué pierde, que su vault sigue siendo suyo, y cuántas contraseñas vio (hoy esta nota aparece recién después de quitarla).', 'Team'),
+  ]),
+  group('Collections', [
+    frame('Collections', collections(), 'Una fila por colección (la carpeta): miembros, ítems y tu rol. “New collection” abre una hoja.', 'Team'),
+    frame('Nueva colección', newColl, 'Solo el nombre; miembros e ítems después, dentro.', 'Team'),
+  ]),
+  group('Una colección', [
+    frame('Ceci&Alberto', collPage(), 'Miembros e ítems como listas con ›: nada se cambia sin querer. Los ítems dicen de quién son y qué pueden hacer los miembros.', 'Team'),
+    frame('⋯ de la colección', collPage(undefined, true), 'Renombrar, salir y borrar, con confirmación.', 'Team'),
+    frame('Un ítem', collItemSheet, 'Qué pueden hacer los miembros con ese ítem, abrirlo en el vault, o sacarlo de la colección.', 'Team'),
+  ]),
+  group('Una colección · miembros', [
+    frame('Un miembro', collMemberSheet, 'View / Edit / Manage en tarjetas, y quitarlo de la colección.', 'Team'),
+    frame('Agregar a la colección', addMemberSheet, 'Las personas del equipo (círculos) y qué pueden hacer: View por defecto.', 'Team'),
+  ]),
+].join('');
+
+document.getElementById('hoygroups').innerHTML = group('Hoy', [
+  frame('Share “GitHub” (hoy)', today, 'Una lista larga de checkboxes en tres pasos numerados, con selects y Remove arriba sin confirmación. El 2FA “solo códigos” está en otro botón del editor (“Share 2FA code only”).'),
+]);
+document.getElementById('agroups').innerHTML = [
+  group('Quién lo tiene', [
+    frame('Shared with', aList(), 'Una fila por persona o colección: qué tiene y si puede editar. Tocar una fila abre su hoja; no hay Remove a la vista.'),
+    frame('Todavía no compartido', aEmpty, 'Vacío: qué se puede compartir y un botón.'),
+  ]),
+  group('Compartir con alguien nuevo (hoja en dos pasos)', [
+    frame('Paso 1 · Quién', aWho, 'Personas y colecciones juntas, con buscador. Quien ya lo tiene no aparece (se cambia desde su fila); quien no puede recibirlo dice por qué, con “Remind”.'),
+    frame('Paso 2 · Qué recibe (Everything)', aWhat(0, false), 'Everything viene elegido. Si incluye el secreto del 2FA, lo avisa y sugiere Live 2FA codes. Abajo, qué va a pasar antes de apretar Share.'),
+    frame('Paso 2 · Choose fields', aWhat(3, false), 'Elegir campos: chips (el nombre siempre va). Can edit se deshabilita con el motivo.'),
+  ]),
+  group('Cambiar o quitar', [
+    frame('Una persona · su acceso', aGrant, 'Lo que tiene y si puede editar. “Stop sharing” abajo a la izquierda, como “Remove access” en Agents.'),
+    frame('Stop sharing · confirmación', aConfirm, 'Antes de quitar: qué pasa con lo que ya vio, y que conviene cambiar la contraseña.'),
+    frame('Sin equipo', aNoTeam, 'Un plan sin equipo: qué es y adónde ir, en vez de un botón que no hace nada.'),
+  ]),
+].join('');
+document.getElementById('bgroups').innerHTML = group('Una hoja', [
+  frame('Hoja · compartir', bSheet(false), 'Arriba quién lo tiene (chips); abajo, con quién compartir, qué y si pueden editar, todo junto.'),
+  frame('Hoja · un chip tocado', bSheet(true), 'Tocar un chip: su acceso y “Stop sharing…” (con la misma confirmación que A).'),
+]);
+document.getElementById('cgroups').innerHTML = group('El equipo', [
+  frame('Todo el equipo', cList(false), 'Cada persona y colección con su estado. “Share” usa lo de “New shares get”.'),
+  frame('Cambiar lo de uno', cList(true), '▾ abre qué recibe y si puede editar, y “Stop sharing…”.'),
+]);
+
+</script>
+</body></html>
