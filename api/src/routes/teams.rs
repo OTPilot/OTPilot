@@ -43,6 +43,11 @@ pub fn router() -> Router<AppState> {
             get(get_team).patch(rename_team).delete(delete_team),
         )
         .route("/teams/{id}/invite", post(invite_member))
+        .route("/teams/{id}/invites/{invite_id}", delete(cancel_invite))
+        .route(
+            "/teams/{id}/invites/{invite_id}/resend",
+            post(resend_invite),
+        )
         .route("/teams/accept/{token}", post(accept_invite))
         .route("/teams/decline/{token}", post(decline_invite))
         .route("/teams/{id}/leave", delete(leave_team))
@@ -460,11 +465,40 @@ async fn get_team(
             .fetch_one(&state.db)
             .await?;
 
-    Ok(Json(json!({
+    // The invitations still waiting (they hold a seat), for the owner only:
+    // members don't see who else was invited.
+    let invites = if team.owner_id == auth.id {
+        sqlx::query_as::<_, InviteRow>(
+            r#"
+            SELECT id, email, created_at, expires_at FROM pending_invites
+            WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW()
+            ORDER BY created_at
+            "#,
+        )
+        .bind(id)
+        .fetch_all(&state.db)
+        .await?
+    } else {
+        Vec::new()
+    };
+
+    let mut body = json!({
         "team": team,
         "members": members,
         "used_seats": used_seats,
-    })))
+    });
+    if team.owner_id == auth.id {
+        body["invites"] = json!(invites);
+    }
+    Ok(Json(body))
+}
+
+#[derive(sqlx::FromRow, Serialize)]
+struct InviteRow {
+    id: Uuid,
+    email: String,
+    created_at: chrono::DateTime<chrono::Utc>,
+    expires_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Deserialize)]
@@ -663,6 +697,127 @@ async fn decline_invite(
         "decline",
         Some(auth.id),
         json!({ "email": email.to_lowercase() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The owner withdraws an invitation still waiting (frees its seat; its link
+/// stops working). An accepted or unknown one is 404.
+async fn cancel_invite(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, invite_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>> {
+    require_owner(&state.db, id, auth.id).await?;
+    let email: Option<String> = sqlx::query_scalar(
+        "DELETE FROM pending_invites
+         WHERE id = $1 AND team_id = $2 AND accepted_at IS NULL
+         RETURNING email",
+    )
+    .bind(invite_id)
+    .bind(id)
+    .fetch_optional(&state.db)
+    .await?;
+    let email = email.ok_or(ApiError::NotFound)?;
+    audit(
+        &state.db,
+        id,
+        auth.id,
+        "cancel_invite",
+        None,
+        json!({ "email": email }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The owner sends an invitation again: same link, 48 hours from now (an
+/// expired one too, if a seat is free for it). Rate-limited with invites.
+async fn resend_invite(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, invite_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<Value>> {
+    require_owner(&state.db, id, auth.id).await?;
+    if !state.rate_limiter.check(
+        &format!("invite:{}", auth.id),
+        20,
+        Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::TooManyRequests);
+    }
+
+    // Same lock as invite_member: renewing an expired invite takes a seat again.
+    let mut tx = state.db.begin().await?;
+    let team = sqlx::query_as::<_, TeamRow>(
+        "SELECT id, name, owner_id, seat_limit, stripe_subscription_id FROM teams WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    #[derive(sqlx::FromRow)]
+    struct Inv {
+        email: String,
+        token: String,
+        live: bool,
+    }
+    let inv = sqlx::query_as::<_, Inv>(
+        "SELECT email, token, expires_at > NOW() AS live FROM pending_invites
+         WHERE id = $1 AND team_id = $2 AND accepted_at IS NULL",
+    )
+    .bind(invite_id)
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(ApiError::NotFound)?;
+    if !inv.live {
+        let used: i64 = sqlx::query_scalar(
+            r#"
+            SELECT (SELECT COUNT(*) FROM team_members WHERE team_id = $1)
+                 + (SELECT COUNT(*) FROM pending_invites
+                    WHERE team_id = $1 AND accepted_at IS NULL AND expires_at > NOW())
+            "#,
+        )
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if used >= team.seat_limit as i64 {
+            return Err(ApiError::BadRequest("seat_limit_reached".into()));
+        }
+    }
+    sqlx::query(
+        "UPDATE pending_invites SET expires_at = NOW() + INTERVAL '48 hours' WHERE id = $1",
+    )
+    .bind(invite_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    let accept_url = format!("{}/teams/accept/{}", state.app_base_url, inv.token);
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)")
+        .bind(&inv.email)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(false);
+    crate::email::send_team_invite_email(
+        state.send_emails,
+        state.resend_api_key.as_deref(),
+        &state.from_email,
+        &inv.email,
+        auth.email.as_deref().unwrap_or("A teammate"),
+        &team.name,
+        &accept_url,
+        exists,
+    )
+    .await;
+    audit(
+        &state.db,
+        id,
+        auth.id,
+        "resend_invite",
+        None,
+        json!({ "email": inv.email }),
     )
     .await;
     Ok(Json(json!({ "ok": true })))
@@ -1048,6 +1203,8 @@ struct MyShareRow {
     account_name: String,
     account_email: Option<String>,
     recipients: i64,
+    /// Who has it (the extension lists and revokes each one).
+    recipient_ids: Vec<Uuid>,
 }
 
 async fn list_my_shares(
@@ -1059,7 +1216,10 @@ async fn list_my_shares(
     let rows = sqlx::query_as::<_, MyShareRow>(
         r#"
         SELECT c.id, c.account_name, c.account_email,
-               (SELECT COUNT(*) FROM share_access sa WHERE sa.shared_code_id = c.id AND sa.revoked_at IS NULL) AS recipients
+               (SELECT COUNT(*) FROM share_access sa WHERE sa.shared_code_id = c.id AND sa.revoked_at IS NULL) AS recipients,
+               ARRAY(SELECT sa.user_id FROM share_access sa
+                     WHERE sa.shared_code_id = c.id AND sa.revoked_at IS NULL
+                     ORDER BY sa.user_id) AS recipient_ids
         FROM shared_codes c
         WHERE c.team_id = $1 AND c.owner_id = $2 AND c.active
         ORDER BY c.created_at DESC
@@ -1328,5 +1488,252 @@ mod tests {
     fn check_len_enforces_cap() {
         assert!(check_len("short", 10, "f").is_ok());
         assert!(check_len("waytoolong", 5, "f").is_err());
+    }
+}
+
+#[cfg(all(test, feature = "db-tests"))]
+mod db_tests {
+    use super::*;
+    use crate::test_support::{call, call_with_email, create_user, test_db, test_state, TestDb};
+    use axum::http::{Method, StatusCode};
+
+    async fn app() -> (Router, sqlx::PgPool, TestDb) {
+        let db = test_db().await;
+        let pool = db.pool.clone();
+        let app = router().with_state(test_state(pool.clone()));
+        (app, pool, db)
+    }
+
+    async fn team(db: &sqlx::PgPool, owner: Uuid, members: &[Uuid], seats: i32) -> Uuid {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO teams (name, owner_id, seat_limit) VALUES ('Acme', $1, $2) RETURNING id",
+        )
+        .bind(owner)
+        .bind(seats)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        for (u, role) in
+            std::iter::once((owner, "owner")).chain(members.iter().map(|m| (*m, "member")))
+        {
+            sqlx::query("INSERT INTO team_members (team_id, user_id, role) VALUES ($1, $2, $3)")
+                .bind(id)
+                .bind(u)
+                .bind(role)
+                .execute(db)
+                .await
+                .unwrap();
+        }
+        id
+    }
+
+    async fn invite(app: &Router, owner: Uuid, t: Uuid, email: &str) -> StatusCode {
+        call_with_email(
+            app,
+            owner,
+            Some("owner@acme.io"),
+            Method::POST,
+            &format!("/teams/{t}/invite"),
+            Some(json!({ "email": email })),
+        )
+        .await
+        .0
+    }
+
+    #[tokio::test]
+    async fn the_owner_sees_pending_invites_and_can_cancel_or_resend_them() {
+        let (app, db, _g) = app().await;
+        let (owner, ana) = (
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+        );
+        let t = team(&db, owner, &[ana], 3).await;
+        assert_eq!(
+            invite(&app, owner, t, "Lucia@Acme.io").await,
+            StatusCode::OK
+        );
+
+        let (s, b) = call(&app, owner, Method::GET, &format!("/teams/{t}"), None).await;
+        assert_eq!(s, StatusCode::OK);
+        let invites = b["invites"].as_array().unwrap().clone();
+        assert_eq!(invites.len(), 1);
+        assert_eq!(invites[0]["email"], "lucia@acme.io");
+        assert!(invites[0]["expires_at"].is_string() && invites[0]["created_at"].is_string());
+        let iid = invites[0]["id"].as_str().unwrap().to_string();
+
+        // A member doesn't see them, nor cancel or resend them.
+        let (_, b) = call(&app, ana, Method::GET, &format!("/teams/{t}"), None).await;
+        assert!(b.get("invites").is_none());
+        let (s, _) = call(
+            &app,
+            ana,
+            Method::DELETE,
+            &format!("/teams/{t}/invites/{iid}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, _) = call(
+            &app,
+            ana,
+            Method::POST,
+            &format!("/teams/{t}/invites/{iid}/resend"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+
+        // Resending renews it for 48 hours, same link; an expired one too.
+        sqlx::query(
+            "UPDATE pending_invites SET expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1::uuid",
+        )
+        .bind(&iid)
+        .execute(&db)
+        .await
+        .unwrap();
+        let token_before: String =
+            sqlx::query_scalar("SELECT token FROM pending_invites WHERE id = $1::uuid")
+                .bind(&iid)
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/invites/{iid}/resend"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (token, hours): (String, f64) = sqlx::query_as(
+            "SELECT token, EXTRACT(EPOCH FROM expires_at - NOW())::float8 / 3600 FROM pending_invites WHERE id = $1::uuid",
+        )
+        .bind(&iid)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+        assert_eq!(token, token_before);
+        assert!(hours > 47.0 && hours <= 48.0);
+
+        // Cancelling frees the seat; again (or an unknown id) is 404.
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::DELETE,
+            &format!("/teams/{t}/invites/{iid}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, b) = call(&app, owner, Method::GET, &format!("/teams/{t}"), None).await;
+        assert_eq!(b["invites"], json!([]));
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::DELETE,
+            &format!("/teams/{t}/invites/{iid}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/invites/{iid}/resend"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn resending_an_expired_invite_needs_a_free_seat() {
+        let (app, db, _g) = app().await;
+        let owner = create_user(&db, "team_lite").await;
+        let t = team(&db, owner, &[], 2).await;
+        assert_eq!(invite(&app, owner, t, "a@acme.io").await, StatusCode::OK);
+        sqlx::query("UPDATE pending_invites SET expires_at = NOW() - INTERVAL '1 hour'")
+            .execute(&db)
+            .await
+            .unwrap();
+        // Its seat went to someone else meanwhile.
+        assert_eq!(invite(&app, owner, t, "b@acme.io").await, StatusCode::OK);
+        let expired: Uuid =
+            sqlx::query_scalar("SELECT id FROM pending_invites WHERE email = 'a@acme.io'")
+                .fetch_one(&db)
+                .await
+                .unwrap();
+        let (s, b) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/invites/{expired}/resend"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(b["error"], "seat_limit_reached");
+    }
+
+    #[tokio::test]
+    async fn my_shared_codes_list_who_has_them() {
+        let (app, db, _g) = app().await;
+        let (owner, ana, bo) = (
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+        );
+        let t = team(&db, owner, &[ana, bo], 5).await;
+        let k = B64.encode([0u8; 32]);
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/codes"),
+            Some(json!({
+                "account_name": "GitHub", "encrypted_secret": B64.encode([1u8; 32]), "iv": B64.encode([2u8; 12]),
+                "recipients": [
+                    { "user_id": ana, "server_share": k, "encrypted_user_share": "w" },
+                    { "user_id": bo, "server_share": k, "encrypted_user_share": "w" },
+                ],
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, b) = call(
+            &app,
+            owner,
+            Method::GET,
+            &format!("/teams/{t}/codes/mine"),
+            None,
+        )
+        .await;
+        let mut want = vec![ana.to_string(), bo.to_string()];
+        want.sort();
+        assert_eq!(b[0]["recipients"], 2);
+        assert_eq!(b[0]["recipient_ids"], json!(want));
+
+        // One recipient revoked: only the other is listed.
+        let cid = b[0]["id"].as_str().unwrap().to_string();
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::DELETE,
+            &format!("/teams/{t}/codes/{cid}/access/{ana}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, b) = call(
+            &app,
+            owner,
+            Method::GET,
+            &format!("/teams/{t}/codes/mine"),
+            None,
+        )
+        .await;
+        assert_eq!(b[0]["recipient_ids"], json!([bo.to_string()]));
     }
 }

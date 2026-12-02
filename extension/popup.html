@@ -141,80 +141,70 @@
     }
     .shared-badge svg { width: 10px; height: 10px; }
 
-    /* ── Share with team (vault) ── */
-    .acc-share { margin-top: 10px; }
-    .btn-share-team {
-      width: 100%; padding: 6px; background: transparent; border: 1px solid var(--border);
-      border-radius: 6px; color: var(--ink-4); font-size: 12px; cursor: pointer; font-family: inherit;
-      transition: all .15s;
-    }
-    .btn-share-team:hover { border-color: var(--accent-2); color: var(--accent-2); }
-    .share-picker { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
-    .share-hint { font-size: 10.5px; line-height: 1.4; color: var(--ink-3); margin-top: 4px; }
-
-    .share-status {
-      display: flex; align-items: center; gap: 8px; padding: 8px 10px;
-      background: rgba(var(--accent-2-rgb),.08); border: 1px solid rgba(var(--accent-2-rgb),.25);
-      border-radius: 8px;
-    }
-    .share-status svg { width: 14px; height: 14px; color: var(--accent-2); flex-shrink: 0; }
-    .share-status-text { flex: 1; min-width: 0; font-size: 11px; color: var(--ink-2); line-height: 1.4; }
-    .share-status-text b { color: var(--ink-0); }
-    .btn-share-revoke {
-      flex-shrink: 0; padding: 5px 9px; background: transparent; border: 1px solid var(--danger);
-      border-radius: 6px; color: var(--danger); font-size: 10.5px; font-weight: 600; cursor: pointer; font-family: inherit;
-    }
-    .btn-share-revoke:hover { background: var(--danger); color: var(--on-accent); }
-
+    /* ── Sharing (shareView.js): the Agents view's pieces (ag-*) plus people
+       (round, initials) vs collections (square, folder) ── */
+    .sh-pav { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; color: var(--on-accent); font-size: 10px; font-weight: 700; letter-spacing: .02em; }
+    .sh-pav svg { width: 14px; height: 14px; }
+    .team-cancel-invite.ag-btn.link { color: var(--danger); }
+    .sh-pav.lg { width: 36px; height: 36px; font-size: 13px; }
+    .sh-cav { width: 26px; height: 26px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(var(--accent-2-rgb),.12); color: var(--accent-2); }
+    .sh-cav svg { width: 14px; height: 14px; }
+    .sh-cav.lg { width: 36px; height: 36px; border-radius: 10px; }
+    .sh-cav.lg svg { width: 19px; height: 19px; }
+    .acc-av.sh-item-av { width: 36px; height: 36px; border-radius: 10px; font-size: 14px; flex-shrink: 0; }
     .share-msg { font-size: 11px; color: var(--ink-4); line-height: 1.5; }
-    .share-panel { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; margin-top: 6px; background: var(--bg); }
-    /* The Share sheet: over the item editor, its own button; the vault's Save hides meanwhile. */
+    .share-hint { font-size: 10.5px; line-height: 1.4; color: var(--ink-3); margin-top: 4px; }
+    /* The share page: over the item editor; the vault's Save hides meanwhile. */
     #acc-detail { position: relative; }
-    #acc-detail:has(#share-sheet) { overflow: hidden; } /* the editor mustn't scroll under the sheet */
+    #acc-detail:has(#share-sheet) { overflow: hidden; } /* the editor mustn't scroll under the page */
     #share-sheet { position: absolute; inset: 0; z-index: 20; background: var(--bg); display: flex; flex-direction: column; }
     #settings-panel:has(#share-sheet) .settings-footer-actions { visibility: hidden; }
-    .ss-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
-    .ss-back { background: none; border: 0; color: var(--ink-2); font-size: 16px; cursor: pointer; padding: 2px 6px; font-family: inherit; }
-    .ss-grow { flex: 1; min-width: 0; }
-    .ss-title { font-weight: 700; font-size: 13px; color: var(--ink-0); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .ss-sub { font-size: 11px; color: var(--ink-4); }
-    #share-sheet .share-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 0; border-radius: 0; margin: 0; padding: 0; background: none; }
-    .ss-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px; }
-    .ss-presets { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 4px; }
-    .ss-preset { background: none; border: 1px solid var(--border); border-radius: 14px; color: var(--ink-3); font-size: 11px; font-weight: 600; padding: 3px 9px; cursor: pointer; font-family: inherit; }
-    .ss-preset:hover { color: var(--ink-1); border-color: var(--accent-2); }
-    .ss-can { display: flex; align-items: center; gap: 8px; }
-    .ss-can .share-title { flex: 1; margin: 0; }
-    .ss-foot { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-top: 1px solid var(--border); background: var(--bg-deep); }
-    .ss-summary { flex: 1; min-width: 0; font-size: 11px; color: var(--ink-2); }
-    .share-confirm:disabled { opacity: .5; cursor: default; }
-    .share-section { margin-bottom: 8px; }
-    .share-title { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; color: var(--ink-5); margin-bottom: 4px; }
-    .share-grant { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; color: var(--ink-2); padding: 3px 0; }
-    .share-panel label.share-recip {
-      display: flex; align-items: center; gap: 6px; margin: 0; padding: 3px 2px;
-      text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 400; color: var(--ink-2);
-    }
-    .share-panel label.share-recip input { margin: 0; width: auto; flex: 0 0 auto; padding: 0; }
-    .share-grant-role { padding: 1px 4px; border-radius: 5px; background: var(--surface); color: var(--ink-0); border: 1px solid var(--border); font: inherit; font-size: 11px; }
-    .share-role { padding: 5px 6px; border-radius: 6px; background: var(--surface); color: var(--ink-0); border: 1px solid var(--border); font: inherit; font-size: 12px; }
-    .share-msg a { color: var(--accent-2); text-decoration: none; }
-    .share-recip-list { display: flex; flex-direction: column; gap: 2px; }
-    .share-recip {
-      display: flex; align-items: center; gap: 8px; padding: 6px 4px;
-      font-size: 11.5px; color: var(--ink-2); cursor: pointer; border-radius: 6px;
-      transition: background .12s;
-    }
-    .share-recip:hover { background: rgba(var(--accent-2-rgb),.05); }
-    .share-recip input { accent-color: var(--accent-2); width: 13px; height: 13px; flex-shrink: 0; }
-    .share-dim { color: var(--ink-5); }
-    .btn-share-confirm {
-      padding: 7px; background: var(--accent); border: 1px solid var(--accent);
-      border-radius: 6px; color: var(--on-accent); font-size: 12px; font-weight: 700; cursor: pointer; font-family: inherit;
-      transition: opacity .15s;
-    }
-    .btn-share-confirm:hover { opacity: .85; }
-
+    .sh-page { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+    .sh-page > * { flex-shrink: 0; }
+    .sh-empty { padding: 10px 18px; }
+    .sh-addrow { color: var(--accent-2); font-weight: 600; font-size: 12px; }
+    .sh-plus { width: 26px; height: 26px; border-radius: 50%; border: 1.5px dashed rgba(var(--accent-2-rgb),.5); display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .sh-plus svg { width: 13px; height: 13px; }
+    .sh-steps { display: flex; align-items: center; gap: 6px; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--ink-5); margin-top: 2px; }
+    .sh-steps b { color: var(--accent-2); }
+    .sh-steps i { width: 14px; height: 1px; background: var(--border); }
+    .sh-pick { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
+    .sh-pi { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--bg-deep); background: var(--surface); cursor: pointer; }
+    .sh-pi:last-child { border-bottom: 0; }
+    .sh-pi[hidden] { display: none; }
+    .sh-pi:has(input:checked) { background: rgba(var(--accent-2-rgb),.07); }
+    .sh-pi.off { cursor: default; }
+    .sh-pi.off > :not(.ag-grow), .sh-pi.off .ag-t1 { opacity: .55; }
+    .sh-pi input, .sh-o input, .sh-chip input { accent-color: var(--accent-2); margin: 0; }
+    .sh-sum { font-size: 11px; color: var(--ink-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sh-sum b { color: var(--ink-0); }
+    .sh-parts { display: flex; flex-wrap: wrap; gap: 5px; }
+    .sh-parts[hidden], .sh-can[hidden], .sh-warnbox[hidden] { display: none; }
+    .sh-chip { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; color: var(--ink-2); border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px; background: var(--surface); cursor: pointer; }
+    .sh-chip:has(input:checked) { border-color: rgba(var(--accent-2-rgb),.5); background: rgba(var(--accent-2-rgb),.08); color: var(--accent); }
+    .sh-chip.lock { cursor: default; color: var(--ink-4); background: var(--surface-2); }
+    .sh-chip svg { width: 11px; height: 11px; }
+    .sh-warnbox { display: flex; gap: 8px; align-items: flex-start; font-size: 11px; line-height: 1.45; color: var(--ink-2); background: rgba(var(--warning-rgb),.09); border: 1px solid rgba(var(--warning-rgb),.35); border-radius: 9px; padding: 8px 10px; }
+    .sh-warnbox svg { width: 14px; height: 14px; color: var(--warning); flex-shrink: 0; margin-top: 1px; }
+    .sh-warnbox b { color: var(--ink-0); }
+    .sh-can { display: flex; flex-direction: column; gap: 10px; }
+    .sh-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .sh-seg.three { grid-template-columns: 1fr 1fr 1fr; }
+    .sh-o { position: relative; display: flex; flex-direction: column; gap: 1px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); cursor: pointer; }
+    .sh-o input { position: absolute; opacity: 0; pointer-events: none; }
+    .sh-o b { font-size: 12px; color: var(--ink-0); }
+    .sh-o span { font-size: 10.5px; color: var(--ink-4); }
+    .sh-o:has(input:checked) { border-color: var(--accent-2); background: rgba(var(--accent-2-rgb),.07); box-shadow: 0 0 0 1px var(--accent-2) inset; }
+    .sh-o:has(input:focus-visible) { outline: 2px solid var(--accent-2); outline-offset: 1px; }
+    .sh-o.dis { cursor: default; opacity: .55; }
+    .sh-o .ag-def { position: absolute; top: 6px; right: 6px; }
+    .sh-strong { color: var(--ink-1); }
+    .sh-editor .ag-card-row { padding: 7px 10px; }
+    /* Home: who it's shared with / who shared it */
+    .home-sh-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-bottom: 1px solid var(--bg-deep); }
+    .home-sh-row:last-child { border-bottom: 0; }
+    .home-sh-access .home-cred-label { width: 70px; flex-shrink: 0; }
+    .home-sh-access .ag-t1 { font-weight: 500; }
     /* ── Shared with you ── */
     .shared-divider {
       font-size: 10px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase;
@@ -893,20 +883,8 @@
     .item-body textarea { min-height: 64px; }
 
     /* ── Team collections ── */
-    .coll-row { border: 1px solid var(--border); border-radius: 9px; margin-bottom: 6px; background: var(--surface); }
-    .coll-head { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; color: var(--ink-1); font: inherit; font-size: 12px; padding: 8px 10px; cursor: pointer; text-align: left; }
-    .coll-head .coll-name { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .coll-meta { font-size: 10px; color: var(--ink-4); }
-    .coll-body { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
-    .coll-member { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-2); }
-    .coll-member .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .coll-member select, .coll-add select { font: inherit; font-size: 11px; background: var(--bg); color: var(--ink-1); border: 1px solid var(--border); border-radius: 6px; padding: 2px 4px; }
-    .coll-add { display: flex; gap: 5px; align-items: center; }
-    .coll-add select.who { flex: 1; min-width: 0; }
-    .coll-actions { display: flex; gap: 6px; flex-wrap: wrap; }
     .coll-link { background: none; border: 0; color: var(--accent-2); font: inherit; font-size: 11px; cursor: pointer; padding: 0; }
-    .coll-link.danger { color: var(--danger); }
-    .coll-note { font-size: 11px; color: var(--warning); line-height: 1.5; }
     /* ── Export / Import ── */
     .backup-row {
       display: flex; gap: 8px; margin-top: 10px;
@@ -973,11 +951,7 @@
     .settings-subview-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
     .settings-subview-title { font-size: 13px; font-weight: 700; color: var(--ink-0); }
 
-    /* Scoped to #config-panel — .settings-body is also (coincidentally) the
-       class name of #team-panel's plain vertical content wrapper, which must
-       NOT become a flex row. */
     #config-panel .settings-body { flex: 1; display: flex; min-height: 0; }
-    #team-panel .settings-body { padding: 14px 16px; }
     #settings-list.lc-col { padding: 8px 6px; gap: 2px; }
     #settings-content.dc-col { padding: 16px 18px; }
 
@@ -1291,9 +1265,11 @@
     .ag-use.warn i::after { background: var(--warning); }
     .ag-use.full { color: var(--danger); border-color: rgba(var(--danger-rgb),.4); }
     .ag-use.full i::after { background: var(--danger); }
-    #agents-detail { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
-    #agents-detail > * { flex-shrink: 0; }
-    #agents-layer > * { z-index: 20; }
+    #agents-detail, #team-detail { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 12px; }
+    #agents-detail > *, #team-detail > * { flex-shrink: 0; }
+    .ag-bar > #team-seats, .ag-bar > #team-menu { margin-bottom: 7px; }
+    #team-menu[hidden] { display: none; }
+    .ag-layer > * { z-index: 30; }
     .ag-av { width: 24px; height: 24px; border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(var(--accent-2-rgb),.14); color: var(--accent-2); }
     .ag-av svg { width: 14px; height: 14px; }
     .ag-av.lg { width: 36px; height: 36px; border-radius: 10px; }
@@ -1735,6 +1711,7 @@
       <button class="btn-save-all" id="btn-save-all">Save</button>
     </div>
   </div>
+  <div id="vault-layer" class="ag-layer"></div>
 </div>
 
 <!-- Settings view -->
@@ -2161,27 +2138,15 @@
 
 </div>
 
-<!-- Team view -->
-<div id="team-panel" class="app-single-col" style="display:none">
-  <div class="settings-body">
-    <div id="team-panel-name" style="font-size:13px;font-weight:700;color:var(--ink-0);margin-bottom:10px;"></div>
-    <div id="team-invite-row" style="display:none;gap:5px;margin-bottom:12px;">
-      <input id="team-invite-email" class="sync-input" type="email" placeholder="teammate@email.com" autocomplete="off" style="flex:1;">
-      <button id="team-invite-btn" class="btn-crypto-ok">Invite</button>
-    </div>
-    <div style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;color:var(--ink-5);margin-bottom:5px;">Members</div>
-    <div id="team-members"></div>
-    <div style="font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.5px;color:var(--ink-5);margin:14px 0 5px;">Shared collections</div>
-    <div style="font-size:11px;color:var(--ink-4);line-height:1.5;margin-bottom:6px;">
-      Everything in a collection — passwords, notes, 2FA — is shared end-to-end with the teammates you add. Removing someone takes away the collection only, never their own vault.
-    </div>
-    <div id="team-collections"></div>
-    <div id="collection-create-row" style="display:none;gap:5px;margin-top:6px;">
-      <input id="collection-new-name" class="sync-input" type="text" placeholder="New collection, e.g. Infra" maxlength="60" autocomplete="off" style="flex:1;">
-      <button id="collection-create" class="btn-crypto-ok">Create</button>
-    </div>
-    <div style="font-size:11px;color:var(--ink-5);margin-top:12px;">Share items from their editor in the <strong>Vault</strong> (Share…), or manage everything on the <a id="team-web-link" href="#" target="_blank" style="color:var(--accent-2);text-decoration:none;">web dashboard ↗</a>.</div>
+<!-- Team view (teamView.js): Members | Collections, like the Agents view -->
+<div id="team-panel" class="ag-view" style="display:none">
+  <div class="ag-bar">
+    <div id="team-tabs" class="ag-tabs" role="tablist" aria-label="Team"></div>
+    <span id="team-seats"></span>
+    <button type="button" class="ag-icbtn" id="team-menu" aria-label="Team options" aria-haspopup="menu" hidden></button>
   </div>
+  <div id="team-detail"></div>
+  <div id="team-layer" class="ag-layer"></div>
 </div>
 
 <!-- AI agents view (agentsView.js) -->
@@ -2192,7 +2157,7 @@
     <button type="button" class="ag-btn sm primary" id="agents-connect">+ Connect</button>
   </div>
   <div id="agents-detail"></div>
-  <div id="agents-layer"></div>
+  <div id="agents-layer" class="ag-layer"></div>
 </div>
 
 </div> <!-- /.app-row -->
@@ -2233,5 +2198,7 @@
 <script src="googleAuthMigration.js"></script>
 <script src="popup.js"></script>
 <script src="agentsView.js"></script>
+<script src="shareView.js"></script>
+<script src="teamView.js"></script>
 </body>
 </html>

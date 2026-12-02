@@ -137,7 +137,9 @@ function agentsRouteValid(s) {
 }
 
 // ── overlays: the ⋯ menu, sheets, the revoke dialog ──
-const agentsLayer = () => document.getElementById('agents-layer');
+// Each view that has them (Agents, the Vault's sharing, Team) holds an
+// `.ag-layer`: the one of the view on screen takes them.
+const agentsLayer = () => [...document.querySelectorAll('.ag-layer')].find(l => l.parentElement.style.display !== 'none') || null;
 // What opened the overlay (a row, the ⋯ button): focus goes back to it on
 // close. One overlay replacing another (the menu → the revoke dialog) keeps
 // the first opener.
@@ -155,7 +157,7 @@ function closeAgentsOverlays() {
   const back = l.contains(document.activeElement) && _agentsOpener;
   l.innerHTML = '';
   _agentsOpener = null;
-  if (back?.isConnected) back.focus();
+  if (back?.isConnected) back.focus({ preventScroll: true });
 }
 // Focus into an overlay: its `first` control, else its first focusable one.
 function focusAgentsOverlay(box, first) {
@@ -168,7 +170,7 @@ function openAgentsSheet(label, html) {
 }
 document.addEventListener('keydown', e => {
   const layer = agentsLayer();
-  if (!layer?.firstChild || document.getElementById('agents-panel')?.style.display === 'none') return;
+  if (!layer?.firstChild) return;
   if (e.key === 'Escape') { closeAgentsOverlays(); return; }
   // Tab stays inside the open sheet / dialog / menu: the controls under it
   // could navigate away and lose what's being chosen.
@@ -780,17 +782,24 @@ async function mountLastUse(box, a) {
   draw();
 }
 
-function openAgentMenu(btn, a) {
-  const panel = document.getElementById('agents-panel').getBoundingClientRect();
+// A ⋯ menu under `btn` (its items' HTML), in the view's layer.
+function openAgentsMenu(btn, items) {
+  const panel = agentsLayer().parentElement.getBoundingClientRect();
   const r = btn.getBoundingClientRect();
-  setAgentsLayer(`<div class="ag-catch"></div><div class="ag-menu" role="menu" style="top:${Math.round(r.bottom - panel.top + 6)}px;right:${Math.round(panel.right - r.right)}px">
+  setAgentsLayer(`<div class="ag-catch"></div><div class="ag-menu" role="menu" style="top:${Math.round(r.bottom - panel.top + 6)}px;right:${Math.round(panel.right - r.right)}px">${items}</div>`);
+  const layer = agentsLayer();
+  layer.querySelector('.ag-catch').addEventListener('click', closeAgentsOverlays);
+  return layer.querySelector('.ag-menu');
+}
+
+function openAgentMenu(btn, a) {
+  openAgentsMenu(btn, `
     <button type="button" role="menuitem" data-act="rename">${AG_I.edit}Rename</button>
     <button type="button" role="menuitem" data-act="setup">${AG_I.terminal}Add it to your agent app…</button>
     <button type="button" role="menuitem" data-act="activity">${AG_I.pulse}See its activity</button>
     <hr>
-    <button type="button" role="menuitem" class="red" data-act="revoke">${AG_I.trash}Revoke agent…</button></div>`);
+    <button type="button" role="menuitem" class="red" data-act="revoke">${AG_I.trash}Revoke agent…</button>`);
   const layer = agentsLayer();
-  layer.querySelector('.ag-catch').addEventListener('click', closeAgentsOverlays);
   layer.querySelector('[data-act=rename]').addEventListener('click', () => { closeAgentsOverlays(); startRename(a); });
   layer.querySelector('[data-act=setup]').addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
   layer.querySelector('[data-act=activity]').addEventListener('click', () => goAgents({ kind: 'activity', agent: a.id }));

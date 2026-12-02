@@ -7,7 +7,9 @@ import TeamSharing from './TeamSharing'
 type Me = { id: string; plan: string }
 type Team = { id: string; name: string; owner_id: string; seat_limit: number }
 type Member = { user_id: string; email: string | null; role: string; joined_at: string; public_key: string | null }
-type TeamDetail = { team: Team; members: Member[]; used_seats: number }
+type Invite = { id: string; email: string; created_at: string; expires_at: string }
+// `invites`: the invitations still waiting, sent to the owner only.
+type TeamDetail = { team: Team; members: Member[]; used_seats: number; invites?: Invite[] }
 type MyShare = { id: string; account_name: string; account_email: string | null; recipients: number }
 type SharedWithMe = { id: string; account_name: string; account_email: string | null; owner_email: string | null }
 type AuditEntry = { id: string; actor_email: string | null; action: string; metadata: unknown; created_at: string }
@@ -160,6 +162,27 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
           </Row>
         ))}
       </Section>
+
+      {/* Invitations still waiting (owner) */}
+      {isOwner && (detail?.invites?.length ?? 0) > 0 && (
+        <Section title="Invited">
+          {detail!.invites!.map((i) => (
+            <Row key={i.id}>
+              <span className="text-sm text-zinc-200">{i.email}</span>
+              <span className="text-xs text-zinc-500">expires {new Date(i.expires_at).toLocaleString()}</span>
+              <span className="flex gap-3">
+                <button onClick={async () => {
+                  setErr(null)
+                  const res = await apiFetch(`/teams/${teamId}/invites/${i.id}/resend`, { method: 'POST' })
+                  if (!res.ok) setErr('Could not send it again.')
+                  refresh()
+                }} className="text-xs text-zinc-400 hover:text-zinc-200">Resend</button>
+                <button onClick={async () => { await apiFetch(`/teams/${teamId}/invites/${i.id}`, { method: 'DELETE' }); refresh() }} className="text-xs text-red-400 hover:text-red-300">Cancel</button>
+              </span>
+            </Row>
+          ))}
+        </Section>
+      )}
 
       {/* Collections and shared items (2.0) */}
       {detail && <TeamSharing teamId={teamId} meId={meId} teammates={detail.members} />}

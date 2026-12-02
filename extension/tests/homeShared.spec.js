@@ -48,9 +48,14 @@ test('a login shared with me is on Home after my own, with its code and who shar
   await expect(page.locator('#otp-display')).toHaveText(/\d{3} \d{3}/);
   const creds = page.locator('#home-creds');
   await expect(creds).toContainText('ops@team.test');
-  await expect(creds).toContainText('Shared by');
-  await expect(creds).toContainText('bob@team.test');
-  await expect(creds).toContainText('Can edit');
+  // Who shared it (a person: round avatar), through what, and the access.
+  const sec = creds.locator('.home-sec', { hasText: 'Shared with you' });
+  await expect(sec.locator('.home-sh-row').first()).toContainText('bob@team.test shared it');
+  await expect(sec.locator('.home-sh-row').first()).toContainText('through you directly');
+  await expect(sec.locator('.sh-pav')).toHaveCount(1);
+  await expect(sec.locator('.home-sh-access')).toContainText('Can edit');
+  await expect(sec.locator('.home-sh-access')).toContainText('Everything');
+  await expect(sec.locator('.home-cred-btn')).toHaveCount(0); // nothing to copy
   await expect(creds.locator('.home-edit-more')).toHaveCount(0); // its fields are the owner's
   // Search finds it; a category filter (my tags) hides it.
   await page.fill('#home-search', 'team');
@@ -69,26 +74,45 @@ test('Fill on a shared login fills its code in the page', async ({ context, exte
   expect(res.code).toMatch(/^\d{6}$/);
 });
 
-test('my own item on Home lists who it is shared with, and Manage opens its Share panel', async ({ context, extensionId }) => {
+test('my own item on Home lists who it is shared with (people, collections, live codes) without Copy, and Manage opens its share page', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [{ name: 'DigitalOcean', email: 'me@example.com', secret: TEST_SECRET, urls: 'localhost', password: 'pw' }]);
   await page.evaluate(async () => {
+    const c = await VaultCollections.create('team-1', 'Ops');
     const key = await VaultKeys.getKey();
     const id = accounts.find(a => a.name === 'DigitalOcean')._id;
     const bob = (await Sharing.getMembers('team-1')).find(m => m.user_id === 'user-bob');
-    const next = await VaultShares.share(await VaultStore.get(id, key), null, [{ user: bob, role: 'edit' }]);
+    let next = await VaultShares.share(await VaultStore.get(id, key), null, [{ user: bob, role: 'edit' }]);
+    next = await VaultShares.share(next, ['f:username', 'f:password', 'totp', 'urls'], [{ collection: c, role: 'view' }]);
     await VaultShares.attach(id, next.shares, key);
+    await Sharing.shareCode('team-1', 'DigitalOcean', 'me@example.com', 'S', [{ user_id: 'user-bob', public_key: 'k' }]);
     await refreshSharedItems();
   });
   await page.click('#nav-home');
   await page.locator('#home-list .lc-row', { hasText: 'DigitalOcean' }).click();
   const creds = page.locator('#home-creds');
-  await expect(creds).toContainText('Shared with · 1');
-  await expect(creds).toContainText('bob@team.test');
+  await expect(creds).toContainText('Shared with · 3');
+  const rows = creds.locator('.home-sh-row');
+  await expect(rows).toHaveText([/bob@team\.test\s*Everything · can edit/, /Ops\s*Collection · 1 person · Sign-in · can view/, /bob@team\.test\s*Live 2FA codes only/]);
+  await expect(rows.nth(1).locator('.sh-cav')).toHaveCount(1); // a collection: square folder
+  await expect(rows.nth(0).locator('.sh-pav')).toHaveCount(1); // a person: round initials
+  await expect(creds.locator('.home-sec', { hasText: 'Shared with' }).locator('.home-cred-btn')).toHaveCount(0);
   await creds.getByRole('button', { name: 'Manage…' }).click();
-  await expect(page.locator('#acc-detail .share-panel .share-grant')).toContainText('bob@team.test');
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(3);
+  await expect(page.locator('#share-sheet .share-grant').first()).toContainText('bob@team.test');
 });
 
-test('the role of my item in a collection changes from the Team tab', async ({ context, extensionId }) => {
+test('an own item shared with nobody says so on Home, with Share…', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [{ name: 'DigitalOcean', email: 'me@example.com', secret: TEST_SECRET, urls: 'localhost', password: 'pw' }]);
+  await page.evaluate(() => refreshSharedItems());
+  await page.click('#nav-home');
+  await page.locator('#home-list .lc-row', { hasText: 'DigitalOcean' }).click();
+  const sec = page.locator('#home-creds .home-sec', { hasText: 'Sharing' });
+  await expect(sec).toContainText('Not shared with anyone');
+  await sec.getByRole('button', { name: 'Share…' }).click();
+  await expect(page.locator('#share-sheet')).toContainText('Share DigitalOcean with your team');
+});
+
+test('the role of my item in a collection changes from the Team tab (the item\'s sheet)', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [{ name: 'DigitalOcean', email: 'me@example.com', secret: TEST_SECRET, urls: 'localhost', password: 'pw' }]);
   const shareId = await page.evaluate(async () => {
     const c = await VaultCollections.create('team-1', 'Infra');
@@ -101,12 +125,15 @@ test('the role of my item in a collection changes from the Team tab', async ({ c
     return next.shares[0].id;
   });
   await page.evaluate(() => showView('team'));
-  const row = page.locator('.coll-row', { hasText: 'Infra' });
-  await row.locator('.coll-head').click();
-  const sel = row.locator('.coll-item-role');
-  await expect(sel).toHaveValue('view');
-  await sel.selectOption('edit');
+  await page.locator('.ag-tab[data-tab=collections]').click();
+  await page.locator('.coll-row', { hasText: 'Infra' }).click();
+  const item = page.locator('.coll-item', { hasText: 'DigitalOcean' });
+  await expect(item).toContainText('Yours · members can view');
+  await item.click();
+  await page.locator('.ag-sheet .sh-o', { hasText: 'Can edit' }).click();
+  await page.locator('.ag-sheet [data-act=save]').click();
   await expect.poll(() => page.evaluate(id => fakeShares.shares.get(id).grants[0].role, shareId)).toBe('edit');
+  await expect(page.locator('.coll-item', { hasText: 'DigitalOcean' })).toContainText('Yours · members can edit');
 });
 
 test('the editors have no "generate password" button', async ({ context, extensionId }) => {

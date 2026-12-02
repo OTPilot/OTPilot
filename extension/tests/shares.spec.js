@@ -143,94 +143,166 @@ test('an item Bob shared with me shows in my vault; with edit I can save it, and
   await expect(tab.locator('input[name="password"]')).toHaveValue('team-pass');
 });
 
-test('the Share panel: teammates, what to share, Can edit only with everything; shared shows and can be removed', async ({ context, extensionId }) => {
+// The editor's Sharing section, then the share page (docs/sharing/share-ux-options.html, option A).
+async function openEditor(page, name = 'DigitalOcean') {
+  await page.click('#nav-settings');
+  await page.locator('.acc-head', { hasText: name }).click();
+}
+
+test('Sharing in the editor: who, then what they get; Can edit only with everything; a recipient\'s sheet changes access, and Stop sharing asks first', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [site]);
   await page.evaluate(() => refreshSharedItems());
-  await page.click('#nav-settings');
-  await page.locator('.acc-head', { hasText: 'DigitalOcean' }).click();
-  // Each way to share says what the teammate gets.
-  await expect(page.locator('#acc-detail .share-hint-codes')).toContainText('never the secret');
-  await expect(page.locator('#acc-detail .share-hint-item')).toContainText('they can keep');
-  await page.click('#acc-detail .btn-share-item');
-  const panel = page.locator('#acc-detail .share-panel');
-  // Its own sheet: the vault's Save is out of the way while sharing.
+  await openEditor(page);
+  const section = page.locator('#acc-detail .sh-editor');
+  await expect(section).toContainText('Not shared with anyone.');
+  // One way to share now: no "Share 2FA code only" button.
+  await expect(page.locator('#acc-detail .btn-share-team')).toHaveCount(0);
+  await section.locator('.sh-ed-add').click();
+  // Its own page: the vault's Save is out of the way while sharing.
   await expect(page.locator('#btn-save-all')).toBeHidden();
-  await expect(panel.locator('.share-hint-totp')).toContainText('gives the secret itself');
-  await expect(panel.locator('.share-user')).toHaveCount(2); // Bob, and someone not set up (disabled)
-  await expect(panel.locator('.share-user[value="user-new"]')).toBeDisabled();
-  await panel.locator('.share-part[value="f:password"]').uncheck();
-  await expect(panel.locator('.share-role option[value="edit"]')).toBeDisabled();
-  await panel.locator('.share-part[value="f:password"]').check();
-  await panel.locator('.share-user[value="user-bob"]').check();
-  await panel.locator('.share-role').selectOption('edit');
-  await panel.locator('.share-confirm').click();
+  const sheet = page.locator('.sh-newshare');
+  await expect(sheet.locator('.sh-steps b')).toHaveText('1 · Who');
+  await expect(sheet.locator('.sh-pick-user')).toHaveCount(2); // Bob, and someone not set up (disabled, says why)
+  await expect(sheet.locator('.sh-pick-user[value="user-new"]')).toBeDisabled();
+  await expect(sheet.locator('.sh-pi', { hasText: 'new@team.test' })).toContainText('Hasn\'t set up OTPilot 2.0 yet');
+  await expect(sheet.locator('[data-act=next]')).toBeDisabled();
+  await sheet.locator('.sh-pick-user[value="user-bob"]').check();
+  await expect(sheet.locator('.sh-sum')).toHaveText('1 selected · bob');
+  await sheet.locator('[data-act=next]').click();
+
+  await expect(sheet.locator('.sh-steps b')).toHaveText('2 · What they get');
+  await expect(sheet.locator('.sh-what[value=everything]')).toBeChecked();
+  await expect(sheet.locator('.ag-opt', { hasText: 'Everything' })).toContainText('Default');
+  // Everything includes the 2FA secret: said, with live codes as the way out.
+  await expect(sheet.locator('.sh-warnbox')).toBeVisible();
+  await expect(sheet.locator('.sh-warnbox')).toContainText('For codes only, pick Live 2FA codes');
+  await sheet.locator('.ag-opt', { hasText: 'Choose fields' }).click();
+  await expect(sheet.locator('input[name=sh-role][value=edit]')).toBeDisabled();
+  await expect(sheet.locator('.sh-o', { hasText: 'Can edit' })).toContainText('Only when you share everything');
+  await sheet.locator('.ag-opt', { hasText: 'Everything' }).click();
+  await sheet.locator('.sh-o', { hasText: 'Can edit' }).click();
+  await expect(sheet.locator('.sh-sum')).toHaveText('Everything → bob · can edit');
+  await sheet.locator('[data-act=share]').click();
   await expect(page.locator('#status-msg')).toContainText('Shared');
-  await expect(panel.locator('.share-grant')).toContainText('bob@team.test');
-  await expect(panel.locator('.share-grant')).toContainText('everything');
-  await expect(panel.locator('.share-grant-role')).toHaveValue('edit');
+  const row = page.locator('#share-sheet .share-grant', { hasText: 'bob@team.test' });
+  await expect(row).toContainText('Everything · can edit');
+
   // Bob has it: not offered again (sharing again used to rewrite his grant).
-  await expect(panel.locator('.share-user[value="user-bob"]')).toBeChecked();
-  await expect(panel.locator('.share-user[value="user-bob"]')).toBeDisabled();
-  await expect(panel.locator('.share-confirm')).toBeDisabled();
-  await expect(panel.locator('.ss-summary')).toHaveText('Pick who gets it');
-  // His access changes in place.
-  await panel.locator('.share-grant-role').selectOption('view');
+  await page.locator('#share-sheet .sh-add-link').click();
+  await expect(sheet.locator('.sh-pick-user[value="user-bob"]')).toHaveCount(0);
+  await expect(sheet.locator('.sh-already')).toHaveText('Already have it: bob@team.test');
+  await page.keyboard.press('Escape');
+
+  // His access changes in his sheet (the grant's role only).
+  await row.click();
+  const rs = page.locator('.sh-recipient');
+  await expect(rs.locator('input[name=sh-role][value=edit]')).toBeChecked();
+  await rs.locator('.sh-o', { hasText: 'Can view' }).click();
+  await rs.locator('[data-act=save]').click();
   await expect(page.locator('#status-msg')).toContainText('bob@team.test can view it now');
-  await expect(panel.locator('.share-grant-role')).toHaveValue('view');
   expect(await page.evaluate(() => [...fakeShares.shares.values()][0].grants.map(g => g.role))).toEqual(['view']);
-  await panel.locator('.share-remove').click();
-  await expect(panel.locator('.share-grant')).toHaveCount(0);
+  await expect(row).toContainText('Everything · can view');
+
+  // Stop sharing asks first: what he may keep, and to change the password.
+  await row.click();
+  await rs.locator('[data-act=stop]').click();
+  const modal = page.locator('.sh-confirm');
+  await expect(modal).toContainText('Stop sharing DigitalOcean with bob@team.test?');
+  await expect(modal).toContainText('may still have');
+  await expect(modal).toContainText('change the password');
+  await modal.locator('[data-act=cancel]').click();
+  expect(await page.evaluate(() => fakeShares.shares.size)).toBe(1);
+  await row.click();
+  await rs.locator('[data-act=stop]').click();
+  await modal.locator('[data-act=confirm]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(0);
+  await expect(page.locator('#share-sheet')).toContainText('Share DigitalOcean with your team');
   expect(await page.evaluate(() => fakeShares.shares.size)).toBe(0);
-  // ← goes back to the item, with Save again.
+  // ‹ goes back to the item, with Save again.
   await page.click('#share-sheet .ss-back');
   await expect(page.locator('#share-sheet')).toHaveCount(0);
   await expect(page.locator('#btn-save-all')).toBeVisible();
 });
 
-test('the Share sheet says what will be shared before pressing Share, and presets pick the parts', async ({ context, extensionId }) => {
+test('the editor\'s Sharing rows: Edit opens that recipient\'s sheet, ✕ asks before stopping', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [site]);
-  await installFakeShares(page);
-  await page.click('#nav-settings');
-  await page.locator('.acc-head', { hasText: 'DigitalOcean' }).click();
-  await page.click('#acc-detail .btn-share-item');
-  const panel = page.locator('#acc-detail .share-panel');
-  await panel.locator('.share-user[value="user-bob"]').check();
-  await expect(panel.locator('.ss-summary')).toHaveText('Everything → 1 person, can view');
-  await panel.locator('.ss-preset[data-preset="none"]').click();
-  await expect(panel.locator('.share-part:checked:not(:disabled)')).toHaveCount(0);
-  await expect(panel.locator('.ss-summary')).toHaveText('The name → 1 person, can view');
-  await panel.locator('.ss-preset[data-preset="all"]').click();
-  await panel.locator('.share-role').selectOption('edit');
-  await expect(panel.locator('.ss-summary')).toHaveText('Everything → 1 person, can edit');
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const id = accounts.find(a => a.name === 'DigitalOcean')._id;
+    const next = await VaultShares.share(await VaultStore.get(id, key), null, [{ user: fakeShares.bob, role: 'edit' }]);
+    await VaultShares.attach(id, next.shares, key);
+    await refreshSharedItems();
+  });
+  await openEditor(page);
+  const r = page.locator('#acc-detail .sh-editor .sh-ed-row', { hasText: 'bob@team.test' });
+  await expect(r).toContainText('Everything · can edit');
+  await r.locator('[data-act=edit]').click();
+  await expect(page.locator('.sh-recipient')).toContainText('bob@team.test');
+  await expect(page.locator('#share-sheet')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.click('#share-sheet .ss-back');
+  await r.locator('.ag-x').click();
+  await expect(page.locator('.sh-confirm')).toContainText('Stop sharing DigitalOcean');
+  await page.locator('.sh-confirm [data-act=cancel]').click();
+  expect(await page.evaluate(() => fakeShares.shares.size)).toBe(1);
+  await r.locator('.ag-x').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('#acc-detail .sh-editor')).toContainText('Not shared with anyone.');
+  expect(await page.evaluate(() => fakeShares.shares.size)).toBe(0);
 });
 
-test('the Share sheet opens in view from a scrolled editor, which stays still under it, and ← / Cancel go back to where it was', async ({ context, extensionId }) => {
+test('the share sheet says what will be shared, Sign-in picks the sign-in parts and Choose fields the chips (the name always goes)', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await openEditor(page);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-bob"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await expect(sheet.locator('.sh-sum')).toHaveText('Everything → bob · can view');
+  await sheet.locator('.ag-opt', { hasText: 'Sign-in' }).click();
+  await expect(sheet.locator('.sh-sum')).toHaveText('Sign-in → bob · can view');
+  await sheet.locator('.ag-opt', { hasText: 'Choose fields' }).click();
+  await expect(sheet.locator('.sh-chip.lock')).toHaveText('Name');
+  for (const c of await sheet.locator('.sh-part').all()) await c.uncheck();
+  await expect(sheet.locator('.sh-sum')).toHaveText('The name → bob · can view');
+  await expect(sheet.locator('.sh-warnbox')).toBeHidden(); // no 2FA secret in it
+  await sheet.locator('.sh-part[value="urls"]').check();
+  await expect(sheet.locator('.sh-sum')).toHaveText('1 field → bob · can view');
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#share-sheet .share-grant', { hasText: 'bob@team.test' })).toContainText('Websites · can view');
+  const s = await page.evaluate(() => [...fakeShares.shares.values()][0]);
+  expect([s.whole, s.grants[0].role]).toEqual([false, 'view']);
+});
+
+test('the share page opens in view from a scrolled editor, which stays still under it; closing a sheet keeps it there, and ‹ goes back to where it was', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [site]);
   await page.setViewportSize({ width: 600, height: 580 }); // the popup's size: the editor scrolls
-  await page.click('#nav-settings');
-  await page.locator('.acc-head', { hasText: 'DigitalOcean' }).click();
+  await openEditor(page);
   const detail = page.locator('#acc-detail');
   const scrollTop = () => detail.evaluate(el => el.scrollTop);
-  for (const close of ['#share-sheet .ss-back', '#share-sheet .ss-cancel']) {
-    await page.locator('#acc-detail .btn-share-item').scrollIntoViewIfNeeded();
-    const before = await scrollTop();
-    expect(before).toBeGreaterThan(0);
-    await page.click('#acc-detail .btn-share-item');
-    await expect(page.locator('#share-sheet .ss-title')).toBeInViewport();
-    await expect(page.locator('#share-sheet .share-confirm')).toBeInViewport();
-    expect(await scrollTop()).toBe(0);
-    // The wheel never scrolls the editor under the sheet.
-    await page.locator('#share-sheet .ss-head').hover();
-    await page.mouse.wheel(0, 400);
-    await page.waitForTimeout(100);
-    expect(await scrollTop()).toBe(0);
-    await page.click(close);
-    await expect(page.locator('#share-sheet')).toHaveCount(0);
-    expect(await scrollTop()).toBe(before);
-  }
+  await page.locator('#acc-detail .sh-ed-add').scrollIntoViewIfNeeded();
+  const before = await scrollTop();
+  expect(before).toBeGreaterThan(0);
+  await page.click('#acc-detail .sh-ed-add');
+  await expect(page.locator('.sh-newshare')).toBeVisible();
+  expect(await scrollTop()).toBe(0);
+  // Closing the sheet leaves the page in view (focus never goes back under it).
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.sh-newshare')).toHaveCount(0);
+  await expect(page.locator('#share-sheet .ss-back')).toBeInViewport();
+  await expect(page.locator('#share-sheet .sh-add')).toBeInViewport();
+  expect(await scrollTop()).toBe(0);
+  // The wheel never scrolls the editor under the page.
+  await page.locator('#share-sheet .ss-back').hover();
+  await page.mouse.wheel(0, 400);
+  await page.waitForTimeout(100);
+  expect(await scrollTop()).toBe(0);
+  await page.click('#share-sheet .ss-back');
+  await expect(page.locator('#share-sheet')).toHaveCount(0);
+  expect(await scrollTop()).toBe(before);
 });
 
-test('the Share panel: a collection that has it shows as shared, a partial copy can\'t be made editable, a share whose key is elsewhere still changes role, and changing a role never restores a removed grant or share', async ({ context, extensionId }) => {
+test('the share page: a collection that has it is listed (not offered), a partial copy can\'t be made editable, a share whose key is elsewhere still changes role, and changing a role never restores a removed grant or share', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId, [site]);
   // Collections first: the shares fake passes everything else on to it.
   await installFakeCollections(page);
@@ -249,31 +321,37 @@ test('the Share panel: a collection that has it shows as shared, a partial copy 
     await refreshSharedItems();
     return { item: id, whole: stored.shares.find(s => s.whole).id, shares: stored.shares.map(s => s.id) };
   });
-  await page.click('#nav-settings');
-  await page.locator('.acc-head', { hasText: 'DigitalOcean' }).click();
-  await page.click('#acc-detail .btn-share-item');
-  const panel = page.locator('#acc-detail .share-panel');
-  await expect(panel.locator('.share-grant')).toHaveCount(3);
-  // The collection has it: shown as shared, not offered again.
-  const infra = panel.locator('label.share-recip', { hasText: 'Collection "Infra"' });
-  await expect(infra).toContainText('(shared)');
-  await expect(infra.locator('input')).toBeChecked();
-  await expect(infra.locator('input')).toBeDisabled();
-  // The partial copy: view only.
-  const partial = panel.locator('.share-grant', { hasText: 'Websites' });
-  await expect(partial.locator('.share-grant-role option[value="edit"]')).toBeDisabled();
-  // The one whose key isn't here: still listed (its parts unknown here), and
-  // its role still changes — that needs no key.
-  const elsewhere = panel.locator('.share-grant', { hasText: 'some fields' });
-  await expect(elsewhere.locator('.share-grant-role')).toHaveValue('view');
+  await page.evaluate(id => showView('accounts', { openItemId: id, openShare: true }), ids.item);
+  const list = page.locator('#share-sheet .share-grant');
+  await expect(list).toHaveCount(3);
+  // The collection: a square folder avatar, "Collection · N people".
+  const infra = list.filter({ hasText: 'Infra' });
+  await expect(infra.locator('.sh-cav')).toHaveCount(1);
+  await expect(infra).toContainText('Collection · 1 person · Everything · can edit');
+  await page.locator('#share-sheet .sh-add-link').click();
+  await expect(page.locator('.sh-pick-coll')).toHaveCount(0);
+  await expect(page.locator('.sh-already')).toContainText('Infra');
+  await page.keyboard.press('Escape');
+  // The partial copy: view only, and says why.
+  await list.filter({ hasText: 'Websites' }).click();
+  await expect(page.locator('.sh-recipient input[name=sh-role][value=edit]')).toBeDisabled();
+  await expect(page.locator('.sh-recipient')).toContainText('To give them less, stop sharing and share again with less.');
+  await page.keyboard.press('Escape');
 
-  // A role change touches only that grant: the item's share keys stay.
-  const coll = panel.locator('.share-grant', { hasText: 'Collection "Infra"' });
-  // What the panel said (a sync's own status can replace it on screen).
+  // What the page said (a sync's own status can replace it on screen).
   await page.evaluate(() => { window.__said = []; const show = setStatus; window.setStatus = (...a) => { window.__said.push(a[0]); return show(...a); }; });
   const said = () => page.evaluate(() => window.__said.join(' | '));
-  await coll.locator('.share-grant-role').selectOption('view');
-  await expect.poll(said).toContain('Collection "Infra" can view it now');
+  const setRole = async (rowText, role) => {
+    await list.filter({ hasText: rowText }).first().click();
+    await page.locator(`.sh-recipient .sh-o:has(input[value=${role}])`).click();
+    await page.locator('.sh-recipient [data-act=save]').click();
+  };
+  // The one whose key isn't here: still listed (its parts unknown here), and
+  // its role still changes — that needs no key.
+  await expect(list.filter({ hasText: 'Some fields' })).toHaveCount(1);
+  // A role change touches only that grant: the item's share keys stay.
+  await setRole('Infra', 'view');
+  await expect.poll(said).toContain('"Infra" can view it now');
   const after = await page.evaluate(async ({ item, whole }) => ({
     keys: ((await VaultStore.get(item, await VaultKeys.getKey())).shares || []).map(s => s.id),
     role: fakeShares.shares.get(whole).grants.find(g => g.collection_id).role,
@@ -288,15 +366,89 @@ test('the Share panel: a collection that has it shows as shared, a partial copy 
     await VaultShares.share(stored, null, [{ user: bob, role: 'view' }]); // Bob joins the whole share
     fakeShares.shares.get(whole).grants = fakeShares.shares.get(whole).grants.filter(g => !g.collection_id); // the collection's grant goes elsewhere
   }, ids);
-  await panel.locator('.share-grant', { hasText: 'Collection "Infra"' }).locator('.share-grant-role').selectOption('edit');
-  await expect.poll(said).toContain('They were removed from it meanwhile');
+  await setRole('Infra', 'edit');
+  await expect(page.locator('.sh-recipient .ag-err')).toContainText('They were removed from it meanwhile');
   expect(await page.evaluate(id => fakeShares.shares.get(id).grants.map(g => g.user_id || g.collection_id), ids.whole)).toEqual(['user-bob']);
-  // Deleted altogether: the same.
-  await page.evaluate(id => fakeShares.shares.delete(id), ids.whole);
-  const before = await page.evaluate(() => fakeShares.shares.size);
-  await panel.locator('.share-grant', { hasText: 'bob@team.test' }).filter({ hasText: 'everything' }).locator('.share-grant-role').selectOption('edit');
-  await expect.poll(said).toMatch(/removed from it meanwhile.*removed from it meanwhile/);
-  expect(await page.evaluate(() => fakeShares.shares.size)).toBe(before);
+});
+
+test('Live 2FA codes from the same flow: only for people (not with a collection), listed per person, shared again with everyone when someone is added, and stopped one person at a time', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await installFakeCollections(page);
+  await installFakeShares(page);
+  await page.evaluate(async () => {
+    await VaultCollections.create('team-1', 'Infra');
+    // A second teammate who can receive.
+    const members = await Sharing.getMembers('team-1');
+    const carol = { ...members.find(m => m.user_id === 'user-bob'), user_id: 'user-carol', email: 'carol@team.test' };
+    const getMembers = Sharing.getMembers;
+    Sharing.getMembers = async id => [...await getMembers(id), carol];
+    await refreshSharedItems();
+  });
+  await openEditor(page);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-bob"]').check();
+  await sheet.locator('.sh-pick-coll').check();
+  await sheet.locator('[data-act=next]').click();
+  // With a collection picked: disabled, and why.
+  await expect(sheet.locator('.sh-what[value=codes]')).toBeDisabled();
+  await expect(sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' })).toContainText('Only for people, not collections');
+  await sheet.locator('[data-act=back]').click();
+  await sheet.locator('.sh-pick-coll').uncheck();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await expect(sheet.locator('.sh-can')).toBeHidden();
+  await expect(sheet.locator('.sh-warnbox')).toBeHidden();
+  await expect(sheet.locator('.sh-sum')).toHaveText('Live 2FA codes → bob');
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#share-sheet .share-grant', { hasText: 'bob@team.test' })).toContainText('Live 2FA codes only');
+  let codes = await page.evaluate(() => fakeShares.codes);
+  expect(codes.map(c => [c.account_name, c.account_email, c.recipient_ids])).toEqual([['DigitalOcean', 'me@example.com', ['user-bob']]]);
+  const first = codes[0].id;
+  expect(await page.evaluate(() => fakeShares.shares.size)).toBe(0); // the secret itself isn't shared
+
+  // Carol too: the code is shared again with both, the old one revoked.
+  await page.locator('#share-sheet .sh-add-link').click();
+  await expect(sheet.locator('.sh-pi', { hasText: 'bob@team.test' })).toContainText('has live 2FA codes now');
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(2);
+  codes = await page.evaluate(() => fakeShares.codes);
+  expect(codes.map(c => c.recipient_ids)).toEqual([['user-bob', 'user-carol']]);
+  expect(codes[0].id).not.toBe(first);
+
+  // Stopping one: only their access; the last one: the code.
+  await page.locator('#share-sheet .share-grant', { hasText: 'bob@team.test' }).click();
+  await expect(page.locator('.sh-recipient')).toContainText('never the secret');
+  await page.locator('.sh-recipient [data-act=stop]').click();
+  await expect(page.locator('.sh-confirm')).toContainText('won\'t get its 2FA codes anymore');
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(1);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-carol']]);
+  await page.locator('#share-sheet .share-grant', { hasText: 'carol@team.test' }).click();
+  await page.locator('.sh-recipient [data-act=stop]').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(0);
+  expect(await page.evaluate(() => [fakeShares.codes.length, fakeShares.calls.filter(c => c.includes('code'))])).toEqual([0, ['POST codes', 'POST codes', 'DELETE code', 'DELETE code access', 'DELETE code']]);
+});
+
+test('a login\'s Advanced settings sit right after its sign-in fields, and Sharing closes the editor', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await page.evaluate(() => refreshSharedItems());
+  await openEditor(page);
+  const order = () => page.locator('#acc-detail .acc-body > *').evaluateAll(els => els.map(el => {
+    const c = el.classList;
+    if (c.contains('acc-advanced')) return 'advanced';
+    if (c.contains('sh-editor')) return 'sharing';
+    if (c.contains('ag-editor')) return 'agents';
+    if (el.querySelector('.acc-urls')) return 'urls';
+    if (el.querySelector('.acc-secret')) return '2fa';
+    if (el.querySelector('.acc-notes')) return 'notes';
+    return null;
+  }).filter(Boolean));
+  await expect.poll(order).toEqual(['2fa', 'urls', 'advanced', 'notes', 'agents', 'sharing']);
 });
 
 test('an item shared with one of my collections opens with the collection key; my member role caps the grant', async ({ context, extensionId }) => {
@@ -417,4 +569,131 @@ test('leaving a direct share keeps the item when a collection still gives access
   await page.click('#acc-detail .btn-leave-share');
   await expect(page.locator('#status-msg')).toContainText('still see it through a collection');
   await expect(page.locator('.acc-head', { hasText: 'Runbook' })).toHaveCount(1);
+});
+
+// ── Live 2FA codes: replacing a code safely (review) ──
+async function liveCodesSetup(context, extensionId) {
+  const page = await setup(context, extensionId, [site]);
+  await page.evaluate(async () => {
+    const members = await Sharing.getMembers('team-1');
+    const carol = { ...members.find(m => m.user_id === 'user-bob'), user_id: 'user-carol', email: 'carol@team.test' };
+    const getMembers = Sharing.getMembers;
+    Sharing.getMembers = async id => [...await getMembers(id), carol];
+    await Sharing.shareCode('team-1', 'DigitalOcean', 'me@example.com', 'S', [members.find(m => m.user_id === 'user-bob')]);
+    fakeShares.calls.length = 0;
+    await refreshSharedItems();
+  });
+  await openEditor(page);
+  await expect(page.locator('#acc-detail .sh-editor .sh-ed-row')).toHaveCount(1);
+  return page;
+}
+async function addCarolCodes(page) {
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await sheet.locator('[data-act=share]').click();
+  return sheet;
+}
+
+test('adding someone to live codes never gives them back to a person removed meanwhile on another device', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  // Bob is removed elsewhere while this sheet is open.
+  await page.evaluate(() => { fakeShares.codes[0].recipient_ids = []; });
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' }).click();
+  await sheet.locator('[data-act=share]').click();
+  await expect(sheet.locator('.ag-err')).toContainText('changed meanwhile');
+  expect(await page.evaluate(() => [fakeShares.codes.map(c => c.recipient_ids), fakeShares.calls.filter(c => c.includes('code'))])).toEqual([[[]], []]);
+});
+
+test('live codes whose people the server doesn\'t list (an older API) or who can\'t be found are never replaced', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  // Bob's member record can't be loaded now.
+  await page.evaluate(() => {
+    const getMembers = Sharing.getMembers;
+    Sharing.getMembers = async id => (await getMembers(id)).filter(m => m.user_id !== 'user-bob');
+  });
+  const sheet = await addCarolCodes(page);
+  await expect(sheet.locator('.ag-err')).toContainText('couldn\'t be found');
+  expect(await page.evaluate(() => [fakeShares.codes.map(c => c.recipient_ids), fakeShares.calls.filter(c => c.includes('code'))])).toEqual([[['user-bob']], []]);
+  await page.keyboard.press('Escape');
+  await page.click('#share-sheet .ss-back');
+
+  // An older API: who has the code is unknown, so Live 2FA codes isn't offered.
+  await page.evaluate(() => {
+    const get = Sharing.getMyCodes;
+    Sharing.getMyCodes = async () => (await get()).map(({ recipient_ids, ...c }) => c);
+  });
+  await page.locator('#acc-detail .sh-ed-add').click();
+  await sheet.locator('.sh-pick-user[value="user-carol"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await expect(sheet.locator('.sh-what[value=codes]')).toBeDisabled();
+  await expect(sheet.locator('.ag-opt', { hasText: 'Live 2FA codes' })).toContainText('Couldn\'t check who gets its codes now');
+});
+
+test('a replaced live code that couldn\'t be removed is said, listed once per person, and Finish removes it', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  await page.evaluate(() => { window._revoke = Sharing.revokeCode; Sharing.revokeCode = async () => false; });
+  const sheet = await addCarolCodes(page);
+  await expect(sheet.locator('.ag-err')).toContainText('previous code couldn\'t be removed');
+  await page.keyboard.press('Escape');
+  // Bob once (he's in both codes), and a way to finish.
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(2);
+  await expect(page.locator('#share-sheet .sh-stale-codes')).toBeVisible();
+  await page.evaluate(() => { Sharing.revokeCode = window._revoke; });
+  await page.locator('#share-sheet .sh-stale-codes [data-act=finish]').click();
+  await expect(page.locator('#share-sheet .sh-stale-codes')).toHaveCount(0);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-bob', 'user-carol']]);
+  // Stopping Bob reaches every code he's in.
+  await page.evaluate(() => Sharing.shareCode('team-1', 'DigitalOcean', 'me@example.com', 'S', [{ user_id: 'user-bob', public_key: 'k' }]));
+  await page.click('#share-sheet .ss-back');
+  await page.locator('#acc-detail .sh-ed-row', { hasText: 'bob@team.test' }).locator('.ag-x').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('#acc-detail .sh-ed-row')).toHaveCount(1);
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-carol']]);
+});
+
+test('back from the share page, the editor\'s Sharing card shows what changed there', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site]);
+  await openEditor(page);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  const sheet = page.locator('.sh-newshare');
+  await sheet.locator('.sh-pick-user[value="user-bob"]').check();
+  await sheet.locator('[data-act=next]').click();
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#share-sheet .share-grant')).toHaveCount(1);
+  await page.click('#share-sheet .ss-back');
+  await expect(page.locator('#acc-detail .sh-editor .sh-ed-row', { hasText: 'bob@team.test' })).toContainText('Everything · can view');
+});
+
+test('the encryption note never promises end-to-end encryption for live 2FA codes', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [site, { name: 'NoCode', email: 'x', secret: '', urls: 'n.example', password: 'p' }]);
+  await openEditor(page);
+  const live = /server makes each code/;
+  await expect(page.locator('#acc-detail .sh-editor')).toContainText(live);
+  await page.locator('#acc-detail .sh-ed-add').click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#share-sheet')).toContainText(live);
+  await page.click('#share-sheet .ss-back');
+  await page.locator('.acc-head', { hasText: 'NoCode' }).click();
+  await expect(page.locator('#acc-detail .sh-editor')).toContainText('End-to-end encrypted');
+  await expect(page.locator('#acc-detail .sh-editor')).not.toContainText(live);
+});
+
+test('Finish never removes the old live code once its replacement is gone', async ({ context, extensionId }) => {
+  const page = await liveCodesSetup(context, extensionId);
+  await page.evaluate(() => { window._revoke = Sharing.revokeCode; Sharing.revokeCode = async () => false; });
+  await addCarolCodes(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#share-sheet .sh-stale-codes')).toBeVisible();
+  // The newer code is revoked elsewhere (the web dashboard) meanwhile.
+  await page.evaluate(() => { Sharing.revokeCode = window._revoke; fakeShares.codes.pop(); });
+  await page.locator('#share-sheet .sh-stale-codes [data-act=finish]').click();
+  await expect(page.locator('#share-sheet .sh-stale-codes .ag-err')).toContainText('changed meanwhile');
+  expect(await page.evaluate(() => fakeShares.codes.map(c => c.recipient_ids))).toEqual([['user-bob']]);
 });
