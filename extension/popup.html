@@ -924,6 +924,8 @@
     .toggle input:checked + .toggle-track { background: var(--accent); }
     .toggle input:checked + .toggle-track::after { left: 14px; background: var(--on-accent); }
     .toggle-label { font-size: 11px; color: var(--ink-4); }
+    .auto-pref { margin-bottom: 14px; }
+    .auto-pref-note { font-size: 10px; color: var(--ink-5); margin: 6px 0 0; line-height: 1.5; }
     /* The login editor's Advanced settings: toggles, not field labels. */
     .acc-field.acc-advanced label.toggle {
       display: flex; font-size: inherit; font-weight: normal; text-transform: none;
@@ -1808,8 +1810,8 @@
           </svg>
         </span>
         <span class="settings-row-text">
-          <span class="settings-row-title">Auto-fill email codes</span>
-          <span class="settings-row-sub" id="row-settings-autofill-sub">On</span>
+          <span class="settings-row-title">Auto-fill &amp; sign-in</span>
+          <span class="settings-row-sub" id="row-settings-autofill-sub">2FA codes, email codes, submit</span>
         </span>
         <span class="settings-row-chevron">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
@@ -1880,23 +1882,54 @@
       <button class="lock-btn" id="change-pw-submit">Update password</button>
     </div>
 
-    <!-- Sub-view: Auto-fill email codes -->
+    <!-- Sub-view: Auto-fill & sign-in (popup.js AUTO_PREFS) -->
     <div id="settings-autofill-view" class="settings-subview" style="display:none">
       <div class="settings-subview-header">
         <button class="settings-back" id="back-settings-autofill">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
-        <span class="settings-subview-title">Auto-fill email codes</span>
+        <span class="settings-subview-title">Auto-fill &amp; sign-in</span>
       </div>
 
-      <label class="toggle">
-        <input type="checkbox" id="toggle-email-autofill" checked>
-        <span class="toggle-track"></span>
-        <span class="toggle-label">Enabled</span>
-      </label>
-      <p style="font-size:10px;color:var(--ink-5);margin-top:8px;line-height:1.5">
-        When a sign-in page asks for a code sent by email, reads it from Gmail (your browser's Gmail session: recent unread emails from that site only — no need to open them) or from an open Outlook, Yahoo, Proton, Fastmail or Zoho tab. Off: the code is shown to copy instead of filled. Nothing is stored or sent — the code is read locally and discarded after use.
-      </p>
+      <div class="auto-pref">
+        <label class="toggle">
+          <input type="checkbox" id="toggle-auto-signin">
+          <span class="toggle-track"></span>
+          <span class="toggle-label">Sign in when a sign-in page loads</span>
+        </label>
+        <p class="auto-pref-note">When a page shows a sign-in form and exactly one saved login with Auto-fill on is for that site, OTPilot fills it and signs in, without a click. Once per tab and site: after a rejected password, or signing out, it waits for you. HTTPS only, and only while OTPilot is unlocked. Off: pick the login from the OTPilot offer.</p>
+      </div>
+
+      <div class="auto-pref">
+        <label class="toggle">
+          <input type="checkbox" id="toggle-code-autofill" checked>
+          <span class="toggle-track"></span>
+          <span class="toggle-label">Fill 2FA codes</span>
+        </label>
+        <p class="auto-pref-note">When a page asks for the 2FA code of a saved login, OTPilot fills it (with several, it asks which). Off: fill it from the popup.</p>
+      </div>
+
+      <div class="auto-pref">
+        <label class="toggle">
+          <input type="checkbox" id="toggle-email-autofill" checked>
+          <span class="toggle-track"></span>
+          <span class="toggle-label">Fill codes sent by email</span>
+        </label>
+        <p class="auto-pref-note">
+          When a sign-in page asks for a code sent by email, reads it from Gmail (your browser's Gmail session: recent unread emails from that site only — no need to open them) or from an open Outlook, Yahoo, Proton, Fastmail or Zoho tab. Off: the code is shown to copy instead of filled. Nothing is stored or sent — the code is read locally and discarded after use.
+        </p>
+      </div>
+
+      <div class="auto-pref">
+        <label class="toggle">
+          <input type="checkbox" id="toggle-auto-submit" checked>
+          <span class="toggle-track"></span>
+          <span class="toggle-label">Submit after filling</span>
+        </label>
+        <p class="auto-pref-note">Presses Sign in (or Continue) for you after filling a login or a 2FA code. Off: OTPilot fills, you press it. Not on sites that reject it (OTPilot notices).</p>
+      </div>
+
+      <p class="auto-pref-note">Each login can opt out in its editor's Advanced settings: Auto-fill (offers, 2FA codes and signing in on page load) and Sign in automatically.</p>
     </div>
 
     <!-- Sub-view: Backup & Restore -->

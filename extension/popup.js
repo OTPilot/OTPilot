@@ -3537,19 +3537,37 @@ function showView(view, opts = {}) {
   if (view === 'agents') renderAgentsPanel();
   if (view === 'generate') renderGenerator();
   if (view === 'settings') {
-    chrome.storage.local.get('emailAutoFill', d => {
-      const on = d.emailAutoFill ?? true;
-      document.getElementById('toggle-email-autofill').checked = on;
-      document.getElementById('row-settings-autofill-sub').textContent = on ? 'On' : 'Off';
-    });
+    renderAutoPrefs();
     showSettingsSubview('settings-list');
   }
 }
 
-document.getElementById('toggle-email-autofill').addEventListener('change', e => {
-  chrome.storage.local.set({ emailAutoFill: e.target.checked });
-  document.getElementById('row-settings-autofill-sub').textContent = e.target.checked ? 'On' : 'Off';
-});
+// Settings → Auto-fill & sign-in: what OTPilot does on its own, in one place
+// (content.js autoPrefs, background.js autoSignIn). Each login can still
+// opt out (Advanced settings: Auto-fill, Sign in automatically).
+const AUTO_PREFS = [
+  // [toggle id, storage key, default, summary word]
+  ['toggle-auto-signin', 'autoSignInOnLoad', false, 'sign-in on load'],
+  ['toggle-code-autofill', 'autoFillCodes', true, '2FA codes'],
+  ['toggle-email-autofill', 'emailAutoFill', true, 'email codes'],
+  ['toggle-auto-submit', 'autoSubmit', true, 'submit'],
+];
+async function renderAutoPrefs() {
+  const d = await chrome.storage.local.get(AUTO_PREFS.map(p => p[1]));
+  const on = AUTO_PREFS.filter(([id, key, def]) => {
+    const value = d[key] ?? def;
+    document.getElementById(id).checked = value;
+    return value;
+  }).map(p => p[3]);
+  const sub = on.join(', ');
+  document.getElementById('row-settings-autofill-sub').textContent = sub ? sub[0].toUpperCase() + sub.slice(1) : 'Off';
+}
+for (const [id, key] of AUTO_PREFS) {
+  document.getElementById(id).addEventListener('change', async e => {
+    await chrome.storage.local.set({ [key]: e.target.checked });
+    renderAutoPrefs();
+  });
+}
 
 // ── Settings drill-down navigation ──────────────────────────────────────────
 

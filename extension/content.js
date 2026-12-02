@@ -479,6 +479,26 @@ async function isNoAutoSubmitHost(hostname) {
   return !!d[key];
 }
 
+// Settings → Auto-fill & sign-in (popup.js AUTO_PREFS): what OTPilot does
+// on its own. `autoFillCodes`: 2FA codes filled when a code field shows
+// (default on). `autoSubmit`: the form submitted after a fill — a login, a
+// 2FA code (default on). Each login can turn either off for itself
+// (`autofill`, `autoLogin`). Logins filled on page load
+// (`autoSignInOnLoad`) are decided by the background.
+async function autoPrefs() {
+  const d = await new Promise(r => chrome.storage.local.get(['autoFillCodes', 'autoSubmit'], r));
+  return { codes: d.autoFillCodes !== false, submit: d.autoSubmit !== false };
+}
+
+// Whether a fill for `acc` (a login or account, or nothing) on this host is
+// submitted for the user: the setting, the login's "Sign in automatically",
+// and not a site that rejects the synthetic click.
+async function shouldAutoSubmit(hostname, acc) {
+  if (acc?.autoLogin === false) return false;
+  if (!(await autoPrefs()).submit) return false;
+  return !(await isNoAutoSubmitHost(hostname));
+}
+
 // A single apparent failure isn't enough to permanently disable auto-submit
 // — a slow-but-successful flow (async validation, delayed redirect) can
 // look identical to a rejected click for one check, so this needs two
@@ -536,7 +556,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
     const hostname = location.hostname.toLowerCase();
     // The login's "Sign in automatically" turned off, or the site rejects
     // the synthetic click (isNoAutoSubmitHost): the user submits.
-    const noAutoSubmit = result.acc?.autoLogin === false || await isNoAutoSubmitHost(hostname);
+    const noAutoSubmit = !(await shouldAutoSubmit(hostname, result.acc));
     showToast(noAutoSubmit ? `OTP filled: ${result.code} — press Enter to continue` : 'OTP filled: ' + result.code);
 
     // This account only filled via the popup's manual selection (not a URL
@@ -589,7 +609,7 @@ async function fillAndSubmitWithAccount(acc) {
   const result = await fillOTPWithAccount(acc);
   if (result.ok) {
     const hostname = location.hostname.toLowerCase();
-    const noAutoSubmit = acc.autoLogin === false || await isNoAutoSubmitHost(hostname);
+    const noAutoSubmit = !(await shouldAutoSubmit(hostname, acc));
     showToast(noAutoSubmit ? `OTP filled: ${result.code} — press Enter to continue` : 'OTP filled: ' + result.code);
     const form = result.input.closest('form');
     if (form && !noAutoSubmit) {
@@ -1490,6 +1510,9 @@ async function runDetection() {
       }
       return;
     }
+
+    // 2FA codes turned off in Settings: filled from the popup only.
+    if (!(await autoPrefs()).codes) return;
 
     if (matching.length === 1) {
       if (input === _lastFilledInput) return;
