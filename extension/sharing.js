@@ -61,9 +61,9 @@ const Sharing = (() => {
 
   // Codes *I'm* sharing (owner side) — used to show a "shared" badge on an
   // account and to detect an existing share before offering to create another.
-  // Returns [{ id, account_name, account_email, recipients }] where `recipients`
-  // is just a live count (the API doesn't expose recipient identity here — the
-  // dashboard's per-recipient revoke is a separate, more detailed flow).
+  // Returns [{ id, account_name, account_email, recipients, recipient_ids }]:
+  // `recipients` is a live count, `recipient_ids` who they are (an older API
+  // sends only the count).
   // Throws on a non-2xx response rather than returning [] — callers use an
   // empty array to mean "confirmed not shared" (e.g. to decide whether the
   // share picker offers to create a new share), so silently equating a
@@ -82,6 +82,12 @@ const Sharing = (() => {
     return res.ok;
   }
 
+  // Takes one recipient's access to a shared code away (the others keep it).
+  async function revokeAccess(teamId, codeId, userId) {
+    const res = await api(`/teams/${teamId}/codes/${codeId}/access/${userId}`, { method: 'DELETE' });
+    return res.ok;
+  }
+
   // Team members (for picking share recipients). Returns [{ user_id, email, public_key, role }].
   async function getMembers(teamId) {
     const res = await api(`/teams/${teamId}`);
@@ -89,6 +95,32 @@ const Sharing = (() => {
     const body = await res.json();
     return body.members ?? [];
   }
+
+  // The team with its members, seats and — for its owner — the invitations
+  // still waiting: { team, members, used_seats, invites? }.
+  async function getTeam(teamId) {
+    const res = await api(`/teams/${teamId}`);
+    if (!res.ok) throw new Error(`getTeam failed: ${res.status}`);
+    return res.json();
+  }
+
+  // Team management (owner: invite, invitations, rename, remove, delete;
+  // anyone: leave). Each resolves to { ok, error } (the API's error code).
+  async function teamCall(path, method, body) {
+    try {
+      const res = await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+      if (res.ok) return { ok: true };
+      const j = await res.json().catch(() => ({}));
+      return { ok: false, status: res.status, error: j.error || `http_${res.status}` };
+    } catch { return { ok: false, error: 'network' }; }
+  }
+  const inviteMember = (teamId, email) => teamCall(`/teams/${teamId}/invite`, 'POST', { email });
+  const cancelInvite = (teamId, inviteId) => teamCall(`/teams/${teamId}/invites/${inviteId}`, 'DELETE');
+  const resendInvite = (teamId, inviteId) => teamCall(`/teams/${teamId}/invites/${inviteId}/resend`, 'POST');
+  const renameTeam = (teamId, name) => teamCall(`/teams/${teamId}`, 'PATCH', { name });
+  const deleteTeam = teamId => teamCall(`/teams/${teamId}`, 'DELETE');
+  const leaveTeam = teamId => teamCall(`/teams/${teamId}/leave`, 'DELETE');
+  const removeMember = (teamId, userId) => teamCall(`/teams/${teamId}/members/${userId}`, 'DELETE');
 
   // Shares an account's TOTP secret with team members (2-of-2). Generates K/K1/K2
   // locally; the server only ever receives K2 + K1-wrapped-to-each-recipient.
@@ -123,5 +155,6 @@ const Sharing = (() => {
     return res.ok;
   }
 
-  return { getMyTeam, getSharedCodes, requestTotp, getMembers, shareCode, getMyCodes, revokeCode };
+  return { getMyTeam, getSharedCodes, requestTotp, getMembers, shareCode, getMyCodes, revokeCode, revokeAccess,
+    getTeam, inviteMember, cancelInvite, resendInvite, renameTeam, deleteTeam, leaveTeam, removeMember };
 })();

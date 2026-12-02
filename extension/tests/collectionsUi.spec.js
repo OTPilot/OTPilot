@@ -31,42 +31,57 @@ async function teamPopup(context, extensionId, accounts = []) {
       { user_id: 'user-new', email: 'new@team.test', role: 'member', public_key: null },
     ];
     SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } });
+    // GET /teams/:id (seats, invitations) and the team calls, recorded.
+    window.teamCalls = [];
+    window.teamInvites = [{ id: 'inv-1', email: 'lucia@acme.io', created_at: new Date(Date.now() - 2 * 3600e3).toISOString(), expires_at: new Date(Date.now() + 46 * 3600e3).toISOString() }];
+    Sharing.getTeam = async () => ({ team: { ...team, seat_limit: 5 }, members: await Sharing.getMembers(), used_seats: 3, invites: team.owner_id === 'user-me' ? window.teamInvites : undefined });
+    const call = name => async (...args) => { window.teamCalls.push([name, ...args.slice(1)]); return window.teamReply?.[name] || { ok: true }; };
+    for (const n of ['inviteMember', 'cancelInvite', 'resendInvite', 'renameTeam', 'deleteTeam', 'leaveTeam', 'removeMember']) Sharing[n] = call(n);
   }, TEAM);
   return page;
 }
 
 async function openTeam(page) {
   await page.evaluate(() => showView('team'));
-  await expect(page.locator('#collection-create-row')).toBeVisible();
+  await expect(page.locator('#team-tabs .ag-tab')).toHaveCount(2);
+  await expect(page.locator('#team-detail .ag-head')).toBeVisible();
 }
 
-test('Team tab: create a collection, add a teammate with a role, a not-yet-signed-in one is refused', async ({ context, extensionId }) => {
+async function openCollection(page, name) {
+  await openTeam(page);
+  await page.locator('.ag-tab[data-tab=collections]').click();
+  await page.locator('.coll-row', { hasText: name }).click();
+  await expect(page.locator('.coll-members')).toBeVisible();
+}
+
+test('Team tab: a new collection from its sheet, then a teammate added with a role (View by default); someone not set up can\'t be picked', async ({ context, extensionId }) => {
   const page = await teamPopup(context, extensionId);
   await openTeam(page);
-  await page.fill('#collection-new-name', 'Infra');
-  await page.click('#collection-create');
-  const row = page.locator('.coll-row', { hasText: 'Infra' });
-  await expect(row).toBeVisible();
-  await expect(row.locator('.coll-member')).toContainText(['me@team.test (you)']);
+  await page.locator('.ag-tab[data-tab=collections]').click();
+  await page.locator('#team-detail [data-act=new]').first().click();
+  await page.fill('.team-name-input', 'Infra');
+  await page.locator('.ag-sheet [data-act=save]').click();
+  // It opens on its page.
+  await expect(page.locator('#team-detail .ag-head')).toContainText('Infra');
+  await expect(page.locator('.coll-member')).toContainText(['me@team.test (you)']);
 
-  // Nobody is picked up front, and Add waits for a choice.
-  await expect(row.locator('.coll-add select.who')).toHaveValue('');
-  await expect(row.locator('.coll-add-btn')).toBeDisabled();
-  await expect(row.locator('.coll-new-role')).toHaveValue('view');
-  await row.locator('.coll-add select.who').selectOption('user-new');
-  await expect(row.locator('.coll-add-note')).toContainText('will see everything in "Infra"');
-  await row.locator('.coll-add-btn').click();
-  await expect(page.locator('#status-msg')).toContainText('sign in to OTPilot once');
-
-  await row.locator('.coll-add select.who').selectOption('user-bob');
-  await row.locator('.coll-new-role').selectOption('view');
-  await row.locator('.coll-add-btn').click();
-  await expect(page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-member', { hasText: 'bob@team.test' })).toBeVisible();
+  await page.locator('[data-act=add-member]').click();
+  const sheet = page.locator('.ag-sheet');
+  // Nobody is picked up front, and Add waits for a choice; View is the default.
+  await expect(sheet.locator('.coll-add-btn')).toBeDisabled();
+  await expect(sheet.locator('input[name=coll-role][value=view]')).toBeChecked();
+  await expect(sheet.locator('.sh-o', { hasText: 'View' })).toContainText('Default');
+  await expect(sheet.locator('.coll-add-user[value=user-new]')).toBeDisabled();
+  await expect(sheet.locator('.sh-pi', { hasText: 'new@team.test' })).toContainText('Hasn\'t set up OTPilot 2.0 yet');
+  await sheet.locator('.coll-add-user[value=user-bob]').check();
+  await expect(sheet.locator('.coll-add-btn')).toHaveText('Add 1 person');
+  await sheet.locator('.coll-add-btn').click();
+  await expect(page.locator('.coll-member', { hasText: 'bob@team.test' })).toContainText('Can view');
   const role = await page.evaluate(() => [...fake.collections.values()][0].members.get('user-bob').role);
   expect(role).toBe('view');
 });
 
-test('removing a teammate suggests changing the passwords they could see', async ({ context, extensionId }) => {
+test('removing a teammate from a collection asks first, naming the passwords they could see, then changes their role or removes them', async ({ context, extensionId }) => {
   const page = await teamPopup(context, extensionId);
   await page.evaluate(async () => {
     const c = await VaultCollections.create('team-1', 'Infra');
@@ -76,13 +91,142 @@ test('removing a teammate suggests changing the passwords they could see', async
     await VaultCollections.save(c, Vault.newItem('note', { title: 'Just a note' }));
     fake.collections.get(c.id).members.set('user-bob', { role: 'edit', wrapped_key: 'k' });
   });
-  await openTeam(page);
-  const row = page.locator('.coll-row', { hasText: 'Infra' });
-  await row.locator('.coll-head').click();
-  page.once('dialog', d => d.accept());
-  await row.locator('.coll-member', { hasText: 'bob@team.test' }).locator('.coll-remove').click();
-  await expect(page.locator('.rotate-advice')).toContainText('could see 1 secret here: Prod DB');
+  await openCollection(page, 'Infra');
+  await page.locator('button.coll-member', { hasText: 'bob@team.test' }).click();
+  const sheet = page.locator('.ag-sheet');
+  await expect(sheet.locator('input[name=coll-role][value=edit]')).toBeChecked();
+  await sheet.locator('.sh-o', { hasText: 'Manage' }).click();
+  await sheet.locator('[data-act=save]').click();
+  await expect.poll(() => page.evaluate(() => [...fake.collections.values()][0].members.get('user-bob').role)).toBe('manage');
+
+  await page.locator('button.coll-member', { hasText: 'bob@team.test' }).click();
+  await sheet.locator('[data-act=remove]').click();
+  const modal = page.locator('.sh-confirm');
+  // Said before removing (it used to come after).
+  await expect(modal.locator('.rotate-advice')).toContainText('could see 1 item with passwords or secrets (Prod DB)');
+  expect(await page.evaluate(() => [...fake.collections.values()][0].members.has('user-bob'))).toBe(true);
+  await modal.locator('[data-act=confirm]').click();
+  await expect(page.locator('.coll-member', { hasText: 'bob@team.test' })).toHaveCount(0);
   expect(await page.evaluate(() => [...fake.collections.values()][0].members.has('user-bob'))).toBe(false);
+});
+
+test('Team: Members | Collections tabs, the team with its seats on top, each member with their role and collections, and who can\'t receive yet', async ({ context, extensionId }) => {
+  const page = await teamPopup(context, extensionId);
+  await page.evaluate(async () => {
+    const c = await VaultCollections.create('team-1', 'Infra');
+    fake.collections.get(c.id).members.set('user-bob', { role: 'edit', wrapped_key: 'k' });
+    await chrome.storage.local.set({ userPlan: 'team_lite' });
+  });
+  await openTeam(page);
+  await expect(page.locator('#team-tabs .ag-tab')).toHaveText(['Members3', 'Collections1']);
+  await expect(page.locator('#team-tabs .ag-tab[data-tab=members]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#team-detail .ag-head')).toContainText('Acme');
+  await expect(page.locator('#team-detail .ag-head')).toContainText('Team Lite · you\'re the owner');
+  // Seats: members and invitations waiting.
+  await expect(page.locator('.team-seats-chip')).toHaveText('4 of 5 seats');
+  const rows = page.locator('#team-members .team-member');
+  await expect(rows.nth(0)).toContainText('me@team.test (you)');
+  await expect(rows.nth(0)).toContainText('Owner');
+  await expect(rows.filter({ hasText: 'bob@team.test' })).toContainText('In 1 collection');
+  await expect(rows.filter({ hasText: 'bob@team.test' })).toContainText('Member');
+  await expect(rows.filter({ hasText: 'new@team.test' })).toContainText('Hasn\'t set up OTPilot 2.0 yet');
+  await expect(rows.nth(0).locator('.sh-pav')).toHaveCount(1);
+  // A person's sheet: their collections.
+  await rows.filter({ hasText: 'bob@team.test' }).click();
+  await expect(page.locator('.ag-sheet')).toContainText('In collections');
+  await expect(page.locator('.ag-sheet .ag-card-row', { hasText: 'Infra' })).toContainText('Can edit');
+  await page.keyboard.press('Escape');
+  await page.locator('.ag-tab[data-tab=collections]').click();
+  await expect(page.locator('.coll-row', { hasText: 'Infra' })).toContainText('2 members · 0 items');
+  await expect(page.locator('.coll-row', { hasText: 'Infra' })).toContainText('Can manage');
+  await expect(page.locator('.coll-row .sh-cav')).toHaveCount(1);
+});
+
+test('removing someone from the team asks first: what they lose, that their vault stays theirs, and what they could see', async ({ context, extensionId }) => {
+  const page = await teamPopup(context, extensionId);
+  await page.evaluate(async () => {
+    const c = await VaultCollections.create('team-1', 'Infra');
+    const k = Vault.newItem('api', { title: 'Stripe' });
+    Vault.getField(k, 'apiKey').value = 'sk_live';
+    await VaultCollections.save(c, k);
+    fake.collections.get(c.id).members.set('user-bob', { role: 'edit', wrapped_key: 'k' });
+  });
+  await openTeam(page);
+  await page.locator('.team-member', { hasText: 'bob@team.test' }).click();
+  await page.locator('.ag-sheet [data-act=remove]').click();
+  const modal = page.locator('.sh-confirm');
+  await expect(modal).toContainText('Remove bob@team.test from the team?');
+  await expect(modal).toContainText('They leave its 1 collection and lose what you shared with them. Their own vault stays theirs.');
+  await expect(modal.locator('.rotate-advice')).toContainText('Stripe');
+  await modal.locator('[data-act=cancel]').click();
+  expect(await page.evaluate(() => window.teamCalls)).toEqual([]);
+  await page.locator('.team-member', { hasText: 'bob@team.test' }).click();
+  await page.locator('.ag-sheet [data-act=remove]').click();
+  await modal.locator('[data-act=confirm]').click();
+  await expect(page.locator('#status-msg')).toContainText('bob@team.test is no longer in the team');
+  expect(await page.evaluate(() => window.teamCalls)).toEqual([['removeMember', 'user-bob']]);
+});
+
+test('invitations: listed with when they expire, Resend and Cancel; + Invite says how many seats it uses and reports errors', async ({ context, extensionId }) => {
+  const page = await teamPopup(context, extensionId);
+  await openTeam(page);
+  const inv = page.locator('.team-invite', { hasText: 'lucia@acme.io' });
+  await expect(inv).toContainText('Invited 2 h ago · expires in 46 h');
+  await inv.locator('[data-act=resend]').click();
+  await expect(page.locator('#status-msg')).toContainText('Invitation sent again');
+  await page.evaluate(() => { window.teamInvites = []; });
+  await page.locator('.team-invite [data-act=cancel]').click();
+  await expect(page.locator('#status-msg')).toContainText('Invitation cancelled');
+  await expect(page.locator('.team-invite')).toHaveCount(0);
+  expect(await page.evaluate(() => window.teamCalls)).toEqual([['resendInvite', 'inv-1'], ['cancelInvite', 'inv-1']]);
+
+  await page.locator('#team-detail .sh-addrow[data-act=invite]').click();
+  const sheet = page.locator('.ag-sheet');
+  await expect(sheet).toContainText('Uses 1 of your 5 seats (3 used)');
+  await page.evaluate(() => { window.teamReply = { inviteMember: { ok: false, error: 'user_already_in_team' } }; });
+  await sheet.locator('#team-invite-email').fill('ana@acme.io');
+  await sheet.locator('#team-invite-btn').click();
+  await expect(sheet.locator('.ag-err')).toContainText('already belongs to a team');
+  await page.evaluate(() => { window.teamReply = {}; });
+  await sheet.locator('#team-invite-btn').click();
+  await expect(page.locator('#status-msg')).toContainText('Invited ana@acme.io');
+  await expect(page.locator('.ag-sheet')).toHaveCount(0);
+});
+
+test('the team\'s ⋯: the owner renames it or deletes it (told the subscription isn\'t cancelled); a member leaves it', async ({ context, extensionId }) => {
+  const page = await teamPopup(context, extensionId);
+  await openTeam(page);
+  await page.click('#team-menu');
+  await expect(page.locator('.ag-menu button')).toHaveText(['Rename team', 'Manage on the web dashboard ↗', 'Delete team…']);
+  await page.locator('.ag-menu [data-act=rename]').click();
+  await page.fill('.team-name-input', 'Acme Ops');
+  await page.locator('.ag-sheet [data-act=save]').click();
+  await expect(page.locator('#status-msg')).toContainText('Team renamed');
+  await page.click('#team-menu');
+  await page.locator('.ag-menu [data-act=delete]').click();
+  const modal = page.locator('.sh-confirm');
+  await expect(modal).toContainText('doesn\'t cancel the subscription');
+  await expect(modal.locator('a')).toHaveAttribute('href', /\/dashboard\/billing$/);
+  await modal.locator('[data-act=cancel]').click();
+  expect(await page.evaluate(() => window.teamCalls)).toEqual([['renameTeam', 'Acme Ops']]);
+
+  // A member: Leave team… instead.
+  await page.evaluate(() => {
+    const team = { id: 'team-1', name: 'Acme', owner_id: 'user-bob' };
+    Sharing.getMyTeam = async () => team;
+    const getTeam = Sharing.getTeam;
+    Sharing.getTeam = async id => ({ ...await getTeam(id), team, invites: undefined });
+  });
+  await openTeam(page);
+  await expect(page.locator('#team-detail .ag-head')).toContainText('owned by bob@team.test');
+  await expect(page.locator('.team-invite')).toHaveCount(0);
+  await expect(page.locator('[data-act=invite]')).toHaveCount(0);
+  await page.click('#team-menu');
+  await expect(page.locator('.ag-menu button')).toHaveText(['Manage on the web dashboard ↗', 'Leave team…']);
+  await page.locator('.ag-menu [data-act=leave]').click();
+  await expect(modal).toContainText('Your own vault stays yours');
+  await modal.locator('[data-act=confirm]').click();
+  await expect.poll(() => page.evaluate(() => window.teamCalls.map(c => c[0]))).toEqual(['renameTeam', 'leaveTeam']);
 });
 
 test('Vault: shared items are listed with their collection and saved straight to it; viewers only read', async ({ context, extensionId }) => {
@@ -194,9 +338,11 @@ test('a teammate cannot inject markup through an unknown type with no title', as
 test('removal advice includes secrets added since the popup opened; Create runs once; renames reach the vault', async ({ context, extensionId }) => {
   const page = await teamPopup(context, extensionId);
   await openTeam(page);
-  await page.fill('#collection-new-name', 'Infra');
-  await page.evaluate(() => { const b = document.getElementById('collection-create'); b.click(); b.click(); });
-  await expect(page.locator('.coll-row', { hasText: 'Infra' })).toHaveCount(1);
+  await page.locator('.ag-tab[data-tab=collections]').click();
+  await page.locator('#team-detail [data-act=new]').first().click();
+  await page.fill('.team-name-input', 'Infra');
+  await page.evaluate(() => { const b = document.querySelector('.ag-sheet [data-act=save]'); b.click(); b.click(); });
+  await expect(page.locator('#team-detail .ag-head')).toContainText('Infra');
   expect(await page.evaluate(() => fake.collections.size)).toBe(1);
 
   // A teammate adds a secret the popup hasn't pulled yet; then Bob is removed.
@@ -207,18 +353,50 @@ test('removal advice includes secrets added since the popup opened; Create runs 
     fake.items.set(k.id, { id: k.id, cid: c.id, record: await VaultCrypto.encryptItem(k, c.key), revision: ++fake.rev });
     fake.collections.get(c.id).members.set('user-bob', { role: 'edit', wrapped_key: 'k' });
   });
-  await openTeam(page);
-  const row = page.locator('.coll-row', { hasText: 'Infra' });
-  await expect(row.locator('.coll-body')).toBeVisible(); // still open since it was created
-  page.once('dialog', d => d.accept());
-  await row.locator('.coll-member', { hasText: 'bob@team.test' }).locator('.coll-remove').click();
-  await expect(page.locator('.rotate-advice')).toContainText('Stripe');
+  await openTeam(page); // still on the collection's page
+  await page.locator('button.coll-member', { hasText: 'bob@team.test' }).click();
+  await page.locator('.ag-sheet [data-act=remove]').click();
+  await expect(page.locator('.sh-confirm .rotate-advice')).toContainText('Stripe');
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('.coll-member', { hasText: 'bob@team.test' })).toHaveCount(0);
 
-  // Rename: the vault's shared tags follow.
-  page.once('dialog', d => d.accept('Platform'));
-  await row.locator('.coll-rename').click();
+  // Rename (its ⋯): the vault's shared tags follow.
+  await page.locator('#team-detail [data-act=menu]').click();
+  await page.locator('.ag-menu [data-act=rename]').click();
+  await page.fill('.team-name-input', 'Platform');
+  await page.locator('.ag-sheet [data-act=save]').click();
+  await expect(page.locator('#team-detail .ag-head')).toContainText('Platform');
   await page.click('#nav-settings');
   await expect(page.locator('.acc-row', { hasText: 'Stripe' }).locator('.shared-tag')).toHaveText('Shared · Platform');
+});
+
+test('a collection\'s ⋯: leaving or deleting it asks first', async ({ context, extensionId }) => {
+  const page = await teamPopup(context, extensionId);
+  await page.evaluate(async () => {
+    await VaultCollections.create('team-1', 'Infra');
+    const b = await VaultCollections.create('team-1', 'Finance');
+    fake.collections.get(b.id).members.get('user-me').role = 'view';
+    fake.collections.get(b.id).members.set('user-bob', { role: 'manage', wrapped_key: 'k' });
+  });
+  await openCollection(page, 'Finance');
+  await page.locator('#team-detail [data-act=menu]').click();
+  // Not a manager: only Leave.
+  await expect(page.locator('.ag-menu button')).toHaveText(['Leave collection…']);
+  await page.locator('.ag-menu [data-act=leave]').click();
+  await expect(page.locator('.sh-confirm')).toContainText('Its items disappear from your vault (yours are untouched)');
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('.coll-row')).toHaveCount(1);
+  await page.locator('.coll-row', { hasText: 'Infra' }).click();
+  await page.locator('#team-detail [data-act=menu]').click();
+  await page.locator('.ag-menu [data-act=delete]').click();
+  await expect(page.locator('.sh-confirm')).toContainText('It goes for everyone');
+  await page.locator('.sh-confirm [data-act=cancel]').click();
+  expect(await page.evaluate(() => fake.collections.size)).toBe(2);
+  await page.locator('#team-detail [data-act=menu]').click();
+  await page.locator('.ag-menu [data-act=delete]').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
+  await expect(page.locator('.coll-row')).toHaveCount(0);
+  expect(await page.evaluate(() => [...fake.collections.values()].map(c => [...c.members.keys()]))).toEqual([['user-bob']]);
 });
 
 test("offline, another user never gets the previous user's shared items", async ({ context, extensionId }) => {
@@ -271,30 +449,42 @@ test('reading a shared note that starts with a newline is not an edit; viewers n
 });
 
 
-test("a collection lists what's shared into it: mine (removable), teammates', and its own items", async ({ context, extensionId }) => {
+test("a collection lists what's shared into it: mine (its sheet removes it, asking first), teammates', and its own items; + Add an item shares one of mine", async ({ context, extensionId }) => {
   const { installFakeShares } = await import('./fakeShares.js');
-  const page = await teamPopup(context, extensionId, [{ name: 'Mine to share', email: 'me', secret: TEST_SECRET, urls: 'a.example', password: 'pw' }]);
+  const page = await teamPopup(context, extensionId, [{ name: 'Mine to share', email: 'me', secret: TEST_SECRET, urls: 'a.example', password: 'pw' }, { name: 'Also mine', email: 'me', secret: '', urls: 'b.example', password: 'pw2' }]);
   await installFakeShares(page); // on top of the collections fake
   await page.evaluate(async team => {
     Sharing.getMyTeam = async () => team; // fakeShares replaced the team lookups
     const c = await VaultCollections.create('team-1', 'Infra');
     await VaultCollections.save(c, Vault.newItem('note', { title: 'Old runbook' })); // stored in the collection
     const key = await VaultKeys.getKey();
-    const [mine] = (await VaultStore.readAll(key)).items;
+    const mine = (await VaultStore.readAll(key)).items.find(i => i.title === 'Mine to share');
     const next = await VaultShares.share(mine, null, [{ collection: c, role: 'view' }]);
     await VaultShares.attach(mine.id, next.shares, key);
     const theirs = Vault.newItem('login', { title: "Bob's DB" });
     await fakeShares.shareFromBob(theirs, 'view', c);
     await refreshSharedItems();
   }, TEAM);
-  await openTeam(page);
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-head').click();
-  const items = page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-items');
-  await expect(items.locator('.share-grant')).toHaveText([/Bob's DB · bob@team\.test/, /Mine to share · you/, /Old runbook · the collection/]);
-  await items.locator('.coll-unshare').click();
+  await openCollection(page, 'Infra');
+  const items = page.locator('.coll-items .coll-item');
+  await expect(items).toHaveText([/Bob's DB\s*bob's · you can view/, /Mine to share\s*Yours · members can view/, /Old runbook\s*Saved in the collection · you can edit/]);
+  await items.filter({ hasText: 'Mine to share' }).click();
+  await page.locator('.ag-sheet [data-act=remove]').click();
+  await expect(page.locator('.sh-confirm')).toContainText('It stays in your vault');
+  await page.locator('.sh-confirm [data-act=confirm]').click();
   await expect(page.locator('#status-msg')).toContainText('no longer shared in "Infra"');
-  await expect(items.locator('.share-grant', { hasText: 'Mine to share' })).toHaveCount(0);
+  await expect(items.filter({ hasText: 'Mine to share' })).toHaveCount(0);
   expect(await page.evaluate(() => [...fakeShares.shares.values()].filter(s => s.owner === 'user-me').length)).toBe(0);
+
+  // + Add an item: one of mine, shared whole, view.
+  await page.locator('[data-act=add-item]').click();
+  await page.fill('.coll-item-search', 'also');
+  await page.locator('.ag-sheet .ag-pick button', { hasText: 'Also mine' }).click();
+  await page.locator('.ag-sheet [data-act=add]').click();
+  await expect(page.locator('#status-msg')).toContainText('Added "Also mine" to "Infra"');
+  await expect(items.filter({ hasText: 'Also mine' })).toContainText('Yours · members can view');
+  const s = await page.evaluate(() => [...fakeShares.shares.values()].filter(x => x.owner === 'user-me').map(x => [x.whole, x.grants.map(g => g.role)]));
+  expect(s).toEqual([[true, ['view']]]);
 });
 
 test("a collection opened while shared items still load lists them once they arrive; a failed load says so and retries", async ({ context, extensionId }) => {
@@ -313,26 +503,23 @@ test("a collection opened while shared items still load lists them once they arr
     VaultShares.refresh = async () => { await new Promise(r => setTimeout(r, 1500)); return refresh(); };
     refreshSharedItems();
   }, TEAM);
-  await openTeam(page);
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-head').click();
-  const items = page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-items');
-  await expect(items.locator('.share-grant')).toHaveText([/Bob's DB · bob@team\.test/, /Mine to share · you/], { timeout: 8000 });
+  await page.evaluate(() => { _teamSel = { tab: 'collections', coll: [...fake.collections.keys()][0] }; showView('team'); });
+  const items = page.locator('.coll-items .coll-item');
+  await expect(items).toHaveText([/Bob's DB/, /Mine to share/], { timeout: 8000 });
 
   // My items can't be loaded: it says so, and Retry works once they can.
   await page.evaluate(() => {
     window._mine = VaultShares.mine;
     VaultShares.mine = async () => { throw new Error('offline'); };
   });
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-head').click(); // close
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-head').click(); // reopen
-  await expect(items.locator('.coll-items-error')).toContainText('could not be loaded');
+  await page.evaluate(() => renderTeamPanel());
+  await expect(page.locator('.coll-items-error')).toContainText('could not be loaded');
+  await expect(items).toHaveText([/Bob's DB/]); // mine missing meanwhile
   await page.evaluate(() => { VaultShares.mine = window._mine; });
-  await expect(items.locator('.share-grant')).toHaveText([/Bob's DB · bob@team\.test/]); // mine missing meanwhile
-  await items.locator('.coll-items-retry').click();
+  await page.locator('.coll-items-retry').click();
   // The retry really loaded them: my row is back, no error.
-  const after = page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-items');
-  await expect(after.locator('.share-grant')).toHaveText([/Bob's DB · bob@team\.test/, /Mine to share · you/]);
-  await expect(after.locator('.coll-items-error')).toHaveCount(0);
+  await expect(items).toHaveText([/Bob's DB/, /Mine to share/]);
+  await expect(page.locator('.coll-items-error')).toHaveCount(0);
 });
 
 test("a manager converts the collection's older items: one atomic request each, a teammate's edit meanwhile is kept, one already converted is skipped", async ({ context, extensionId }) => {
@@ -360,10 +547,10 @@ test("a manager converts the collection's older items: one atomic request each, 
     };
     await refreshSharedItems();
   }, TEAM);
-  await openTeam(page);
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-head').click();
-  page.on('dialog', d => d.accept());
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-convert').click();
+  await openCollection(page, 'Infra');
+  await page.locator('.coll-convert').click();
+  await expect(page.locator('.sh-confirm')).toContainText('Convert 2 items stored in "Infra"?');
+  await page.locator('.sh-confirm [data-act=confirm]').click();
   await expect(page.locator('#status-msg')).toContainText('Converted 1 item');
   const r = await page.evaluate(async () => {
     const key = await VaultKeys.getKey();
@@ -380,7 +567,7 @@ test("a manager converts the collection's older items: one atomic request each, 
   expect(r).toEqual({ requests: 1, mineNotes: 'v2 (teammate)', keyInItem: true, copyNotes: 'v2 (teammate)', grant: 'edit', left: 0 });
 });
 
-test('if this device can\'t sync after converting, it says so and offers Sync now', async ({ context, extensionId }) => {
+test('one older item converts from its sheet; if this device can\'t sync after converting, it says so and offers Sync now', async ({ context, extensionId }) => {
   const { installFakeShares } = await import('./fakeShares.js');
   const page = await teamPopup(context, extensionId);
   await installFakeShares(page);
@@ -388,23 +575,26 @@ test('if this device can\'t sync after converting, it says so and offers Sync no
     Sharing.getMyTeam = async () => team;
     const c = await VaultCollections.create('team-1', 'Infra');
     await VaultCollections.save(c, Vault.newItem('note', { title: 'Old runbook' }));
+    await VaultCollections.save(c, Vault.newItem('note', { title: 'Old wifi' }));
     window._sync = VaultSync.sync;
     VaultSync.sync = async () => { throw new Error('offline'); };
     await refreshSharedItems();
   }, TEAM);
-  await openTeam(page);
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-head').click();
-  page.on('dialog', d => d.accept());
-  await page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-convert').click();
+  await openCollection(page, 'Infra');
+  await page.locator('.coll-item', { hasText: 'Old runbook' }).click();
+  await expect(page.locator('.ag-sheet')).toContainText('Converting makes it an item of yours');
+  await page.locator('.ag-sheet [data-act=convert]').click();
+  await page.locator('.sh-confirm [data-act=confirm]').click();
   await expect(page.locator('#status-msg')).toContainText("haven't reached this device yet");
-  const items = () => page.locator('.coll-row', { hasText: 'Infra' }).locator('.coll-items');
-  await expect(items().locator('.coll-convert-sync')).toBeVisible();
+  expect(await page.evaluate(() => fake.converted.length)).toBe(1);
+  await expect(page.locator('.coll-convert-sync')).toBeVisible();
+  await expect(page.locator('.coll-item', { hasText: 'Old wifi' })).toContainText('Saved in the collection');
   await page.evaluate(() => { VaultSync.sync = window._sync; });
   // Not here yet…
   expect(await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.length)).toBe(0);
-  await items().locator('.coll-sync-now').click();
+  await page.locator('.coll-sync-now').click();
   await expect(page.locator('#status-msg')).toContainText('Synced');
-  await expect(items().locator('.coll-convert-sync')).toHaveCount(0);
+  await expect(page.locator('.coll-convert-sync')).toHaveCount(0);
   // …and after Sync now the converted item is in my vault, with its share key.
   const mine = await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.map(i => [i.title, (i.shares || []).length, !!i.shares?.[0]?.sk]));
   expect(mine).toEqual([['Old runbook', 1, true]]);
