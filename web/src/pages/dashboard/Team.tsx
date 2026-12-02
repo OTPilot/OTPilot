@@ -10,8 +10,9 @@ type Member = { user_id: string; email: string | null; role: string; joined_at: 
 type Invite = { id: string; email: string; created_at: string; expires_at: string }
 // `invites`: the invitations still waiting, sent to the owner only.
 type TeamDetail = { team: Team; members: Member[]; used_seats: number; invites?: Invite[] }
-type MyShare = { id: string; account_name: string; account_email: string | null; recipients: number }
-type SharedWithMe = { id: string; account_name: string; account_email: string | null; owner_email: string | null }
+type MyShare = { id: string; account_name: string; account_email: string | null; recipients: number; collection_ids?: string[] }
+// `collection_id`: shared through a collection I'm in (leaving it is how to stop it).
+type SharedWithMe = { id: string; account_name: string; account_email: string | null; owner_email: string | null; collection_id?: string | null }
 type AuditEntry = { id: string; actor_email: string | null; action: string; metadata: unknown; created_at: string }
 type AuditPage = { items: AuditEntry[]; more: boolean }
 const AUDIT_PAGE = 10
@@ -195,7 +196,7 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
         {myShares.map((c) => (
           <Row key={c.id}>
             <span className="text-sm text-zinc-200">{c.account_name}{c.account_email && <span className="text-zinc-500"> · {c.account_email}</span>}</span>
-            <span className="text-xs text-zinc-500">{c.recipients} recipient(s)</span>
+            <span className="text-xs text-zinc-500">{c.recipients} recipient(s){c.collection_ids?.length ? ` · ${c.collection_ids.length} collection(s)` : ''}</span>
             <button onClick={async () => { await apiFetch(`/teams/${teamId}/codes/${c.id}`, { method: 'DELETE' }); refresh() }} className="text-xs text-red-400 hover:text-red-300">Revoke</button>
           </Row>
         ))}
@@ -205,10 +206,12 @@ function TeamView({ teamId, meId }: { teamId: string; meId: string }) {
       <Section title="2FA codes shared with me">
         {sharedWithMe.length === 0 && <p className="text-xs text-zinc-600 px-1">No codes shared with you.</p>}
         {sharedWithMe.map((c) => (
-          <Row key={c.id}>
+          <Row key={`${c.id}:${c.collection_id ?? ''}`}>
             <span className="text-sm text-zinc-200">{c.account_name}{c.account_email && <span className="text-zinc-500"> · {c.account_email}</span>}</span>
-            <span className="text-xs text-zinc-500">from {c.owner_email ?? 'teammate'}</span>
-            <button onClick={async () => { await apiFetch(`/teams/${teamId}/codes/${c.id}/access/${meId}`, { method: 'DELETE' }); refresh() }} className="text-xs text-red-400 hover:text-red-300">Remove</button>
+            <span className="text-xs text-zinc-500">from {c.owner_email ?? 'teammate'}{c.collection_id && ' · through a collection'}</span>
+            {c.collection_id ? <span className="text-xs text-zinc-600">Leave the collection to stop it</span> : (
+              <button onClick={async () => { await apiFetch(`/teams/${teamId}/codes/${c.id}/access/${meId}`, { method: 'DELETE' }); refresh() }} className="text-xs text-red-400 hover:text-red-300">Remove</button>
+            )}
           </Row>
         ))}
         <p className="text-xs text-zinc-600 px-1 pt-1">View live codes in the extension popup.</p>

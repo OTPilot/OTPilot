@@ -481,7 +481,13 @@ test("a collection lists what's shared into it: mine (its sheet removes it, aski
   await page.fill('.coll-item-search', 'also');
   await page.locator('.ag-sheet .ag-pick button', { hasText: 'Also mine' }).click();
   await page.locator('.ag-sheet [data-act=add]').click();
-  await expect(page.locator('#status-msg')).toContainText('Added "Also mine" to "Infra"');
+  // Then what its members get: the share sheet, on its second step.
+  const sheet = page.locator('.sh-newshare');
+  await expect(sheet.locator('.sh-steps b')).toHaveText('2 · What they get');
+  await expect(sheet.locator('.sh-what[value=everything]')).toBeChecked();
+  await expect(sheet.locator('.sh-sum')).toHaveText('Everything → Infra · can view');
+  await sheet.locator('[data-act=share]').click();
+  await expect(page.locator('#status-msg')).toContainText('Shared "Also mine"');
   await expect(items.filter({ hasText: 'Also mine' })).toContainText('Yours · members can view');
   const s = await page.evaluate(() => [...fakeShares.shares.values()].filter(x => x.owner === 'user-me').map(x => [x.whole, x.grants.map(g => g.role)]));
   expect(s).toEqual([[true, ['view']]]);

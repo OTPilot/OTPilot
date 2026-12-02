@@ -30,29 +30,44 @@ const Sharing = (() => {
     } catch { return null; }
   }
 
-  // Returns [{ id, account_name, owner_email, k1: Uint8Array }] for codes shared
-  // with this user, unwrapping each user share locally with the private key.
-  async function getSharedCodes(teamId) {
+  // Returns [{ id, account_name, owner_email, k1: Uint8Array, collection_id? }]
+  // for codes shared with this user: directly (K1 unwrapped with the private
+  // key) or through a collection (K1 opened with the collection key:
+  // `collectionKey(id)` → its key, or null when not on this device). A code
+  // reaching the user both ways is listed once, directly first.
+  async function getSharedCodes(teamId, collectionKey = () => null) {
     const res = await api(`/teams/${teamId}/codes`);
     if (!res.ok) return [];
     const rows = await res.json();
     const out = [];
     for (const r of rows) {
+      if (out.some(x => x.id === r.id)) continue;
       try {
-        const k1 = await TeamKeys.unwrapUserShare(r.encrypted_user_share);
-        out.push({ id: r.id, account_name: r.account_name, account_email: r.account_email, owner_email: r.owner_email, k1 });
-      } catch { /* can't unwrap (e.g. key from another device) → skip */ }
+        let k1;
+        if (r.collection_id) {
+          const key = collectionKey(r.collection_id);
+          if (!key) continue;
+          k1 = VaultCrypto.b64d(await VaultCrypto.decryptName(r.encrypted_collection_share, key, codeShareAad(r.collection_id)));
+        } else {
+          k1 = await TeamKeys.unwrapUserShare(r.encrypted_user_share);
+        }
+        out.push({ id: r.id, account_name: r.account_name, account_email: r.account_email, owner_email: r.owner_email, k1, ...(r.collection_id ? { collection_id: r.collection_id } : {}) });
+      } catch { /* can't open (e.g. key from another device) → skip */ }
     }
     return out;
   }
 
+  // K1 of a code shared with a collection is encrypted under the collection
+  // key with this AAD (never the collection name's).
+  const codeShareAad = collectionId => `code-share:${collectionId}`;
+
   // Sends K1 to the server, which reconstructs K = K1 XOR K2 and returns the code.
   // `reason` (copy/autofill/refresh) is audited server-side; omit it for passive
   // display / auto-refresh so the activity log isn't spammed.
-  async function requestTotp(teamId, codeId, k1, reason) {
+  async function requestTotp(teamId, codeId, k1, reason, collectionId) {
     const res = await api(`/teams/${teamId}/codes/${codeId}/totp`, {
       method: 'POST',
-      body: JSON.stringify({ user_share: b64e(k1), reason: reason || undefined }),
+      body: JSON.stringify({ user_share: b64e(k1), reason: reason || undefined, collection_id: collectionId || undefined }),
     });
     if (!res.ok) return null;
     const { code } = await res.json();
@@ -61,9 +76,10 @@ const Sharing = (() => {
 
   // Codes *I'm* sharing (owner side) — used to show a "shared" badge on an
   // account and to detect an existing share before offering to create another.
-  // Returns [{ id, account_name, account_email, recipients, recipient_ids }]:
-  // `recipients` is a live count, `recipient_ids` who they are (an older API
-  // sends only the count).
+  // Returns [{ id, account_name, account_email, recipients, recipient_ids,
+  // collection_ids }]: `recipients` is a live count, `recipient_ids` who they
+  // are, `collection_ids` the collections getting it (an older API sends
+  // only the count, or no collections).
   // Throws on a non-2xx response rather than returning [] — callers use an
   // empty array to mean "confirmed not shared" (e.g. to decide whether the
   // share picker offers to create a new share), so silently equating a
@@ -79,6 +95,12 @@ const Sharing = (() => {
   // same action as the web dashboard's "Revoke" button on "Codes I'm sharing".
   async function revokeCode(teamId, codeId) {
     const res = await api(`/teams/${teamId}/codes/${codeId}`, { method: 'DELETE' });
+    return res.ok;
+  }
+
+  // Stops sharing a code with a collection (its other recipients keep it).
+  async function revokeCollection(teamId, codeId, collectionId) {
+    const res = await api(`/teams/${teamId}/codes/${codeId}/collections/${collectionId}`, { method: 'DELETE' });
     return res.ok;
   }
 
@@ -122,9 +144,11 @@ const Sharing = (() => {
   const leaveTeam = teamId => teamCall(`/teams/${teamId}/leave`, 'DELETE');
   const removeMember = (teamId, userId) => teamCall(`/teams/${teamId}/members/${userId}`, 'DELETE');
 
-  // Shares an account's TOTP secret with team members (2-of-2). Generates K/K1/K2
-  // locally; the server only ever receives K2 + K1-wrapped-to-each-recipient.
-  async function shareCode(teamId, accountName, accountEmail, secret, recipients) {
+  // Shares an account's TOTP secret with team members and collections
+  // (2-of-2). Generates K/K1/K2 locally; the server only ever receives K2 +
+  // K1 wrapped to each recipient, or encrypted under each collection's key
+  // (`collections`: [{ id, key }]) so its members — now and later — open it.
+  async function shareCode(teamId, accountName, accountEmail, secret, recipients, collections = []) {
     const k  = crypto.getRandomValues(new Uint8Array(32));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const aesKey = await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['encrypt']);
@@ -142,6 +166,18 @@ const Sharing = (() => {
       });
     }
 
+    const colls = [];
+    for (const c of collections) {
+      if (!c.key) throw new Error('This collection\'s key isn\'t on this device');
+      const k1 = crypto.getRandomValues(new Uint8Array(32));
+      const k2 = k.map((b, i) => b ^ k1[i]);
+      colls.push({
+        collection_id: c.id,
+        server_share: b64e(k2),
+        encrypted_collection_share: await VaultCrypto.encryptName(b64e(k1), c.key, codeShareAad(c.id)),
+      });
+    }
+
     const res = await api(`/teams/${teamId}/codes`, {
       method: 'POST',
       body: JSON.stringify({
@@ -150,11 +186,12 @@ const Sharing = (() => {
         encrypted_secret: b64e(ct),
         iv: b64e(iv),
         recipients: recips,
+        collections: colls,
       }),
     });
     return res.ok;
   }
 
-  return { getMyTeam, getSharedCodes, requestTotp, getMembers, shareCode, getMyCodes, revokeCode, revokeAccess,
+  return { getMyTeam, getSharedCodes, requestTotp, getMembers, shareCode, getMyCodes, revokeCode, revokeAccess, revokeCollection,
     getTeam, inviteMember, cancelInvite, resendInvite, renameTeam, deleteTeam, leaveTeam, removeMember };
 })();

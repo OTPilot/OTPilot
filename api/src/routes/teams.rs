@@ -63,6 +63,10 @@ pub fn router() -> Router<AppState> {
             "/teams/{id}/codes/{cid}/access/{uid}",
             delete(revoke_access),
         )
+        .route(
+            "/teams/{id}/codes/{cid}/collections/{coll}",
+            delete(revoke_collection),
+        )
         .route("/teams/{id}/codes/{cid}/totp", post(generate_totp))
 }
 
@@ -1035,6 +1039,15 @@ struct Recipient {
     encrypted_user_share: String, // K1 wrapped to recipient pubkey, opaque
 }
 
+/// A collection getting the code: K1 encrypted under the collection key (its
+/// members, present and future, open it); K2 stays here.
+#[derive(Deserialize)]
+struct CollectionRecipient {
+    collection_id: Uuid,
+    server_share: String,               // K2, base64 (32 bytes)
+    encrypted_collection_share: String, // K1 under the collection key, opaque
+}
+
 #[derive(Deserialize)]
 struct ShareCodeRequest {
     account_name: String,
@@ -1042,7 +1055,10 @@ struct ShareCodeRequest {
     account_email: Option<String>,
     encrypted_secret: String, // AES-GCM(secret, K), base64
     iv: String,               // base64 (12 bytes)
+    #[serde(default)]
     recipients: Vec<Recipient>,
+    #[serde(default)]
+    collections: Vec<CollectionRecipient>,
 }
 
 async fn share_code(
@@ -1069,11 +1085,19 @@ async fn share_code(
         "encrypted_secret",
     )?;
     check_len(&body.iv, 64, "iv")?;
-    if body.recipients.is_empty() {
+    if body.recipients.is_empty() && body.collections.is_empty() {
         return Err(ApiError::BadRequest("recipients_required".into()));
     }
-    if body.recipients.len() > MAX_RECIPIENTS {
+    if body.recipients.len() + body.collections.len() > MAX_RECIPIENTS {
         return Err(ApiError::BadRequest("too_many_recipients".into()));
+    }
+    for c in &body.collections {
+        check_len(&c.server_share, 64, "server_share")?;
+        check_len(
+            &c.encrypted_collection_share,
+            MAX_SECRET_BLOB_LEN,
+            "encrypted_collection_share",
+        )?;
     }
     for r in &body.recipients {
         check_len(&r.server_share, 64, "server_share")?;
@@ -1128,6 +1152,37 @@ async fn share_code(
         .execute(&mut *tx)
         .await?;
     }
+    for c in &body.collections {
+        // A collection of this team the sharer can add to (edit / manage),
+        // like an item share's collection grant.
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT m.role FROM collections c
+             JOIN collection_members m ON m.collection_id = c.id AND m.user_id = $3
+             WHERE c.id = $1 AND c.team_id = $2",
+        )
+        .bind(c.collection_id)
+        .bind(id)
+        .bind(auth.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        match role.as_deref() {
+            Some("manage" | "edit") => {}
+            Some(_) => return Err(ApiError::Forbidden),
+            None => return Err(ApiError::NotFound),
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO shared_code_collections (shared_code_id, collection_id, server_share, encrypted_collection_share)
+            VALUES ($1,$2,$3,$4)
+            "#,
+        )
+        .bind(code_id)
+        .bind(c.collection_id)
+        .bind(&c.server_share)
+        .bind(&c.encrypted_collection_share)
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
 
     // Post-commit: notify recipients by email + record the audit entry. (Kept out
@@ -1159,19 +1214,25 @@ async fn share_code(
         auth.id,
         "share",
         Some(code_id),
-        json!({ "account_name": account_name, "recipients": body.recipients.len() }),
+        json!({ "account_name": account_name, "recipients": body.recipients.len(), "collections": body.collections.len() }),
     )
     .await;
     Ok(Json(json!({ "id": code_id })))
 }
 
+/// A code shared with me: directly (`encrypted_user_share`, K1 wrapped to my
+/// key) or through a collection I'm in (`collection_id` +
+/// `encrypted_collection_share`, K1 under that collection's key). A code
+/// reaching me both ways is listed once per way.
 #[derive(sqlx::FromRow, Serialize)]
 struct SharedWithMeRow {
     id: Uuid,
     account_name: String,
     account_email: Option<String>,
     owner_email: Option<String>,
-    encrypted_user_share: String,
+    encrypted_user_share: Option<String>,
+    collection_id: Option<Uuid>,
+    encrypted_collection_share: Option<String>,
 }
 
 async fn list_shared_with_me(
@@ -1182,12 +1243,26 @@ async fn list_shared_with_me(
     require_member(&state.db, id, auth.id).await?;
     let rows = sqlx::query_as::<_, SharedWithMeRow>(
         r#"
-        SELECT c.id, c.account_name, c.account_email, u.email AS owner_email, sa.encrypted_user_share
-        FROM share_access sa
-        JOIN shared_codes c ON c.id = sa.shared_code_id
-        JOIN users u ON u.id = c.owner_id
-        WHERE c.team_id = $1 AND sa.user_id = $2 AND sa.revoked_at IS NULL AND c.active
-        ORDER BY c.created_at DESC
+        SELECT id, account_name, account_email, owner_email, encrypted_user_share,
+               collection_id, encrypted_collection_share
+        FROM (
+          SELECT c.id, c.account_name, c.account_email, u.email AS owner_email,
+                 sa.encrypted_user_share, NULL::uuid AS collection_id,
+                 NULL::text AS encrypted_collection_share, c.created_at
+          FROM share_access sa
+          JOIN shared_codes c ON c.id = sa.shared_code_id
+          JOIN users u ON u.id = c.owner_id
+          WHERE c.team_id = $1 AND sa.user_id = $2 AND sa.revoked_at IS NULL AND c.active
+          UNION ALL
+          SELECT c.id, c.account_name, c.account_email, u.email,
+                 NULL, scc.collection_id, scc.encrypted_collection_share, c.created_at
+          FROM shared_code_collections scc
+          JOIN shared_codes c ON c.id = scc.shared_code_id
+          JOIN collection_members m ON m.collection_id = scc.collection_id AND m.user_id = $2
+          JOIN users u ON u.id = c.owner_id
+          WHERE c.team_id = $1 AND c.active AND c.owner_id <> $2
+        ) rows
+        ORDER BY created_at DESC, collection_id NULLS FIRST
         "#,
     )
     .bind(id)
@@ -1205,6 +1280,8 @@ struct MyShareRow {
     recipients: i64,
     /// Who has it (the extension lists and revokes each one).
     recipient_ids: Vec<Uuid>,
+    /// The collections getting it (their members, present and future).
+    collection_ids: Vec<Uuid>,
 }
 
 async fn list_my_shares(
@@ -1219,7 +1296,10 @@ async fn list_my_shares(
                (SELECT COUNT(*) FROM share_access sa WHERE sa.shared_code_id = c.id AND sa.revoked_at IS NULL) AS recipients,
                ARRAY(SELECT sa.user_id FROM share_access sa
                      WHERE sa.shared_code_id = c.id AND sa.revoked_at IS NULL
-                     ORDER BY sa.user_id) AS recipient_ids
+                     ORDER BY sa.user_id) AS recipient_ids,
+               ARRAY(SELECT scc.collection_id FROM shared_code_collections scc
+                     WHERE scc.shared_code_id = c.id
+                     ORDER BY scc.collection_id) AS collection_ids
         FROM shared_codes c
         WHERE c.team_id = $1 AND c.owner_id = $2 AND c.active
         ORDER BY c.created_at DESC
@@ -1291,6 +1371,47 @@ async fn revoke_access(
     Ok(Json(json!({ "ok": true })))
 }
 
+/// The owner stops sharing a code with a collection (its members lose it;
+/// the other recipients keep it).
+async fn revoke_collection(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path((id, cid, coll)): Path<(Uuid, Uuid, Uuid)>,
+) -> Result<Json<Value>> {
+    let owner: Option<Uuid> =
+        sqlx::query_scalar("SELECT owner_id FROM shared_codes WHERE id = $1 AND team_id = $2")
+            .bind(cid)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    match owner {
+        Some(o) if o == auth.id => {}
+        Some(_) => return Err(ApiError::Forbidden),
+        None => return Err(ApiError::NotFound),
+    }
+    let removed = sqlx::query(
+        "DELETE FROM shared_code_collections WHERE shared_code_id = $1 AND collection_id = $2",
+    )
+    .bind(cid)
+    .bind(coll)
+    .execute(&state.db)
+    .await?
+    .rows_affected();
+    if removed == 0 {
+        return Err(ApiError::NotFound);
+    }
+    audit(
+        &state.db,
+        id,
+        auth.id,
+        "revoke_collection",
+        Some(cid),
+        json!({ "collection_id": coll }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct TotpRequest {
     user_share: String, // K1, base64 (32 bytes)
@@ -1298,6 +1419,9 @@ struct TotpRequest {
     /// refresh) is audited — passive display/auto-refresh sends nothing.
     #[serde(default)]
     reason: Option<String>,
+    /// Through this collection (its K2): the requester must be a member now.
+    #[serde(default)]
+    collection_id: Option<Uuid>,
 }
 
 async fn generate_totp(
@@ -1326,19 +1450,41 @@ async fn generate_totp(
         encrypted_secret: String,
         sharing_key_iv: String,
     }
-    let acc = sqlx::query_as::<_, Access>(
-        r#"
-        SELECT sa.server_share, c.encrypted_secret, c.sharing_key_iv
-        FROM share_access sa JOIN shared_codes c ON c.id = sa.shared_code_id
-        WHERE sa.shared_code_id = $1 AND sa.user_id = $2 AND c.team_id = $3
-          AND sa.revoked_at IS NULL AND c.active
-        "#,
-    )
-    .bind(cid)
-    .bind(auth.id)
-    .bind(id)
-    .fetch_optional(&state.db)
-    .await?
+    let acc = match body.collection_id {
+        // Through a collection: a member of it right now.
+        Some(coll) => {
+            sqlx::query_as::<_, Access>(
+                r#"
+            SELECT scc.server_share, c.encrypted_secret, c.sharing_key_iv
+            FROM shared_code_collections scc
+            JOIN shared_codes c ON c.id = scc.shared_code_id
+            JOIN collection_members m ON m.collection_id = scc.collection_id AND m.user_id = $2
+            WHERE scc.shared_code_id = $1 AND scc.collection_id = $4 AND c.team_id = $3 AND c.active
+            "#,
+            )
+            .bind(cid)
+            .bind(auth.id)
+            .bind(id)
+            .bind(coll)
+            .fetch_optional(&state.db)
+            .await?
+        }
+        None => {
+            sqlx::query_as::<_, Access>(
+                r#"
+            SELECT sa.server_share, c.encrypted_secret, c.sharing_key_iv
+            FROM share_access sa JOIN shared_codes c ON c.id = sa.shared_code_id
+            WHERE sa.shared_code_id = $1 AND sa.user_id = $2 AND c.team_id = $3
+              AND sa.revoked_at IS NULL AND c.active
+            "#,
+            )
+            .bind(cid)
+            .bind(auth.id)
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?
+        }
+    }
     .ok_or(ApiError::Forbidden)?;
 
     let code = reconstruct_and_totp(
@@ -1735,5 +1881,188 @@ mod db_tests {
         )
         .await;
         assert_eq!(b[0]["recipient_ids"], json!([bo.to_string()]));
+    }
+    async fn collection(db: &sqlx::PgPool, team: Uuid, members: &[(Uuid, &str)]) -> Uuid {
+        let cid = Uuid::new_v4();
+        sqlx::query("INSERT INTO collections (id, team_id, encrypted_name) VALUES ($1, $2, 'n')")
+            .bind(cid)
+            .bind(team)
+            .execute(db)
+            .await
+            .unwrap();
+        for (u, role) in members {
+            add_to_collection(db, cid, *u, role).await;
+        }
+        cid
+    }
+
+    async fn add_to_collection(db: &sqlx::PgPool, cid: Uuid, user: Uuid, role: &str) {
+        sqlx::query("INSERT INTO collection_members (collection_id, user_id, role, wrapped_key) VALUES ($1, $2, $3, 'ck')")
+            .bind(cid)
+            .bind(user)
+            .bind(role)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    /// A real 2-of-2 payload for `secret`: (encrypted_secret, iv, K1, K2), base64.
+    fn split(secret: &str) -> (String, String, String, String) {
+        use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
+        let (k, k1, iv) = ([7u8; 32], [3u8; 32], [9u8; 12]);
+        let k2: Vec<u8> = k.iter().zip(k1.iter()).map(|(a, b)| a ^ b).collect();
+        let ct = Aes256Gcm::new_from_slice(&k)
+            .unwrap()
+            .encrypt(Nonce::from_slice(&iv), secret.as_bytes())
+            .unwrap();
+        (
+            B64.encode(ct),
+            B64.encode(iv),
+            B64.encode(k1),
+            B64.encode(k2),
+        )
+    }
+
+    #[tokio::test]
+    async fn live_codes_shared_with_a_collection_reach_its_members_now_and_later_and_stop_with_them(
+    ) {
+        let (app, db, _g) = app().await;
+        let (owner, ana, bo, cy) = (
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+            create_user(&db, "team_lite").await,
+        );
+        let t = team(&db, owner, &[ana, bo, cy], 5).await;
+        let coll = collection(&db, t, &[(owner, "edit"), (ana, "view")]).await;
+        let viewer_only = collection(&db, t, &[(owner, "view"), (bo, "view")]).await;
+        let (ct, iv, k1, k2) = split("JBSWY3DPEHPK3PXP");
+        let share = |c: Uuid| {
+            json!({
+                "account_name": "GitHub", "encrypted_secret": ct, "iv": iv,
+                "collections": [{ "collection_id": c, "server_share": k2, "encrypted_collection_share": "k1-under-collection-key" }],
+            })
+        };
+        // A collection the sharer can only view: refused.
+        let (s, _) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/codes"),
+            Some(share(viewer_only)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        let (s, b) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/codes"),
+            Some(share(coll)),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let code = b["id"].as_str().unwrap().to_string();
+
+        let (_, mine) = call(
+            &app,
+            owner,
+            Method::GET,
+            &format!("/teams/{t}/codes/mine"),
+            None,
+        )
+        .await;
+        assert_eq!(mine[0]["collection_ids"], json!([coll.to_string()]));
+        assert_eq!(mine[0]["recipient_ids"], json!([]));
+
+        // A member lists it through the collection, and gets codes with its K1.
+        let (_, rows) = call(&app, ana, Method::GET, &format!("/teams/{t}/codes"), None).await;
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["collection_id"], json!(coll.to_string()));
+        assert_eq!(
+            rows[0]["encrypted_collection_share"],
+            "k1-under-collection-key"
+        );
+        assert!(rows[0]["encrypted_user_share"].is_null());
+        let totp = |u: Uuid, via: Option<Uuid>| {
+            let app = app.clone();
+            let k1 = k1.clone();
+            let code = code.clone();
+            async move {
+                call(
+                    &app,
+                    u,
+                    Method::POST,
+                    &format!("/teams/{t}/codes/{code}/totp"),
+                    Some(json!({ "user_share": k1, "collection_id": via })),
+                )
+                .await
+            }
+        };
+        let (s, b) = totp(ana, Some(coll)).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["code"].as_str().unwrap().len(), 6);
+        // Not a member (or not through it): nothing, even with K1.
+        assert_eq!(totp(bo, Some(coll)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(totp(ana, None).await.0, StatusCode::FORBIDDEN);
+        let (_, rows) = call(&app, bo, Method::GET, &format!("/teams/{t}/codes"), None).await;
+        assert_eq!(rows, json!([]));
+        // The owner doesn't list their own code.
+        let (_, rows) = call(&app, owner, Method::GET, &format!("/teams/{t}/codes"), None).await;
+        assert_eq!(rows, json!([]));
+
+        // Someone added later gets it with nothing re-shared.
+        add_to_collection(&db, coll, cy, "view").await;
+        assert_eq!(totp(cy, Some(coll)).await.0, StatusCode::OK);
+        // Removed from the collection: no more codes.
+        sqlx::query("DELETE FROM collection_members WHERE collection_id = $1 AND user_id = $2")
+            .bind(coll)
+            .bind(ana)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(totp(ana, Some(coll)).await.0, StatusCode::FORBIDDEN);
+
+        // Only the owner stops it; then nobody gets codes through it.
+        let path = format!("/teams/{t}/codes/{code}/collections/{coll}");
+        assert_eq!(
+            call(&app, cy, Method::DELETE, &path, None).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            call(&app, owner, Method::DELETE, &path, None).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, owner, Method::DELETE, &path, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(totp(cy, Some(coll)).await.0, StatusCode::FORBIDDEN);
+        let (_, mine) = call(
+            &app,
+            owner,
+            Method::GET,
+            &format!("/teams/{t}/codes/mine"),
+            None,
+        )
+        .await;
+        assert_eq!(mine[0]["collection_ids"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn a_code_needs_someone_to_share_it_with() {
+        let (app, db, _g) = app().await;
+        let owner = create_user(&db, "team_lite").await;
+        let t = team(&db, owner, &[], 5).await;
+        let (s, b) = call(
+            &app,
+            owner,
+            Method::POST,
+            &format!("/teams/{t}/codes"),
+            Some(json!({ "account_name": "GitHub", "encrypted_secret": "x", "iv": "y" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(b["error"], "recipients_required");
     }
 }
