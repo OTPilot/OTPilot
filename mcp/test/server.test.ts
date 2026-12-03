@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { generateKeyPair } from '../src/ecies.js'
 import { openRetry } from '../src/grants.js'
-import { buildServer, INSTRUCTIONS, wait } from '../src/server.js'
+import { buildServer, INSTRUCTIONS, PLATFORM, scrubError, unexpected, wait } from '../src/server.js'
 import { FakeApi, grantRow, loginItem, openFrom } from './helpers.js'
 
 beforeAll(() => { openRetry.ms = 1 })
@@ -35,7 +35,29 @@ describe('MCP server', () => {
   it('reports the client it runs in once the session starts', async () => {
     const reported: any[] = []
     await connect([], (m, p, b) => { if (p === '/agent/client') { reported.push(b); return { body: { ok: true } } } })
-    await expect.poll(() => reported).toEqual([{ name: 'test', version: '1' }])
+    await expect.poll(() => reported).toEqual([{ name: 'test', version: '1', platform: PLATFORM }])
+    expect(PLATFORM).toMatch(/^(darwin|linux|win32) \S+ · Node \d+\.\d+\.\d+$/)
+  })
+
+  it('reports an error a tool hit unexpectedly (scrubbed), never its own answers', async () => {
+    const events: any[] = []
+    let boom: Error | null = null
+    const { call } = await connect([{ item: loginItem({ title: 'Staging EU' }) }, { item: loginItem({ title: 'Staging US' }) }], (m, p, b) => {
+      if (p === '/agent/events') { events.push(b); return { body: { ok: true } } }
+      if (p === '/agent/client') return { body: { ok: true } }
+    })
+    // An answer of OTPilot's (two accounts match, naming them): not reported.
+    const own = await call('run', { command: 'echo hi', env: { X: 'Staging/password' } })
+    expect(own).toMatchObject({ isError: true, text: expect.stringContaining('matches several accounts') })
+    // The API client failing in a way OTPilot didn't write: reported, without the user's data.
+    boom = new TypeError('fetch failed for https://api.otpilot.app/agent/grants (alberto@acme.io) at /Users/corey/x')
+    const { call: call2 } = await connect([], (m, p, b) => {
+      if (p === '/agent/events') { events.push(b); return { body: { ok: true } } }
+      if (p === '/agent/requests' && boom) throw boom
+      if (p === '/agent/client') return { body: { ok: true } }
+    })
+    expect((await call2('request_access', { query: 'Bank', reason: 'tests' })).isError).toBe(true)
+    await expect.poll(() => events).toEqual([{ kind: 'error', tool: 'request_access', detail: 'TypeError: fetch failed for <url> (<email>) at <path>' }])
   })
 
   it('tells the agent how to use it, and lists accounts by name only', async () => {
@@ -386,5 +408,26 @@ describe('MCP server', () => {
     expect(r.isError).toBe(true)
     expect(r.content[0].text).toMatch(/no longer connected/)
     void client
+  })
+})
+
+describe('support reports', () => {
+  it('scrubError removes what names the user\'s things', () => {
+    expect(scrubError('"GitHub" has no website saved')).toBe('"…" has no website saved')
+    expect(scrubError('https://acme.example/login?u=x isn\'t one of "Acme"\'s saved sites')).toBe('<url> isn\'t one of "…"\'s saved sites')
+    expect(scrubError('The site sent the browser to evil.example.com, which isn\'t one of "Bank"\'s sites')).toBe('The site sent the browser to <host>, which isn\'t one of "…"\'s sites')
+    expect(scrubError("browserType.launch: Executable doesn't exist at C:\\Users\\corey\\AppData\\chrome.exe")).toBe("browserType.launch: Executable doesn't exist at <path>")
+    expect(scrubError("locator.fill: waiting for locator('input[name=\"user\"]')")).toBe('locator.fill: waiting for locator("…")')
+    expect(scrubError('spawn /Users/corey/bin/uv ENOENT')).toBe('spawn <path> ENOENT')
+    expect(scrubError('x'.repeat(400))).toHaveLength(300)
+  })
+
+  it('only errors OTPilot didn\'t write are worth reporting', () => {
+    expect(unexpected(new Error('No allowed account matches "Bank". Allowed: Staging, Prod.'))).toBe(false)
+    expect(unexpected(new Error('browserType.launch: Executable doesn\'t exist'))).toBe(true)
+    expect(unexpected(new Error('No browser to sign in with: install Google Chrome'))).toBe(true)
+    expect(unexpected(Object.assign(new Error('spawn uv ENOENT'), { code: 'ENOENT' }))).toBe(true)
+    expect(unexpected(new TypeError('x is not a function'))).toBe(true)
+    expect(unexpected('a string')).toBe(true)
   })
 })

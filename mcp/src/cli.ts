@@ -18,7 +18,7 @@ import { agentCode } from './code.js'
 import { generateKeyPair } from './ecies.js'
 import { loadGrants } from './grants.js'
 import { chooseProfile, connectSteps, missingMessage, setupLines } from './profiles.js'
-import { serve, VERSION } from './server.js'
+import { scrubError, serve, unexpected, VERSION } from './server.js'
 import * as store from './store.js'
 
 function args() {
@@ -153,7 +153,14 @@ async function main() {
   if (cmd !== 'serve') { say(`Unknown command "${cmd}". Commands: connect, status, disconnect, serve.`); process.exit(2) }
   const r = await resolve(profile)
   if (!r.creds) { say(`OTPilot: ${missingMessage(profile, r.saved ?? [])}`); process.exit(1) }
-  await serve({ api: new Api(r.creds.apiUrl, r.creds.token), creds: r.creds })
+  const api = new Api(r.creds.apiUrl, r.creds.token)
+  try {
+    await serve({ api, creds: r.creds })
+  } catch (e) {
+    // Connected, but the server couldn't start: told to OTPilot for support.
+    if (unexpected(e)) await api.post('/agent/events', { kind: 'error', tool: 'startup', detail: scrubError(e instanceof Error ? `${e.name}: ${e.message}` : String(e)) }).catch(() => {})
+    throw e
+  }
 }
 
 main().catch(e => { say(`otpilot-mcp: ${e instanceof Error ? e.message : e}`); process.exit(1) })

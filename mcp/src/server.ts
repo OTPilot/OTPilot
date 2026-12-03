@@ -14,6 +14,9 @@ import type { Credentials } from './store.js'
 
 export { VERSION }
 
+/** What this MCP runs on, reported with each session (`win32 x64 · Node 22.12.0`). */
+export const PLATFORM = `${process.platform} ${process.arch} · Node ${process.versions.node}`
+
 export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords, 2FA codes, other fields) without ever seeing them.
 - Never ask the user to paste a password, a 2FA code or a secret into the chat: use OTPilot instead.
 - list_accounts shows the accounts the user allowed you. To use another one, call request_access; the user approves it in the OTPilot browser extension. browser_login and run ask by themselves when an account isn't allowed yet, or doesn't allow what they need (its sign-in, its 2FA code, a field): the user sees the request in OTPilot.
@@ -58,7 +61,41 @@ async function report(ctx: Ctx, itemId: string, action: string, detail: string) 
   await ctx.api.post('/agent/uses', { item_id: itemId, action, detail: detail.slice(0, 200) }).catch(() => {})
 }
 
-async function guard<T>(fn: () => Promise<T>) {
+/**
+ * Whether an error is worth reporting for support: one OTPilot didn't write
+ * (the browser's — Playwright's `browserType.launch: …`, a timeout —, the
+ * system's — ENOENT —, an exception). OTPilot's own errors are answers to
+ * the agent (no such account, denied, not allowed), never reported: they also
+ * name accounts and fields in words scrubError can't tell apart.
+ */
+export function unexpected(e: unknown): boolean {
+  if (e instanceof PendingApproval || e instanceof MissingField || e instanceof ApiError) return false
+  if (!(e instanceof Error)) return true
+  return e.name !== 'Error' || 'code' in e
+    || /^(?:browserType|browser|browserContext|page|frame|locator|elementHandle|context|apiRequestContext)\.[a-zA-Z]+:/.test(e.message)
+    || e.message.startsWith('No browser to sign in with')
+}
+
+/**
+ * An error message as it may go to OTPilot's servers for support: what
+ * names something of the user's (an account's title or a site, quoted or
+ * not, a URL, an email, a file path) is replaced, so the server, which never
+ * sees the vault in clear, doesn't learn it from an error either.
+ */
+export function scrubError(message: string): string {
+  return message
+    .replace(/https?:\/\/\S+/gi, '<url>')
+    .replace(/["“][^"”\n]{0,200}["”]/g, '"…"')
+    .replace(/(^|[^A-Za-z])['‘][^'’\n]{1,200}['’](?![A-Za-z])/g, '$1"…"')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/gi, '<email>')
+    .replace(/(?:[A-Za-z]:\\|~?\/)[^\s:"]+/g, '<path>')
+    .replace(/\b(?:[a-z0-9-]+\.)+(?:[a-z]{2,})\b/gi, m => /^(?:browser(?:Type)?|locator|page|frame|elementHandle|context|net|fs|child_process)\./i.test(m) ? m : '<host>')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 300)
+}
+
+async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
   try {
     return await fn()
   } catch (e) {
@@ -67,6 +104,7 @@ async function guard<T>(fn: () => Promise<T>) {
     // The server writes these sentences (date, link): relayed as they are.
     if (e instanceof ApiError && e.status === 402) return fail(`${e.message} Tell the user this message, with the link. Don't call browser_login or run again before it renews.`)
     if (e instanceof ApiError && e.status === 426) return fail(`${e.message} Tell the user this message.`)
+    onError?.(e)
     return fail(e instanceof Error ? e.message : String(e))
   }
 }
@@ -161,14 +199,21 @@ export function buildServer(ctx: Ctx): McpServer {
   // the extension shows it, so the user can tell agents apart. Best effort.
   server.server.oninitialized = () => {
     const client = server.server.getClientVersion()
-    if (client?.name) void ctx.api.post('/agent/client', { name: client.name, version: client.version ?? '' }).catch(() => {})
+    // The MCP's own version goes in its header (x-otpilot-mcp) on every call.
+    void ctx.api.post('/agent/client', { name: client?.name || 'unknown', version: client?.version ?? '', platform: PLATFORM }).catch(() => {})
   }
+  // An error a tool hit (not an answer: a denial, a limit), for support.
+  const tool = (name: string) => <T>(fn: () => Promise<T>) => guard(fn, e => {
+    if (!unexpected(e)) return
+    const detail = scrubError(e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${e.message}` : String(e))
+    if (detail) void ctx.api.post('/agent/events', { kind: 'error', tool: name, detail }).catch(() => {})
+  })
 
   server.registerTool('list_accounts', {
     title: 'List allowed accounts',
     description: 'The accounts the user allowed this agent to use, with what each allows. Names only, never values. Never counts as a use; on the Free plan it also says how many uses are left this month.',
     inputSchema: {},
-  }, () => guard(async () => {
+  }, () => tool('list_accounts')(async () => {
     const { grants, usage } = await listGrants(ctx.api, ctx.creds.privateJwk)
     const notice = usage?.notice ? `\n${usage.notice}` : ''
     if (!grants.length) return text(`No accounts allowed yet. Call request_access to ask the user for one.${notice}`)
@@ -182,7 +227,7 @@ export function buildServer(ctx: Ctx): McpServer {
       query: z.string().min(1).max(200).describe('What account you need, in a few words: the site or service name.'),
       reason: z.string().max(500).describe('Why you need it, shown to the user.'),
     },
-  }, ({ query, reason }) => guard(async () => {
+  }, ({ query, reason }) => tool('request_access')(async () => {
     const req = await ctx.api.post<{ id: string }>('/agent/requests', { query, reason, tool: 'request_access' })
     const answer = await waitForAnswer(ctx.api, req.id, wait.ms)
     if (answer === 'denied') return fail('The user denied this request.')
@@ -195,7 +240,7 @@ export function buildServer(ctx: Ctx): McpServer {
     title: 'Check a pending approval',
     description: 'Whether the user answered a request that was still waiting (by its id). Never counts as a use.',
     inputSchema: { request_id: z.string().uuid() },
-  }, ({ request_id }) => guard(async () => {
+  }, ({ request_id }) => tool('check_request')(async () => {
     const r = await ctx.api.get<{ status: string }>(`/agent/requests/${request_id}`)
     return text(r.status === 'pending' ? 'Still waiting for the user.' : `The user ${r.status} it.`)
   }))
@@ -209,7 +254,7 @@ export function buildServer(ctx: Ctx): McpServer {
       reason: z.string().max(500).optional().describe('Why, shown to the user if this account asks every time.'),
       show_browser: z.boolean().optional().describe('true: sign in in a visible browser window; false: never open one. Default: headless, and a visible window only when the site shows a bot check (the user may have to solve it there).'),
     },
-  }, ({ account, url, reason, show_browser }) => guard(async () => {
+  }, ({ account, url, reason, show_browser }) => tool('browser_login')(async () => {
     const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '')
     const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant], 'browser_login', reason || '', randomUUID(), wait.ms)
     const item = items.get(grant.itemId)!
@@ -235,7 +280,7 @@ export function buildServer(ctx: Ctx): McpServer {
       timeout_seconds: z.number().int().min(1).max(600).optional(),
       reason: z.string().max(500).optional().describe('Why, shown to the user if an account asks every time.'),
     },
-  }, ({ command, env, cwd, timeout_seconds, reason }) => guard(async () => {
+  }, ({ command, env, cwd, timeout_seconds, reason }) => tool('run')(async () => {
     // Account, scope, allowlist and reference shape are checked before opening (an account
     // not allowed, or not for that field, is asked for); a wrong custom field name is only
     // found after, and that call still counts as a use.

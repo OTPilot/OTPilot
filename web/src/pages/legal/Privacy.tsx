@@ -66,6 +66,11 @@ export default function Privacy() {
                     <td className="py-2.5 text-teal-400">Yes</td>
                   </tr>
                   <tr>
+                    <td className="py-2.5 pr-4">AI agents you connect: name, computer, the app it runs in, its OTPilot version and operating system, its activity (which account, which site or command — never a value), and errors its browser or system hit (with names, sites, emails and file paths removed)</td>
+                    <td className="py-2.5 pr-4">The Agents view, support and debugging</td>
+                    <td className="py-2.5 text-teal-400">Yes (no values)</td>
+                  </tr>
+                  <tr>
                     <td className="py-2.5 pr-4">IP address</td>
                     <td className="py-2.5 pr-4">Rate limiting, security</td>
                     <td className="py-2.5 text-zinc-500">Temporary logs only</td>

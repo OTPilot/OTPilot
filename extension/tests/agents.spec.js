@@ -848,7 +848,12 @@ test('an agent shows the client it runs in, and can be renamed', async ({ contex
   await expect(row).toContainText('via Claude Code · work · not used yet');
   await expect(row).toContainText('0 accounts');
   await row.click();
-  await expect(detail.locator('.ag-head .ag-t2')).toContainText('via Claude Code · work');
+  await expect(detail.locator('.ag-head .ag-t2').first()).toContainText('via Claude Code · work');
+  // What its MCP runs on: only once a 0.3.4+ MCP reported it.
+  await expect(detail.locator('.ag-head .ag-runtime')).toHaveCount(0);
+  await page.evaluate(id => { const a = fakeAgents.agents.get(id); a.mcp_version = '0.3.4'; a.platform = 'win32 x64 · Node 22.12.0'; }, agentId);
+  await page.evaluate(() => renderAgentsPanel());
+  await expect(detail.locator('.ag-head .ag-runtime')).toHaveText('MCP 0.3.4 · Windows');
   await openMenuItem(page, 'Rename');
   await detail.locator('.ag-rename').fill('Claude Code (work)');
   await detail.locator('.ag-rename').press('Enter');
