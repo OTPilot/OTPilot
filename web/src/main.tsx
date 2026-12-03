@@ -1,5 +1,6 @@
 import { ViteReactSSG } from 'vite-react-ssg'
 import type { RouteRecord } from 'vite-react-ssg'
+import { createRouter } from './lib/router'
 import * as Sentry from '@sentry/react'
 import Root from './Root'
 import Landing from './pages/Landing'
@@ -59,7 +60,7 @@ export const routes: RouteRecord[] = [
   },
 ]
 
-export const createRoot = ViteReactSSG({ routes }, ({ isClient }) => {
+export const createRoot = ViteReactSSG({ routes, customCreateRouter: createRouter }, ({ isClient }) => {
   // Browser-only side effects (skipped during static build render).
   if (!isClient) return
 

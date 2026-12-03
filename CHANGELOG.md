@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Web
+
+- The public pages (home, AI agents, security, guides) no longer show everything twice. Every prerendered page left its prerendered copy in place and drew a second one beside it, which showed once the two differed: signed in, the menu showed two shifted, overlapping copies ("Solutions Solutions", "Pricing Pricing"). The page now takes over the prerendered copy.
+
 
 ## v2.1.15
 
