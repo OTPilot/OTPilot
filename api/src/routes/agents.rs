@@ -23,7 +23,10 @@
 //! copies it opened.
 //!
 //! **MCP version.** The MCP sends `x-otpilot-mcp: <version>` (`MCP_HEADER`);
-//! only its presence is checked. An MCP without it (≤ 0.2.0) still gets copies
+//! only its presence gates anything. `POST /agent/client` stores it with the
+//! platform and the session's start (`agents.mcp_version` / `platform` /
+//! `session_at`), and `POST /agent/events` records an error a tool hit
+//! (`agent_events`, with each session; last `KEEP_EVENTS`), for support. An MCP without it (≤ 0.2.0) still gets copies
 //! from `GET /agent/grants` on a paid plan (legacy; TODO: remove once old MCPs
 //! are gone), and on Free is told to update (426) when it asks for a use.
 
@@ -69,6 +72,15 @@ const MAX_PENDING_REQUESTS: i64 = 10;
 const MAX_KEY_BYTES: usize = 4096;
 const MAX_COMMANDS: usize = 20;
 const KEEP_USES: i64 = 200;
+const KEEP_EVENTS: i64 = 100;
+const EVENT_TOOLS: &[&str] = &[
+    "startup",
+    "list_accounts",
+    "request_access",
+    "check_request",
+    "browser_login",
+    "run",
+];
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -98,6 +110,7 @@ pub fn router() -> Router<AppState> {
         .route("/agent/requests/{id}", get(agent_request_status))
         .route("/agent/uses", post(agent_use))
         .route("/agent/client", post(agent_client))
+        .route("/agent/events", post(agent_event))
 }
 
 // ── Helpers ────────────────────────────────────────────────────────────────
@@ -570,6 +583,9 @@ struct AgentRow {
     last_used_at: Option<DateTime<Utc>>,
     client: Option<String>,
     client_version: Option<String>,
+    mcp_version: Option<String>,
+    platform: Option<String>,
+    session_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -613,7 +629,7 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
     crate::trial::expire(&state.db, Some(auth.id)).await?;
     let agents = sqlx::query_as::<_, AgentRow>(
         "SELECT id, name, machine, public_key, status, created_at, approved_at, last_used_at,
-                client, client_version
+                client, client_version, mcp_version, platform, session_at
          FROM agents WHERE user_id = $1 ORDER BY created_at",
     )
     .bind(auth.id)
@@ -652,6 +668,7 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
             "status": a.status, "created_at": a.created_at, "approved_at": a.approved_at,
             "last_used_at": a.last_used_at,
             "client": a.client, "client_version": a.client_version,
+            "mcp_version": a.mcp_version, "platform": a.platform, "session_at": a.session_at,
             "grants": grants.iter().filter(|g| g.agent_id == a.id).map(|g| json!({
                 "item_id": g.item_id, "scope": g.scope, "expires_at": g.expires_at,
                 "ask_every_time": g.ask_every_time, "commands": g.commands,
@@ -1371,25 +1388,134 @@ struct ClientBody {
     name: String,
     #[serde(default)]
     version: String,
+    /// What the MCP runs on (`win32 x64 · Node 22.12.0`), from 0.3.4.
+    #[serde(default)]
+    platform: String,
 }
 
 /// The MCP server reports the client it runs in (its MCP `clientInfo`) when
-/// a session starts, so the user can tell agents apart.
+/// a session starts, so the user can tell agents apart; with its own version
+/// (`x-otpilot-mcp`) and platform, kept for support (`agent_events`).
 async fn agent_client(
     State(state): State<AppState>,
     agent: AgentAuth,
+    headers: HeaderMap,
     Json(body): Json<ClientBody>,
 ) -> Result<Json<Value>> {
     let name = text(&body.name, 60);
     if name.is_empty() {
         return Err(ApiError::BadRequest("name is required".into()));
     }
-    sqlx::query("UPDATE agents SET client = $2, client_version = $3 WHERE id = $1")
-        .bind(agent.agent_id)
-        .bind(&name)
-        .bind(Some(text(&body.version, 40)).filter(|v| !v.is_empty()))
-        .execute(&state.db)
+    let version = Some(text(&body.version, 40)).filter(|v| !v.is_empty());
+    let mcp = mcp_version(&headers);
+    let platform = Some(text(&body.platform, 80)).filter(|v| !v.is_empty());
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE agents SET client = $2, client_version = $3,
+                mcp_version = COALESCE($4, mcp_version), platform = COALESCE($5, platform),
+                session_at = NOW()
+         WHERE id = $1",
+    )
+    .bind(agent.agent_id)
+    .bind(&name)
+    .bind(&version)
+    .bind(&mcp)
+    .bind(&platform)
+    .execute(&mut *tx)
+    .await?;
+    let detail = [
+        Some(format!(
+            "{name}{}",
+            version
+                .as_deref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default()
+        )),
+        mcp.as_ref().map(|v| format!("MCP {v}")),
+        platform.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    add_event(&mut tx, agent.agent_id, "session", None, &detail).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// The MCP's version from its header (`0.3.4`), when it sends a plausible one.
+fn mcp_version(headers: &HeaderMap) -> Option<String> {
+    let v = headers.get(MCP_HEADER)?.to_str().ok()?.trim();
+    (!v.is_empty()
+        && v.len() <= 40
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c)))
+    .then(|| v.to_string())
+}
+
+async fn add_event(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    agent_id: Uuid,
+    kind: &str,
+    tool: Option<&str>,
+    detail: &str,
+) -> Result<()> {
+    sqlx::query("INSERT INTO agent_events (agent_id, kind, tool, detail) VALUES ($1, $2, $3, $4)")
+        .bind(agent_id)
+        .bind(kind)
+        .bind(tool)
+        .bind(text(detail, 500))
+        .execute(&mut **tx)
         .await?;
+    sqlx::query(
+        "DELETE FROM agent_events WHERE agent_id = $1 AND id <= (
+           SELECT id FROM agent_events WHERE agent_id = $1 ORDER BY id DESC OFFSET $2 LIMIT 1)",
+    )
+    .bind(agent_id)
+    .bind(KEEP_EVENTS)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct EventBody {
+    kind: String,
+    #[serde(default)]
+    tool: String,
+    #[serde(default)]
+    detail: String,
+}
+
+/// An error an MCP tool hit that wasn't the site's or the user's answer (a
+/// browser that wouldn't launch, an exception), for support. The MCP sends
+/// its own message, never a value.
+async fn agent_event(
+    State(state): State<AppState>,
+    agent: AgentAuth,
+    headers: HeaderMap,
+    Json(body): Json<EventBody>,
+) -> Result<Json<Value>> {
+    if body.kind != "error" {
+        return Err(ApiError::BadRequest("unknown kind".into()));
+    }
+    if !EVENT_TOOLS.contains(&body.tool.as_str()) {
+        return Err(ApiError::BadRequest("unknown tool".into()));
+    }
+    let detail = text(&body.detail, 500);
+    if detail.is_empty() {
+        return Err(ApiError::BadRequest("detail is required".into()));
+    }
+    let mut tx = state.db.begin().await?;
+    if let Some(v) = mcp_version(&headers) {
+        sqlx::query("UPDATE agents SET mcp_version = $2 WHERE id = $1")
+            .bind(agent.agent_id)
+            .bind(v)
+            .execute(&mut *tx)
+            .await?;
+    }
+    add_event(&mut tx, agent.agent_id, "error", Some(&body.tool), &detail).await?;
+    tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1988,6 +2114,117 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_session_and_its_errors_are_kept_for_support() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        // A session: client, the MCP's version (header) and platform.
+        let (s, _) = mcp(
+            &app,
+            &token,
+            Method::POST,
+            "/agent/client",
+            Some(json!({ "name": "local-agent-mode-otpilot", "version": "1.0.0", "platform": "win32 x64 · Node 22.12.0" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, body) = call(&app, ana, Method::GET, "/agents", None).await;
+        let a = &body["agents"][0];
+        assert_eq!(
+            [&a["client"], &a["mcp_version"], &a["platform"]],
+            [
+                &json!("local-agent-mode-otpilot"),
+                &json!("0.3.0"),
+                &json!("win32 x64 · Node 22.12.0")
+            ]
+        );
+        assert!(a["session_at"].is_string());
+        // An older MCP (no platform) keeps what was known.
+        let (s, _) = raw(
+            &app,
+            Some(&token),
+            Method::POST,
+            "/agent/client",
+            Some(json!({ "name": "claude-code" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, body) = call(&app, ana, Method::GET, "/agents", None).await;
+        assert_eq!(
+            body["agents"][0]["platform"],
+            json!("win32 x64 · Node 22.12.0")
+        );
+        // An error a tool hit.
+        let (s, _) = mcp(
+            &app,
+            &token,
+            Method::POST,
+            "/agent/events",
+            Some(json!({ "kind": "error", "tool": "browser_login", "detail": "browserType.launch: Executable doesn't exist" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        for bad in [
+            json!({ "kind": "session", "tool": "run", "detail": "x" }),
+            json!({ "kind": "error", "tool": "rm -rf", "detail": "x" }),
+            json!({ "kind": "error", "tool": "run", "detail": "  " }),
+        ] {
+            let (s, _) = mcp(&app, &token, Method::POST, "/agent/events", Some(bad)).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST);
+        }
+        let (s, _) = raw(
+            &app,
+            None,
+            Method::POST,
+            "/agent/events",
+            Some(json!({ "kind": "error", "tool": "run", "detail": "x" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        let events: Vec<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT kind, tool, detail FROM agent_events WHERE agent_id = $1 ORDER BY id",
+        )
+        .bind(agent)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                (
+                    "session".into(),
+                    None,
+                    "local-agent-mode-otpilot 1.0.0 · MCP 0.3.0 · win32 x64 · Node 22.12.0".into()
+                ),
+                ("session".into(), None, "claude-code".into()),
+                (
+                    "error".into(),
+                    Some("browser_login".into()),
+                    "browserType.launch: Executable doesn't exist".into()
+                ),
+            ]
+        );
+        // The last KEEP_EVENTS only.
+        for i in 0..KEEP_EVENTS + 5 {
+            mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/events",
+                Some(json!({ "kind": "error", "tool": "run", "detail": format!("e{i}") })),
+            )
+            .await;
+        }
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM agent_events WHERE agent_id = $1")
+            .bind(agent)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(n, KEEP_EVENTS);
     }
 
     #[tokio::test]

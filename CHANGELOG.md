@@ -3,8 +3,22 @@
 
 ## Unreleased
 
+### API
+
+- **What an AI agent's MCP server runs on is kept, for support and debugging:** its version (the `x-otpilot-mcp` header), its platform (`win32 x64 · Node 22.12.0`) and when its last session started (`agents.mcp_version` / `platform` / `session_at`, in `GET /agents`). `agent_events` keeps each session and each error a tool hit, the last 100 per agent. `POST /agent/events` takes `{ kind: "error", tool, detail }` (agent token). Never a value. Migration `0032_agent_diagnostics.sql`.
+
+### MCP (`@otpilot/mcp` 0.3.4)
+
+- `browser_login` started by an app that runs the MCP in a folder it can't write (a desktop app's install folder, `C:\Windows\System32`) saves the session in `~/.otpilot/sessions` instead of failing after signing in, and says where. The folder is checked before the account is opened, so it never costs a use.
+- Reports its platform with each session, and an error a tool hit that OTPilot didn't write: the browser's (Chrome that won't launch, a timeout), the system's (`ENOENT`) or an exception. Names, sites, URLs, emails and file paths are removed first. OTPilot's own answers (no such account, denied…) are never reported: the agent already gets them, and they name accounts.
+
+### Extension
+
+- An agent's page says which OTPilot MCP version it runs and on what (`MCP 0.3.4 · Windows`), once it's on 0.3.4.
+
 ### Web
 
+- The privacy policy lists what's kept about the AI agents you connect (the app and OTPilot version they run, the operating system, their activity and errors, never a value).
 - The public pages (home, AI agents, security, guides) no longer show everything twice. Every prerendered page left its prerendered copy in place and drew a second one beside it, which showed once the two differed: signed in, the menu showed two shifted, overlapping copies ("Solutions Solutions", "Pricing Pricing"). The page now takes over the prerendered copy.
 
 

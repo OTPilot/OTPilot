@@ -134,6 +134,13 @@ const Agents = (() => {
     return raw && Object.hasOwn(CLIENTS, raw.toLowerCase()) ? CLIENTS[raw.toLowerCase()] : raw;
   }
 
+  // What its MCP server runs: "MCP 0.3.4 · Windows" (sent from 0.3.4 on), for support.
+  const OS = { win32: 'Windows', darwin: 'macOS', linux: 'Linux' };
+  function runtimeLabel(agent) {
+    const os = String(agent?.platform || '').split(' ')[0];
+    return [agent?.mcp_version && `MCP ${agent.mcp_version}`, Object.hasOwn(OS, os) ? OS[os] : os].filter(Boolean).join(' · ');
+  }
+
   // Denies a pending agent or revokes an active one.
   async function remove(agentId) {
     await ok(`/agents/${agentId}`, { method: 'DELETE' });
@@ -431,7 +438,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, activity, rename, clientLabel, grant, ungrant, decide, answer, candidates, syncCopies,
+    code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, candidates, syncCopies,
     hostOfQuery: q => { const h = hostOf(q); return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(h) ? h : null; },
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS,
   };
