@@ -9,6 +9,7 @@
 
 ### MCP (`@otpilot/mcp` 0.3.4)
 
+- `browser_login` started by an app that runs the MCP in a folder it can't write (a desktop app's install folder, `C:\Windows\System32`) saves the session in `~/.otpilot/sessions` instead of failing after signing in, and says where. The folder is checked before the account is opened, so it never costs a use.
 - Reports its platform with each session, and an error a tool hit that OTPilot didn't write: the browser's (Chrome that won't launch, a timeout), the system's (`ENOENT`) or an exception. Names, sites, URLs, emails and file paths are removed first. OTPilot's own answers (no such account, denied…) are never reported: the agent already gets them, and they name accounts.
 
 ### Extension
