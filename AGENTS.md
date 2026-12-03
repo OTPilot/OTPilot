@@ -301,7 +301,7 @@ Deleted accounts are tracked client-side as tombstones `{ [accountName]: ISO }` 
 
 **Every new user-facing feature or release updates what describes OTPilot outside the app**, in the same PR:
 - `web/public/llms.txt`: what search engines and LLMs read — its Versions section, Key features, the feature's own section when it's big, Plans, Links
-- the sitemap: a new public page goes in `PUBLIC_PAGES` (`web/vite.config.ts`), which prerenders it and lists it in the generated `sitemap.xml`
+- the sitemap: a new public page goes in `PUBLIC_PAGES` (`web/vite.config.ts`), which prerenders it and lists it in the generated `sitemap.xml`. The client router is `createRouter` (`web/src/lib/router.ts`, ViteReactSSG's `customCreateRouter`): it drops the `loader` vite-react-ssg adds to every route. With one, React Router hydrated nothing and drew each prerendered page a second time beside it, so keep it unless the site starts using static loaders
 - `extension/manifest.json` `description`: the Chrome Web Store's short summary (≤132 characters)
 - the store's long description (not in the repo): say what to change in the PR
 
