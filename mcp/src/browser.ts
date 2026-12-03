@@ -4,7 +4,8 @@
 // username, password or 2FA code. Every fill happens only on a page the
 // account's saved sites cover (Vault.loginCoversHost, as in the extension), so
 // a redirect or an injected link can't send the credentials anywhere else.
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { accessSync, chmodSync, constants, mkdirSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Browser, Page, Locator } from 'playwright-core'
 import { Vault, generateTOTP, type VaultItem } from './extension.js'
@@ -234,6 +235,28 @@ async function switchToApp(page: Page): Promise<boolean> {
   await page.waitForTimeout(800)
   await settle(page)
   return clickOption(page, APP_OPTION, NOT_APP)
+}
+
+/** No folder the session can be saved in (reported for support: not one of OTPilot's answers). */
+export class NoSessionDir extends Error {
+  name = 'NoSessionDir'
+}
+
+/**
+ * Where browser_login saves sessions: `.otpilot/` in the folder the agent
+ * works in, else (an app that starts the MCP somewhere it can't write, like a
+ * desktop app's install folder or C:\Windows\System32) `~/.otpilot/sessions`.
+ * Checked before signing in, so a sign-in never ends with nowhere to put it.
+ */
+export function sessionDir(cwd = process.cwd(), home = homedir()): string {
+  for (const dir of [join(cwd, '.otpilot'), join(home, '.otpilot', 'sessions')]) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
+      accessSync(dir, constants.W_OK)
+      return resolve(dir)
+    } catch { /* not here: the next one */ }
+  }
+  throw new NoSessionDir(`Nowhere to save the signed-in session: neither the working folder nor the home folder can be written.`)
 }
 
 /** Steps (never values) to stderr with OTPILOT_DEBUG=1, for a sign-in that misbehaves. */

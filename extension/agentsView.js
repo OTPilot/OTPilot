@@ -776,7 +776,7 @@ function renderActiveAgent(detail, a) {
   detail.innerHTML = `
     <div class="ag-head">${agentAv(false, true)}
       <div class="ag-grow"><div class="ag-name"><span class="ag-t1 ag-lg">${esc(a.name)}</span></div>
-        <div class="ag-t2">${Agents.clientLabel(a) ? `via <b>${esc(Agents.clientLabel(a))}</b> · ` : ''}${esc(a.machine || 'Unknown computer')} · connected ${esc(new Date(a.approved_at || a.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}${a.last_used_at ? ` · last used ${esc(noticeAgo(a.last_used_at))}` : ''}</div></div>
+        <div class="ag-t2">${Agents.clientLabel(a) ? `via <b>${esc(Agents.clientLabel(a))}</b> · ` : ''}${esc(a.machine || 'Unknown computer')} · connected ${esc(new Date(a.approved_at || a.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}${a.last_used_at ? ` · last used ${esc(noticeAgo(a.last_used_at))}` : ''}</div>${Agents.runtimeLabel(a) ? `<div class="ag-t2 ag-runtime">${esc(Agents.runtimeLabel(a))}</div>` : ''}</div>
       <button type="button" class="ag-icbtn" data-act="menu" aria-label="Agent options" aria-haspopup="menu">${AG_I.dots}</button>
     </div>
     ${a.keyChanged ? `<div class="ag-banner bad"><div class="ag-grow ag-t2"><b>This agent's key changed</b> since you approved it on this device. Revoke it and connect it again.</div></div>`

@@ -332,3 +332,33 @@ describe('browser_login', () => {
     expect(after.note).toMatch(/bot check.*once the sign-in was sent/)
   }, 60_000)
 })
+
+describe('where browser_login saves sessions', () => {
+  it('in .otpilot/ of the working folder, else ~/.otpilot/sessions, else it says so (before signing in)', async () => {
+    const { mkdtempSync, chmodSync, rmSync, existsSync, statSync } = await import('node:fs')
+    const { sessionDir, NoSessionDir } = await import('../src/browser.js')
+    const { unexpected } = await import('../src/server.js')
+    const root = mkdtempSync(join(tmpdir(), 'otpilot-sessions-'))
+    const cwd = join(root, 'project'), home = join(root, 'home')
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(cwd); mkdirSync(home)
+    try {
+      expect(sessionDir(cwd, home)).toBe(join(cwd, '.otpilot'))
+      expect(statSync(join(cwd, '.otpilot')).mode & 0o777).toBe(0o700)
+      // A desktop app starting the MCP in a folder it can't write (an install folder, System32).
+      const locked = join(root, 'locked')
+      mkdirSync(locked); chmodSync(locked, 0o500)
+      expect(sessionDir(locked, home)).toBe(join(home, '.otpilot', 'sessions'))
+      expect(existsSync(join(locked, '.otpilot'))).toBe(false)
+      const lockedHome = join(root, 'locked-home')
+      mkdirSync(lockedHome); chmodSync(lockedHome, 0o500)
+      let err: unknown
+      try { sessionDir(locked, lockedHome) } catch (e) { err = e }
+      expect(err).toBeInstanceOf(NoSessionDir)
+      expect(unexpected(err)).toBe(true) // reported for support
+      chmodSync(locked, 0o700); chmodSync(lockedHome, 0o700)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
