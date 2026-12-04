@@ -4,6 +4,7 @@
 // the Free plan that call is one of the month's uses. An "ask every time"
 // grant first waits for the user's one-time approval, asked for here.
 import { randomUUID } from 'node:crypto'
+import { itemSecrets, noteSecrets } from './secrets.js'
 import { Api, ApiError } from './api.js'
 import { unwrap } from './ecies.js'
 import { VaultCrypto, Vault, generateTOTP, type EncryptedRecord, type VaultFile, type VaultItem } from './extension.js'
@@ -391,7 +392,9 @@ export async function openGrants(
     try {
       if (!row.record) throw new Error('no copy')
       const sk = VaultCrypto.b64e(await unwrap(row.wrapped_key, privateJwk))
-      items.set(row.item_id, withoutWalletSecrets(await VaultCrypto.decryptItem(row.record, sk)))
+      const item = withoutWalletSecrets(await VaultCrypto.decryptItem(row.record, sk))
+      noteSecrets(...itemSecrets(item))
+      items.set(row.item_id, item)
     } catch {
       throw new Error(`"${grant.title}" can't be opened by this agent. Ask the user to allow it again in the OTPilot extension (Agents).`)
     }
