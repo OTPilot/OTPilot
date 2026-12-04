@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.5)
+
+- **Security: an error never shows a password to the agent.** When the browser couldn't type into a field, `browser_login` returned Playwright's whole error, whose call log spells out what it typed (`fill("<password>")`). Errors now drop the call log, and every value the tool call opened (passwords, 2FA secrets and codes, field values, notes) is replaced in any message, encoded too (`secrets.ts`). The support report was already scrubbed.
+- `browser_login` skips a password field it can't type into (inside an `inert` part of the page, as on x.com) for the real one.
+
 ### API
 
 - **What an AI agent's MCP server runs on is kept, for support and debugging:** its version (the `x-otpilot-mcp` header), its platform (`win32 x64 · Node 22.12.0`) and when its last session started (`agents.mcp_version` / `platform` / `session_at`, in `GET /agents`). `agent_events` keeps each session and each error a tool hit, the last 100 per agent. `POST /agent/events` takes `{ kind: "error", tool, detail }` (agent token). Never a value. Migration `0032_agent_diagnostics.sql`.
