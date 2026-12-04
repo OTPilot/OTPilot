@@ -1,26 +1,39 @@
 /// <reference types="vite-react-ssg" />
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
-import { GUIDES } from './src/pages/guides/guides'
+import { createHash } from 'node:crypto'
+import { pageText, PUBLIC_PAGES } from './src/publicPages'
 
-/** The public pages: prerendered for search engines and listed in the
- * sitemap, from this one list. */
-const PUBLIC_PAGES: { path: string; priority: number }[] = [
-  { path: '/', priority: 1.0 },
-  { path: '/ai-agents', priority: 0.9 },
-  ...GUIDES.map(g => ({ path: g.path, priority: g.kind === 'compare' ? 0.8 : 0.6 })),
-  { path: '/security', priority: 0.7 },
-  ...['/privacy', '/tos', '/gdpr', '/refunds'].map(path => ({ path, priority: 0.3 })),
-]
+/**
+ * Each page's lastmod is the day its text last changed, not the build's: a
+ * search engine stops trusting lastmod when every deploy bumps every page.
+ * sitemap-dates.json (committed) holds each page's text hash and date. A page
+ * whose text changed gets today; `npm run sitemap-dates` writes the new ones,
+ * and CI fails until they're committed.
+ */
+const DATES_FILE = resolve(process.cwd(), 'sitemap-dates.json')
 
 function writeSitemap() {
-  const lastmod = new Date().toISOString().slice(0, 10)
+  const today = new Date().toISOString().slice(0, 10)
+  const known: Record<string, { hash: string; date: string }> = existsSync(DATES_FILE) ? JSON.parse(readFileSync(DATES_FILE, 'utf-8')) : {}
+  const dates: typeof known = {}
+  const stale: string[] = []
+  for (const p of PUBLIC_PAGES) {
+    const file = resolve(process.cwd(), 'dist', p.path === '/' ? 'index.html' : `${p.path.slice(1)}/index.html`)
+    const hash = createHash('sha256').update(pageText(readFileSync(file, 'utf-8'))).digest('hex').slice(0, 16)
+    if (known[p.path]?.hash === hash) dates[p.path] = known[p.path]
+    else { dates[p.path] = { hash, date: today }; stale.push(p.path) }
+  }
+  if (process.env.UPDATE_SITEMAP_DATES) writeFileSync(DATES_FILE, JSON.stringify(dates, null, 2) + '\n')
+  else if (stale.length && process.env.GITHUB_ACTIONS) {
+    throw new Error(`These pages changed: ${stale.join(', ')}. Run \`npm run sitemap-dates\` in web/ and commit sitemap-dates.json.`)
+  }
   const urls = PUBLIC_PAGES.map(p => `  <url>
     <loc>https://otpilot.app${p.path}</loc>
-    <lastmod>${lastmod}</lastmod>
+    <lastmod>${dates[p.path].date}</lastmod>
     <priority>${p.priority.toFixed(1)}</priority>
   </url>`).join('\n')
   writeFileSync(resolve(process.cwd(), 'dist/sitemap.xml'),
@@ -56,7 +69,7 @@ export default defineConfig({
     dirStyle: 'nested',
     // Prerender the public pages (indexed by search engines); dashboard,
     // auth and support stay a client-only SPA, served through the
-    // app-shell fallback below. Keep in sync with public/sitemap.xml.
+    // app-shell fallback below.
     includedRoutes: () => PUBLIC_PAGES.map(p => p.path),
     onFinished: () => {
       writeAppShell()

@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "vitest run",
+    "sitemap-dates": "UPDATE_SITEMAP_DATES=1 npm run build",
     "postinstall": "node scripts/patch-vite-react-ssg.mjs"
   },
   "dependencies": {
