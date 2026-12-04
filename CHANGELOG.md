@@ -18,6 +18,10 @@
 
 ### Web
 
+- **Search engines can index `/authy-alternative` and `/authenticator-extension-chrome` again.** `robots.txt`'s `Disallow: /auth` (meant for the sign-in pages) blocked every path starting with `/auth`; it's `/auth/` now, and a test checks every public page against it.
+- The sitemap's `lastmod` is the day a page's text last changed (`web/sitemap-dates.json`), not every page on every deploy.
+- Every page describes OTPilot as an organization and a website to search engines (logo, Chrome / Edge stores, GitHub, X, YouTube), for the brand's results.
+- The Stripe guide covers what people search for: which authenticator apps work with Stripe, Stripe's methods, a new device, a lost backup code.
 - The privacy policy lists what's kept about the AI agents you connect (the app and OTPilot version they run, the operating system, their activity and errors, never a value).
 - The public pages (home, AI agents, security, guides) no longer show everything twice. Every prerendered page left its prerendered copy in place and drew a second one beside it, which showed once the two differed: signed in, the menu showed two shifted, overlapping copies ("Solutions Solutions", "Pricing Pricing"). The page now takes over the prerendered copy.
 

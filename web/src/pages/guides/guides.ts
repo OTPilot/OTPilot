@@ -525,23 +525,58 @@ export const GUIDES: Guide[] = [
     path: '/guides/stripe-2fa',
     kind: 'guide',
     nav: 'Set up 2FA on Stripe',
-    title: 'How to set up two-step authentication on Stripe with an authenticator app | OTPilot',
-    description: 'Add an authenticator app to your Stripe Dashboard\'s two-step authentication with OTPilot, and get the code filled when you sign in.',
-    h1: 'Set up two-step authentication on Stripe',
-    intro: 'Your Stripe Dashboard moves money, so Stripe asks for two-step authentication. OTPilot can be the authenticator app: it saves the account from Stripe\'s setup flow and fills the code when you sign in.',
+    title: 'Stripe authenticator app: set up two-step authentication | OTPilot',
+    description: 'Use an authenticator app for Stripe\'s two-step authentication: which apps work, how to add one from the Dashboard, the QR code, backup code, and what to do if you lose your phone.',
+    h1: 'Use an authenticator app for Stripe two-step authentication',
+    intro: 'Stripe asks for two-step authentication because your Dashboard moves money. Any authenticator app that shows 6-digit codes works with Stripe, OTPilot included: it saves the account from Stripe\'s QR code and fills the code when you sign in, right in Chrome.',
+    image: FILL_SHOT,
     sections: [
       {
-        h2: 'Add an authenticator app',
+        h2: 'Which authenticator app works with Stripe?',
+        paragraphs: [
+          'Stripe uses standard time-based codes (TOTP), so it doesn\'t need its own app. Stripe\'s help center names Google Authenticator, Microsoft Authenticator, Authy, Duo Mobile and 1Password; any other TOTP app works the same way.',
+          'OTPilot is a browser extension rather than a phone app: the code is where you sign in to the Dashboard, and OTPilot fills it for you instead of you typing it from your phone.',
+        ],
+      },
+      {
+        h2: 'Add an authenticator app to Stripe',
         steps: [
           'In the Stripe Dashboard, open your Personal details page.',
-          'In the Two-step authentication section, select Add authentication method and choose an authenticator app.',
-          'Stripe shows a QR code. OTPilot detects it and offers to save the account: click Add account. If the prompt doesn\'t appear, show the setup key on the site instead, then in OTPilot click + → 2FA code: paste the key, give it a name, enter dashboard.stripe.com as the site (so the code fills there), and click Save.',
+          'In the Two-step authentication section, click Add authentication method and select Use an authenticator app.',
+          'Stripe shows a QR code. OTPilot detects it and offers to save the account: click Add account.',
+          'If the prompt doesn\'t appear, select Enter code manually on Stripe to see the setup key. In OTPilot click + → 2FA code, paste the key, name it Stripe, enter dashboard.stripe.com as the site (so the code fills there), and click Save.',
           'Enter the current code from OTPilot to confirm.',
-          'Store the backup code Stripe gives you somewhere safe.',
+          'Write down the backup code Stripe shows and keep it somewhere safe, outside OTPilot.',
         ],
-        after: ['Stripe recommends adding more than one authentication method, so losing one never locks you out.'],
+        after: ['At your next sign-in, Stripe asks for the code and OTPilot fills it.'],
+      },
+      {
+        h2: 'Stripe\'s two-step authentication methods',
+        paragraphs: ['Stripe lists its methods from most to least secure. It recommends turning on two or more, and avoiding SMS when you can.'],
+        table: {
+          head: ['Method', 'Notes'],
+          rows: [
+            ['Passkeys, security keys, Touch ID or Windows Hello', 'Linked to one device, so Stripe only lets you add them once another method is on.'],
+            ['Authenticator app', 'Codes from an app (or OTPilot). Works on any device the app is on.'],
+            ['Text messages (SMS)', 'Unencrypted and exposed to SIM swaps; keep it as a last resort.'],
+          ],
+        },
+      },
+      {
+        h2: 'New phone or lost access',
+        bullets: [
+          { title: 'New device, still signed in', text: 'On the Personal details page, click … next to your authenticator app method and select Update, then scan the new QR code. The old app\'s codes stop working.' },
+          { title: 'Your app syncs', text: 'If your authenticator syncs its accounts, nothing to do. With OTPilot, sync across devices is part of Personal: sign in to OTPilot on the new computer and the Stripe code is there.' },
+          { title: 'Can\'t complete the sign-in', text: 'Sign in with your email and password, click Sign in another way, then I don\'t have any of these, and enter your backup code. It removes two-step authentication, so add a method again right after.' },
+          { title: 'No backup code', text: 'An account owner submits an account recovery request to Stripe (a decision can take a couple of business days). A team member asks an account administrator to reset their two-step authentication from the Team settings page.' },
+        ],
       },
     ],
-    faq: [],
+    faq: [
+      { q: 'Does Stripe have its own authenticator app?', a: 'No. Stripe works with any authenticator app that generates time-based codes, such as Google Authenticator, Microsoft Authenticator, Authy, 1Password or OTPilot.' },
+      { q: 'Can I scan Stripe\'s QR code from my computer?', a: 'Yes, with OTPilot: it reads the QR code on the Stripe page and offers to save the account, no phone needed. You can also select Enter code manually and paste the setup key.' },
+      { q: 'Where do I find my Stripe backup code?', a: 'Stripe shows it when you set up two-step authentication: write it down right then. It\'s what lets you remove two-step authentication if you lose your authenticator.' },
+      { q: 'Can my team be required to use two-step authentication?', a: 'Yes. A team administrator can require it for everyone on Stripe\'s Team settings page.' },
+    ],
   },
 ]

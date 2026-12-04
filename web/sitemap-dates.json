@@ -1,0 +1,86 @@
+{
+  "/": {
+    "hash": "7e455a4a7856d2f7",
+    "date": "2026-12-04"
+  },
+  "/ai-agents": {
+    "hash": "770a0182bab0282b",
+    "date": "2026-12-04"
+  },
+  "/google-authenticator-for-chrome": {
+    "hash": "e4fe4c11d9223a0c",
+    "date": "2026-12-04"
+  },
+  "/authy-alternative": {
+    "hash": "51439b59d5e21554",
+    "date": "2026-12-04"
+  },
+  "/autofill-2fa-codes-chrome": {
+    "hash": "557dede34f703d34",
+    "date": "2026-12-04"
+  },
+  "/microsoft-authenticator-alternative": {
+    "hash": "8708641d9fb47385",
+    "date": "2026-12-04"
+  },
+  "/bitwarden-alternative": {
+    "hash": "144094f68d82cf8a",
+    "date": "2026-12-04"
+  },
+  "/authenticator-extension-chrome": {
+    "hash": "b237b08ec2dca354",
+    "date": "2026-12-04"
+  },
+  "/ai-agent-password-manager": {
+    "hash": "aaf8be3fbcb0804d",
+    "date": "2026-12-04"
+  },
+  "/1password-alternative": {
+    "hash": "447eb00b931b2fd2",
+    "date": "2026-12-04"
+  },
+  "/lastpass-alternative": {
+    "hash": "d411882d086b33da",
+    "date": "2026-12-04"
+  },
+  "/guides/github-2fa": {
+    "hash": "ddc605e43bfaa92c",
+    "date": "2026-12-04"
+  },
+  "/guides/google-account-2fa": {
+    "hash": "00ec2c6f51f18bb1",
+    "date": "2026-12-04"
+  },
+  "/guides/aws-mfa": {
+    "hash": "e89f8b795e22d1d5",
+    "date": "2026-12-04"
+  },
+  "/guides/cloudflare-2fa": {
+    "hash": "75b6557579d37593",
+    "date": "2026-12-04"
+  },
+  "/guides/stripe-2fa": {
+    "hash": "51995b609224f056",
+    "date": "2026-12-04"
+  },
+  "/security": {
+    "hash": "5bf889ae4753d7dd",
+    "date": "2026-12-04"
+  },
+  "/privacy": {
+    "hash": "76f4679c2b962202",
+    "date": "2026-12-04"
+  },
+  "/tos": {
+    "hash": "86a9a0a5deb6f4f1",
+    "date": "2026-12-04"
+  },
+  "/gdpr": {
+    "hash": "c4e3d62af225339c",
+    "date": "2026-12-04"
+  },
+  "/refunds": {
+    "hash": "bbe1ffa2df61914c",
+    "date": "2026-12-04"
+  }
+}

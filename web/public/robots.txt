@@ -1,6 +1,6 @@
 User-agent: *
 Allow: /
 Disallow: /dashboard
-Disallow: /auth
+Disallow: /auth/
 
 Sitemap: https://otpilot.app/sitemap.xml
