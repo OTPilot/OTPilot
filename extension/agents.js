@@ -73,8 +73,8 @@ const Agents = (() => {
       await local.set({ [APPROVED]: all });
     });
   }
-  const sameScope = (a, b) => JSON.stringify({ kind: a?.kind, parts: [...(a?.parts || [])].sort() })
-    === JSON.stringify({ kind: b?.kind, parts: [...(b?.parts || [])].sort() });
+  const scopeKey = s => JSON.stringify({ kind: s?.kind, parts: [...(s?.parts || [])].sort(), sso: [...(s?.sso || [])].sort() });
+  const sameScope = (a, b) => scopeKey(a) === scopeKey(b);
   function notePublished(entries) {
     return locked(async () => {
       const all = await published();
@@ -153,6 +153,9 @@ const Agents = (() => {
   // { kind: '2fa' } the 2FA secret (+ sites); { kind: 'login' } username,
   // password, 2FA and sites; { kind: 'fields', parts: [...] } chosen parts
   // (VaultShares.parts keys). The title always goes.
+  // Providers a login may sign in with through browser_login ("Sign in with
+  // Google"): the agent then also needs that provider's account allowed.
+  const SSO_LABELS = { google: 'Google', github: 'GitHub' };
   const SCOPE_LABELS = { '2fa': '2FA code only', login: 'Username, password & 2FA', fields: 'Chosen fields' };
 
   function partsOf(scope) {
@@ -185,9 +188,11 @@ const Agents = (() => {
     if (scope.kind === 'login') {
       const has = id => !!Vault.getField(item, id)?.value;
       const parts = [has('username') && 'username', has('password') && 'password', item.totp?.secret && '2FA'].filter(Boolean);
-      if (!parts.length) return SCOPE_LABELS.login;
+      const sso = (scope.sso || []).map(p => SSO_LABELS[p]).filter(Boolean);
+      const via = sso.length ? ` · or with ${sso.join(' / ')}` : '';
+      if (!parts.length) return SCOPE_LABELS.login + via;
       const text = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(', ')} & ${parts[parts.length - 1]}`;
-      return text[0].toUpperCase() + text.slice(1);
+      return text[0].toUpperCase() + text.slice(1) + via;
     }
     if (scope.kind !== 'fields') return SCOPE_LABELS[scope.kind];
     const all = VaultShares.parts(item);
@@ -440,6 +445,6 @@ const Agents = (() => {
   return {
     code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, candidates, syncCopies,
     hostOfQuery: q => { const h = hostOf(q); return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(h) ? h : null; },
-    defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS,
+    defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };
 })();

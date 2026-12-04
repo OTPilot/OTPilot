@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.6) and extension
+
+- **`browser_login` tries harder before giving up.** A sign-in page that hides its password form behind a choice ("Continue with email", "Use password") gets it opened; never a code or link sent by email, a passkey, another provider or a sign-up. The authenticator app is picked on any 2FA step that shows another method first, not only right after the password.
+- **"Sign in with Google / GitHub"** (Vercel and other sites without a password): an account's permissions in the extension (More options) can let the agent use it. It works only with that provider's account also allowed to the agent (exactly one; OTPilot never guesses), the provider's credentials are only filled on its own sign-in host (`accounts.google.com`, `github.com`) and only if that account covers it, both accounts count as one use, and the session handed to the agent drops the provider's cookies (Vercel's session, not your Google one). A provider page OTPilot can't get past (a permission to give) is `sso_step`, the user's to finish.
+
 ### MCP (`@otpilot/mcp` 0.3.5)
 
 - **Security: an error never shows a password to the agent.** When the browser couldn't type into a field, `browser_login` returned Playwright's whole error, whose call log spells out what it typed (`fill("<password>")`). Errors now drop the call log, and every value the tool call opened (passwords, 2FA secrets and codes, field values, notes) is replaced in any message, encoded too (`secrets.ts`). The support report was already scrubbed.

@@ -928,6 +928,37 @@ test("an account's sheet changes what the agent can use, or removes it", async (
   expect(await page.evaluate(a => [...fakeAgents.agents.get(a).grants.keys()], agentId)).toEqual([gh]);
 });
 
+test('a login can let the agent use "Sign in with Google"', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    const gh = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'GitHub');
+    await Agents.grant(a, gh, { scope: { kind: 'login' } });
+    return a.id;
+  });
+  await openAgent(page, agentId);
+  const detail = page.locator('#agents-detail');
+  const row = detail.locator('.ag-row[data-item]', { hasText: 'GitHub' });
+  await row.click();
+  let sheet = sheetOf(page);
+  await sheet.locator('.ag-more summary').click();
+  await sheet.locator('.ag-sso-p[value=google]').check();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(row).toContainText('· or with Google');
+  const gh = await itemId(page, 'GitHub');
+  expect(await page.evaluate(({ a, i }) => fakeAgents.agents.get(a).grants.get(i).scope, { a: agentId, i: gh })).toEqual({ kind: 'login', sso: ['google'] });
+  // Only for a whole sign-in: the 2FA code alone drops it.
+  await row.click();
+  sheet = sheetOf(page);
+  await expect(sheet.locator('.ag-more')).toHaveAttribute('open', '');
+  await sheet.locator('input.ag-scope[value="2fa"]').check();
+  await expect(sheet.locator('.ag-sso')).toBeHidden();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(row).toContainText('2FA code only');
+  expect(await page.evaluate(({ a, i }) => fakeAgents.agents.get(a).grants.get(i).scope, { a: agentId, i: gh })).toEqual({ kind: '2fa' });
+});
+
 test('revoking an agent asks first: Cancel keeps it, Revoke agent removes it', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   const agentId = await page.evaluate(async () => {
