@@ -59,6 +59,9 @@ beforeAll(async () => {
       <input name="code" autocomplete="one-time-code" style="display:none"><button>Go</button></form>
       <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key !== 'Enter' || document.querySelector('[name=code]').style.display !== 'none') return
         e.preventDefault(); document.querySelector('[name=code]').style.display = '' })</script>`)
+    // x.com: an inert password field (visible, not typeable) before the real one.
+    if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
+      <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
     // A bot check that stays (headless never gets through it).
     if (url.pathname === '/bot') return html('<h1>Verify you are human</h1><p>Performing security verification</p>')
     // A bot check that clears by itself after a moment, then the sign-in form.
@@ -193,6 +196,12 @@ describe('browser_login', () => {
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
     expect(r.status).toBe('signed_in')
     expect(Date.now() - started).toBeLessThan(15_000) // not after the 20 s wait
+  }, 40_000)
+
+  it('skips a password field it can\'t type in (inert, as on x.com) for the real one', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}inert`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('fills the 2FA code when it shows beside the password field', async ctx => {

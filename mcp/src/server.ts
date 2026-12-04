@@ -9,6 +9,7 @@ import { Api, ApiError, VERSION } from './api.js'
 import { browserLogin, sessionDir, type LoginWhy } from './browser.js'
 import { allows, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { redact } from './redact.js'
+import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
 import { Vault, type VaultItem } from './extension.js'
 import type { Credentials } from './store.js'
@@ -96,8 +97,8 @@ export function scrubError(message: string): string {
     .slice(0, 300)
 }
 
-async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
-  try {
+export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
+  return withSecrets(async () => { try {
     return await fn()
   } catch (e) {
     if (e instanceof PendingApproval) return fail(`${e.message} (request ${e.requestId})`)
@@ -106,8 +107,9 @@ async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
     if (e instanceof ApiError && e.status === 402) return fail(`${e.message} Tell the user this message, with the link. Don't call browser_login or run again before it renews.`)
     if (e instanceof ApiError && e.status === 426) return fail(`${e.message} Tell the user this message.`)
     onError?.(e)
-    return fail(e instanceof Error ? e.message : String(e))
-  }
+    // Never the raw message: Playwright's spells out what it typed.
+    return fail(safeMessage(e))
+  } })
 }
 
 /**
@@ -206,7 +208,7 @@ export function buildServer(ctx: Ctx): McpServer {
   // An error a tool hit (not an answer: a denial, a limit), for support.
   const tool = (name: string) => <T>(fn: () => Promise<T>) => guard(fn, e => {
     if (!unexpected(e)) return
-    const detail = scrubError(e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${e.message}` : String(e))
+    const detail = scrubError(e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${safeMessage(e)}` : safeMessage(e))
     if (detail) void ctx.api.post('/agent/events', { kind: 'error', tool: name, detail }).catch(() => {})
   })
 
@@ -317,6 +319,7 @@ export function buildServer(ctx: Ctx): McpServer {
           secrets.push(...fileSecrets(file.bytes, Vault.fileText(file)))
         } else {
           values[name] = await fieldValue(item, field)
+          noteSecrets(values[name])
           secrets.push(values[name])
         }
       } catch (e) {

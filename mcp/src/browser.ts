@@ -5,6 +5,7 @@
 // account's saved sites cover (Vault.loginCoversHost, as in the extension), so
 // a redirect or an injected link can't send the credentials anywhere else.
 import { accessSync, chmodSync, constants, mkdirSync, writeFileSync } from 'node:fs'
+import { noteSecrets } from './secrets.js'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import type { Browser, Page, Locator } from 'playwright-core'
@@ -55,7 +56,10 @@ async function firstVisible(page: Page, selector: string): Promise<Locator | nul
   const n = Math.min(await all.count(), 10)
   for (let i = 0; i < n; i++) {
     const el = all.nth(i)
-    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 2000 }).catch(() => false)) return el
+    // Not inside an inert subtree either (X keeps a hidden, inert password
+    // field before the real one): Playwright can't type there.
+    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 2000 }).catch(() => false)
+      && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))) return el
   }
   return null
 }
@@ -388,6 +392,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
         if (tried.has('otp')) break
         const code = await generateTOTP(item.totp!.secret, item.totp!.period || 30, item.totp!.digits || 6)
         sent.push(code)
+        noteSecrets(code)
         await typeCode(page, otp, code, () => navsStarted)
         filledSomething = true
         tried.add('otp')
