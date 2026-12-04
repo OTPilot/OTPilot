@@ -536,8 +536,10 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
       ${keep ? `<label class="ag-dur"><input type="radio" name="ag-dur" value="keep" checked>As now (${esc(agentExpiry(current.expires_at))})</label>` : ''}
       ${AGENT_DURATIONS.map(([v, l]) => `<label class="ag-dur"><input type="radio" name="ag-dur" value="${v}"${dur === v ? ' checked' : ''}>${l}</label>`).join('')}
     </div>
-    <details class="ag-more"${current?.ask_every_time || current?.commands?.length ? ' open' : ''}><summary>More options</summary>
+    <details class="ag-more"${current?.ask_every_time || current?.commands?.length || scope.sso?.length ? ' open' : ''}><summary>More options</summary>
       <label class="ag-checkline"><input type="checkbox" class="ag-ask"${current?.ask_every_time ? ' checked' : ''}> Ask me every time it uses it</label>
+      ${isLogin ? `<div class="ag-sso"${scope.kind === 'login' ? '' : ' hidden'}>${Object.entries(Agents.SSO_LABELS).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> It can use “Sign in with ${l}”</label>`).join('')}
+        <span class="ag-note">Only with a ${Object.values(Agents.SSO_LABELS).join(' or ')} account you also allow this agent, and only on that provider's own sign-in page.</span></div>` : ''}
       <label class="ag-cmds"><span>Only these commands</span><input type="text" class="ag-commands" placeholder="e.g. psql, curl" value="${esc((current?.commands || []).join(', '))}"></label>
     </details>
   </div>`;
@@ -546,6 +548,8 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
 function mountGrantForm(box) {
   box.querySelectorAll('input.ag-scope').forEach(r => r.addEventListener('change', () => {
     box.querySelector('.ag-fields').hidden = box.querySelector('input.ag-scope:checked')?.value !== 'fields';
+    const sso = box.querySelector('.ag-sso');
+    if (sso) sso.hidden = box.querySelector('input.ag-scope:checked')?.value !== 'login';
   }));
 }
 
@@ -556,6 +560,8 @@ function readGrantForm(box, current) {
     ? { kind, parts: [...box.querySelectorAll('.ag-fields input:checked')].map(i => i.value) }
     : { kind };
   if (kind === 'fields' && !scope.parts.length) throw new Error('Pick at least one field');
+  const sso = kind === 'login' ? [...box.querySelectorAll('.ag-sso-p:checked')].map(i => i.value) : [];
+  if (sso.length) scope.sso = sso;
   const dur = box.querySelector('input[name=ag-dur]:checked')?.value ?? '';
   return {
     scope,

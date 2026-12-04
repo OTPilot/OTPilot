@@ -41,3 +41,25 @@ describe('errors never carry a secret', () => {
     })
   })
 })
+
+describe('sign in with a provider', () => {
+  it('uses the one Google account the agent may sign in with, only when the login\'s grant allows Google', async () => {
+    const { ssoGrants } = await import('../src/server.js')
+    const keys = await generateKeyPair()
+    const vercel = await grantRow(loginItem({ title: 'Vercel', urls: ['vercel.com'] }), keys.publicKey, { scope: { kind: 'login', sso: ['google', 'gitlab'] } })
+    const plain = await grantRow(loginItem({ title: 'Plain', urls: ['plain.example'] }), keys.publicKey)
+    const google = await grantRow(loginItem({ title: 'Google', urls: ['accounts.google.com'] }), keys.publicKey)
+    const google2fa = await grantRow(loginItem({ title: 'Google (2FA only)', urls: ['accounts.google.com'] }), keys.publicKey, { scope: { kind: '2fa' } })
+    const ctxOf = (rows: unknown[]) => ({ api: new FakeApi((m, p) => (p === '/agent/grants' ? { body: { grants: rows } } : undefined)), creds: { privateJwk: keys.privateJwk } as never })
+    const grantsOf = async (rows: unknown[]) => loadGrants(ctxOf(rows).api, keys.privateJwk)
+    const [v] = await grantsOf([vercel])
+    // One Google account it may sign in with (a 2FA-only one doesn't count): that one. Unknown providers: ignored.
+    expect((await ssoGrants(ctxOf([vercel, google, google2fa, plain]), v)).map(x => [x.provider, x.grant.title])).toEqual([['google', 'Google']])
+    // Two: OTPilot doesn't guess.
+    const other = await grantRow(loginItem({ title: 'Google work', urls: ['accounts.google.com'] }), keys.publicKey)
+    expect(await ssoGrants(ctxOf([vercel, google, other]), v)).toEqual([])
+    // A grant that doesn't allow Google: never.
+    const [p] = await grantsOf([plain])
+    expect(await ssoGrants(ctxOf([plain, google]), p)).toEqual([])
+  })
+})

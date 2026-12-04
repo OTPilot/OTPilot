@@ -16,6 +16,9 @@ let browserOk = true
 // HEADLESS=1: skip the tests that open a visible window (so none pops up while you work).
 const windows = !process.env.HEADLESS
 let spaLogins = 0
+let ssoPages = 0
+let ssoPosts = 0
+let googleClicks = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
@@ -59,6 +62,17 @@ beforeAll(async () => {
       <input name="code" autocomplete="one-time-code" style="display:none"><button>Go</button></form>
       <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key !== 'Enter' || document.querySelector('[name=code]').style.display !== 'none') return
         e.preventDefault(); document.querySelector('[name=code]').style.display = '' })</script>`)
+    // The password form behind a choice (Vercel, many SaaS): a provider first, then email.
+    if (url.pathname === '/choice') return html(`<button id="g" onclick="location.href='/google-sso'">Continue with Google</button>
+      <button onclick="document.getElementById('f').hidden = false; this.remove()">Continue with Email</button>
+      <form id="f" hidden method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
+    // Only a link by email: nothing OTPilot can sign in with.
+    if (url.pathname === '/magic') return html('<button>Email me a sign-in link</button>')
+    // "Continue with Google" leading somewhere that isn't Google's sign-in host.
+    if (url.pathname === '/sso-only') return html(`<button onclick="location.href='http://localhost:${(server.address() as { port: number }).port}/fake-google'">Continue with Google</button>`)
+    if (url.pathname === '/fake-google') { ssoPages++; return html('<form method="post" action="/fake-google-post"><input type="email" name="identifier"><input type="password" name="Passwd"><button>Next</button></form>') }
+    if (url.pathname === '/fake-google-post') { ssoPosts++; return html('posted') }
+    if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -197,6 +211,38 @@ describe('browser_login', () => {
     expect(r.status).toBe('signed_in')
     expect(Date.now() - started).toBeLessThan(15_000) // not after the 20 s wait
   }, 40_000)
+
+  it('opens the password form hidden behind "Continue with email", never another provider', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}choice`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    expect(r.status).toBe('signed_in')
+    expect(googleClicks).toBe(0)
+  }, 40_000)
+
+  it('never clicks a sign-in link sent by email', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}magic`, outDir: tmpdir() })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_form' })
+  }, 40_000)
+
+  it('signs in with a provider only on the provider\'s own sign-in host: a "Google" page elsewhere gets nothing', async ctx => {
+    if (!browserOk) ctx.skip()
+    const site = loginItem({ urls: ['127.0.0.1'], totp: undefined })
+    site.fields = site.fields.filter(f => f.id !== 'password')
+    // The Google account even covers that fake host: still not Google's sign-in host.
+    const google = loginItem({ title: 'Google', urls: ['accounts.google.com', 'localhost'] })
+    const r = await browserLogin(site, { url: `${base}sso-only`, outDir: tmpdir(), sso: [{ provider: 'google', item: google }] })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
+    expect(ssoPages).toBe(1)
+    expect(ssoPosts).toBe(0)
+  }, 40_000)
+
+  it('without a provider allowed, a site with no password form isn\'t a sign-in', async ctx => {
+    if (!browserOk) ctx.skip()
+    const site = loginItem({ urls: ['127.0.0.1'] })
+    site.fields = site.fields.filter(f => f.id !== 'password')
+    await expect(browserLogin({ ...site, totp: undefined }, { url: `${base}sso-only`, outDir: tmpdir() })).rejects.toThrow(/nothing to sign in with/)
+  })
 
   it('skips a password field it can\'t type in (inert, as on x.com) for the real one', async ctx => {
     if (!browserOk) ctx.skip()

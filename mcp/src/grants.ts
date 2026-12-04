@@ -9,7 +9,8 @@ import { Api, ApiError } from './api.js'
 import { unwrap } from './ecies.js'
 import { VaultCrypto, Vault, generateTOTP, type EncryptedRecord, type VaultFile, type VaultItem } from './extension.js'
 
-export type Scope = { kind: '2fa' | 'login' | 'fields'; parts?: string[] }
+/** `sso`: providers the user lets this login sign in with ("Sign in with Google"), set in the extension. */
+export type Scope = { kind: '2fa' | 'login' | 'fields'; parts?: string[]; sso?: string[] }
 export type Grant = {
   itemId: string
   title: string
@@ -135,7 +136,7 @@ export function needText(need: Need): string {
 export function scopeText(grant: Grant): string {
   const { kind, parts = [] } = grant.scope
   if (kind === '2fa') return 'its 2FA code'
-  if (kind === 'login') return 'its sign-in'
+  if (kind === 'login') return grant.scope.sso?.length ? `its sign-in (or with ${grant.scope.sso.map(p => p[0].toUpperCase() + p.slice(1)).join(' / ')})` : 'its sign-in'
   const names: Record<string, string> = { totp: '2FA code', urls: 'sites', notes: 'notes', 'f:username': 'username', 'f:password': 'password' }
   return `some fields (${parts.map(p => names[p] || 'a field').join(', ') || 'none'})`
 }
