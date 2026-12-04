@@ -27,7 +27,7 @@ export type LoginResult = {
   why?: LoginWhy
 }
 
-export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed'
+export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step'
 
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
@@ -241,6 +241,22 @@ async function switchToApp(page: Page): Promise<boolean> {
   return clickOption(page, APP_OPTION, NOT_APP)
 }
 
+/**
+ * A sign-in page that hides its password form behind a choice: "Continue with
+ * email", "Use password instead", "Sign in with password". Never a code or a
+ * link sent by email or SMS, a passkey, another provider, or signing up.
+ */
+const PASSWORD_WAY = /(continue|sign ?in|log ?in) with (your )?(e-?mail|password|username)|use (a |your )?password|(sign ?in|log ?in) with (a )?password|password instead|e-?mail (and|&) password|^(e-?mail|password|username)$/i
+const NOT_PASSWORD_WAY = /code|link|magic|passkey|security key|sms|phone|text|google|github|apple|microsoft|facebook|twitter|x|gitlab|bitbucket|sso|saml|single sign|sign ?up|register|create|join|reset|forgot/i
+
+/** Sign-in providers a grant may allow ("Sign in with Google"), and where they sign in. */
+export const SSO_PROVIDERS = {
+  google: { name: 'Google', hosts: ['accounts.google.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google|^google$/i },
+  github: { name: 'GitHub', hosts: ['github.com'], cookies: /(^|\.)github\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) github|^github$/i },
+} as const
+export type SsoProvider = keyof typeof SSO_PROVIDERS
+export type SsoAccount = { provider: SsoProvider; item: VaultItem }
+
 /** No folder the session can be saved in (reported for support: not one of OTPilot's answers). */
 export class NoSessionDir extends Error {
   name = 'NoSessionDir'
@@ -279,7 +295,7 @@ const HUMAN_MS = 120_000
  * real Chrome often passes on its own and the person can clear a captcha.
  * `show`: true = visible from the start, false = never.
  */
-export async function browserLogin(item: VaultItem, opts: { url?: string; outDir: string; show?: boolean | 'auto' }): Promise<LoginResult> {
+export async function browserLogin(item: VaultItem, opts: { url?: string; outDir: string; show?: boolean | 'auto'; sso?: SsoAccount[] }): Promise<LoginResult> {
   const show = opts.show ?? 'auto'
   if (show === true) return attempt(item, opts, false)
   const r = await attempt(item, opts, true)
@@ -288,7 +304,7 @@ export async function browserLogin(item: VaultItem, opts: { url?: string; outDir
   return attempt(item, opts, false)
 }
 
-async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, headless: boolean): Promise<LoginResult> {
+async function attempt(item: VaultItem, opts: { url?: string; outDir: string; sso?: SsoAccount[] }, headless: boolean): Promise<LoginResult> {
   // After a submit: in a visible window a bot check showing up then is the
   // person's to clear, so it waits for them (never submitting again).
   // One deadline for all the waiting on the person, wherever it starts.
@@ -315,23 +331,35 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     await settled(page)
     return moved
   }
-  const username = Vault.getValue(item, 'username')
-  const password = Vault.getValue(item, 'password')
   // Only on the account's sites, and only over HTTPS — plain HTTP just for a
   // local host (localhost, 127.x, ::1, *.localhost, *.local), as in the extension.
-  const covers = (url: string) => {
+  const coveredBy = (acct: VaultItem, url: string) => {
     try {
       const u = new URL(url)
       const host = u.hostname.replace(/^\[|\]$/g, '')
       const local = /^(localhost|127(\.\d+){3}|::1)$/.test(host) || /\.(localhost|local)$/.test(host)
       const secure = u.protocol === 'https:' || (u.protocol === 'http:' && local)
-      return secure && Vault.loginCoversHost(item.urls, u.hostname)
+      return secure && Vault.loginCoversHost(acct.urls, u.hostname)
     } catch { return false }
   }
+  const covers = (url: string) => coveredBy(item, url)
+  // "Sign in with Google / GitHub", once clicked: the provider's account fills
+  // only on the provider's own sign-in host, and only if it covers it too.
+  let ssoUsed: SsoAccount | null = null
+  const ssoCovers = (url: string) => {
+    if (!ssoUsed) return false
+    try {
+      const host = new URL(url).hostname
+      return (SSO_PROVIDERS[ssoUsed.provider].hosts as readonly string[]).includes(host) && coveredBy(ssoUsed.item, url)
+    } catch { return false }
+  }
+  // Whose credentials a page may get: the site's account on its sites, the
+  // provider's on the provider's sign-in. Never anything elsewhere.
+  const accountAt = (url: string): VaultItem | null => covers(url) ? item : ssoCovers(url) ? ssoUsed!.item : null
   const start = opts.url || (item.urls[0] ? (/^https?:\/\//.test(item.urls[0]) ? item.urls[0] : `https://${item.urls[0].replace(/^\*\./, '')}`) : '')
   if (!start) throw new Error(`"${item.title}" has no website saved, so OTPilot doesn't know where to sign in.`)
   if (!covers(start)) throw new Error(`${start} isn't one of "${item.title}"'s saved sites over HTTPS; OTPilot only signs in there.`)
-  if (!password && !item.totp?.secret) throw new Error(`"${item.title}" gives this agent nothing to sign in with (allow its sign-in in OTPilot).`)
+  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error(`"${item.title}" gives this agent nothing to sign in with (allow its sign-in in OTPilot).`)
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
   const browser = await launch(headless)
@@ -373,24 +401,45 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     let lastStep: 'username' | 'password' | 'otp' | null = null
     let note: string | undefined
     let why: LoginWhy | undefined
-    // Each step is submitted at most once: a page still asking for the same
-    // thing after it means it was rejected (or needs a person), never a retry.
-    const tried = new Set<'username' | 'password' | 'otp'>()
+    // Each step is submitted at most once per account: a page still asking for
+    // the same thing after it means it was rejected (or needs a person), never a retry.
+    const triedBy = new Map<VaultItem, Set<'username' | 'password' | 'otp'>>()
+    const triedFor = (acct: VaultItem) => { let t = triedBy.get(acct); if (!t) triedBy.set(acct, t = new Set()); return t }
+    // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
+    let ways = 0
+    let ssoClicked = false
     // Clicks towards the authenticator app on a 2FA step showing another method.
     let switches = 0
-    const drive = async () => { for (let step = 0; step < 8; step++) {
-      if (!covers(page.url())) {
-        if (!filledSomething) throw new Error(`The site sent the browser to ${new URL(page.url()).hostname}, which isn't one of "${item.title}"'s saved sites. Nothing was filled.`)
-        break // signed in and redirected elsewhere (an app domain): done
+    // "Sign in with Google / GitHub" for a site without a password form here,
+    // when this grant allows that provider and its account was given too.
+    const useProvider = async (pg: Page): Promise<boolean> => {
+      for (const sso of opts.sso || []) {
+        const before = pg.url()
+        if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null))) continue
+        ssoUsed = sso
+        debug(`signing in with ${sso.provider}`)
+        await pg.waitForURL(u => u.toString() !== before, { timeout: 15_000 }).catch(() => {})
+        return true
       }
-      const otp = item.totp?.secret ? await firstVisible(page, OTP) : null
+      return false
+    }
+    const drive = async () => { for (let step = 0; step < 12; step++) {
+      const acct = accountAt(page.url())
+      if (!acct) {
+        if (!filledSomething && !ssoClicked) throw new Error(`The site sent the browser to ${new URL(page.url()).hostname}, which isn't one of "${item.title}"'s saved sites. Nothing was filled.`)
+        break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
+      }
+      const tried = triedFor(acct)
+      const username = Vault.getValue(acct, 'username')
+      const password = Vault.getValue(acct, 'password')
+      const otp = acct.totp?.secret ? await firstVisible(page, OTP) : null
       const pass = await firstVisible(page, PASSWORD)
       debug(`step ${step} on ${bare(page.url())}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''} tried ${[...tried].join(',')}`)
       // The code once the password went in, even if the password field
       // lingers on the page beside it.
       if (otp && (!pass || tried.has('password'))) {
         if (tried.has('otp')) break
-        const code = await generateTOTP(item.totp!.secret, item.totp!.period || 30, item.totp!.digits || 6)
+        const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
         await typeCode(page, otp, code, () => navsStarted)
@@ -400,7 +449,11 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
         if (!(await submitted(page, otp, null))) break
       } else if (pass) {
         if (tried.has('password')) break
-        if (!password) { note = 'This agent may only use the 2FA code: sign in with the password yourself first.'; why = 'password_not_allowed'; break }
+        if (!password) {
+          // No password for this site, but a provider it may sign in with.
+          if (acct === item && !ssoClicked && (await useProvider(page))) { ssoClicked = true; await settled(page); await settle(page); continue }
+          note = 'This agent may only use the 2FA code: sign in with the password yourself first.'; why = 'password_not_allowed'; break
+        }
         const user = await firstVisible(page, USER)
         if (user && username && (await user.inputValue()) !== username) await user.fill(username)
         await pass.fill(password)
@@ -409,10 +462,13 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
         submittedPassword = true
         tried.add('password')
         lastStep = 'password'
-        if (!(await submitted(page, pass, item.totp?.secret ? OTP : null))) break
+        if (!(await submitted(page, pass, acct.totp?.secret ? OTP : null))) break
       } else {
         const user = await firstVisible(page, USER)
-        if (user && username && (await user.inputValue()) !== username && !tried.has('username')) {
+        // A site this login signs in to with a provider (no password saved for
+        // it) gets the provider first, not its username (an emailed code next).
+        const viaProvider = acct === item && !password && !!opts.sso?.length && !ssoClicked
+        if (user && username && (await user.inputValue()) !== username && !tried.has('username') && !viaProvider) {
           // A username-first sign-in: the password page comes next.
           await user.fill(username)
           await user.press('Enter')
@@ -420,17 +476,27 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
           tried.add('username')
           lastStep = 'username'
           if (!(await submitted(page, user, PASSWORD))) break
-        } else if (item.totp?.secret && lastStep === 'password' && switches < 2 && (await challenge(page)) && (await switchToApp(page))) {
+        } else if (acct.totp?.secret && lastStep !== 'otp' && lastStep !== null && switches < 2 && (await challenge(page)) && (await switchToApp(page))) {
           // A 2FA step defaulting to a passkey or a phone prompt: its
           // authenticator-app option, then the code field on the next step.
           switches++
           debug('switched the 2FA step to the authenticator app')
           await settled(page)
+        } else if (acct === item && !filledSomething && ways < 2 && password && (await clickOption(page, PASSWORD_WAY, NOT_PASSWORD_WAY))) {
+          // The password form behind a choice ("Continue with email").
+          ways++
+          debug('opened the password sign-in')
+          await settled(page)
+          await settle(page)
+        } else if (acct === item && !filledSomething && !ssoClicked && (await useProvider(page))) {
+          ssoClicked = true
+          await settled(page)
+          await settle(page)
         } else break
       }
       await settle(page)
     } }
-    const asking = async () => covers(page.url()) && !!((await firstVisible(page, PASSWORD)) || (item.totp?.secret && (await firstVisible(page, OTP))))
+    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await firstVisible(page, OTP)))) }
     await drive()
     // In a visible window, a submit the site turned down (a bot check on the
     // button, a captcha under the form) is the person's to finish: OTPilot
@@ -440,16 +506,18 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     // the password yet, or a bot check is up (its fields hidden is no success).
     // A 2FA step after the password that OTPilot couldn't fill: no code in
     // this copy, or no way to the authenticator app.
-    const secondStep = async () => lastStep === 'password' && covers(page.url())
+    const secondStep = async () => lastStep === 'password' && !!accountAt(page.url())
       && ((await challenge(page)) || !!(await firstVisible(page, OTP)))
-    const pending = async () => (await asking()) || (covers(page.url())
+    const pending = async () => (await asking()) || (!!accountAt(page.url())
       && ((lastStep === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
     if (!headless && filledSomething && (await pending())) {
       while (humanLeft() > 0 && (await pending())) {
         // The next step showed up once the person got through: OTPilot fills
         // it (each step still submitted once).
-        const next = (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
-          || (item.totp?.secret && tried.has('password') && !tried.has('otp') && (await firstVisible(page, OTP)))
+        const at = accountAt(page.url())
+        const tried = at ? triedFor(at) : new Set()
+        const next = at && ((lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
+          || (at.totp?.secret && tried.has('password') && !tried.has('otp') && (await firstVisible(page, OTP))))
         if (next) { await drive(); continue }
         await page.waitForTimeout(1000)
       }
@@ -468,6 +536,18 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     // A sign-in that never got past the username (rejected, or a step OTPilot
     // can't see) isn't one: only a submitted password or code counts.
     const unfinished = lastStep === 'username' || (!submittedPassword && lastStep !== 'otp')
+    // Signing in with a provider that stopped on the provider's pages (a
+    // consent to give, its own check): the site was never reached.
+    // (Set inside useProvider: TypeScript can't see it from here.)
+    const used = ssoUsed as SsoAccount | null
+    const providerHost = (() => { try { return !!used && (SSO_PROVIDERS[used.provider].hosts as readonly string[]).includes(new URL(page.url()).hostname) } catch { return false } })()
+    if (used && ssoClicked && (providerHost || !filledSomething)) {
+      const name = SSO_PROVIDERS[used.provider].name
+      return {
+        status: 'needs_user', sent, url: bare(page.url()), title: await page.title(), why: 'sso_step',
+        note: `Signing in to "${item.title}" with ${name} stopped on ${name}'s pages (a permission to give, a check, or a step OTPilot doesn't handle). Ask the user to sign in with ${name} there once.`,
+      }
+    }
     if (!filledSomething || stillAsking || unfinished) {
       // The site never answered the last submit (still working on it after
       // the longest wait): it may well have signed in meanwhile.
@@ -496,7 +576,16 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string }, 
     const slug = item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'session'
     // One file per sign-in: two accounts (or two sign-ins) never share one.
     const file = resolve(join(opts.outDir, `${slug}-${item.id.slice(0, 8)}-${Date.now()}.json`))
-    writeFileSync(file, JSON.stringify(await context.storageState()), { mode: 0o600 })
+    const state = await context.storageState()
+    // Signed in with a provider: the session handed over is the site's only,
+    // never the provider's (a Google session opens far more than this site).
+    const usedSso = ssoUsed as SsoAccount | null
+    if (usedSso) {
+      const theirs = SSO_PROVIDERS[usedSso.provider].cookies
+      state.cookies = state.cookies.filter(c => !theirs.test(c.domain.replace(/^\./, '')))
+      state.origins = state.origins.filter(o => { try { return !theirs.test(new URL(o.origin).hostname) } catch { return false } })
+    }
+    writeFileSync(file, JSON.stringify(state), { mode: 0o600 })
     chmodSync(file, 0o600)
     return { status: 'signed_in', url: bare(page.url()), title: await page.title(), storageState: file, sent }
   } catch (e) {

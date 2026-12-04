@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Api, ApiError, VERSION } from './api.js'
-import { browserLogin, sessionDir, type LoginWhy } from './browser.js'
+import { browserLogin, sessionDir, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
@@ -57,6 +57,7 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   password_not_allowed: 'only the 2FA code allowed',
   still_asking: 'still asking (wrong password?)',
   window_closed: 'window closed',
+  sso_step: 'stopped at the sign-in provider',
 }
 
 async function report(ctx: Ctx, itemId: string, action: string, detail: string) {
@@ -95,6 +96,25 @@ export function scrubError(message: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 300)
+}
+
+/**
+ * The provider accounts a login's grant lets browser_login use (its scope's
+ * `sso`, set by the user in the extension): per provider, the one allowed
+ * account that signs in on the provider's sign-in host. None (several, or
+ * none) leaves that provider out: OTPilot never guesses which Google account.
+ */
+export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: SsoProvider; grant: Grant }[]> {
+  const wanted = (grant.scope.kind === 'login' ? grant.scope.sso || [] : []).filter((p): p is SsoProvider => Object.hasOwn(SSO_PROVIDERS, p))
+  if (!wanted.length) return []
+  const all = await loadGrants(ctx.api, ctx.creds.privateJwk)
+  const out: { provider: SsoProvider; grant: Grant }[] = []
+  for (const provider of wanted) {
+    const fits = all.filter(g => g.itemId !== grant.itemId && allows(g, { kind: 'signin' })
+      && SSO_PROVIDERS[provider].hosts.some(h => Vault.loginCoversHost(g.urls, h)))
+    if (fits.length === 1) out.push({ provider, grant: fits[0] })
+  }
+  return out
 }
 
 export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
@@ -250,7 +270,7 @@ export function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool('browser_login', {
     title: 'Sign in to a website',
-    description: 'OTPilot signs in to the account\'s website itself (username, password and 2FA code, only on the account\'s own site) and returns the path of a Playwright storageState file with the signed-in session. Load it in your browser to continue signed in. You never get the credentials. On the Free plan each call is one of 10 uses a month.',
+    description: 'OTPilot signs in to the account\'s website itself (username, password and 2FA code, only on the account\'s own site; or "Sign in with Google / GitHub" when the user allowed it for that account and the provider\'s account) and returns the path of a Playwright storageState file with the signed-in session. Load it in your browser to continue signed in. You never get the credentials. On the Free plan each call is one of 10 uses a month.',
     inputSchema: {
       account: z.string().min(1).describe('The account, as list_accounts names it.'),
       url: z.string().url().optional().describe('The page to start from (must be one of the account\'s sites). Defaults to its first saved site.'),
@@ -261,13 +281,17 @@ export function buildServer(ctx: Ctx): McpServer {
     // Before opening the account: a sign-in never ends with nowhere to save it.
     const outDir = sessionDir()
     const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '')
-    const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant], 'browser_login', reason || '', randomUUID(), wait.ms)
+    // "Sign in with Google / GitHub": only providers this login's grant allows,
+    // each with the one account of that provider this agent may sign in with.
+    const providers = await ssoGrants(ctx, grant)
+    const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', randomUUID(), wait.ms)
     const item = items.get(grant.itemId)!
-    const result = await browserLogin(item, { url, outDir, show: show_browser ?? 'auto' })
+    const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
+    const result = await browserLogin(item, { url, outDir, show: show_browser ?? 'auto', sso })
     // A sign-in that didn't finish is logged as a try (it still used the password).
     const host = new URL(result.url).hostname
     await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${host} · ${LOGIN_WHY[result.why]}` : host)
-    const secrets = [item.fields.map(f => f.value || ''), item.totp?.secret || '', result.sent || []].flat().filter(Boolean)
+    const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
     const more = result.needs === '2fa' ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', reason || '') : ''
     const body = result.status === 'signed_in'
       ? `Signed in to ${result.url} ("${result.title}").\nSession: ${result.storageState}\nLoad it with Playwright: browser.newContext({ storageState: '${result.storageState}' }). ${outDir.startsWith(resolve(process.cwd())) ? 'Keep the file out of git (.otpilot/).' : `It's in ${outDir}: the working folder can't be written.`}`

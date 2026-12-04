@@ -5,12 +5,12 @@
   "description": "Use your OTPilot accounts (passwords, 2FA codes) to sign in and run commands, without seeing them.",
   "websiteUrl": "https://otpilot.app/ai-agents",
   "repository": { "url": "https://github.com/OTPilot/OTPilot", "source": "github", "subfolder": "mcp" },
-  "version": "0.3.5",
+  "version": "0.3.6",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@otpilot/mcp",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "transport": { "type": "stdio" }
     }
   ]
