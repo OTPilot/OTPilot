@@ -58,6 +58,7 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   still_asking: 'still asking (wrong password?)',
   window_closed: 'window closed',
   sso_step: 'stopped at the sign-in provider',
+  code_sent: 'the site sent a code by email or SMS',
 }
 
 async function report(ctx: Ctx, itemId: string, action: string, detail: string) {

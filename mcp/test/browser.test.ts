@@ -19,6 +19,7 @@ let spaLogins = 0
 let ssoPages = 0
 let ssoPosts = 0
 let googleClicks = 0
+let emailedCodePosts = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
@@ -73,6 +74,10 @@ beforeAll(async () => {
     if (url.pathname === '/fake-google') { ssoPages++; return html('<form method="post" action="/fake-google-post"><input type="email" name="identifier"><input type="password" name="Passwd"><button>Next</button></form>') }
     if (url.pathname === '/fake-google-post') { ssoPosts++; return html('posted') }
     if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
+    // Vercel: the email first, then a code the site emailed (not the app's).
+    if (url.pathname === '/email-first') return html('<form method="post" action="/email-code"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
+    if (url.pathname === '/email-code') return html('<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/emailed-code-post"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form>')
+    if (url.pathname === '/emailed-code-post') { emailedCodePosts++; return html('posted') }
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -217,6 +222,22 @@ describe('browser_login', () => {
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}choice`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
     expect(r.status).toBe('signed_in')
     expect(googleClicks).toBe(0)
+  }, 40_000)
+
+  it('never types the 2FA code into a code the site sent by email (it reads the page)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-first`, outDir: tmpdir() })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(r.sent).toEqual([])
+    expect(emailedCodePosts).toBe(0)
+  }, 40_000)
+
+  it('with a provider allowed, uses it before filling a username-first form', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}choice`, outDir: tmpdir(), sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: ['accounts.google.com'] }) }] })
+    // /choice shows "Continue with Google" (→ /google-sso, on the site): clicked, nothing filled.
+    expect(googleClicks).toBe(1)
+    expect(r.status).toBe('needs_user')
   }, 40_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
