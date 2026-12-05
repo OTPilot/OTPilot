@@ -22,20 +22,36 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 
 /// Text with what could identify someone or carry their data replaced, cut to 300.
 pub fn scrub(text: &str) -> String {
-    // Prefixed ids and keys (Stripe's sub_, cus_, cs_, pi_, whsec_…): with a
-    // digit, so a table or constraint name (agent_usage_daily) stays readable.
+    // Quoted text, URLs and emails first (RULES[..3]), then prefixed ids,
+    // then the rest (ids, tokens, paths, hosts, long numbers).
+    let mut out = text.to_string();
+    for (re, with) in RULES.iter().take(3) {
+        out = re.replace_all(&out, *with).into_owned();
+    }
+    // Prefixed ids and keys, after the emails: Stripe's always (sub_, cus_,
+    // cs_, pi_, whsec_…); any other prefix only with a digit in it, so a
+    // table or constraint name (agent_usage_daily) stays readable.
     static PREFIXED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b[a-z]{2,8}_[A-Za-z0-9_]{8,}\b").unwrap());
-    let mut out = PREFIXED
-        .replace_all(text, |c: &regex::Captures| {
-            if c[0].bytes().any(|b| b.is_ascii_digit()) {
+        LazyLock::new(|| Regex::new(r"\b([a-z]{2,8})_[A-Za-z0-9_]{8,}\b").unwrap());
+    const STRIPE: [&str; 20] = [
+        "acct", "ba", "card", "ch", "cs", "cus", "evt", "in", "ii", "pi", "pm", "po", "price",
+        "prod", "re", "seti", "si", "sub", "txn", "whsec",
+    ];
+    out = PREFIXED
+        .replace_all(&out, |c: &regex::Captures| {
+            let p = &c[1];
+            let stripe = STRIPE.contains(&p)
+                || p.starts_with("sk")
+                || p.starts_with("rk")
+                || p.starts_with("pk");
+            if stripe || c[0].bytes().any(|b| b.is_ascii_digit()) {
                 "<ref>".to_string()
             } else {
                 c[0].to_string()
             }
         })
         .into_owned();
-    for (re, with) in RULES.iter() {
+    for (re, with) in RULES.iter().skip(3) {
         out = re.replace_all(&out, *with).into_owned();
     }
     out.chars().take(300).collect()
@@ -178,6 +194,14 @@ mod tests {
         assert_eq!(
             scrub("duplicate key in agent_usage_daily"),
             "duplicate key in agent_usage_daily"
+        );
+        assert_eq!(
+            scrub("No such customer cus_AbCdEfGhIjKlMn"),
+            "No such customer <ref>"
+        );
+        assert_eq!(
+            scrub("from jane.doe+tag_sample1@company.museum"),
+            "from <email>"
         );
         assert_eq!(
             scrub("browserType.launch: Executable doesn't exist"),
