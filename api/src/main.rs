@@ -62,10 +62,8 @@ async fn main() -> anyhow::Result<()> {
             dsn,
             sentry::ClientOptions {
                 release: sentry::release_name!(),
-                // Errors are what alerts us; performance traces would spend the
-                // plan's quota on every request (opt in with SENTRY_TRACES_SAMPLE_RATE).
-                // Errors only: no performance traces, no logs (info / warn lines
-                // name users and teams), no request (paths carry invite tokens).
+                // Errors only: no traces, no logs (info / warn lines name users
+                // and teams), no request data (paths carry invite tokens).
                 traces_sample_rate: 0.0,
                 send_default_pii: false,
                 enable_logs: false,
@@ -85,10 +83,12 @@ async fn main() -> anyhow::Result<()> {
         // Sentry event, scrubbed (report.rs); nothing else is sent. Nothing
         // at all without SENTRY_DSN.
         .with(
-            sentry::integrations::tracing::layer().event_filter(|md| match *md.level() {
-                tracing::Level::ERROR => sentry::integrations::tracing::EventFilter::Event,
-                _ => sentry::integrations::tracing::EventFilter::Ignore,
-            }),
+            sentry::integrations::tracing::layer()
+                .span_filter(|_| false)
+                .event_filter(|md| match *md.level() {
+                    tracing::Level::ERROR => sentry::integrations::tracing::EventFilter::Event,
+                    _ => sentry::integrations::tracing::EventFilter::Ignore,
+                }),
         )
         .init();
 

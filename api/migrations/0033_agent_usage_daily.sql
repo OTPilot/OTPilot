@@ -2,13 +2,24 @@
 -- (a busy agent reaches that in days): counts only. `reason` is a fixed code
 -- for why a sign-in didn't finish, mapped from the MCP's fixed sentences
 -- (anything else is 'other'); never a site, command or other text.
+
+-- Locked first, in the order a live /agent/uses writes (agent_uses, then
+-- agents' last_used_at): the backfill and the trigger see the same rows,
+-- and a writer mid-way finishes instead of deadlocking with this migration.
+LOCK TABLE agent_uses, agents IN SHARE ROW EXCLUSIVE MODE;
+
 CREATE TABLE agent_usage_daily (
   agent_id UUID    NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   day      DATE    NOT NULL,
   action   TEXT    NOT NULL CHECK (action IN ('browser_login', 'login_attempt', 'run', 'totp')),
-  reason   TEXT    NOT NULL DEFAULT '' CHECK (reason ~ '^[a-z0-9_]{0,24}$'),
+  reason   TEXT    NOT NULL DEFAULT '',
   uses     INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY (agent_id, day, action, reason)
+  PRIMARY KEY (agent_id, day, action, reason),
+  -- A fixed code for an unfinished sign-in, nothing for anything else.
+  CHECK ((action = 'login_attempt' AND reason IN ('unknown', 'other', 'no_answer', 'no_form', 'bot_check',
+           '2fa_step', 'no_2fa_code', 'password_not_allowed', 'still_asking', 'window_closed', 'sso_step',
+           'code_sent', 'limited', 'wrong_password', 'site_error'))
+         OR (action <> 'login_attempt' AND reason = ''))
 );
 
 CREATE FUNCTION agent_use_reason(action TEXT, detail TEXT) RETURNS TEXT
@@ -44,9 +55,6 @@ BEGIN
   ON CONFLICT (agent_id, day, action, reason) DO UPDATE SET uses = agent_usage_daily.uses + 1;
   RETURN NEW;
 END $$;
-
--- The backfill and the trigger see the same rows: none written in between.
-LOCK TABLE agent_uses IN SHARE ROW EXCLUSIVE MODE;
 
 INSERT INTO agent_usage_daily (agent_id, day, action, reason, uses)
 SELECT agent_id, (created_at AT TIME ZONE 'UTC')::date, action, agent_use_reason(action, detail), COUNT(*)

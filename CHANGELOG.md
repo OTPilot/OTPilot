@@ -7,7 +7,7 @@
 
 - **Agent uses are kept by day** (`agent_usage_daily`, migration `0033`: agent, day, action, and for an unfinished sign-in a fixed reason code mapped from the MCP's sentences, `other` for anything else; never a site, command or client text), so a busy agent's history outlives `agent_uses`' last 200. Counted by a trigger on `agent_uses` (once, whichever instance wrote the use) and filled from what `agent_uses` still holds.
 - **The newest `@otpilot/mcp` on npm** is read every 6 hours (`mcp_latest.rs`) and returned by `GET /agents` (`mcp_latest`, and `mcp_outdated` per agent) and `GET /agent/grants`.
-- **Sentry gets the errors**: `tracing::error!` (database and internal errors behind every 5xx) and an agent's tool error (`POST /agent/events`, at most 5 an hour per agent) become Sentry events, nothing else: no logs, no traces, no request (paths carry invite tokens), and every event scrubbed (`report.rs`: quoted text, URLs, emails, ids, tokens, paths, hosts, long numbers).
+- **Sentry gets the errors**: `tracing::error!` (database and internal errors behind every 5xx) and an agent's tool error (`POST /agent/events`, at most 5 an hour per agent) become Sentry events, nothing else: no logs, no traces, no request (paths carry invite tokens); every event goes through an allowlist (`report.rs`: message and exception text scrubbed of quoted text, URLs, emails, ids, tokens, paths, hosts and long numbers; only the server's contexts kept). An agent's error reaches Sentry as its tool and kind only (`TimeoutError`, `browserType.launch`, `ENOENT`), and `POST /agent/events` takes 30 an hour per agent (the text it keeps is scrubbed by the API too).
 
 ### MCP (`@otpilot/mcp` 0.3.12)
 
@@ -15,7 +15,7 @@
 
 ### Extension
 
-- An agent's page says when its MCP is out of date ("0.3.12 available: restart Claude Desktop"), its row an "Update" pill.
+- An agent's page says when its MCP is out of date ("0.3.12 available: restart Claude Desktop to load it, or update it if its version is pinned"), its row an "Update" pill.
 - **An agent unused for 30 days** (or never used a month after connecting) shows "Unused" in the list, and its page says since when, that it still holds its accounts, and offers to revoke it.
 
 ### Extension

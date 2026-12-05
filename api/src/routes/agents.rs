@@ -1508,9 +1508,19 @@ async fn agent_event(
     if !EVENT_TOOLS.contains(&body.tool.as_str()) {
         return Err(ApiError::BadRequest("unknown tool".into()));
     }
-    let detail = text(&body.detail, 500);
-    if detail.is_empty() {
+    // Scrubbed here too (the MCP's scrubbing is the client's): this is what
+    // agent_events keeps.
+    let detail = crate::report::scrub(&text(&body.detail, 500));
+    if detail.trim().is_empty() {
         return Err(ApiError::BadRequest("detail is required".into()));
+    }
+    // An agent reporting in a loop: refused before any database work.
+    if !state.rate_limiter.check(
+        &format!("agent-error:{}", agent.agent_id),
+        30,
+        std::time::Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::TooManyRequests);
     }
     let mut tx = state.db.begin().await?;
     if let Some(v) = mcp_version(&headers) {
@@ -1522,16 +1532,23 @@ async fn agent_event(
     }
     add_event(&mut tx, agent.agent_id, "error", Some(&body.tool), &detail).await?;
     tx.commit().await?;
-    // Alerts us (Sentry) to an error agents hit: scrubbed here too (the MCP's
-    // scrubbing is the client's), never who the user is, and at most a few an
-    // hour per agent so one can't spend the quota.
+    // Alerts us (Sentry): the tool and the kind of error only (TimeoutError,
+    // browserType.launch, ENOENT…), never the text; a few an hour per agent
+    // and per instance overall, so nobody can spend the quota.
     if state.rate_limiter.check(
         &format!("agent-error-report:{}", agent.agent_id),
         5,
         std::time::Duration::from_secs(3600),
+    ) && state.rate_limiter.check(
+        "agent-error-report:all",
+        60,
+        std::time::Duration::from_secs(3600),
     ) {
-        let mcp = mcp_version(&headers).unwrap_or_default();
-        tracing::error!(tool = %body.tool, mcp = %mcp, "agent tool error: {}", crate::report::scrub(&detail));
+        tracing::error!(
+            "agent tool error: {} {}",
+            body.tool,
+            crate::report::error_kind(&detail)
+        );
     }
     Ok(Json(json!({ "ok": true })))
 }
@@ -2289,14 +2306,28 @@ mod tests {
                 ),
             ]
         );
-        // The last KEEP_EVENTS only.
-        for i in 0..KEEP_EVENTS + 5 {
-            mcp(
+        // An agent reporting errors in a loop is refused (30 an hour).
+        let mut refused = false;
+        for i in 0..40 {
+            let (s, _) = mcp(
                 &app,
                 &token,
                 Method::POST,
                 "/agent/events",
                 Some(json!({ "kind": "error", "tool": "run", "detail": format!("e{i}") })),
+            )
+            .await;
+            refused |= s == StatusCode::TOO_MANY_REQUESTS;
+        }
+        assert!(refused);
+        // The last KEEP_EVENTS only (sessions are events too).
+        for i in 0..KEEP_EVENTS + 5 {
+            mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/client",
+                Some(json!({ "name": format!("c{i}") })),
             )
             .await;
         }

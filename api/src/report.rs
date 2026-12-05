@@ -28,14 +28,41 @@ pub fn scrub(text: &str) -> String {
     out.chars().take(300).collect()
 }
 
-/// `before_send`: the message, exception texts and string extras scrubbed;
-/// no request, user, server name or breadcrumbs' data.
+/// The kind of an agent's error, for Sentry: its first word when it names an
+/// error class or a browser call (`TimeoutError`, `browserType.launch`), else
+/// a system code in it (`ENOENT`), else `other`. Never the rest of the text.
+pub fn error_kind(detail: &str) -> String {
+    static KIND: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:[A-Z][A-Za-z]{2,40}Error|[a-z][A-Za-z]{1,30}\.[a-z][A-Za-z]{1,30})\b")
+            .unwrap()
+    });
+    static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bE[A-Z]{2,15}\b").unwrap());
+    let d = detail.trim_start();
+    KIND.find(d)
+        .or_else(|| CODE.find(d))
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| "other".into())
+}
+
+/// Contexts that describe the server, kept; anything else (the tracing
+/// fields of an event, which can hold request data) dropped.
+const KEEP_CONTEXTS: [&str; 3] = ["os", "rust", "runtime"];
+
+/// `before_send`, an allowlist: the message and exception texts scrubbed,
+/// server contexts kept; no request, user, server name, extras, tags or
+/// breadcrumbs.
 pub fn scrub_event(
     mut event: sentry::protocol::Event<'static>,
 ) -> Option<sentry::protocol::Event<'static>> {
     event.request = None;
     event.user = None;
     event.server_name = None;
+    event.extra.clear();
+    event.tags.clear();
+    event.breadcrumbs.values.clear();
+    event
+        .contexts
+        .retain(|k, _| KEEP_CONTEXTS.contains(&k.as_str()));
     if let Some(m) = event.message.as_mut() {
         *m = scrub(m);
     }
@@ -47,17 +74,6 @@ pub fn scrub_event(
         if let Some(v) = e.value.as_mut() {
             *v = scrub(v);
         }
-    }
-    for v in event.extra.values_mut() {
-        if let Some(s) = v.as_str() {
-            *v = serde_json::Value::String(scrub(s));
-        }
-    }
-    for b in event.breadcrumbs.values.iter_mut() {
-        if let Some(m) = b.message.as_mut() {
-            *m = scrub(m);
-        }
-        b.data.clear();
     }
     Some(event)
 }
@@ -88,5 +104,57 @@ mod tests {
             scrub("browserType.launch: Executable doesn't exist"),
             "browserType.launch: Executable doesn't exist"
         );
+    }
+
+    #[test]
+    fn an_agent_error_reaches_sentry_as_its_kind_only() {
+        assert_eq!(
+            error_kind("TimeoutError: locator.fill: Timeout 10000ms"),
+            "TimeoutError"
+        );
+        assert_eq!(
+            error_kind("browserType.launch: Executable doesn't exist at <path>"),
+            "browserType.launch"
+        );
+        assert_eq!(error_kind("spawn <path> ENOENT"), "ENOENT");
+        assert_eq!(error_kind("Bank Of Somewhere password hunter2"), "other");
+    }
+
+    #[test]
+    fn the_event_sent_holds_no_request_fields_or_identifiers() {
+        use sentry::protocol::{Context, Event, Map, Request};
+        let mut contexts = Map::new();
+        let mut fields = Map::new();
+        fields.insert("mcp".to_string(), serde_json::json!("ana@acme.io"));
+        contexts.insert("Rust Tracing Fields".to_string(), Context::Other(fields));
+        contexts.insert("os".to_string(), Context::Other(Map::new()));
+        let mut extra = Map::new();
+        extra.insert(
+            "user".to_string(),
+            serde_json::json!("3f2c1a9e-1b2c-4d5e-8f90-123456789abc"),
+        );
+        let event = Event {
+            message: Some(
+                "deleting user row 3f2c1a9e-1b2c-4d5e-8f90-123456789abc for ana@acme.io".into(),
+            ),
+            request: Some(Request {
+                url: "https://api.otpilot.app/teams/accept/tok123".parse().ok(),
+                ..Default::default()
+            }),
+            contexts,
+            extra,
+            ..Default::default()
+        };
+        let sent = serde_json::to_string(&scrub_event(event).unwrap()).unwrap();
+        for gone in [
+            "ana@acme.io",
+            "3f2c1a9e",
+            "tok123",
+            "Rust Tracing Fields",
+            "accept",
+        ] {
+            assert!(!sent.contains(gone), "{gone} in {sent}");
+        }
+        assert!(sent.contains("deleting user row <id>"));
     }
 }
