@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.7)
+
+- **`browser_login` reads the page before typing a code.** A code field whose page says the code was sent by email or text message ("Check your email", "We sent a code to…") never gets the 2FA code (it used to, on Vercel's email sign-in): it stops with `code_sent`, and in a visible window the person can type the emailed code and the sign-in counts. A login allowed to "Sign in with Google / GitHub" uses the provider before filling a username-first form.
+
 ### MCP (`@otpilot/mcp` 0.3.6) and extension
 
 - **`browser_login` tries harder before giving up.** A sign-in page that hides its password form behind a choice ("Continue with email", "Use password") gets it opened; never a code or link sent by email, a passkey, another provider or a sign-up. The authenticator app is picked on any 2FA step that shows another method first, not only right after the password.
