@@ -12,8 +12,7 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").unwrap(), "<email>"),
         (Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").unwrap(), "<id>"),
         (Regex::new(r"otpa_[A-Za-z0-9_-]+").unwrap(), "<token>"),
-        // Prefixed ids and keys (Stripe's sub_, cus_, cs_, pi_, whsec_…; any token like them).
-        (Regex::new(r"\b[a-z]{2,8}_[A-Za-z0-9_]{8,}\b").unwrap(), "<ref>"),
+
         (Regex::new(r"(?:[A-Za-z]:\\|/)(?:[^\s/\\]+[/\\])+[^\s/\\]*").unwrap(), "<path>"),
         (Regex::new(r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|app|dev|co|gov|edu|ai|me|so|sh|xyz|cloud|[a-z]{2})\b").unwrap(), "<host>"),
         // Long digit runs: codes, phone numbers, card numbers.
@@ -23,7 +22,19 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 
 /// Text with what could identify someone or carry their data replaced, cut to 300.
 pub fn scrub(text: &str) -> String {
-    let mut out = text.to_string();
+    // Prefixed ids and keys (Stripe's sub_, cus_, cs_, pi_, whsec_…): with a
+    // digit, so a table or constraint name (agent_usage_daily) stays readable.
+    static PREFIXED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b[a-z]{2,8}_[A-Za-z0-9_]{8,}\b").unwrap());
+    let mut out = PREFIXED
+        .replace_all(text, |c: &regex::Captures| {
+            if c[0].bytes().any(|b| b.is_ascii_digit()) {
+                "<ref>".to_string()
+            } else {
+                c[0].to_string()
+            }
+        })
+        .into_owned();
     for (re, with) in RULES.iter() {
         out = re.replace_all(&out, *with).into_owned();
     }
@@ -164,6 +175,10 @@ mod tests {
         for gone in ["sub_1Q", "cus_AB", "cs_test"] {
             assert!(!stripe.contains(gone), "{gone} left in {stripe}");
         }
+        assert_eq!(
+            scrub("duplicate key in agent_usage_daily"),
+            "duplicate key in agent_usage_daily"
+        );
         assert_eq!(
             scrub("browserType.launch: Executable doesn't exist"),
             "browserType.launch: Executable doesn't exist"
