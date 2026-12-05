@@ -27,7 +27,7 @@ export type LoginResult = {
   why?: LoginWhy
 }
 
-export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent'
+export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'limited' | 'wrong_password' | 'site_error'
 
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
@@ -273,6 +273,18 @@ export const codeSentElsewhere = (page: Page) => page.evaluate(([sent, app]) => 
 }, [CODE_SENT.source, APP_CODE.source]).catch(() => false)
 
 /**
+ * What a sign-in page says went wrong, read from its text: sign-ins limited
+ * for a while (too many attempts: retrying makes it worse), or credentials
+ * the site rejected. Only when OTPilot submitted something.
+ */
+const LIMITED = /temporarily (limited|locked|blocked|disabled)|too many (attempts|tries|requests|sign-?in|log-?in|failed)|try again (later|in \d+)|rate.?limit|unusual activity|suspicious activity|account (is |has been )?(temporarily )?locked/i
+const WRONG = /(incorrect|wrong|invalid) (password|credentials|username|email|login|e-?mail address)|(password|username|credentials|email) (is |was |are )?(incorrect|wrong|invalid)|(password|credentials) (doesn'?t|don'?t|did not|do not) match|couldn'?t find your (account|google account)|no account (found|with)/i
+export const siteSays = (page: Page) => page.evaluate(([limited, wrong]) => {
+  const text = `${document.title}\n${(document.body?.innerText || '').slice(0, 5000)}`
+  return new RegExp(limited, 'i').test(text) ? 'limited' : new RegExp(wrong, 'i').test(text) ? 'wrong_password' : null
+}, [LIMITED.source, WRONG.source]).catch(() => null)
+
+/**
  * A sign-in page that hides its password form behind a choice: "Continue with
  * email", "Use password instead", "Sign in with password". Never a code or a
  * link sent by email or SMS, a passkey, another provider, or signing up.
@@ -417,7 +429,14 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     }
     page.on('requestfinished', answered)
     page.on('requestfailed', answered)
-    await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+    try {
+      await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+    } catch (e) {
+      // An error status before anything was sent (x.com refuses headless
+      // browsers): like a bot check, a visible window may get through.
+      if (!/ERR_HTTP_RESPONSE_CODE_FAILURE|ERR_BLOCKED/.test(String(e))) throw e
+      return { status: 'needs_user', url: bare(start), title: '', blocked: true, why: 'site_error', note: 'The site answered with an error page before its sign-in (it may refuse automated browsers). Ask the user to sign in, or call browser_login with show_browser: true.' }
+    }
     await settle(page)
     debug(`loaded ${bare(page.url())}`)
     const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await codeField(page))))
@@ -604,6 +623,8 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         // The next step showed up once the person got through: OTPilot fills
         // it (each step still submitted once).
         if (await nextField()) { await drive(); continue }
+        // The site limited sign-ins: nothing for the person to finish here.
+        if ((await siteSays(page)) === 'limited') break
         await page.waitForTimeout(1000)
       }
       await settle(page)
@@ -643,6 +664,15 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       const slow = filledSomething && !note && wait.slow
       // A bot check that showed up once something was sent (a captcha under the form).
       const checked = filledSomething && !note && covers(page.url()) && (await botCheck(page))
+      // What the page itself says (limited, wrong password), when nothing more specific is known.
+      const said = filledSomething && !note && !checked && !!accountAt(page.url()) ? await siteSays(page) : null
+      if (said === 'limited') {
+        why = 'limited'
+        note = 'The site says it has temporarily limited sign-ins (too many attempts). Don\'t call browser_login again for now: retrying makes it last longer. Tell the user to try later.'
+      } else if (said === 'wrong_password') {
+        why = 'wrong_password'
+        note = 'The site says the username or password is wrong. Ask the user to check that login in OTPilot (Edit), then try again.'
+      }
       return {
         status: 'needs_user',
         sent,
