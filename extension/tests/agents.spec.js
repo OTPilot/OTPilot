@@ -857,7 +857,11 @@ test('an agent shows the client it runs in, and can be renamed', async ({ contex
   // A newer MCP on npm: restart the app it runs in to load it.
   await page.evaluate(id => { fakeAgents.mcpLatest = '0.3.11'; fakeAgents.agents.get(id).mcp_outdated = true; }, agentId);
   await page.evaluate(() => renderAgentsPanel());
-  await expect(detail.locator('.ag-head .ag-runtime')).toHaveText('MCP 0.3.4 · Windows · 0.3.11 available: restart Claude Code to load it, or update it if its version is pinned');
+  await expect(detail.locator('.ag-head .ag-runtime')).toHaveText('MCP 0.3.4 · Windows');
+  const update = detail.locator('.ag-head .ag-update');
+  await expect(update).toHaveText('0.3.11 available: restart Claude Code to load it, or update it if its version is pinned.');
+  // Wraps in the popup's width: nothing clipped.
+  expect(await update.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await openMenuItem(page, 'Rename');
   await detail.locator('.ag-rename').fill('Claude Code (work)');
   await detail.locator('.ag-rename').press('Enter');

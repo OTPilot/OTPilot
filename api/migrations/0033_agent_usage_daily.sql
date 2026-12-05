@@ -6,6 +6,10 @@
 -- Locked first, in the order a live /agent/uses writes (agent_uses, then
 -- agents' last_used_at): the backfill and the trigger see the same rows,
 -- and a writer mid-way finishes instead of deadlocking with this migration.
+-- A revoke (DELETE agents, cascading into agent_uses) takes them the other
+-- way round: rather than wait on it, give up after a few seconds; the
+-- migration fails, the instance restarts and runs it again.
+SET LOCAL lock_timeout = '5s';
 LOCK TABLE agent_uses, agents IN SHARE ROW EXCLUSIVE MODE;
 
 CREATE TABLE agent_usage_daily (

@@ -28,54 +28,112 @@ pub fn scrub(text: &str) -> String {
     out.chars().take(300).collect()
 }
 
-/// The kind of an agent's error, for Sentry: its first word when it names an
-/// error class or a browser call (`TimeoutError`, `browserType.launch`), else
-/// a system code in it (`ENOENT`), else `other`. Never the rest of the text.
-pub fn error_kind(detail: &str) -> String {
-    static KIND: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:[A-Z][A-Za-z]{2,40}Error|[a-z][A-Za-z]{1,30}\.[a-z][A-Za-z]{1,30})\b")
-            .unwrap()
-    });
-    static CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bE[A-Z]{2,15}\b").unwrap());
+/// Kinds of agent errors Sentry may see: a fixed set, so nothing a client
+/// writes reaches it (anything else is `other`).
+const ERROR_KINDS: [&str; 18] = [
+    "TimeoutError",
+    "TypeError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "NoSessionDir",
+    "browserType.launch",
+    "page.goto",
+    "page.waitForURL",
+    "locator.fill",
+    "locator.click",
+    "locator.press",
+    "ENOENT",
+    "EACCES",
+    "EPERM",
+    "ECONNREFUSED",
+    "ENOTFOUND",
+    "ETIMEDOUT",
+];
+
+/// The kind of an agent's error, for Sentry: one of `ERROR_KINDS` found at
+/// the start of the text (or a system code anywhere in it), else `other`.
+pub fn error_kind(detail: &str) -> &'static str {
     let d = detail.trim_start();
-    KIND.find(d)
-        .or_else(|| CODE.find(d))
-        .map(|m| m.as_str().to_string())
-        .unwrap_or_else(|| "other".into())
+    ERROR_KINDS
+        .iter()
+        .find(|k| d.starts_with(**k) && !d[k.len()..].starts_with(|c: char| c.is_alphanumeric()))
+        .or_else(|| {
+            ERROR_KINDS
+                .iter()
+                .filter(|k| k.starts_with('E') && k.chars().all(|c| c.is_ascii_uppercase()))
+                .find(|k| {
+                    d.split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|w| w == **k)
+                })
+        })
+        .copied()
+        .unwrap_or("other")
 }
 
-/// Contexts that describe the server, kept; anything else (the tracing
-/// fields of an event, which can hold request data) dropped.
+/// Events sent per hour, whatever raised them: the plan's quota is never spent
+/// by one runaway error.
+const EVENTS_PER_HOUR: u32 = 100;
+static BUDGET: std::sync::Mutex<Option<(std::time::Instant, u32)>> = std::sync::Mutex::new(None);
+
+fn within_budget() -> bool {
+    let now = std::time::Instant::now();
+    let mut b = BUDGET.lock().unwrap_or_else(|p| p.into_inner());
+    let (start, n) = b.get_or_insert((now, 0));
+    if now.duration_since(*start) > std::time::Duration::from_secs(3600) {
+        *start = now;
+        *n = 0;
+    }
+    *n += 1;
+    *n <= EVENTS_PER_HOUR
+}
+
+/// Contexts that describe the server, kept.
 const KEEP_CONTEXTS: [&str; 3] = ["os", "rust", "runtime"];
 
-/// `before_send`, an allowlist: the message and exception texts scrubbed,
-/// server contexts kept; no request, user, server name, extras, tags or
-/// breadcrumbs.
+/// `before_send`: a new event built from allowed fields only — its id, time,
+/// level, release, environment, the server's contexts, the message and the
+/// exceptions' type, scrubbed value and stack (code locations) — within the
+/// hourly budget. Request, user, server name, extras, tags, breadcrumbs,
+/// mechanism data and tracing fields never go.
 pub fn scrub_event(
-    mut event: sentry::protocol::Event<'static>,
+    event: sentry::protocol::Event<'static>,
 ) -> Option<sentry::protocol::Event<'static>> {
-    event.request = None;
-    event.user = None;
-    event.server_name = None;
-    event.extra.clear();
-    event.tags.clear();
-    event.breadcrumbs.values.clear();
-    event
-        .contexts
-        .retain(|k, _| KEEP_CONTEXTS.contains(&k.as_str()));
-    if let Some(m) = event.message.as_mut() {
-        *m = scrub(m);
+    use sentry::protocol::{Event, Exception, LogEntry, Values};
+    if !within_budget() {
+        return None;
     }
-    if let Some(l) = event.logentry.as_mut() {
-        l.message = scrub(&l.message);
-        l.params.clear();
-    }
-    for e in event.exception.values.iter_mut() {
-        if let Some(v) = e.value.as_mut() {
-            *v = scrub(v);
-        }
-    }
-    Some(event)
+    let mut contexts = event.contexts.clone();
+    contexts.retain(|k, _| KEEP_CONTEXTS.contains(&k.as_str()));
+    Some(Event {
+        event_id: event.event_id,
+        timestamp: event.timestamp,
+        level: event.level,
+        platform: event.platform,
+        release: event.release,
+        environment: event.environment,
+        sdk: event.sdk,
+        contexts,
+        message: event.message.as_deref().map(scrub),
+        logentry: event.logentry.map(|l| LogEntry {
+            message: scrub(&l.message),
+            params: vec![],
+        }),
+        exception: Values {
+            values: event
+                .exception
+                .values
+                .into_iter()
+                .map(|e| Exception {
+                    ty: e.ty,
+                    value: e.value.as_deref().map(scrub),
+                    stacktrace: e.stacktrace,
+                    ..Default::default()
+                })
+                .collect(),
+        },
+        ..Default::default()
+    })
 }
 
 #[cfg(test)]
@@ -118,6 +176,9 @@ mod tests {
         );
         assert_eq!(error_kind("spawn <path> ENOENT"), "ENOENT");
         assert_eq!(error_kind("Bank Of Somewhere password hunter2"), "other");
+        // A word a client made up never reaches Sentry.
+        assert_eq!(error_kind("MySecretPasswordError: boom"), "other");
+        assert_eq!(error_kind("TimeoutErrorX: boom"), "other");
     }
 
     #[test]
