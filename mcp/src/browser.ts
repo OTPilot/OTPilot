@@ -34,7 +34,7 @@ export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_
 export const bare = (url: string) => { try { const u = new URL(url); return `${u.origin}${u.pathname}` } catch { return url } }
 
 const USER = [
-  'input[autocomplete="username"]',
+  'input[autocomplete~="username"]',
   'input[type="email"]',
   'input[name*="user" i]:not([type="hidden"]):not([type="password"])',
   'input[name*="login" i]:not([type="hidden"]):not([type="password"])',
@@ -44,7 +44,7 @@ const USER = [
 ].join(', ')
 const PASSWORD = 'input[type="password"]:not([autocomplete="new-password"])'
 const OTP = [
-  'input[autocomplete="one-time-code"]',
+  'input[autocomplete~="one-time-code"]',
   'input[name*="otp" i]', 'input[id*="otp" i]',
   'input[name*="totp" i]', 'input[name*="2fa" i]', 'input[name*="mfa" i]',
   'input[name*="code" i]:not([type="hidden"])', 'input[id*="code" i]:not([type="hidden"])',
@@ -432,6 +432,10 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         ssoUsed = sso
         debug(`signing in with ${sso.provider}`)
         await pg.waitForURL(u => u.toString() !== before, { timeout: 15_000 }).catch(() => {})
+        // The provider's page draws its form after loading (Google's email
+        // field shows a moment later): wait for a field before reading it.
+        const until = Date.now() + 15_000
+        while (Date.now() < until && !(await firstVisible(pg, `${USER}, ${PASSWORD}`))) await pg.waitForTimeout(300)
         return true
       }
       return false
