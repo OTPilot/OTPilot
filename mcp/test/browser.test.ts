@@ -78,6 +78,11 @@ beforeAll(async () => {
     if (url.pathname === '/email-first') return html('<form method="post" action="/email-code"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code') return html('<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/emailed-code-post"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form>')
     if (url.pathname === '/emailed-code-post') { emailedCodePosts++; return html('posted') }
+    // Google: autocomplete lists more than one token ("username webauthn").
+    if (url.pathname === '/tokens') return html('<form method="post" action="/tokens-user"><input type="text" name="identifier" autocomplete="username webauthn"><button>Next</button></form>')
+    if (url.pathname === '/tokens-user') return form.get('identifier') === 'ops@acme.io'
+      ? html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
+      : html('wrong user')
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -238,6 +243,12 @@ describe('browser_login', () => {
     // /choice shows "Continue with Google" (→ /google-sso, on the site): clicked, nothing filled.
     expect(googleClicks).toBe(1)
     expect(r.status).toBe('needs_user')
+  }, 40_000)
+
+  it('finds a username field whose autocomplete lists several tokens (Google: "username webauthn")', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tokens`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
