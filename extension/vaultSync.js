@@ -286,6 +286,17 @@ const VaultSync = (() => {
     return item ? Vault.countsForLimit(item) : true;
   }
 
+  // A conflict the next pull can't settle because the cursor is past the
+  // server's revision: move the cursor back so the item comes again. Without
+  // the revision (an older server), from the start. Otherwise the same 409
+  // repeats on every sync.
+  async function pullFromBefore(state, key, revision) {
+    const to = Number.isFinite(revision) ? Math.max(0, revision - 1) : 0;
+    if (state.cursor <= to) return;
+    state.cursor = to;
+    await saveStateFor(state, key);
+  }
+
   async function push(state, key, stats) {
     const taken = [];
     const conflicted = [];
@@ -305,7 +316,12 @@ const VaultSync = (() => {
         await saveStateFor(state, key);
       } else if (status !== 409) {
         throw new Error(`vault push ${status}`);
-      } // 409: the server moved on; the next pull brings it in and settles it
+      } else {
+        // 409: the server moved on; the next pull brings it in and settles it —
+        // only if the cursor isn't already past that revision (sync state
+        // from another server, a lost pull): then pull from before it.
+        await pullFromBefore(state, key, body?.item?.revision);
+      }
     }
 
     // New items in batches, bounded by count and size.
@@ -363,6 +379,8 @@ const VaultSync = (() => {
         await saveStateFor(state, key);
       } else if (status !== 409) {
         throw new Error(`vault delete ${status}`);
+      } else {
+        await pullFromBefore(state, key, null);
       }
     }
     if (done.length) await VaultStore.dropTombstones(done);

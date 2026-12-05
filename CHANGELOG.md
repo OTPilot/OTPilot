@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### Extension
+
+- **Sync no longer retries the same rejected edit forever.** An edit the server answered with 409 (it moved on) waits for the next pull to settle it, but a pull only brings revisions after the cursor: with the cursor already past that item (sync state from another server, as when a development build switches API), it never came, and the same 409 repeated on every sync (12 items, every 5 minutes, seen in production). The cursor now goes back to before the server's revision (`pullFromBefore`), for deletions too.
+
 ### MCP (`@otpilot/mcp` 0.3.11)
 
 - **`browser_login` says what the site said** instead of "still asking": sign-ins temporarily limited (too many attempts, unusual activity: `limited`, and the agent is told not to retry, which makes it last longer) or a wrong username / password (`wrong_password`). A site answering the browser with an error status before its sign-in (x.com with a headless browser) is retried in a visible window, like a bot check (`site_error`), instead of failing with Playwright's error.
