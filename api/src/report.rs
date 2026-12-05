@@ -12,6 +12,8 @@ static RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").unwrap(), "<email>"),
         (Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").unwrap(), "<id>"),
         (Regex::new(r"otpa_[A-Za-z0-9_-]+").unwrap(), "<token>"),
+        // Prefixed ids and keys (Stripe's sub_, cus_, cs_, pi_, whsec_…; any token like them).
+        (Regex::new(r"\b[a-z]{2,8}_[A-Za-z0-9_]{8,}\b").unwrap(), "<ref>"),
         (Regex::new(r"(?:[A-Za-z]:\\|/)(?:[^\s/\\]+[/\\])+[^\s/\\]*").unwrap(), "<path>"),
         (Regex::new(r"\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|app|dev|co|gov|edu|ai|me|so|sh|xyz|cloud|[a-z]{2})\b").unwrap(), "<host>"),
         // Long digit runs: codes, phone numbers, card numbers.
@@ -158,6 +160,10 @@ mod tests {
             assert!(!s.contains(gone), "{gone} left in {s}");
         }
         assert!(s.starts_with("deleting user row <id>"));
+        let stripe = scrub("cancel subscription sub_1QwErTyUiOp123 for cus_ABCdef12345678: No such session cs_test_a1B2c3D4e5");
+        for gone in ["sub_1Q", "cus_AB", "cs_test"] {
+            assert!(!stripe.contains(gone), "{gone} left in {stripe}");
+        }
         assert_eq!(
             scrub("browserType.launch: Executable doesn't exist"),
             "browserType.launch: Executable doesn't exist"
