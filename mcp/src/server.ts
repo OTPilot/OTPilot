@@ -59,6 +59,9 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   window_closed: 'window closed',
   sso_step: 'stopped at the sign-in provider',
   code_sent: 'the site sent a code by email or SMS',
+  limited: 'the site limited sign-ins for now',
+  wrong_password: 'the site said the password is wrong',
+  site_error: 'the site answered with an error',
 }
 
 async function report(ctx: Ctx, itemId: string, action: string, detail: string) {
