@@ -27,7 +27,7 @@ export type LoginResult = {
   why?: LoginWhy
 }
 
-export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step'
+export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent'
 
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
@@ -242,6 +242,19 @@ async function switchToApp(page: Page): Promise<boolean> {
 }
 
 /**
+ * A code field whose page says the code was sent somewhere (an email, a text
+ * message): not the authenticator app's, so the 2FA code never goes in it.
+ * Read from what the page shows near the field (headings, labels, the text
+ * around it), the way a person reads it.
+ */
+const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
+const APP_CODE = /authenticator|authentication app|verification app|code from (an?|your|the) app|\btotp\b/i
+export const codeSentElsewhere = (page: Page) => page.evaluate(([sent, app]) => {
+  const text = `${document.title}\n${(document.body?.innerText || '').slice(0, 4000)}`
+  return new RegExp(sent, 'i').test(text) && !new RegExp(app, 'i').test(text)
+}, [CODE_SENT.source, APP_CODE.source]).catch(() => false)
+
+/**
  * A sign-in page that hides its password form behind a choice: "Continue with
  * email", "Use password instead", "Sign in with password". Never a code or a
  * link sent by email or SMS, a passkey, another provider, or signing up.
@@ -439,6 +452,12 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       // lingers on the page beside it.
       if (otp && (!pass || tried.has('password'))) {
         if (tried.has('otp')) break
+        // A code the site sent by email or text message: never the app's code.
+        if (await codeSentElsewhere(page)) {
+          why = 'code_sent'
+          note = 'The site sent a sign-in code by email or text message and asks for it: OTPilot can\'t read it. Ask the user to sign in (or to enter that code).'
+          break
+        }
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
@@ -467,8 +486,14 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         const user = await firstVisible(page, USER)
         // A site this login signs in to with a provider (no password saved for
         // it) gets the provider first, not its username (an emailed code next).
-        const viaProvider = acct === item && !password && !!opts.sso?.length && !ssoClicked
-        if (user && username && (await user.inputValue()) !== username && !tried.has('username') && !viaProvider) {
+        // The user allowed a provider for this login: with no password field
+        // here, that first (a username-first form often leads to an emailed code).
+        const viaProvider = acct === item && !!opts.sso?.length && !ssoClicked
+        if (viaProvider && !filledSomething && (await useProvider(page))) {
+          ssoClicked = true
+          await settled(page)
+          await settle(page)
+        } else if (user && username && (await user.inputValue()) !== username && !tried.has('username')) {
           // A username-first sign-in: the password page comes next.
           await user.fill(username)
           await user.press('Enter')
@@ -535,7 +560,11 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     }
     // A sign-in that never got past the username (rejected, or a step OTPilot
     // can't see) isn't one: only a submitted password or code counts.
-    const unfinished = lastStep === 'username' || (!submittedPassword && lastStep !== 'otp')
+    // In a visible window the person may type the code the site emailed them:
+    // once the page stops asking, that sign-in is done.
+    const personFinished = why === 'code_sent' && !headless && !stillAsking && !!accountAt(page.url())
+    if (personFinished) { why = undefined; note = undefined }
+    const unfinished = !personFinished && (lastStep === 'username' || (!submittedPassword && lastStep !== 'otp'))
     // Signing in with a provider that stopped on the provider's pages (a
     // consent to give, its own check): the site was never reached.
     // (Set inside useProvider: TypeScript can't see it from here.)
