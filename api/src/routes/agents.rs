@@ -662,6 +662,7 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
     .fetch_all(&state.db)
     .await?;
     let usage = free_usage(&state.db, auth.id).await?;
+    let latest = crate::mcp_latest::get();
     Ok(Json(json!({
         "agents": agents.iter().map(|a| json!({
             "id": a.id, "name": a.name, "machine": a.machine, "public_key": a.public_key,
@@ -669,6 +670,7 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
             "last_used_at": a.last_used_at,
             "client": a.client, "client_version": a.client_version,
             "mcp_version": a.mcp_version, "platform": a.platform, "session_at": a.session_at,
+            "mcp_outdated": latest.as_deref().zip(a.mcp_version.as_deref()).is_some_and(|(l, r)| crate::mcp_latest::outdated(r, l)),
             "grants": grants.iter().filter(|g| g.agent_id == a.id).map(|g| json!({
                 "item_id": g.item_id, "scope": g.scope, "expires_at": g.expires_at,
                 "ask_every_time": g.ask_every_time, "commands": g.commands,
@@ -690,6 +692,8 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
             json!({ "agents": null, "uses": null })
         },
         "usage": usage.as_ref().map(|u| u.for_user(&state)),
+        // The newest MCP on npm: the extension says an agent is out of date.
+        "mcp_latest": latest,
     })))
 }
 
@@ -1098,6 +1102,8 @@ async fn agent_grants(
     Ok(Json(json!({
         "grants": rows.iter().map(|g| g.json(legacy && g.open)).collect::<Vec<_>>(),
         "usage": usage.as_ref().map(|u| u.for_agent(&state)),
+        // The newest MCP on npm: an older one tells the agent to have its client restarted.
+        "mcp_latest": crate::mcp_latest::get(),
     })))
 }
 
@@ -1502,9 +1508,19 @@ async fn agent_event(
     if !EVENT_TOOLS.contains(&body.tool.as_str()) {
         return Err(ApiError::BadRequest("unknown tool".into()));
     }
-    let detail = text(&body.detail, 500);
-    if detail.is_empty() {
+    // Scrubbed here too (the MCP's scrubbing is the client's): this is what
+    // agent_events keeps.
+    let detail = crate::report::scrub(&text(&body.detail, 500));
+    if detail.trim().is_empty() {
         return Err(ApiError::BadRequest("detail is required".into()));
+    }
+    // An agent reporting in a loop: refused before any database work.
+    if !state.rate_limiter.check(
+        &format!("agent-error:{}", agent.agent_id),
+        30,
+        std::time::Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::TooManyRequests);
     }
     let mut tx = state.db.begin().await?;
     if let Some(v) = mcp_version(&headers) {
@@ -1516,6 +1532,24 @@ async fn agent_event(
     }
     add_event(&mut tx, agent.agent_id, "error", Some(&body.tool), &detail).await?;
     tx.commit().await?;
+    // Alerts us (Sentry): the tool and the kind of error only (TimeoutError,
+    // browserType.launch, ENOENT…), never the text; a few an hour per agent
+    // and per instance overall, so nobody can spend the quota.
+    if state.rate_limiter.check(
+        &format!("agent-error-report:{}", agent.agent_id),
+        5,
+        std::time::Duration::from_secs(3600),
+    ) && state.rate_limiter.check(
+        "agent-error-report:all",
+        60,
+        std::time::Duration::from_secs(3600),
+    ) {
+        tracing::error!(
+            "agent tool error: {} {}",
+            body.tool,
+            crate::report::error_kind(&detail)
+        );
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1558,6 +1592,7 @@ async fn agent_use(
     .bind(KEEP_USES)
     .execute(&mut *tx)
     .await?;
+    // Counted by day too: agent_usage_daily, by a trigger on agent_uses.
     sqlx::query("UPDATE agents SET last_used_at = NOW() WHERE id = $1")
         .bind(agent.agent_id)
         .execute(&mut *tx)
@@ -2117,6 +2152,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn uses_are_kept_by_day_and_an_older_mcp_is_told_so() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        for (action, detail) in [
+            ("browser_login", "a.example"),
+            ("browser_login", "b.example"),
+            (
+                "login_attempt",
+                "a.example · still asking (wrong password?)",
+            ),
+            // Not one of the MCP's fixed sentences: never kept as text.
+            ("login_attempt", "a.example · secret-ish text from a client"),
+            ("run", "psql"),
+        ] {
+            let (s, _) = mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/uses",
+                Some(json!({ "action": action, "detail": detail })),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        let rows: Vec<(String, String, i32)> = sqlx::query_as(
+            "SELECT action, reason, uses FROM agent_usage_daily WHERE agent_id = $1 ORDER BY action, reason",
+        )
+        .bind(agent)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        // Counts and a fixed reason code only: never a site, a command or a client's text.
+        assert_eq!(
+            rows,
+            vec![
+                ("browser_login".into(), "".into(), 2),
+                ("login_attempt".into(), "other".into(), 1),
+                ("login_attempt".into(), "still_asking".into(), 1),
+                ("run".into(), "".into(), 1),
+            ]
+        );
+        // The newest MCP on npm: the agent (header 0.3.0) is out of date.
+        crate::mcp_latest::set(Some("0.3.11"));
+        let (_, body) = call(&app, ana, Method::GET, "/agents", None).await;
+        assert_eq!(body["mcp_latest"], json!("0.3.11"));
+        let (s, _) = mcp(
+            &app,
+            &token,
+            Method::POST,
+            "/agent/client",
+            Some(json!({ "name": "claude-code" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let (_, body) = call(&app, ana, Method::GET, "/agents", None).await;
+        assert_eq!(body["agents"][0]["mcp_outdated"], json!(true));
+        let (_, grants) = mcp(&app, &token, Method::GET, "/agent/grants", None).await;
+        assert_eq!(grants["mcp_latest"], json!("0.3.11"));
+    }
+
+    #[tokio::test]
     async fn a_session_and_its_errors_are_kept_for_support() {
         let db = test_db().await;
         let app = app(db.pool.clone());
@@ -2208,14 +2306,28 @@ mod tests {
                 ),
             ]
         );
-        // The last KEEP_EVENTS only.
-        for i in 0..KEEP_EVENTS + 5 {
-            mcp(
+        // An agent reporting errors in a loop is refused (30 an hour).
+        let mut refused = false;
+        for i in 0..40 {
+            let (s, _) = mcp(
                 &app,
                 &token,
                 Method::POST,
                 "/agent/events",
                 Some(json!({ "kind": "error", "tool": "run", "detail": format!("e{i}") })),
+            )
+            .await;
+            refused |= s == StatusCode::TOO_MANY_REQUESTS;
+        }
+        assert!(refused);
+        // The last KEEP_EVENTS only (sessions are events too).
+        for i in 0..KEEP_EVENTS + 5 {
+            mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/client",
+                Some(json!({ "name": format!("c{i}") })),
             )
             .await;
         }

@@ -1,7 +1,9 @@
 mod db;
 mod email;
 mod error;
+mod mcp_latest;
 mod middleware;
+mod report;
 mod routes;
 #[cfg(all(test, feature = "db-tests"))]
 mod test_support;
@@ -60,8 +62,12 @@ async fn main() -> anyhow::Result<()> {
             dsn,
             sentry::ClientOptions {
                 release: sentry::release_name!(),
-                traces_sample_rate: 1.0,
-                enable_logs: true,
+                // Errors only: no traces, no logs (info / warn lines name users
+                // and teams), no request data (paths carry invite tokens).
+                traces_sample_rate: 0.0,
+                send_default_pii: false,
+                enable_logs: false,
+                before_send: Some(std::sync::Arc::new(report::scrub_event)),
                 ..Default::default()
             },
         ))
@@ -73,6 +79,17 @@ async fn main() -> anyhow::Result<()> {
                 .unwrap_or_else(|_| "api=info,tower_http=info".into()),
         )
         .with(tracing_subscriber::fmt::layer())
+        // tracing::error! (a db or internal error, an agent's tool error) → a
+        // Sentry event, scrubbed (report.rs); nothing else is sent. Nothing
+        // at all without SENTRY_DSN.
+        .with(
+            sentry::integrations::tracing::layer()
+                .span_filter(|_| false)
+                .event_filter(|md| match *md.level() {
+                    tracing::Level::ERROR => sentry::integrations::tracing::EventFilter::Event,
+                    _ => sentry::integrations::tracing::EventFilter::Ignore,
+                }),
+        )
         .init();
 
     let db = db::connect().await?;
@@ -165,6 +182,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     trial::spawn(state.clone());
+    mcp_latest::spawn();
 
     let cors = cors();
 

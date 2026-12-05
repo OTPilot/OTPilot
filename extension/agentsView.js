@@ -401,6 +401,14 @@ function renderAgentConnectHelp(detail) {
 }
 
 // ── Agents tab ──
+// An agent not used in a month (or never, a month after connecting): worth
+// revoking if it's forgotten, since it still holds its accounts.
+const AGENT_STALE_DAYS = 30;
+function agentStale(a) {
+  const since = a.last_used_at || a.approved_at || a.created_at;
+  return a.status === 'active' && !!since && Date.now() - new Date(since).getTime() > AGENT_STALE_DAYS * 86400e3;
+}
+
 function agentSubline(a) {
   return [Agents.clientLabel(a) && `via <b>${esc(Agents.clientLabel(a))}</b>`, esc(a.machine || 'Unknown computer'),
     a.last_used_at ? `used ${esc(noticeAgo(a.last_used_at))}` : 'not used yet'].filter(Boolean).join(' · ');
@@ -422,6 +430,7 @@ function renderAgentsList(detail) {
     ${active.length ? `<div class="ag-card">${active.map(a => `<button type="button" class="ag-row" data-agent="${esc(a.id)}">${agentAv(false, true)}
       <span class="ag-grow"><span class="ag-t1 ag-lg">${esc(a.name)}</span><span class="ag-t2">${agentSubline(a)}</span></span>
       ${a.keyChanged || !a.pinned ? '<span class="ag-pill warn">Check its code</span>' : ''}
+      ${agentStale(a) ? '<span class="ag-pill muted">Unused</span>' : a.mcp_outdated ? '<span class="ag-pill muted">Update</span>' : ''}
       <span class="ag-pill muted">${plural(a.grants.length, 'account', 'accounts')}</span><span class="ag-chev">${AG_I.chev}</span></button>`).join('')}</div>`
       : '<div class="ag-note">No agent connected yet. Waiting ones are in Requests.</div>'}
     ${SAFE_NOTE}`;
@@ -782,7 +791,7 @@ function renderActiveAgent(detail, a) {
   detail.innerHTML = `
     <div class="ag-head">${agentAv(false, true)}
       <div class="ag-grow"><div class="ag-name"><span class="ag-t1 ag-lg">${esc(a.name)}</span></div>
-        <div class="ag-t2">${Agents.clientLabel(a) ? `via <b>${esc(Agents.clientLabel(a))}</b> · ` : ''}${esc(a.machine || 'Unknown computer')} · connected ${esc(new Date(a.approved_at || a.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}${a.last_used_at ? ` · last used ${esc(noticeAgo(a.last_used_at))}` : ''}</div>${Agents.runtimeLabel(a) ? `<div class="ag-t2 ag-runtime">${esc(Agents.runtimeLabel(a))}</div>` : ''}</div>
+        <div class="ag-t2">${Agents.clientLabel(a) ? `via <b>${esc(Agents.clientLabel(a))}</b> · ` : ''}${esc(a.machine || 'Unknown computer')} · connected ${esc(new Date(a.approved_at || a.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}${a.last_used_at ? ` · last used ${esc(noticeAgo(a.last_used_at))}` : ''}</div>${Agents.runtimeLabel(a) ? `<div class="ag-t2 ag-runtime">${esc(Agents.runtimeLabel(a))}</div>` : ''}${a.mcp_outdated && _agentsData.mcp_latest ? `<div class="ag-update">${esc(_agentsData.mcp_latest)} available: restart ${esc(Agents.clientLabel(a) || 'its app')} to load it, or update it if its version is pinned.</div>` : ''}</div>
       <button type="button" class="ag-icbtn" data-act="menu" aria-label="Agent options" aria-haspopup="menu">${AG_I.dots}</button>
     </div>
     ${a.keyChanged ? `<div class="ag-banner bad"><div class="ag-grow ag-t2"><b>This agent's key changed</b> since you approved it on this device. Revoke it and connect it again.</div></div>`
@@ -790,6 +799,9 @@ function renderActiveAgent(detail, a) {
         <div class="ag-code"><span class="code">${esc(a.code)}</span><span class="ag-t2">Same code in the terminal?</span></div></div>
         <button type="button" class="ag-btn sm primary" data-act="pin">Codes match</button></div>` : ''}
     ${note ? `<div class="ag-err">${esc(note)}</div>` : ''}
+    ${agentStale(a) ? `<div class="ag-banner ag-stale"><div class="ag-grow"><div class="ag-t1">${a.last_used_at ? `Not used since ${esc(new Date(a.last_used_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}` : 'Never used'}</div>
+      <div class="ag-t2">It still holds ${a.grants.length ? plural(a.grants.length, 'account', 'accounts') : 'its connection'}. Revoke it if you don't use it anymore.</div></div>
+      <button type="button" class="ag-btn sm" data-act="revoke-stale">Revoke…</button></div>` : ''}
     ${agentsLimitCardHTML()}
     ${asks.map(r => `<div class="ag-banner" data-req="${esc(r.id)}"><i class="ag-dot"></i><div class="ag-grow"><div class="ag-t1">Asks for <b>${esc(r.query || 'an account')}</b></div>
       <div class="ag-t2">${r.reason ? `“${esc(r.reason)}” · ` : ''}${esc(noticeAgo(r.created_at))}</div></div>
@@ -805,6 +817,7 @@ function renderActiveAgent(detail, a) {
   mountAgentsLimitCard(detail);
   if (a.last_used_at) mountLastUse(detail.querySelector('.ag-lastuse'), a);
   detail.querySelector('[data-act=menu]').addEventListener('click', e => openAgentMenu(e.currentTarget, a));
+  detail.querySelector('[data-act=revoke-stale]')?.addEventListener('click', () => openRevokeDialog(a));
   detail.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
   detail.querySelector('[data-act=pin]')?.addEventListener('click', () => agentAct(detail, () => Agents.pin(a)));
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
