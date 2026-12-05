@@ -663,6 +663,31 @@ test('an id of mine already on the server that this device skipped is pulled aga
   expect(await page.evaluate(() => fakeServer.calls.filter(c => c.startsWith('POST')).length)).toBe(calls);
 });
 
+test('an edit rejected because the server moved on is settled by the next pull, even with the cursor past it (state from another server)', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const id = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const item = Vault.newItem('login', { title: 'Server' });
+    await fakeServer.remoteSave(item);
+    await VaultSync.sync(key);
+    // Sync state from another server (the dev API): an old base revision and
+    // a cursor far past this server's revisions; and an edit here.
+    const st = (await chrome.storage.local.get('vaultSyncState')).vaultSyncState;
+    st.synced[item.id].rev = 999; st.cursor = 100000;
+    await chrome.storage.local.set({ vaultSyncState: st });
+    await VaultStore.save({ ...item, title: 'Edited here', updatedAt: new Date(Date.now() + 1000).toISOString() }, key);
+    return item.id;
+  });
+  await sync(page); // PUT → 409: the cursor goes back before that revision
+  await sync(page); // pulls it, settles (this edit is newer) and uploads it
+  expect((await page.evaluate(id => fakeServer.read(id), id)).title).toBe('Edited here');
+  const puts = () => page.evaluate(() => fakeServer.calls.filter(c => c.startsWith('PUT')).length);
+  const before = await puts();
+  await sync(page);
+  await sync(page);
+  expect(await puts()).toBe(before); // no 409 on every sync
+});
+
 test('a taken copy holding something the synced one lacks (password history) is kept under a new id, not dropped', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   await page.evaluate(async () => {
