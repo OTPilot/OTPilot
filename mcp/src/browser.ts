@@ -280,6 +280,9 @@ export const codeSentElsewhere = (page: Page) => page.evaluate(([sent, app]) => 
 const PASSWORD_WAY = /(continue|sign ?in|log ?in) with (your )?(e-?mail|password|username)|use (a |your )?password|(sign ?in|log ?in) with (a )?password|password instead|e-?mail (and|&) password|^(e-?mail|password|username)$/i
 const NOT_PASSWORD_WAY = /code|link|magic|passkey|security key|sms|phone|text|google|github|apple|microsoft|facebook|twitter|x|gitlab|bitbucket|sso|saml|single sign|sign ?up|register|create|join|reset|forgot/i
 
+/** A home page's link to its sign-in ("Log in", "Sign in"): never "Sign up". */
+const LOGIN_LINK = /^(log ?in|sign ?in|login|signin|log ?in to [^\n]{1,30}|sign ?in to [^\n]{1,30})$/i
+
 /** Sign-in providers a grant may allow ("Sign in with Google"), and where they sign in. */
 export const SSO_PROVIDERS = {
   google: { name: 'Google', hosts: ['accounts.google.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google|^google$/i },
@@ -439,6 +442,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
     let ways = 0
     let ssoClicked = false
+    let loginLink = false
     // Pages already given time for a field to show (once each).
     const waited = new Set<string>()
     const fieldsShow = async (pg: Page, acct: VaultItem) => {
@@ -549,6 +553,12 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
           switches++
           debug('switched the 2FA step to the authenticator app')
           await settled(page)
+        } else if (acct === item && !filledSomething && !loginLink && (loginLink = true) && (await clickOption(page, LOGIN_LINK, NOT_PASSWORD_WAY))) {
+          // A home page: its "Log in" link, on the same site (the next step
+          // checks the page it leads to is one of the account's).
+          debug('followed the log in link')
+          await settled(page)
+          await settle(page)
         } else if (acct === item && !filledSomething && ways < 2 && password && (await clickOption(page, PASSWORD_WAY, NOT_PASSWORD_WAY))) {
           // The password form behind a choice ("Continue with email").
           ways++

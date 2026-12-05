@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.10)
+
+- `browser_login` started on a home page follows its "Log in" / "Sign in" link (once, never "Sign up"): Vercel signs in from `vercel.com` without a `url`.
+
 ### MCP (`@otpilot/mcp` 0.3.9)
 
 - **Sign in with Google, headless, with Google's own 2FA** (checked on Vercel, twice in a row: Google's password, its "approve on your phone" switched to the authenticator app, Google's code, Vercel's code, the dashboard). A field a page draws a moment after loading is waited for (once per page, only while a step is still expected); the code field of a 2FA step can be its only number field (Google's `type=tel name=Pin`), never a lone number field elsewhere (a bank's PIN); and the step after a provider sign-in (the site's 2FA) is filled whether or not a window is shown.

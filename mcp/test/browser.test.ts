@@ -21,6 +21,7 @@ let ssoPosts = 0
 let googleClicks = 0
 let emailedCodePosts = 0
 let bankPosts = 0
+let signups = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
@@ -93,6 +94,9 @@ beforeAll(async () => {
     // A bank's sign-in with a numeric PIN box: not a 2FA step, no code goes there.
     if (url.pathname === '/bank') return html('<h1>Online banking</h1><form method="post" action="/bank-post"><input type="tel" name="pin"><button>Enter</button></form>')
     if (url.pathname === '/bank-post') { bankPosts++; return html('posted') }
+    // A home page: its sign-in behind a "Log in" link, beside "Sign up".
+    if (url.pathname === '/home') return html('<nav><a href="/signup">Sign Up</a> <a href="/">Log In</a></nav><h1>Ship faster</h1>')
+    if (url.pathname === '/signup') { signups++; return html('<form><input name="email" type="email"><button>Create account</button></form>') }
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -284,6 +288,13 @@ describe('browser_login', () => {
     expect(r.status).toBe('needs_user')
     expect(bankPosts).toBe(0)
     expect(r.sent).toEqual([])
+  }, 40_000)
+
+  it('follows a home page\'s "Log in" link, never "Sign up"', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}home`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    expect(r.status).toBe('signed_in')
+    expect(signups).toBe(0)
   }, 40_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
