@@ -3,6 +3,7 @@ mod email;
 mod error;
 mod mcp_latest;
 mod middleware;
+mod report;
 mod routes;
 #[cfg(all(test, feature = "db-tests"))]
 mod test_support;
@@ -63,12 +64,12 @@ async fn main() -> anyhow::Result<()> {
                 release: sentry::release_name!(),
                 // Errors are what alerts us; performance traces would spend the
                 // plan's quota on every request (opt in with SENTRY_TRACES_SAMPLE_RATE).
-                traces_sample_rate: std::env::var("SENTRY_TRACES_SAMPLE_RATE")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0.0),
+                // Errors only: no performance traces, no logs (info / warn lines
+                // name users and teams), no request (paths carry invite tokens).
+                traces_sample_rate: 0.0,
                 send_default_pii: false,
-                enable_logs: true,
+                enable_logs: false,
+                before_send: Some(std::sync::Arc::new(report::scrub_event)),
                 ..Default::default()
             },
         ))
@@ -81,8 +82,14 @@ async fn main() -> anyhow::Result<()> {
         )
         .with(tracing_subscriber::fmt::layer())
         // tracing::error! (a db or internal error, an agent's tool error) → a
-        // Sentry event; warn / info → breadcrumbs on it. Nothing without SENTRY_DSN.
-        .with(sentry::integrations::tracing::layer())
+        // Sentry event, scrubbed (report.rs); nothing else is sent. Nothing
+        // at all without SENTRY_DSN.
+        .with(
+            sentry::integrations::tracing::layer().event_filter(|md| match *md.level() {
+                tracing::Level::ERROR => sentry::integrations::tracing::EventFilter::Event,
+                _ => sentry::integrations::tracing::EventFilter::Ignore,
+            }),
+        )
         .init();
 
     let db = db::connect().await?;
@@ -194,11 +201,6 @@ async fn main() -> anyhow::Result<()> {
         .merge(routes::agents::router())
         .layer(cors)
         .layer(TraceLayer::new_for_http())
-        // A Sentry hub per request, with its method and route on each event.
-        .layer(sentry::integrations::tower::SentryHttpLayer::new())
-        .layer(sentry::integrations::tower::NewSentryLayer::<
-            axum::extract::Request,
-        >::new_from_top())
         .with_state(state);
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "8082".to_string());

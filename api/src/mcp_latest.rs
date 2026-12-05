@@ -36,10 +36,23 @@ pub fn outdated(running: &str, latest: &str) -> bool {
     matches!((parse(running), parse(latest)), (Some(a), Some(b)) if a < b)
 }
 
+async fn read_capped(mut r: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    while let Some(chunk) = r.chunk().await.map_err(|e| e.to_string())? {
+        if out.len() + chunk.len() > max {
+            return Err("answer too large".into());
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
 pub fn spawn() {
     tokio::spawn(async {
+        // The registry only: no redirect followed anywhere else.
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("http client");
         loop {
@@ -49,7 +62,10 @@ pub fn spawn() {
                 .await
                 .and_then(|r| r.error_for_status())
             {
-                Ok(r) => match r.json::<serde_json::Value>().await {
+                // At most 256 KB read (the answer is a few KB).
+                Ok(r) => match read_capped(r, 256 * 1024).await.and_then(|b| {
+                    serde_json::from_slice::<serde_json::Value>(&b).map_err(|e| e.to_string())
+                }) {
                     Ok(v) => {
                         if let Some(ver) = v
                             .get("version")

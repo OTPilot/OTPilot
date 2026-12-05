@@ -1522,9 +1522,17 @@ async fn agent_event(
     }
     add_event(&mut tx, agent.agent_id, "error", Some(&body.tool), &detail).await?;
     tx.commit().await?;
-    // Alerts us (Sentry) to an error agents hit: already scrubbed by the MCP
-    // (no names, sites, emails or paths), never who the user is.
-    tracing::error!(tool = %body.tool, mcp = mcp_version(&headers).unwrap_or_default(), detail = %detail, "agent tool error");
+    // Alerts us (Sentry) to an error agents hit: scrubbed here too (the MCP's
+    // scrubbing is the client's), never who the user is, and at most a few an
+    // hour per agent so one can't spend the quota.
+    if state.rate_limiter.check(
+        &format!("agent-error-report:{}", agent.agent_id),
+        5,
+        std::time::Duration::from_secs(3600),
+    ) {
+        let mcp = mcp_version(&headers).unwrap_or_default();
+        tracing::error!(tool = %body.tool, mcp = %mcp, "agent tool error: {}", crate::report::scrub(&detail));
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
@@ -1567,27 +1575,7 @@ async fn agent_use(
     .bind(KEEP_USES)
     .execute(&mut *tx)
     .await?;
-    // Kept by day once agent_uses trims the detail: why a sign-in didn't
-    // finish is the MCP's fixed sentence after " · " (never a site).
-    let reason = if body.action == "login_attempt" {
-        body.detail
-            .split(" · ")
-            .nth(1)
-            .map(|r| r.chars().take(60).collect::<String>())
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    sqlx::query(
-        "INSERT INTO agent_usage_daily (agent_id, day, action, reason, uses)
-         VALUES ($1, (NOW() AT TIME ZONE 'UTC')::date, $2, $3, 1)
-         ON CONFLICT (agent_id, day, action, reason) DO UPDATE SET uses = agent_usage_daily.uses + 1",
-    )
-    .bind(agent.agent_id)
-    .bind(&body.action)
-    .bind(&reason)
-    .execute(&mut *tx)
-    .await?;
+    // Counted by day too: agent_usage_daily, by a trigger on agent_uses.
     sqlx::query("UPDATE agents SET last_used_at = NOW() WHERE id = $1")
         .bind(agent.agent_id)
         .execute(&mut *tx)
@@ -2159,6 +2147,8 @@ mod tests {
                 "login_attempt",
                 "a.example · still asking (wrong password?)",
             ),
+            // Not one of the MCP's fixed sentences: never kept as text.
+            ("login_attempt", "a.example · secret-ish text from a client"),
             ("run", "psql"),
         ] {
             let (s, _) = mcp(
@@ -2178,16 +2168,13 @@ mod tests {
         .fetch_all(&db.pool)
         .await
         .unwrap();
-        // Counts and the fixed reason only: never a site or a command.
+        // Counts and a fixed reason code only: never a site, a command or a client's text.
         assert_eq!(
             rows,
             vec![
                 ("browser_login".into(), "".into(), 2),
-                (
-                    "login_attempt".into(),
-                    "still asking (wrong password?)".into(),
-                    1
-                ),
+                ("login_attempt".into(), "other".into(), 1),
+                ("login_attempt".into(), "still_asking".into(), 1),
                 ("run".into(), "".into(), 1),
             ]
         );

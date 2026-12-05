@@ -5,13 +5,13 @@
 
 ### API
 
-- **Agent uses are kept by day** (`agent_usage_daily`, migration `0033`: agent, day, action, and for an unfinished sign-in the MCP's fixed reason; never a site or command), so a busy agent's history outlives `agent_uses`' last 200. Filled from what `agent_uses` still holds.
+- **Agent uses are kept by day** (`agent_usage_daily`, migration `0033`: agent, day, action, and for an unfinished sign-in a fixed reason code mapped from the MCP's sentences, `other` for anything else; never a site, command or client text), so a busy agent's history outlives `agent_uses`' last 200. Counted by a trigger on `agent_uses` (once, whichever instance wrote the use) and filled from what `agent_uses` still holds.
 - **The newest `@otpilot/mcp` on npm** is read every 6 hours (`mcp_latest.rs`) and returned by `GET /agents` (`mcp_latest`, and `mcp_outdated` per agent) and `GET /agent/grants`.
-- **Sentry gets the errors**: `tracing::error!` (database and internal errors, every 5xx) and an agent's tool error (`POST /agent/events`, already scrubbed) become Sentry events, each request with its method and route. Performance traces are off unless `SENTRY_TRACES_SAMPLE_RATE` is set (they'd spend the quota on every request).
+- **Sentry gets the errors**: `tracing::error!` (database and internal errors behind every 5xx) and an agent's tool error (`POST /agent/events`, at most 5 an hour per agent) become Sentry events, nothing else: no logs, no traces, no request (paths carry invite tokens), and every event scrubbed (`report.rs`: quoted text, URLs, emails, ids, tokens, paths, hosts, long numbers).
 
 ### MCP (`@otpilot/mcp` 0.3.12)
 
-- `list_accounts` tells the agent when a newer MCP is out, to tell the user to restart their app (`@latest` only loads again then): "OTPilot's MCP server 0.3.12 is out (this one is 0.3.5)…".
+- `list_accounts` tells the agent, once per session, when a newer MCP is out: restarting their app loads it when it runs `@otpilot/mcp@latest`, otherwise update it.
 
 ### Extension
 

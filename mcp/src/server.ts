@@ -236,6 +236,7 @@ export function buildServer(ctx: Ctx): McpServer {
     if (detail) void ctx.api.post('/agent/events', { kind: 'error', tool: name, detail }).catch(() => {})
   })
 
+  let updateTold = false
   // The app this server runs in, by the name people know it ("Claude Code").
   const CLIENTS: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude Desktop', 'local-agent-mode-otpilot': 'Claude Desktop', 'codex-mcp-client': 'Codex', 'cursor-vscode': 'Cursor', cursor: 'Cursor', pi: 'pi' }
   const clientName = () => { const n = server.server.getClientVersion()?.name || ''; return CLIENTS[n.toLowerCase()] || n }
@@ -247,9 +248,11 @@ export function buildServer(ctx: Ctx): McpServer {
   }, () => tool('list_accounts')(async () => {
     const { grants, usage, mcpLatest } = await listGrants(ctx.api, ctx.creds.privateJwk)
     // An older MCP than npm's: `@latest` only loads again when the client restarts.
-    const update = outdated(VERSION, mcpLatest)
-      ? `\nOTPilot's MCP server ${mcpLatest} is out (this one is ${VERSION}). Tell the user once: restart ${clientName() || 'your AI app'} to load it, with its sign-in fixes.`
+    // Once per session: a second list_accounts doesn't repeat it.
+    const update = !updateTold && outdated(VERSION, mcpLatest)
+      ? `\nOTPilot's MCP server ${mcpLatest} is out (this one is ${VERSION}). Tell the user: restarting ${clientName() || 'their AI app'} loads it when it runs @otpilot/mcp@latest; otherwise update it.`
       : ''
+    if (update) updateTold = true
     const notice = `${usage?.notice ? `\n${usage.notice}` : ''}${update}`
     if (!grants.length) return text(`No accounts allowed yet. Call request_access to ask the user for one.${notice}`)
     return text(`Accounts ${ctx.creds.name} may use:\n${grants.map(describe).join('\n')}${notice}`)

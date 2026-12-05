@@ -76,6 +76,7 @@ describe('MCP server', () => {
     const newer = `${x}.${y}.${z + 1}`
     const { call } = await connect([], undefined, null, { mcp_latest: newer })
     expect((await call('list_accounts')).text).toContain(`OTPilot's MCP server ${newer} is out (this one is ${VERSION})`)
+    expect((await call('list_accounts')).text).not.toContain('is out') // once per session
     for (const same of [VERSION, `${x}.${y}.${Math.max(0, z - 1)}`, 'garbage', null]) {
       const { call: c2 } = await connect([], undefined, null, { mcp_latest: same })
       expect((await c2('list_accounts')).text).not.toContain('is out')

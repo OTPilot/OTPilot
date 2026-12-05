@@ -1,19 +1,58 @@
 -- Agent uses per day, kept after agent_uses trims each agent to its last 200
--- (a busy agent reaches that in days): counts only, never a site or command.
--- `reason`: why a sign-in didn't finish (the MCP's fixed sentence), '' otherwise.
+-- (a busy agent reaches that in days): counts only. `reason` is a fixed code
+-- for why a sign-in didn't finish, mapped from the MCP's fixed sentences
+-- (anything else is 'other'); never a site, command or other text.
 CREATE TABLE agent_usage_daily (
   agent_id UUID    NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
   day      DATE    NOT NULL,
-  action   TEXT    NOT NULL,
-  reason   TEXT    NOT NULL DEFAULT '',
+  action   TEXT    NOT NULL CHECK (action IN ('browser_login', 'login_attempt', 'run', 'totp')),
+  reason   TEXT    NOT NULL DEFAULT '' CHECK (reason ~ '^[a-z0-9_]{0,24}$'),
   uses     INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (agent_id, day, action, reason)
 );
 
--- What agent_uses still holds.
+CREATE FUNCTION agent_use_reason(action TEXT, detail TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE AS $$
+  SELECT CASE
+    WHEN action <> 'login_attempt' THEN ''
+    ELSE CASE split_part(detail, ' · ', 2)
+      WHEN '' THEN 'unknown'
+      WHEN 'the site didn''t answer in time' THEN 'no_answer'
+      WHEN 'no sign-in form' THEN 'no_form'
+      WHEN 'bot check' THEN 'bot_check'
+      WHEN '2FA step it can''t fill' THEN '2fa_step'
+      WHEN 'no 2FA code allowed' THEN 'no_2fa_code'
+      WHEN 'only the 2FA code allowed' THEN 'password_not_allowed'
+      WHEN 'still asking (wrong password?)' THEN 'still_asking'
+      WHEN 'window closed' THEN 'window_closed'
+      WHEN 'stopped at the sign-in provider' THEN 'sso_step'
+      WHEN 'the site sent a code by email or SMS' THEN 'code_sent'
+      WHEN 'the site limited sign-ins for now' THEN 'limited'
+      WHEN 'the site said the password is wrong' THEN 'wrong_password'
+      WHEN 'the site answered with an error' THEN 'site_error'
+      ELSE 'other'
+    END
+  END
+$$;
+
+-- Every use is counted once, by whichever API instance wrote it (a rolling
+-- deploy's old instance too).
+CREATE FUNCTION agent_use_count() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  INSERT INTO agent_usage_daily (agent_id, day, action, reason, uses)
+  VALUES (NEW.agent_id, (NEW.created_at AT TIME ZONE 'UTC')::date, NEW.action, agent_use_reason(NEW.action, NEW.detail), 1)
+  ON CONFLICT (agent_id, day, action, reason) DO UPDATE SET uses = agent_usage_daily.uses + 1;
+  RETURN NEW;
+END $$;
+
+-- The backfill and the trigger see the same rows: none written in between.
+LOCK TABLE agent_uses IN SHARE ROW EXCLUSIVE MODE;
+
 INSERT INTO agent_usage_daily (agent_id, day, action, reason, uses)
-SELECT agent_id, (created_at AT TIME ZONE 'UTC')::date, action,
-       CASE WHEN action = 'login_attempt' THEN LEFT(split_part(detail, ' · ', 2), 60) ELSE '' END,
-       COUNT(*)
+SELECT agent_id, (created_at AT TIME ZONE 'UTC')::date, action, agent_use_reason(action, detail), COUNT(*)
 FROM agent_uses
+WHERE action IN ('browser_login', 'login_attempt', 'run', 'totp')
 GROUP BY 1, 2, 3, 4;
+
+CREATE TRIGGER agent_uses_count AFTER INSERT ON agent_uses
+FOR EACH ROW EXECUTE FUNCTION agent_use_count();
