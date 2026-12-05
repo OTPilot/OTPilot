@@ -20,6 +20,7 @@ let ssoPages = 0
 let ssoPosts = 0
 let googleClicks = 0
 let emailedCodePosts = 0
+let bankPosts = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
@@ -83,6 +84,15 @@ beforeAll(async () => {
     if (url.pathname === '/tokens-user') return form.get('identifier') === 'ops@acme.io'
       ? html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
       : html('wrong user')
+    // A form drawn a couple of seconds after the page loads (Google's password step).
+    if (url.pathname === '/late') return html(`<div id="slot"></div><script>setTimeout(() => { document.getElementById('slot').innerHTML =
+      '<form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>' }, 2500)</script>`)
+    // Google's code step: /challenge/totp, the code in <input type="tel" name="Pin">.
+    if (url.pathname === '/tel-pass') return html('<form method="post" action="/challenge/totp"><input type="password" name="pw"><button>Next</button></form>')
+    if (url.pathname === '/challenge/totp') return html('<h1>2-Step Verification</h1><form method="post" action="/otp-pin"><input type="tel" name="Pin"><button>Next</button></form>')
+    // A bank's sign-in with a numeric PIN box: not a 2FA step, no code goes there.
+    if (url.pathname === '/bank') return html('<h1>Online banking</h1><form method="post" action="/bank-post"><input type="tel" name="pin"><button>Enter</button></form>')
+    if (url.pathname === '/bank-post') { bankPosts++; return html('posted') }
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -165,6 +175,9 @@ beforeAll(async () => {
     // The 2FA code's page also holds a hidden sign-up form with its submit disabled.
     if (url.pathname === '/code-hidden-signup') return html(`<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"></form>
       <form style="display:none"><input name="new"><button type="submit" disabled>Create account</button></form>`)
+    if (url.pathname === '/otp-pin') return (await validCode(form.get('Pin')))
+      ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=pin-ok; Path=/' })
+      : html('bad code')
     if (url.pathname === '/otp') return (await validCode(form.get('code')))
       ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=signed-in; Path=/' })
       : html('bad code')
@@ -249,6 +262,28 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tokens`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
     expect(r.status).toBe('signed_in')
+  }, 40_000)
+
+  it('waits for a form the page draws a moment after loading', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}late`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    expect(r.status).toBe('signed_in')
+  }, 40_000)
+
+  it('finds the code field of a 2FA step by its being the step\'s only number field (Google: type=tel name=Pin)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tel-pass`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    expect(r.status).toBe('signed_in')
+    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=pin-ok')
+  }, 40_000)
+
+  it('a lone number field on a page that isn\'t a 2FA step gets no code', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bank`, outDir: tmpdir(), show: false })
+    expect(r.status).toBe('needs_user')
+    expect(bankPosts).toBe(0)
+    expect(r.sent).toEqual([])
   }, 40_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {

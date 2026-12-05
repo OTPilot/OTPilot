@@ -64,6 +64,24 @@ async function firstVisible(page: Page, selector: string): Promise<Locator | nul
   return null
 }
 
+/**
+ * The 2FA code field: one that says so (autocomplete, name), or, on a page
+ * that is a 2FA step (challenge()), its only numeric field showing (Google's
+ * `<input type="tel" name="Pin">`). Never a lone number field elsewhere (a
+ * bank's PIN on its sign-in page).
+ */
+async function codeField(page: Page): Promise<Locator | null> {
+  const named = await firstVisible(page, OTP)
+  if (named) return named
+  const numeric = page.locator('input[type="tel"], input[inputmode="numeric"]')
+  const shown: Locator[] = []
+  for (let i = 0; i < Math.min(await numeric.count(), 5); i++) {
+    const el = numeric.nth(i)
+    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 1000 }).catch(() => false)) shown.push(el)
+  }
+  return shown.length === 1 && (await challenge(page)) ? shown[0] : null
+}
+
 async function launch(headless: boolean): Promise<Browser> {
   const { chromium } = await import('playwright-core')
   const tries = [
@@ -399,7 +417,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 })
     await settle(page)
     debug(`loaded ${bare(page.url())}`)
-    const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await firstVisible(page, OTP))))
+    const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await codeField(page))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
       if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note, blocked: true, why: 'bot_check' }
@@ -421,6 +439,21 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
     let ways = 0
     let ssoClicked = false
+    // Pages already given time for a field to show (once each).
+    const waited = new Set<string>()
+    const fieldsShow = async (pg: Page, acct: VaultItem) => {
+      waited.add(bare(pg.url()))
+      const sel = acct.totp?.secret ? `${USER}, ${PASSWORD}, ${OTP}` : `${USER}, ${PASSWORD}`
+      const until = Date.now() + 8_000
+      while (Date.now() < until) {
+        if ((await firstVisible(pg, sel)) || (acct.totp?.secret && (await codeField(pg)))) return true
+        await pg.waitForTimeout(300)
+      }
+      // What the page has instead (kinds and names, never a value), to tell why.
+      if (process.env.OTPILOT_DEBUG) debug(`no field on ${bare(pg.url())}: ${await pg.evaluate(() => [...document.querySelectorAll('input')]
+        .map(i => `${i.type}/${i.name || i.id}/${i.getAttribute('autocomplete') || ''}/${i.getBoundingClientRect().width > 0 ? 'shown' : 'hidden'}`).join(' ')).catch(() => '?')}`)
+      return false
+    }
     // Clicks towards the authenticator app on a 2FA step showing another method.
     let switches = 0
     // "Sign in with Google / GitHub" for a site without a password form here,
@@ -449,7 +482,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
-      const otp = acct.totp?.secret ? await firstVisible(page, OTP) : null
+      const otp = acct.totp?.secret ? await codeField(page) : null
       const pass = await firstVisible(page, PASSWORD)
       debug(`step ${step} on ${bare(page.url())}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''} tried ${[...tried].join(',')}`)
       // The code once the password went in, even if the password field
@@ -493,7 +526,12 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         // The user allowed a provider for this login: with no password field
         // here, that first (a username-first form often leads to an emailed code).
         const viaProvider = acct === item && !!opts.sso?.length && !ssoClicked
-        if (viaProvider && !filledSomething && (await useProvider(page))) {
+        if (!user && (!filledSomething || lastStep === 'username' || acct !== item) && !waited.has(bare(page.url())) && (await fieldsShow(page, acct))) {
+          // A step that draws its field a moment after loading (Google's
+          // password and code pages): look again once it shows, before
+          // anything else (switching methods, giving up).
+          debug('a field showed up late')
+        } else if (viaProvider && !filledSomething && (await useProvider(page))) {
           ssoClicked = true
           await settled(page)
           await settle(page)
@@ -525,8 +563,20 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       }
       await settle(page)
     } }
-    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await firstVisible(page, OTP)))) }
+    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await codeField(page)))) }
+    // The step a page shows once the last one went through (a site's 2FA
+    // after signing in with a provider), for the same rules: each step once.
+    const nextField = async () => {
+      const at = accountAt(page.url())
+      if (!at) return false
+      const tried = triedFor(at)
+      return !!((lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
+        || (at.totp?.secret && (tried.has('password') || (at === item && ssoClicked)) && !tried.has('otp')
+          // Its code field, or a 2FA step showing another method first (drive switches it to the app).
+          && (!!(await codeField(page)) || (switches < 2 && (await challenge(page))))))
+    }
     await drive()
+    for (let again = 0; again < 3 && (await settled(page), await nextField()); again++) await drive()
     // In a visible window, a submit the site turned down (a bot check on the
     // button, a captcha under the form) is the person's to finish: OTPilot
     // never submits again, it waits for the page to move on, and fills a 2FA
@@ -536,18 +586,14 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     // A 2FA step after the password that OTPilot couldn't fill: no code in
     // this copy, or no way to the authenticator app.
     const secondStep = async () => lastStep === 'password' && !!accountAt(page.url())
-      && ((await challenge(page)) || !!(await firstVisible(page, OTP)))
+      && ((await challenge(page)) || !!(await codeField(page)))
     const pending = async () => (await asking()) || (!!accountAt(page.url())
       && ((lastStep === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
     if (!headless && filledSomething && (await pending())) {
       while (humanLeft() > 0 && (await pending())) {
         // The next step showed up once the person got through: OTPilot fills
         // it (each step still submitted once).
-        const at = accountAt(page.url())
-        const tried = at ? triedFor(at) : new Set()
-        const next = at && ((lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
-          || (at.totp?.secret && tried.has('password') && !tried.has('otp') && (await firstVisible(page, OTP))))
-        if (next) { await drive(); continue }
+        if (await nextField()) { await drive(); continue }
         await page.waitForTimeout(1000)
       }
       await settle(page)
