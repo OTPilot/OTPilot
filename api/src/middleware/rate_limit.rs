@@ -11,7 +11,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 pub struct RateLimiter {
-    inner: Mutex<HashMap<String, (Instant, u32)>>,
+    /// key → (window start, hits, that key's window).
+    inner: Mutex<HashMap<String, (Instant, u32, Duration)>>,
 }
 
 impl RateLimiter {
@@ -28,15 +29,17 @@ impl RateLimiter {
         let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
 
         // Opportunistic cleanup so the map can't grow unboundedly: when it gets
-        // large, drop every entry whose window has already elapsed.
+        // large, drop every entry whose own window has elapsed (never by the
+        // caller's: a 60 s check must not reset an hourly counter).
         if map.len() > 10_000 {
-            map.retain(|_, (start, _)| now.duration_since(*start) <= window);
+            map.retain(|_, (start, _, w)| now.duration_since(*start) <= *w);
         }
 
-        let entry = map.entry(key.to_string()).or_insert((now, 0));
+        let entry = map.entry(key.to_string()).or_insert((now, 0, window));
         if now.duration_since(entry.0) > window {
-            *entry = (now, 0);
+            *entry = (now, 0, window);
         }
+        entry.2 = window;
         entry.1 += 1;
         entry.1 <= max
     }
@@ -51,6 +54,21 @@ impl Default for RateLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_window_never_resets_a_long_one_when_cleaning_up() {
+        let rl = RateLimiter::new();
+        let hour = Duration::from_secs(3600);
+        assert!(rl.check("hourly", 1, hour));
+        // Fill the map past the cleanup size with a short window.
+        for i in 0..10_001 {
+            rl.check(&format!("short{i}"), 5, Duration::from_nanos(1));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+        rl.check("trigger", 5, Duration::from_nanos(1));
+        // Still counted: the second hit in the hour is over the limit.
+        assert!(!rl.check("hourly", 1, hour));
+    }
 
     #[test]
     fn allows_up_to_max_then_blocks() {

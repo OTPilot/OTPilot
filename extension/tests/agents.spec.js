@@ -854,6 +854,14 @@ test('an agent shows the client it runs in, and can be renamed', async ({ contex
   await page.evaluate(id => { const a = fakeAgents.agents.get(id); a.mcp_version = '0.3.4'; a.platform = 'win32 x64 · Node 22.12.0'; }, agentId);
   await page.evaluate(() => renderAgentsPanel());
   await expect(detail.locator('.ag-head .ag-runtime')).toHaveText('MCP 0.3.4 · Windows');
+  // A newer MCP on npm: restart the app it runs in to load it.
+  await page.evaluate(id => { fakeAgents.mcpLatest = '0.3.11'; fakeAgents.agents.get(id).mcp_outdated = true; }, agentId);
+  await page.evaluate(() => renderAgentsPanel());
+  await expect(detail.locator('.ag-head .ag-runtime')).toHaveText('MCP 0.3.4 · Windows');
+  const update = detail.locator('.ag-head .ag-update');
+  await expect(update).toHaveText('0.3.11 available: restart Claude Code to load it, or update it if its version is pinned.');
+  // Wraps in the popup's width: nothing clipped.
+  expect(await update.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await openMenuItem(page, 'Rename');
   await detail.locator('.ag-rename').fill('Claude Code (work)');
   await detail.locator('.ag-rename').press('Enter');
@@ -861,6 +869,29 @@ test('an agent shows the client it runs in, and can be renamed', async ({ contex
   await detail.locator('.ag-back').click();
   await expect(detail.locator('.ag-row[data-agent]')).toContainText('Claude Code (work)');
   expect(await page.evaluate(id => fakeAgents.agents.get(id).name, agentId)).toBe('Claude Code (work)');
+});
+
+test('an agent unused for a month says so, and offers to revoke it', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await page.evaluate(async () => {
+    const old = await fakeAgents.addAgent({ name: 'Old pi', status: 'active' });
+    const fresh = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    const day = 86400e3;
+    old.created_at = old.approved_at = new Date(Date.now() - 60 * day).toISOString();
+    old.last_used_at = new Date(Date.now() - 31 * day).toISOString();
+    fresh.last_used_at = new Date(Date.now() - 2 * day).toISOString();
+    for (const a of [old, fresh]) await Agents.pin({ id: a.id, public_key: a.public_key });
+    return { old: old.id, fresh: fresh.id };
+  });
+  await page.click('#nav-agents');
+  const detail = page.locator('#agents-detail');
+  await expect(detail.locator(`.ag-row[data-agent="${ids.old}"] .ag-pill`, { hasText: 'Unused' })).toBeVisible();
+  await expect(detail.locator(`.ag-row[data-agent="${ids.fresh}"] .ag-pill`, { hasText: 'Unused' })).toHaveCount(0);
+  await detail.locator(`.ag-row[data-agent="${ids.old}"]`).click();
+  await expect(detail.locator('.ag-stale')).toContainText('Not used since');
+  await detail.locator('[data-act=revoke-stale]').click();
+  await page.locator('.ag-modal [data-act=revoke]').click();
+  await expect.poll(() => page.evaluate(id => fakeAgents.agents.has(id), ids.old)).toBe(false);
 });
 
 test('renaming: Cancel and Escape send nothing, a refresh never redraws over the typed name', async ({ context, extensionId }) => {

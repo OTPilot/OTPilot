@@ -44,8 +44,8 @@ export class PendingApproval extends Error {
 }
 
 /** The grants (labels only: a listed copy is never opened) and the Free plan's uses. */
-export async function listGrants(api: Api, privateJwk: JsonWebKey): Promise<{ grants: Grant[]; usage: Usage | null }> {
-  const { grants, usage } = await api.get<{ grants: GrantRow[]; usage?: Usage | null }>('/agent/grants')
+export async function listGrants(api: Api, privateJwk: JsonWebKey): Promise<{ grants: Grant[]; usage: Usage | null; mcpLatest: string | null }> {
+  const { grants, usage, mcp_latest } = await api.get<{ grants: GrantRow[]; usage?: Usage | null; mcp_latest?: string | null }>('/agent/grants')
   const out: Grant[] = []
   for (const g of grants) {
     try {
@@ -65,7 +65,16 @@ export async function listGrants(api: Api, privateJwk: JsonWebKey): Promise<{ gr
       // Not for this key (re-keyed elsewhere): skipped, the user sees it in the extension.
     }
   }
-  return { grants: out, usage: usage ?? null }
+  return { grants: out, usage: usage ?? null, mcpLatest: typeof mcp_latest === 'string' ? mcp_latest : null }
+}
+
+/** Whether `running` (x.y.z) is older than `latest` (x.y.z); anything else: no. */
+export function outdated(running: string, latest: string | null): boolean {
+  const parse = (v: string) => (/^\d+\.\d+\.\d+$/.test(v) ? v.split('.').map(Number) : null)
+  const a = parse(running), b = latest ? parse(latest) : null
+  if (!a || !b) return false
+  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i]
+  return false
 }
 
 export async function loadGrants(api: Api, privateJwk: JsonWebKey): Promise<Grant[]> {
