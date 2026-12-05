@@ -97,6 +97,12 @@ beforeAll(async () => {
     // A home page: its sign-in behind a "Log in" link, beside "Sign up".
     if (url.pathname === '/home') return html('<nav><a href="/signup">Sign Up</a> <a href="/">Log In</a></nav><h1>Ship faster</h1>')
     if (url.pathname === '/signup') { signups++; return html('<form><input name="email" type="email"><button>Create account</button></form>') }
+    // x.com when it limits sign-ins: the username step answers with a notice.
+    if (url.pathname === '/limit-user') return html('<form method="post" action="/limit-user"><input name="email" type="email" autocomplete="username"><p>' + (data ? 'We’ve temporarily limited your login. Please try again later.' : '') + '</p><button>Next</button></form>')
+    // A rejected password, said on the page.
+    if (url.pathname === '/wrong-pass') return html('<form method="post" action="/wrong-pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>' + (data ? 'Incorrect password. Try again.' : '') + '</p><button>Sign in</button></form>')
+    // x.com refusing a headless browser: an error status, no page.
+    if (url.pathname === '/refuse') { res.writeHead(403); return res.end() }
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -297,6 +303,17 @@ describe('browser_login', () => {
     expect(signups).toBe(0)
   }, 40_000)
 
+  it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {
+    if (!browserOk) ctx.skip()
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}wrong-pass`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+  }, 60_000)
+
+  it('a site refusing the browser with an error status is a check a window may pass, not a crash', async ctx => {
+    if (!browserOk) ctx.skip()
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}refuse`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', blocked: true })
+  }, 40_000)
+
   it('never clicks a sign-in link sent by email', async ctx => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}magic`, outDir: tmpdir() })
@@ -444,7 +461,8 @@ describe('browser_login', () => {
     it('one that answers late with a rejection is a rejection, not a site that never answered', async ctx => {
       if (!browserOk) ctx.skip()
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold-reject`, outDir: tmpdir(), show: false })
-      expect(r).toMatchObject({ status: 'needs_user', why: 'still_asking' })
+      // The page says why: a wrong password (never "didn't answer").
+      expect(r).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
     }, 60_000)
 
     it("never holds a 2FA code's Enter for a hidden form's disabled button (the code would expire)", async ctx => {

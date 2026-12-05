@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.11)
+
+- **`browser_login` says what the site said** instead of "still asking": sign-ins temporarily limited (too many attempts, unusual activity: `limited`, and the agent is told not to retry, which makes it last longer) or a wrong username / password (`wrong_password`). A site answering the browser with an error status before its sign-in (x.com with a headless browser) is retried in a visible window, like a bot check (`site_error`), instead of failing with Playwright's error.
+
 
 ## v2.1.16
 
