@@ -6,6 +6,8 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
+- 2.1.16: an AI agent can "Sign in with Google" or "with GitHub" for an account when you allow it (sites like Vercel without a password), the provider's password used only on its own sign-in page and its session never handed to the agent; an agent's page shows the OTPilot MCP version and system it runs on
+- 2.1.15: optional sign-in as soon as a sign-in page loads; auto-fill settings in one place; deleting an item deletes it right away; a team member sees only the owner and the teammates they share something with
 - 2.1.14: sharing redone like the Agents view (who has each item, in the editor and on Home; give a teammate or a collection everything, the sign-in, chosen fields or live 2FA codes without the secret); live 2FA codes for a collection, including whoever joins it later; Team in two tabs (members, invitations and seats; collections)
 - 2.1.13: security questions kept with a login and filled when a site asks them; sign-in forms inside a frame of the same site (App Store Connect's Apple ID) are filled and saved
 - 2.1.12: a cleaner Agents view (agents, requests, activity); an agent waiting shows a card on the page you're on; an agent's permissions can be edited from the login, and an agent asking for more of an account updates it; Instagram's 2FA code is filled

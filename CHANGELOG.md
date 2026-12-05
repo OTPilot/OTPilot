@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+
+## v2.1.16
+
 ### MCP (`@otpilot/mcp` 0.3.10)
 
 - `browser_login` started on a home page follows its "Log in" / "Sign in" link (once, never "Sign up"): Vercel signs in from `vercel.com` without a `url`.
