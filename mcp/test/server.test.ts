@@ -9,13 +9,13 @@ import { FakeApi, grantRow, loginItem, openFrom } from './helpers.js'
 
 beforeAll(() => { openRetry.ms = 1 })
 
-async function connect(grants: object[], extra: (m: string, p: string, b: any) => { status?: number; body: unknown } | undefined = () => undefined, usage: unknown = null) {
+async function connect(grants: object[], extra: (m: string, p: string, b: any) => { status?: number; body: unknown } | undefined = () => undefined, usage: unknown = null, more: object = {}) {
   const keys = await generateKeyPair()
   const rows = await Promise.all(grants.map((g: any) => grantRow(g.item, keys.publicKey, g)))
   const uses: any[] = []
   const opens: any[] = []
   const api = new FakeApi((m, p, b) => {
-    if (p === '/agent/grants') return { body: { grants: rows, usage } }
+    if (p === '/agent/grants') return { body: { grants: rows, usage, ...more } }
     if (p === '/agent/uses') { uses.push(b); return { body: { ok: true } } }
     if (p === '/agent/grants/open') { opens.push(b); return extra(m, p, b) ?? openFrom(rows, b) }
     return extra(m, p, b)
@@ -68,6 +68,26 @@ describe('MCP server', () => {
     const r = await call('list_accounts')
     expect(r.text).toContain('"GitHub" (github.com): 2FA code')
     expect(r.text).not.toContain('JBSWY3DPEHPK3PXP')
+  })
+
+  it('tells the agent once when a newer MCP is out (the client has to restart to load it)', async () => {
+    const { VERSION } = await import('../src/api.js')
+    const [x, y, z] = VERSION.split('.').map(Number)
+    const newer = `${x}.${y}.${z + 1}`
+    const { call } = await connect([], undefined, null, { mcp_latest: newer })
+    expect((await call('list_accounts')).text).toContain(`OTPilot's MCP server ${newer} is out (this one is ${VERSION})`)
+    for (const same of [VERSION, `${x}.${y}.${Math.max(0, z - 1)}`, 'garbage', null]) {
+      const { call: c2 } = await connect([], undefined, null, { mcp_latest: same })
+      expect((await c2('list_accounts')).text).not.toContain('is out')
+    }
+  })
+
+  it('compares versions as numbers', async () => {
+    const { outdated } = await import('../src/grants.js')
+    expect(outdated('0.3.5', '0.3.11')).toBe(true)
+    expect(outdated('0.3.11', '0.3.11')).toBe(false)
+    expect(outdated('0.4.0', '0.3.11')).toBe(false)
+    expect(outdated('0.3.5', null)).toBe(false)
   })
 
   it('run: env from references, output scrubbed, use reported', async () => {

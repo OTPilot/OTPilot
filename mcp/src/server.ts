@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Api, ApiError, VERSION } from './api.js'
 import { browserLogin, sessionDir, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
-import { allows, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
+import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -236,13 +236,21 @@ export function buildServer(ctx: Ctx): McpServer {
     if (detail) void ctx.api.post('/agent/events', { kind: 'error', tool: name, detail }).catch(() => {})
   })
 
+  // The app this server runs in, by the name people know it ("Claude Code").
+  const CLIENTS: Record<string, string> = { 'claude-code': 'Claude Code', 'claude-ai': 'Claude Desktop', 'local-agent-mode-otpilot': 'Claude Desktop', 'codex-mcp-client': 'Codex', 'cursor-vscode': 'Cursor', cursor: 'Cursor', pi: 'pi' }
+  const clientName = () => { const n = server.server.getClientVersion()?.name || ''; return CLIENTS[n.toLowerCase()] || n }
+
   server.registerTool('list_accounts', {
     title: 'List allowed accounts',
     description: 'The accounts the user allowed this agent to use, with what each allows. Names only, never values. Never counts as a use; on the Free plan it also says how many uses are left this month.',
     inputSchema: {},
   }, () => tool('list_accounts')(async () => {
-    const { grants, usage } = await listGrants(ctx.api, ctx.creds.privateJwk)
-    const notice = usage?.notice ? `\n${usage.notice}` : ''
+    const { grants, usage, mcpLatest } = await listGrants(ctx.api, ctx.creds.privateJwk)
+    // An older MCP than npm's: `@latest` only loads again when the client restarts.
+    const update = outdated(VERSION, mcpLatest)
+      ? `\nOTPilot's MCP server ${mcpLatest} is out (this one is ${VERSION}). Tell the user once: restart ${clientName() || 'your AI app'} to load it, with its sign-in fixes.`
+      : ''
+    const notice = `${usage?.notice ? `\n${usage.notice}` : ''}${update}`
     if (!grants.length) return text(`No accounts allowed yet. Call request_access to ask the user for one.${notice}`)
     return text(`Accounts ${ctx.creds.name} may use:\n${grants.map(describe).join('\n')}${notice}`)
   }))

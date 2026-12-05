@@ -3,6 +3,21 @@
 
 ## Unreleased
 
+### API
+
+- **Agent uses are kept by day** (`agent_usage_daily`, migration `0033`: agent, day, action, and for an unfinished sign-in the MCP's fixed reason; never a site or command), so a busy agent's history outlives `agent_uses`' last 200. Filled from what `agent_uses` still holds.
+- **The newest `@otpilot/mcp` on npm** is read every 6 hours (`mcp_latest.rs`) and returned by `GET /agents` (`mcp_latest`, and `mcp_outdated` per agent) and `GET /agent/grants`.
+- **Sentry gets the errors**: `tracing::error!` (database and internal errors, every 5xx) and an agent's tool error (`POST /agent/events`, already scrubbed) become Sentry events, each request with its method and route. Performance traces are off unless `SENTRY_TRACES_SAMPLE_RATE` is set (they'd spend the quota on every request).
+
+### MCP (`@otpilot/mcp` 0.3.12)
+
+- `list_accounts` tells the agent when a newer MCP is out, to tell the user to restart their app (`@latest` only loads again then): "OTPilot's MCP server 0.3.12 is out (this one is 0.3.5)…".
+
+### Extension
+
+- An agent's page says when its MCP is out of date ("0.3.12 available: restart Claude Desktop"), its row an "Update" pill.
+- **An agent unused for 30 days** (or never used a month after connecting) shows "Unused" in the list, and its page says since when, that it still holds its accounts, and offers to revoke it.
+
 ### Extension
 
 - **Sync no longer retries the same rejected edit forever.** An edit the server answered with 409 (it moved on) waits for the next pull to settle it, but a pull only brings revisions after the cursor: with the cursor already past that item (sync state from another server, as when a development build switches API), it never came, and the same 409 repeated on every sync (12 items, every 5 minutes, seen in production). The cursor now goes back to before the server's revision (`pullFromBefore`), for deletions too.

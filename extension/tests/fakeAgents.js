@@ -69,6 +69,7 @@ export function installFakeAgents(page, { free = false } = {}) {
           requests: [...S.requests.values()].filter(r => r.status === 'pending'),
           activity: S.uses,
           limits: S.limits,
+          ...(S.mcpLatest ? { mcp_latest: S.mcpLatest } : {}),
           ...(S.usage === undefined ? {} : { usage: S.usage }),
         });
       }
