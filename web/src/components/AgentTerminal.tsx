@@ -15,7 +15,7 @@ const lines: { kind: 'user' | 'tool' | 'more' | 'out' | 'ok' | 'wait' | 'say' | 
   { kind: 'ok', text: 'signed_in — session: .otpilot/acme-staging-3f2c.json' },
   { kind: 'blank', text: '' },
   { kind: 'tool', text: 'context = await browser.newContext({ storageState: ".otpilot/acme-staging-3f2c.json" })' },
-  { kind: 'more', text: '(await context.newPage()).goto("https://staging.acme.io/payments")' },
+  { kind: 'more', text: 'page = await context.newPage(); await page.goto("https://staging.acme.io/payments")' },
   { kind: 'out', text: '200 · 14 payments listed' },
   { kind: 'blank', text: '' },
   { kind: 'tool', text: 'otpilot.run({ command: "psql -h db.staging -c \'select count(*) from payments\'",' },
