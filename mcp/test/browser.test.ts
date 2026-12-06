@@ -106,6 +106,9 @@ beforeAll(async () => {
     // Cloudflare's dashboard: a Turnstile check in the form (its response field empty), the submit goes nowhere.
     if (url.pathname === '/turnstile') return html(`<form onsubmit="event.preventDefault()"><input name="email" type="email" autocomplete="username"><input type="password" name="pw">
       <input type="hidden" name="cf_challenge_response" value=""><button>Log in</button></form>`)
+    // A sign-in with a wrong password beside a sign-up form whose captcha nobody touched: the sign-in's error counts.
+    if (url.pathname === '/signup-captcha') return html(`<form method="post" action="/signup-captcha"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>` + (data ? 'Incorrect password.' : '') + `</p><button>Sign in</button></form>
+      <form style="display:none"><input name="new"><textarea name="g-recaptcha-response"></textarea><button>Sign up</button></form>`)
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -321,6 +324,11 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir: tmpdir(), show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
+  }, 60_000)
+
+  it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
+    if (!browserOk) ctx.skip()
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {

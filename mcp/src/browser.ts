@@ -210,10 +210,14 @@ const botCheck = (page: Page) => page.evaluate(() =>
  * response field is in the page, empty until the check passes. A submit then
  * waits forever, which isn't a site waking up.
  */
-export const unsolvedCheck = (page: Page) => page.evaluate(() =>
-  [...document.querySelectorAll('input[name="cf-turnstile-response"], input[name="cf_challenge_response"], input[name*="turnstile" i], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
-    .some(el => !(el as HTMLInputElement).value),
-).catch(() => false)
+export const unsolvedCheck = (page: Page) => page.evaluate(() => {
+  // Only the sign-in form's own check (the form holding the password field):
+  // a sign-up form's unused captcha beside it says nothing about this sign-in.
+  const pass = document.querySelector('input[type="password"]')
+  const scope: ParentNode = pass?.closest('form') || document
+  return [...scope.querySelectorAll('input[name="cf-turnstile-response"], input[name="cf_challenge_response"], input[name*="turnstile" i], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
+    .some(el => !(el as HTMLInputElement).value)
+}).catch(() => false)
 
 /**
  * A second step after the password: the address (/two-factor, /mfa, /webauthn…)
@@ -683,7 +687,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         why = 'bot_check'
         note = headless
           ? 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that a browser no one sees can\'t pass. Call browser_login with show_browser: true so the user can clear it, or ask the user to sign in.'
-          : 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that nobody cleared in the window OTPilot opened. Ask the user to clear it there, or to sign in.'
+          : 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that nobody cleared in time in the window OTPilot opened (now closed). Call browser_login with show_browser: true again when the user is ready to clear it, or ask the user to sign in.'
       }
       // What the page itself says (limited, wrong password), when nothing more specific is known.
       const said = filledSomething && !note && !checked && !unsolved && !!accountAt(page.url()) ? await siteSays(page) : null
