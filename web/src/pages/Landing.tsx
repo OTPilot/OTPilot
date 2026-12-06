@@ -18,15 +18,15 @@ export default function Landing() {
     <div className="min-h-screen bg-[#0a0a0f]">
       <Seo
         title="OTPilot — Password manager with built-in 2FA"
-        description="Password manager with built-in 2FA for Chrome. Fills your password and your 2FA code on any login page, and gives AI agents agentic sign-in without seeing your passwords. End-to-end encrypted, free to start."
+        description="Password manager with built-in 2FA for Chrome, and the authenticator your AI agents can use: fills your password and 2FA code on sign-in pages, and signs your agents in to 2FA accounts without handing them the password. End-to-end encrypted, free to start."
         path="/"
       />
       <Navbar />
       <Hero />
+      <AgentsSection />
       <TeamTwoFactor />
       <Showcase />
       <SecuritySection />
-      <AgentsSection />
       <Features />
       <HowItWorks />
       <Pricing />
