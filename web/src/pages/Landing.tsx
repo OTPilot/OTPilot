@@ -23,10 +23,10 @@ export default function Landing() {
       />
       <Navbar />
       <Hero />
+      <AgentsSection />
       <TeamTwoFactor />
       <Showcase />
       <SecuritySection />
-      <AgentsSection />
       <Features />
       <HowItWorks />
       <Pricing />

@@ -19,6 +19,12 @@ const SOLUTIONS = [
       { label: 'Team password sharing', href: '/#team-sharing', text: 'Share logins and collections, end-to-end encrypted.' },
     ],
   },
+  {
+    heading: 'For agents & automation',
+    items: [
+      { label: '2FA for AI agents', href: '/2fa-for-ai-agents', text: 'Jobs that sign in with 2FA, without the agent seeing the secrets.', tag: 'New' },
+    ],
+  },
 ]
 
 const LINKS = [
@@ -50,10 +56,10 @@ function NewTag() {
   )
 }
 
-function OnlyTag() {
+function OnlyTag({ text }: { text: string }) {
   return (
     <span className="px-[7px] py-px rounded-full border border-teal-400/35 bg-teal-500/10 text-teal-400 text-[10px] font-semibold tracking-wide uppercase whitespace-nowrap">
-      Only in OTPilot
+      {text}
     </span>
   )
 }
@@ -155,7 +161,7 @@ function SolutionsMenu() {
         ref={menuRef}
         id={menuId}
         hidden={!open}
-        className="absolute top-full -left-2 w-[560px] p-4 grid grid-cols-2 gap-x-5 gap-y-1 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/50"
+        className="absolute top-full -left-2 w-[820px] p-4 grid grid-cols-3 gap-x-5 gap-y-1 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/50"
       >
         {SOLUTIONS.map(group => (
           <div key={group.heading}>
@@ -169,14 +175,14 @@ function SolutionsMenu() {
               >
                 <span className="flex items-center gap-2 text-sm font-semibold text-zinc-100">
                   {item.label}
-                  {'tag' in item && <OnlyTag />}
+                  {'tag' in item && item.tag && <OnlyTag text={item.tag} />}
                 </span>
                 <span className="block mt-0.5 text-xs leading-snug text-zinc-500">{item.text}</span>
               </a>
             ))}
           </div>
         ))}
-        <div className="col-span-2 mt-2 pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <div className="col-span-3 mt-2 pt-2 border-t border-white/8 flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <a href="/#developers" onClick={() => setOpen(false)} className="inline-flex items-center min-h-11 px-2 text-[13px] text-zinc-400 hover:text-white transition-colors">
             Developers — SSH keys, API keys, .env files
           </a>
@@ -291,7 +297,7 @@ export default function Navbar() {
             {group.items.map(item => (
               <a key={item.label} href={item.href} onClick={closeMobile} className="flex items-center gap-2 min-h-11 text-sm text-zinc-200 hover:text-white">
                 {item.label}
-                {'tag' in item && <OnlyTag />}
+                {'tag' in item && item.tag && <OnlyTag text={item.tag} />}
               </a>
             ))}
           </div>

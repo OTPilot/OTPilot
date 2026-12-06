@@ -90,7 +90,13 @@ export default function AgentsSection() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
               </svg>
             </a>
-            <span className="inline-flex items-center justify-center px-4 py-3 text-sm text-zinc-500">
+            <a
+              href="/2fa-for-ai-agents"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-violet-400/30 text-sm font-medium text-violet-200 hover:border-violet-300/60 hover:text-white transition-colors"
+            >
+              Automation use cases
+            </a>
+            <span className="inline-flex items-center justify-center px-2 py-3 text-sm text-zinc-500">
               Included in the free plan
             </span>
           </div>

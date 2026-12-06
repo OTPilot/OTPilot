@@ -11,6 +11,7 @@ const COLUMNS: { title: string; links: { href: string; label: string; external?:
     links: [
       { href: '/#features', label: 'Features' },
       { href: '/ai-agents', label: 'AI agents' },
+      { href: '/2fa-for-ai-agents', label: '2FA for AI agents' },
       { href: '/#pricing', label: 'Pricing' },
       { href: '/#faq', label: 'FAQ' },
       { href: '/#security', label: 'Security' },
