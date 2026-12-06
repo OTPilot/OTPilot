@@ -205,6 +205,17 @@ const botCheck = (page: Page) => page.evaluate(() =>
 ).catch(() => false)
 
 /**
+ * A Cloudflare Turnstile (or similar) check inside the sign-in form, not
+ * solved: its widget may be invisible or in a closed shadow root, but its
+ * response field is in the page, empty until the check passes. A submit then
+ * waits forever, which isn't a site waking up.
+ */
+export const unsolvedCheck = (page: Page) => page.evaluate(() =>
+  [...document.querySelectorAll('input[name="cf-turnstile-response"], input[name="cf_challenge_response"], input[name*="turnstile" i], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
+    .some(el => !(el as HTMLInputElement).value),
+).catch(() => false)
+
+/**
  * A second step after the password: the address (/two-factor, /mfa, /webauthn…)
  * or the page's title and headings say so. Never the whole text: a signed-in
  * page may mention 2FA in its settings.
@@ -664,8 +675,18 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       const slow = filledSomething && !note && wait.slow
       // A bot check that showed up once something was sent (a captcha under the form).
       const checked = filledSomething && !note && covers(page.url()) && (await botCheck(page))
+      if (process.env.OTPILOT_DEBUG) debug(`not finished on ${bare(page.url())}: ${await page.evaluate(() => [...document.querySelectorAll('input, textarea')]
+        .map(i => `${(i as HTMLInputElement).type}/${(i as HTMLInputElement).name || i.id}/${(i as HTMLInputElement).value ? 'filled' : 'empty'}`).join(' ')).catch(() => '?')}`)
+      // A check in the form that never passed (Cloudflare's Turnstile): what kept the submit waiting.
+      const unsolved = filledSomething && !note && !checked && !!accountAt(page.url()) && (await unsolvedCheck(page))
+      if (unsolved) {
+        why = 'bot_check'
+        note = headless
+          ? 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that a browser no one sees can\'t pass. Call browser_login with show_browser: true so the user can clear it, or ask the user to sign in.'
+          : 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that nobody cleared in the window OTPilot opened. Ask the user to clear it there, or to sign in.'
+      }
       // What the page itself says (limited, wrong password), when nothing more specific is known.
-      const said = filledSomething && !note && !checked && !!accountAt(page.url()) ? await siteSays(page) : null
+      const said = filledSomething && !note && !checked && !unsolved && !!accountAt(page.url()) ? await siteSays(page) : null
       if (said === 'limited') {
         why = 'limited'
         note = 'The site says it has temporarily limited sign-ins (too many attempts). Don\'t call browser_login again for now: retrying makes it last longer. Tell the user to try later.'

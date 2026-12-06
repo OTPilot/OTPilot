@@ -3,6 +3,10 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.13)
+
+- **A bot check inside the sign-in form is reported as one** (Cloudflare's Turnstile: its response field `cf_challenge_response` / `cf-turnstile-response`, or a reCAPTCHA / hCaptcha response, still empty): `bot_check`, with what to do (a window with `show_browser: true`, or the user signs in), instead of "the site didn't answer in 60 s (it may be waking up)" (seen on dash.cloudflare.com). The skill tells the agent to relay the note's reason to the user. `OTPILOT_DEBUG` lists a stuck page's fields (kinds, names, filled or empty; never a value).
+
 
 ## v2.1.17
 

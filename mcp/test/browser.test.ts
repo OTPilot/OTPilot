@@ -103,6 +103,9 @@ beforeAll(async () => {
     if (url.pathname === '/wrong-pass') return html('<form method="post" action="/wrong-pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>' + (data ? 'Incorrect password. Try again.' : '') + '</p><button>Sign in</button></form>')
     // x.com refusing a headless browser: an error status, no page.
     if (url.pathname === '/refuse') { res.writeHead(403); return res.end() }
+    // Cloudflare's dashboard: a Turnstile check in the form (its response field empty), the submit goes nowhere.
+    if (url.pathname === '/turnstile') return html(`<form onsubmit="event.preventDefault()"><input name="email" type="email" autocomplete="username"><input type="password" name="pw">
+      <input type="hidden" name="cf_challenge_response" value=""><button>Log in</button></form>`)
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
@@ -313,6 +316,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}refuse`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', blocked: true })
   }, 40_000)
+
+  it('says a sign-in is stuck on a Turnstile check, not that the site is waking up', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir: tmpdir(), show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
+  }, 60_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
     if (!browserOk) ctx.skip()
