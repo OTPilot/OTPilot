@@ -599,7 +599,7 @@ export const GUIDES: Guide[] = [
         h2: 'Option 1: start from a signed-in session',
         paragraphs: ['Best when the tests are about what comes after the login. The agent asks OTPilot to sign in once, and every test reuses that session.'],
         steps: [
-          'Connect your agent (Claude Code, Codex, Cursor…) to OTPilot and allow it the test account, with its whole sign-in: see AI agents on otpilot.app for the setup.',
+          'Connect your agent (Claude Code, Codex, Cursor…) to OTPilot and allow it the test account with its whole sign-in (browser_login needs it; the 2FA code alone isn\'t enough): see AI agents on otpilot.app for the setup.',
           'Ask the agent to sign in to the account with OTPilot\'s browser_login tool. OTPilot fills the username, password and 2FA code on the account\'s own site and returns the path of a Playwright storageState file.',
           'Load that file in Playwright: browser.newContext({ storageState: \'<the path>\' }), or storageState in playwright.config.ts. Every test starts signed in.',
         ],
@@ -609,7 +609,7 @@ export const GUIDES: Guide[] = [
         h2: 'Option 2: a fresh code when the test signs in itself',
         paragraphs: ['Best when the login flow is what you are testing. The agent runs your tests through OTPilot\'s run tool, which puts the account\'s values in environment variables for that one command.'],
         steps: [
-          'Allow the agent the test account (its sign-in, or just the 2FA code), and optionally limit it to the npx command.',
+          'Allow the agent the test account with its whole sign-in (only the 2FA code is enough if the test reads just the code), and optionally limit it to the npx command.',
           'In the test, read the values from the environment, for example process.env.TEST_PASSWORD and process.env.TEST_TOTP.',
           'Ask the agent to run the tests with run, mapping the variables to the account: TEST_PASSWORD = "Acme staging/password", TEST_TOTP = "Acme staging/totp" (a fresh code, made when the command starts).',
         ],
@@ -640,13 +640,13 @@ export const GUIDES: Guide[] = [
           'Install the OTPilot extension and sign in to an OTPilot account (the free plan works).',
           'Claude Code: install the plugin with /plugin install otpilot --marketplace OTPilot/OTPilot, then run npx -y @otpilot/mcp@latest connect --name "Claude Code".',
           'Claude Desktop: run npx -y @otpilot/mcp@latest connect --name "Claude Desktop", then add the server to claude_desktop_config.json under mcpServers: "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }, and restart Claude Desktop.',
-          'The command shows a short code. Open OTPilot → Agents, check that the code is the same, and approve the agent. It starts with no accounts.',
+          'The command shows a short code and opens a web page: sign in there, check that it shows the same code, and click Codes match · Continue. Then open OTPilot → Agents, check the code once more, and approve the agent. It starts with no accounts.',
         ],
       },
       {
         h2: 'Allow an account and ask',
         steps: [
-          'In OTPilot → Agents → your Claude, click Add account and pick the login. Choose what it can use: the whole sign-in, or only the 2FA code; for how long; and whether OTPilot should ask you every time.',
+          'In OTPilot → Agents → your Claude, click Add account and pick the login. Choose what it can use: the whole sign-in (what browser_login needs), or only the 2FA code (enough for a command that just needs a code); for how long; and whether OTPilot should ask you every time.',
           'Ask Claude in plain words, for example: "Sign in to our staging dashboard and check today\'s orders." Claude calls OTPilot\'s browser_login, and works from the signed-in session it gets back.',
           'If Claude needs an account you didn\'t allow, it asks for it: approve or deny the request in OTPilot.',
         ],
