@@ -242,6 +242,10 @@ export default function AgentAutomation() {
           </div>
           <p className="text-center text-sm text-zinc-500 mt-10">
             <a href="/ai-agents" className="text-violet-300 hover:text-violet-200">How approvals and the security model work →</a>
+            <span className="mx-3 text-zinc-700">·</span>
+            <a href="/guides/playwright-2fa-login" className="text-violet-300 hover:text-violet-200">Playwright login with 2FA →</a>
+            <span className="mx-3 text-zinc-700">·</span>
+            <a href="/guides/claude-sign-in-2fa" className="text-violet-300 hover:text-violet-200">Let Claude sign in with 2FA →</a>
           </p>
         </div>
       </section>

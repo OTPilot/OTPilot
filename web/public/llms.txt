@@ -83,6 +83,8 @@ The user manages everything in the extension; the agent only talks to the OTPilo
 - Website: https://otpilot.app
 - OTPilot for AI agents: https://otpilot.app/ai-agents
 - 2FA for AI agents and automation: https://otpilot.app/2fa-for-ai-agents
+- Guide, Playwright login with 2FA (no TOTP secret in tests): https://otpilot.app/guides/playwright-2fa-login
+- Guide, let Claude sign in to websites with 2FA: https://otpilot.app/guides/claude-sign-in-2fa
 - MCP server on npm: https://www.npmjs.com/package/@otpilot/mcp
 - Agent skill (official source): https://github.com/OTPilot/OTPilot/blob/main/mcp/plugin/skills/otpilot/SKILL.md
 - Security model: https://otpilot.app/security

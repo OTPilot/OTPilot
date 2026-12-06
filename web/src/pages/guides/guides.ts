@@ -579,4 +579,92 @@ export const GUIDES: Guide[] = [
       { q: 'Can my team be required to use two-step authentication?', a: 'Yes. A team administrator can require it for everyone on Stripe\'s Team settings page.' },
     ],
   },
+  {
+    path: '/guides/playwright-2fa-login',
+    kind: 'guide',
+    nav: 'Playwright login with 2FA',
+    title: 'Playwright login with 2FA, without a TOTP secret in your tests | OTPilot',
+    description: 'Test a login that asks for a 2FA code with Playwright: start from a signed-in session, or get a fresh code at run time, without putting the account\'s TOTP secret in your repo or CI.',
+    h1: 'Playwright login with 2FA, without a TOTP secret in your tests',
+    intro: 'A test account with two-factor authentication stops a Playwright run at "enter the code from your app". The usual fix is to commit the account\'s TOTP secret and generate codes in the test. OTPilot gives your AI agent two ways around it, and the secret never goes into the repo.',
+    sections: [
+      {
+        h2: 'Why a TOTP secret in the test is a problem',
+        paragraphs: [
+          'Generating the code in the test (with a library such as otplib) works, but it means the TOTP secret lives in a .env file or a CI variable. Whoever reads it can generate that account\'s codes until the secret is rotated, from anywhere, and nothing records it.',
+          'With OTPilot the password and the 2FA secret stay in your vault. You allow your agent to use the test account, and it gets a signed-in session or a fresh code when it runs, through the OTPilot MCP server.',
+        ],
+      },
+      {
+        h2: 'Option 1: start from a signed-in session',
+        paragraphs: ['Best when the tests are about what comes after the login. The agent asks OTPilot to sign in once, and every test reuses that session.'],
+        steps: [
+          'Connect your agent (Claude Code, Codex, Cursor…) to OTPilot and allow it the test account with its whole sign-in (browser_login needs it; the 2FA code alone isn\'t enough): see AI agents on otpilot.app for the setup.',
+          'Ask the agent to sign in to the account with OTPilot\'s browser_login tool. OTPilot fills the username, password and 2FA code on the account\'s own site and returns the path of a Playwright storageState file.',
+          'Load that file in Playwright: browser.newContext({ storageState: \'<the path>\' }), or storageState in playwright.config.ts. Every test starts signed in.',
+        ],
+        after: ['The file is a live session: keep it out of git (OTPilot saves it under .otpilot/) and delete it when you\'re done.'],
+      },
+      {
+        h2: 'Option 2: a fresh code when the test signs in itself',
+        paragraphs: ['Best when the login flow is what you are testing. The agent runs your tests through OTPilot\'s run tool, which puts the account\'s values in environment variables for that one command.'],
+        steps: [
+          'Allow the agent the test account with its whole sign-in (only the 2FA code is enough if the test reads just the code), and optionally limit it to the npx command.',
+          'In the test, read the values from the environment, for example process.env.TEST_PASSWORD and process.env.TEST_TOTP.',
+          'Ask the agent to run the tests with run, mapping the variables to the account: TEST_PASSWORD = "Acme staging/password", TEST_TOTP = "Acme staging/totp" (a fresh code, made when the command starts).',
+        ],
+        after: [
+          'A 2FA code lasts about 30 seconds: use it in a global setup that signs in first, then share the session with the other tests through storageState.',
+          'OTPilot scrubs the values it knows from the command\'s output before the agent reads it. That is not a security boundary: only run tests you trust.',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Does this work in CI without an agent?', a: 'Not today: the values reach your tests through the OTPilot MCP server, called by an agent you connected and approved. In CI, the usual options remain a secret in the CI\'s secret store, or a test environment without 2FA.' },
+      { q: 'Which 2FA methods does it support?', a: 'Authenticator-app codes (TOTP). When a site shows another method first (a passkey, a phone prompt), browser_login looks for the authenticator-app option. Codes sent by email or SMS aren\'t supported: OTPilot stops and says so.' },
+      { q: 'Can the agent read the password?', a: 'No OTPilot tool returns it: browser_login returns a session file and run returns the command\'s output with known values scrubbed. A command can still print what it receives, so allow only the accounts and commands you trust the agent with.' },
+    ],
+  },
+  {
+    path: '/guides/claude-sign-in-2fa',
+    kind: 'guide',
+    nav: 'Let Claude sign in with 2FA',
+    title: 'How to let Claude sign in to websites with 2FA | OTPilot',
+    description: 'Let Claude Code or Claude Desktop sign in to a website that asks for a 2FA code, without pasting your password or the code into the chat: connect OTPilot, allow the account, and ask.',
+    h1: 'Let Claude sign in to websites with 2FA',
+    intro: 'Claude can work in a dashboard, test a login or pull a report, until the site asks for your password and a 2FA code. Pasting them into the chat leaves them in the transcript. With OTPilot, Claude asks OTPilot to sign in, OTPilot fills the password and the code on the site, and Claude gets the session back.',
+    sections: [
+      {
+        h2: 'Connect Claude to OTPilot',
+        steps: [
+          'Install the OTPilot extension and sign in to an OTPilot account (the free plan works).',
+          'Claude Code: install the plugin with /plugin install otpilot --marketplace OTPilot/OTPilot, then run npx -y @otpilot/mcp@latest connect --name "Claude Code".',
+          'Claude Desktop: run npx -y @otpilot/mcp@latest connect --name "Claude Desktop", then add the server to claude_desktop_config.json under mcpServers: "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }, and restart Claude Desktop.',
+          'The command shows a short code and opens a web page: sign in there, check that it shows the same code, and click Codes match · Continue. Then open OTPilot → Agents, check the code once more, and approve the agent. It starts with no accounts.',
+        ],
+      },
+      {
+        h2: 'Allow an account and ask',
+        steps: [
+          'In OTPilot → Agents → your Claude, click Add account and pick the login. Choose what it can use: the whole sign-in (what browser_login needs), or only the 2FA code (enough for a command that just needs a code); for how long; and whether OTPilot should ask you every time.',
+          'Ask Claude in plain words, for example: "Sign in to our staging dashboard and check today\'s orders." Claude calls OTPilot\'s browser_login, and works from the signed-in session it gets back.',
+          'If Claude needs an account you didn\'t allow, it asks for it: approve or deny the request in OTPilot.',
+        ],
+        after: ['Every use is listed in the agent\'s activity in OTPilot, and you can revoke an account or the whole agent at any time.'],
+      },
+      {
+        h2: 'What Claude can and can\'t see',
+        bullets: [
+          { title: 'Can', text: 'The names and sites of the accounts you allowed, and the results: "signed in", a session file, a command\'s output with known secrets scrubbed.' },
+          { title: 'Can\'t', text: 'The password or the 2FA code: no OTPilot tool returns them, and OTPilot fills them only on the site saved in the account.' },
+          { title: 'Keep in mind', text: 'A command Claude runs could print what it receives, and an agent with a shell on your machine could read the MCP server\'s stored key. Allow only what you would trust Claude with.' },
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Does Claude Desktop work too?', a: 'Yes: any app that can run a local MCP server works, Claude Desktop included. Claude Code also has a plugin with a skill that teaches it when to use OTPilot.' },
+      { q: 'What if the site shows a captcha or sends a code by email?', a: 'OTPilot stops and tells Claude what the page asked for. A captcha can be cleared in a window OTPilot opens; a code sent by email or SMS isn\'t supported.' },
+      { q: 'What does it cost?', a: `It's included in every plan. Free connects ${FREE_AGENTS} agent and allows ${FREE_AGENT_USES} uses a month; Personal and Team have no limit on uses.` },
+    ],
+  },
 ]

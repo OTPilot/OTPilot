@@ -1,70 +1,78 @@
 {
   "/": {
-    "hash": "459b5e144a06770a",
+    "hash": "bea70622618ec422",
     "date": "2026-12-06"
   },
   "/ai-agents": {
-    "hash": "dc435597018899f7",
+    "hash": "eee78f1ee605648e",
     "date": "2026-12-06"
   },
   "/2fa-for-ai-agents": {
-    "hash": "b0e474c238564c76",
+    "hash": "41dee8415d74c708",
     "date": "2026-12-06"
   },
   "/google-authenticator-for-chrome": {
-    "hash": "19c97cfb6967d049",
+    "hash": "6df58889b183dff9",
     "date": "2026-12-06"
   },
   "/authy-alternative": {
-    "hash": "fc31b69afd6af55c",
+    "hash": "b0e302c65c658f3a",
     "date": "2026-12-06"
   },
   "/autofill-2fa-codes-chrome": {
-    "hash": "b24926082cb5724b",
+    "hash": "3ff082d31a755a45",
     "date": "2026-12-06"
   },
   "/microsoft-authenticator-alternative": {
-    "hash": "71ccbde4f6544d28",
+    "hash": "aafde90ad0e82aaf",
     "date": "2026-12-06"
   },
   "/bitwarden-alternative": {
-    "hash": "78f25cb74a8892de",
+    "hash": "0ac1ea308f9736a3",
     "date": "2026-12-06"
   },
   "/authenticator-extension-chrome": {
-    "hash": "a9b814b42a2464ea",
+    "hash": "dbae8dbce41ade1b",
     "date": "2026-12-06"
   },
   "/ai-agent-password-manager": {
-    "hash": "b8decd58cedee88f",
+    "hash": "f66e864a36c4eb1d",
     "date": "2026-12-06"
   },
   "/1password-alternative": {
-    "hash": "798fe2c5467421f4",
+    "hash": "ca290c6bb386e810",
     "date": "2026-12-06"
   },
   "/lastpass-alternative": {
-    "hash": "1ac4485ca9e42957",
+    "hash": "75755719ef35f673",
     "date": "2026-12-06"
   },
   "/guides/github-2fa": {
-    "hash": "7fa92055d3c17010",
+    "hash": "f3c0a712aa7ba383",
     "date": "2026-12-06"
   },
   "/guides/google-account-2fa": {
-    "hash": "8ab6fdcb2fea0792",
+    "hash": "85b6b933644a7339",
     "date": "2026-12-06"
   },
   "/guides/aws-mfa": {
-    "hash": "a40146e13c28a82f",
+    "hash": "5da5b9b4d16fa822",
     "date": "2026-12-06"
   },
   "/guides/cloudflare-2fa": {
-    "hash": "2c85cc49578ab9f9",
+    "hash": "6ce3eff18e23d6d0",
     "date": "2026-12-06"
   },
   "/guides/stripe-2fa": {
-    "hash": "d8738d7f9513cc8f",
+    "hash": "39efeeb7bfc76287",
+    "date": "2026-12-06"
+  },
+  "/guides/playwright-2fa-login": {
+    "hash": "18899d3994d68832",
+    "date": "2026-12-06"
+  },
+  "/guides/claude-sign-in-2fa": {
+    "hash": "47a375bd356a4e70",
     "date": "2026-12-06"
   },
   "/security": {
