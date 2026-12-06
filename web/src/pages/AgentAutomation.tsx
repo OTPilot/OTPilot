@@ -39,12 +39,11 @@ const useCases = [
 ]
 
 const compare: [string, string, string][] = [
-  ['What the process holds', 'The 2FA secret itself, in a .env file or a CI variable', 'Nothing: it asks OTPilot to sign in, and gets a session'],
-  ['If it leaks', 'Whoever has the secret can generate codes until it is rotated', 'An agent\'s grants are encrypted for its own key, and you can revoke them'],
-  ['Where it can be used', 'Anywhere the secret is copied', 'Only on the site saved in the account'],
+  ['What the process gets', 'The 2FA secret itself, in a .env file or a CI variable', 'browser_login: a signed-in session file. run: the values you approved, for that one command'],
+  ['Where a password is typed', 'Anywhere the script sends it', 'browser_login fills it only on the site saved in the account'],
   ['Who decides', 'Whoever can read the file', 'You, per agent and per account, in the extension'],
   ['Limits', 'Whatever your secret store offers', 'Scope (2FA only, sign-in, fields), expiry, or ask every time'],
-  ['Taking it back', 'Rotate the secret everywhere it went', 'Revoke future OTPilot access in one click; end open sessions at the site'],
+  ['Taking it back', 'Rotate the secret everywhere it went', 'Revoke the agent or one account: no more access through OTPilot. End open sessions at the site, and rotate anything a command exposed'],
 ]
 
 const handled = [
@@ -58,7 +57,7 @@ const handled = [
   },
   {
     title: 'Unattended, headless',
-    text: 'Accounts you allowed in advance work without anyone at the keyboard, in a browser no one sees, on your computer or a server. On a computer with a screen, a bot check before the sign-in opens a window you can clear.',
+    text: 'Accounts with an active grant work without anyone at the keyboard, in a browser no one sees, on your computer or a server. On a computer with a screen, a bot check before the sign-in opens a window you can clear.',
   },
   {
     title: 'Stops instead of retrying',
@@ -81,7 +80,7 @@ const faq = [
   },
   {
     q: 'Does it work unattended?',
-    a: 'Yes, on supported sign-in flows, for accounts you allowed until you revoke them: the job doesn\'t need Chrome open or anyone at the keyboard. Accounts set to "ask every time", and new accounts the agent asks for, wait for your approval in the extension. A site can still ask for a person (a captcha, a code it emailed); then OTPilot stops and says so.',
+    a: 'Yes, on supported sign-in flows, for accounts with an active grant (not expired, not "ask every time"): the job doesn\'t need Chrome open or anyone at the keyboard. Accounts set to "ask every time", and new accounts the agent asks for, wait for your approval in the extension. A site can still ask for a person (a captcha, a code it emailed); then OTPilot stops and says so.',
   },
   {
     q: 'What happens when a site asks for something OTPilot can\'t do?',
@@ -89,7 +88,7 @@ const faq = [
   },
   {
     q: 'What does it cost?',
-    a: `It is included in every plan. Free connects ${FREE_AGENTS} agent with as many accounts as you like and ${FREE_AGENT_USES} uses a month (a use is one browser_login, or one run that uses an account, even when the site turns it down); Personal and Team have no limit on uses.`,
+    a: `It is included in every plan. Free connects ${FREE_AGENTS} agent with as many accounts as you like and ${FREE_AGENT_USES} uses a month (one use per browser_login or run call that opens your accounts, even if the site then turns the sign-in down; a run with several accounts counts once); Personal and Team have no limit on uses.`,
   },
 ]
 

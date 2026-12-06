@@ -161,7 +161,7 @@ function SolutionsMenu() {
         ref={menuRef}
         id={menuId}
         hidden={!open}
-        className="fixed left-1/2 -translate-x-1/2 top-[60px] w-[min(820px,calc(100vw-2rem))] p-4 grid grid-cols-3 gap-x-5 gap-y-1 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/50"
+        className="fixed left-1/2 -translate-x-1/2 top-[50px] w-[min(820px,calc(100vw-2rem))] max-h-[calc(100vh-64px)] overflow-y-auto p-4 grid grid-cols-3 gap-x-5 gap-y-1 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/50"
       >
         {SOLUTIONS.map(group => (
           <div key={group.heading}>
