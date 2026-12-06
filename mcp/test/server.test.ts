@@ -70,6 +70,26 @@ describe('MCP server', () => {
     expect(r.text).not.toContain('JBSWY3DPEHPK3PXP')
   })
 
+  it('gives every tool a title and annotations (what directories review)', async () => {
+    const { client } = await connect([])
+    const tools = (await client.listTools()).tools
+    for (const t of tools) {
+      expect(t.title, t.name).toBeTruthy()
+      expect(typeof t.annotations?.readOnlyHint, t.name).toBe('boolean')
+    }
+    expect(tools.find(t => t.name === 'run')?.annotations?.destructiveHint).toBe(true)
+  })
+
+  it('the Claude plugin runs this exact version (directories refuse @latest)', async () => {
+    const { readFileSync } = await import('node:fs')
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const mcp = JSON.parse(readFileSync(new URL('../plugin/.mcp.json', import.meta.url), 'utf8'))
+    const plugin = JSON.parse(readFileSync(new URL('../plugin/.claude-plugin/plugin.json', import.meta.url), 'utf8'))
+    expect(mcp.mcpServers.otpilot.args).toContain(`@otpilot/mcp@${pkg.version}`)
+    expect(plugin.version).toBe(pkg.version)
+    expect(readFileSync(new URL('../plugin/README.md', import.meta.url), 'utf8')).toContain(`@otpilot/mcp@${pkg.version}`)
+  })
+
   it('tells the agent once when a newer MCP is out (the client has to restart to load it)', async () => {
     const { VERSION } = await import('../src/api.js')
     const [x, y, z] = VERSION.split('.').map(Number)

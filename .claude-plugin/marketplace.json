@@ -9,7 +9,7 @@
     {
       "name": "otpilot",
       "source": "./mcp/plugin",
-      "description": "Sign in to websites and run commands with the accounts you allow in OTPilot \u2014 passwords and 2FA codes \u2014 without the agent seeing them."
+      "description": "Sign in to websites and run commands with the accounts you allow in OTPilot (passwords and 2FA codes), without handing the agent the password or the code."
     }
   ]
 }

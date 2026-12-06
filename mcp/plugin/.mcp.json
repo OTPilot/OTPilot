@@ -2,7 +2,12 @@
   "mcpServers": {
     "otpilot": {
       "command": "npx",
-      "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-code"]
+      "args": [
+        "-y",
+        "@otpilot/mcp@0.3.13",
+        "--profile",
+        "claude-code"
+      ]
     }
   }
 }

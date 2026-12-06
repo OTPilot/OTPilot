@@ -243,6 +243,7 @@ export function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool('list_accounts', {
     title: 'List allowed accounts',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'The accounts the user allowed this agent to use, with what each allows. Names only, never values. Never counts as a use; on the Free plan it also says how many uses are left this month.',
     inputSchema: {},
   }, () => tool('list_accounts')(async () => {
@@ -260,6 +261,7 @@ export function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool('request_access', {
     title: 'Ask the user for an account',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     description: 'Ask the user to let this agent use an account it doesn\'t have yet (e.g. "github", "staging database"). The user picks it in the OTPilot extension. Waits up to 90 s for the answer. Never counts as a use.',
     inputSchema: {
       query: z.string().min(1).max(200).describe('What account you need, in a few words: the site or service name.'),
@@ -276,6 +278,7 @@ export function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool('check_request', {
     title: 'Check a pending approval',
+    annotations: { readOnlyHint: true, openWorldHint: false },
     description: 'Whether the user answered a request that was still waiting (by its id). Never counts as a use.',
     inputSchema: { request_id: z.string().uuid() },
   }, ({ request_id }) => tool('check_request')(async () => {
@@ -285,6 +288,7 @@ export function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool('browser_login', {
     title: 'Sign in to a website',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     description: 'OTPilot signs in to the account\'s website itself (username, password and 2FA code, only on the account\'s own site; or "Sign in with Google / GitHub" when the user allowed it for that account and the provider\'s account) and returns the path of a Playwright storageState file with the signed-in session. Load it in your browser to continue signed in. You never get the credentials. On the Free plan each call is one of 10 uses a month.',
     inputSchema: {
       account: z.string().min(1).describe('The account, as list_accounts names it.'),
@@ -316,6 +320,7 @@ export function buildServer(ctx: Ctx): McpServer {
 
   server.registerTool('run', {
     title: 'Run a command with secrets',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     description: 'Runs a shell command with secrets from allowed accounts in its environment, for that process only. env values are references "<account>/<field>" (username, password, totp = a fresh 2FA code, notes, or a custom field\'s label; "<account>/@file" or a file field\'s label = the path of a private temporary copy of that file, deleted when the command ends). Returns the exit code and the output with every secret removed. On the Free plan each call is one of 10 uses a month, however many accounts it uses.',
     inputSchema: {
       command: z.string().min(1).max(4000).describe('The command, e.g. psql -h db.example.com -c "select 1"'),
