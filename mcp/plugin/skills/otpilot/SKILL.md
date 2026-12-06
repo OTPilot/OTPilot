@@ -45,7 +45,7 @@ With the Playwright MCP or a test runner, pass the same file as the storage stat
 
 **2FA with another default method.** Many sites (GitHub, Google, Microsoft…) show a passkey, a security key or a prompt on a phone first, and the authenticator app's code only under "More options", "Try another way" or "Use your authenticator app". OTPilot looks for that option and uses the code; you don't need to do anything. If it still can't (the site offers no authenticator app, or the account has no 2FA code in OTPilot), the result says so: tell the user what the site asked for. Never finish the sign-in by hand, and never ask the user to paste a code.
 
-A site behind a bot check gets a visible browser window where the user may have to solve it (`show_browser: false` never opens one, e.g. on a server). If it can't finish (wrong password, a captcha, an unusual step), tell the user what happened; don't retry in a loop.
+A site behind a bot check gets a visible browser window where the user may have to solve it (`show_browser: false` never opens one, e.g. on a server). If it can't finish, its note says why (a bot check such as Cloudflare Turnstile inside the form, a code the site emailed, sign-ins limited for now, a wrong password): tell the user that, in their words, and what they can do (clear the check in a window with `show_browser: true`, sign in themselves, try later); don't retry in a loop.
 
 ## Run a command that needs a secret
 
