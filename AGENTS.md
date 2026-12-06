@@ -60,7 +60,7 @@ npm test               # vitest (copies extension/vaultCrypto.js, vault.js, totp
 npm run build          # tsc → dist/
 node dist/cli.js connect --api http://localhost:8082   # pair against a local API
 ```
-`vendor/` is generated (gitignored, shipped in the package): never edit it, change `extension/` instead. `browser_login`'s tests use the installed Google Chrome (skipped without a browser).
+`vendor/` is generated (gitignored, shipped in the package): never edit it, change `extension/` instead. **Releasing the MCP:** bump the version in `package.json` (+ lock), `server.json`, `plugin/.claude-plugin/plugin.json`, and the pinned `@otpilot/mcp@<version>` in `plugin/.mcp.json` and `plugin/README.md` (Anthropic's plugin directory refuses `@latest`; a test checks they match), then tag `mcp-v<version>`. `browser_login`'s tests use the installed Google Chrome (skipped without a browser).
 
 ### Docker (local postgres only)
 ```bash

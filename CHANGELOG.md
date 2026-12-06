@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+### Claude plugin
+
+- **Ready for Anthropic's plugin directory** (local MCP servers are listed as plugins now; `.mcpb` listings are gone): the plugin runs an exact `@otpilot/mcp` version (the directory refuses `@latest`; a test keeps it equal to the package's), has a README saying what it runs, stores and sends, and a LICENSE; descriptions say the agent isn't handed the password or code (not that it never sees them). `claude plugin validate` passes for the plugin and the marketplace.
+- MCP tools carry annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`): `run` is the destructive one.
+
 ### Web
 
 - Two guides for agent sign-in: [Playwright login with 2FA, without a TOTP secret in your tests](https://otpilot.app/guides/playwright-2fa-login) (start from a signed-in session, or a fresh code at run time) and [Let Claude sign in to websites with 2FA](https://otpilot.app/guides/claude-sign-in-2fa) (Claude Code and Claude Desktop). Linked from the automation page, the footer's Guides and `llms.txt`.

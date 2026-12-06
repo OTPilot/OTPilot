@@ -1,10 +1,21 @@
 {
   "name": "otpilot",
   "version": "0.3.13",
-  "description": "Use the accounts you allow in OTPilot — passwords and 2FA codes — to sign in to websites and run commands, without the agent ever seeing them.",
-  "author": { "name": "OTPilot", "url": "https://otpilot.app" },
+  "description": "Sign in to websites with the passwords and 2FA codes you allow in OTPilot, and run commands with secrets, without handing the agent the password or the code.",
+  "author": {
+    "name": "OTPilot",
+    "url": "https://otpilot.app"
+  },
   "homepage": "https://otpilot.app/ai-agents",
   "repository": "https://github.com/OTPilot/OTPilot",
   "license": "GPL-3.0-only",
-  "keywords": ["passwords", "2fa", "totp", "login", "secrets", "mcp"]
+  "keywords": [
+    "passwords",
+    "2fa",
+    "totp",
+    "authenticator",
+    "login",
+    "secrets",
+    "automation"
+  ]
 }
