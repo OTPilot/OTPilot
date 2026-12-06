@@ -3,6 +3,9 @@
 
 ## Unreleased
 
+
+## v2.1.17
+
 ### Web
 
 - **New page: [2FA for AI agents and automation](https://otpilot.app/2fa-for-ai-agents)** (`/2fa-for-ai-agents`): for jobs that sign in to many accounts with 2FA (QA on staging, back-office and finance portals, daily checks, end-to-end tests, scripts with secrets), compared with a TOTP secret in a .env file, and what OTPilot handles on real sign-in pages. In the sitemap, the Solutions menu ("For agents & automation"), the footer and `llms.txt`.
