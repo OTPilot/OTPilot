@@ -80,7 +80,7 @@ export default function AgentsSection() {
               sign-in leaves a session file in .otpilot/. An agent with its own shell on your machine can read the MCP's stored key and open the copies you granted, without a log entry. Only allow what you would trust the agent with.
             </p>
           </div>
-          <div className="flex flex-col sm:flex-row gap-3">
+          <div className="flex flex-wrap gap-3">
             <a
               href="/ai-agents"
               className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-violet-400 to-teal-400 text-black font-semibold hover:opacity-90 transition-opacity"
@@ -90,10 +90,14 @@ export default function AgentsSection() {
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 5l7 7-7 7" />
               </svg>
             </a>
-            <span className="inline-flex items-center justify-center px-4 py-3 text-sm text-zinc-500">
-              Included in the free plan
-            </span>
+            <a
+              href="/2fa-for-ai-agents"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-violet-400/30 text-sm font-medium text-violet-200 hover:border-violet-300/60 hover:text-white transition-colors"
+            >
+              Automation use cases
+            </a>
           </div>
+          <p className="mt-3 text-sm text-zinc-500">Included in the free plan.</p>
           <p className="mt-5 text-sm text-zinc-500">Works with Claude Code, Codex, Cursor and any MCP client.</p>
         </div>
         <AgentTerminal />

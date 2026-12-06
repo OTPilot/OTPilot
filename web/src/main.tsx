@@ -22,6 +22,7 @@ import AgentConnect from './pages/agents/AgentConnect'
 import Goodbye from './pages/Goodbye'
 import Security from './pages/legal/Security'
 import AiAgents from './pages/AiAgents'
+import AgentAutomation from './pages/AgentAutomation'
 import GuidePage from './pages/guides/GuidePage'
 import { GUIDES } from './pages/guides/guides'
 import './index.css'
@@ -47,6 +48,7 @@ export const routes: RouteRecord[] = [
       },
       { path: 'teams/accept/:token', element: <AcceptInvite /> },
       { path: 'ai-agents', element: <AiAgents /> },
+      { path: '2fa-for-ai-agents', element: <AgentAutomation /> },
       { path: 'agents/connect', element: <AgentConnect /> },
       { path: 'security', element: <Security /> },
       { path: 'support', element: <Support /> },

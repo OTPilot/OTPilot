@@ -71,7 +71,7 @@ export default function Hero() {
       <div className="relative z-10 max-w-6xl mx-auto px-6 grid gap-12 items-center lg:grid-cols-[minmax(0,1fr)_minmax(0,1.02fr)] lg:gap-14">
         <div>
           <a href="#ai-agents" className="inline-flex items-center gap-2 min-h-11 mb-1 text-[13px] text-zinc-400 hover:text-white transition-colors">
-            <span className="font-semibold text-violet-400">2.1</span> · AI agents
+            <span className="font-semibold text-violet-400">New</span> · 2FA for AI agents and automation
             <Arrow className="w-3.5 h-3.5" />
           </a>
 
@@ -79,12 +79,12 @@ export default function Hero() {
             Password manager with{' '}
             <span className="bg-gradient-to-r from-teal-400 to-emerald-400 bg-clip-text text-transparent">built-in 2FA</span>
             <span className="block mt-3.5 text-[clamp(19px,2.2vw,24px)] leading-snug font-normal tracking-normal text-zinc-400">
-              …and a safe way to let your AI agents sign in.
+              …and the authenticator your AI agents can use.
             </span>
           </h1>
 
           <p className="mt-5 mb-7 max-w-[34em] text-lg leading-relaxed text-zinc-400">
-            Fills your password and your 2FA code on any login page. End-to-end encrypted. Free to start; sync across
+            Fills your password and your 2FA code on sign-in pages. End-to-end encrypted. Free to start; sync across
             devices with Personal.
           </p>
 
@@ -94,10 +94,10 @@ export default function Hero() {
               Add to {meta.name} — It's free
             </a>
             <a
-              href="#security"
-              className="inline-flex items-center gap-2 min-h-12 px-[22px] rounded-xl border border-white/14 text-sm font-medium text-zinc-300 hover:border-white/28 hover:text-white transition-colors"
+              href="/2fa-for-ai-agents"
+              className="inline-flex items-center gap-2 min-h-12 px-[22px] rounded-xl border border-violet-400/30 text-sm font-medium text-violet-200 hover:border-violet-300/60 hover:text-white transition-colors"
             >
-              How it keeps you safe
+              For AI agents and automation
               <Arrow />
             </a>
           </div>

@@ -3,6 +3,11 @@
 
 ## Unreleased
 
+### Web
+
+- **New page: [2FA for AI agents and automation](https://otpilot.app/2fa-for-ai-agents)** (`/2fa-for-ai-agents`): for jobs that sign in to many accounts with 2FA (QA on staging, back-office and finance portals, daily checks, end-to-end tests, scripts with secrets), compared with a TOTP secret in a .env file, and what OTPilot handles on real sign-in pages. In the sitemap, the Solutions menu ("For agents & automation"), the footer and `llms.txt`.
+- **The home page leads with agents**: the hero links to the new page ("New · 2FA for AI agents and automation", and a second button "For AI agents and automation"), its subtitle says "…and the authenticator your AI agents can use", and the AI agents section comes right after the hero, with a link to the use cases.
+
 ### API
 
 - **Agent uses are kept by day** (`agent_usage_daily`, migration `0033`: agent, day, action, and for an unfinished sign-in a fixed reason code mapped from the MCP's sentences, `other` for anything else; never a site, command or client text), so a busy agent's history outlives `agent_uses`' last 200. Counted by a trigger on `agent_uses` (once, whichever instance wrote the use) and filled from what `agent_uses` still holds.
