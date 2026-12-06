@@ -22,7 +22,7 @@ const useCases = [
   },
   {
     title: 'Daily checks on dashboards',
-    text: 'Admin panels and consoles someone used to open every morning: when your job runs, it gets a signed-in session for the site saved in the account, and only that site.',
+    text: 'Admin panels and consoles someone used to open every morning: when your job runs, it gets a signed-in session, and OTPilot types the password only on the site saved in the account.',
   },
   {
     title: 'Many accounts, one process',
