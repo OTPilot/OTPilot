@@ -1,70 +1,70 @@
 {
   "/": {
-    "hash": "f2d9d4a53e7fb3c8",
+    "hash": "1faf80290c89dceb",
     "date": "2026-12-06"
   },
   "/ai-agents": {
-    "hash": "0c2fe50f62c651dd",
+    "hash": "f3dad7a4ab6e5e37",
     "date": "2026-12-06"
   },
   "/2fa-for-ai-agents": {
-    "hash": "40cd6bab7a7f3a7d",
+    "hash": "8313e29553e2b38a",
     "date": "2026-12-06"
   },
   "/google-authenticator-for-chrome": {
-    "hash": "c87b6488ea16a069",
+    "hash": "19c97cfb6967d049",
     "date": "2026-12-06"
   },
   "/authy-alternative": {
-    "hash": "90d6eb11cdac91bb",
+    "hash": "fc31b69afd6af55c",
     "date": "2026-12-06"
   },
   "/autofill-2fa-codes-chrome": {
-    "hash": "4361e8bc0f40d1f3",
+    "hash": "b24926082cb5724b",
     "date": "2026-12-06"
   },
   "/microsoft-authenticator-alternative": {
-    "hash": "ca6a759e6c8a31a0",
+    "hash": "71ccbde4f6544d28",
     "date": "2026-12-06"
   },
   "/bitwarden-alternative": {
-    "hash": "a1a5b381d3882f4d",
+    "hash": "78f25cb74a8892de",
     "date": "2026-12-06"
   },
   "/authenticator-extension-chrome": {
-    "hash": "fba3736e893dc387",
+    "hash": "a9b814b42a2464ea",
     "date": "2026-12-06"
   },
   "/ai-agent-password-manager": {
-    "hash": "e2230da2984adaf8",
+    "hash": "b8decd58cedee88f",
     "date": "2026-12-06"
   },
   "/1password-alternative": {
-    "hash": "80687242314ab83a",
+    "hash": "798fe2c5467421f4",
     "date": "2026-12-06"
   },
   "/lastpass-alternative": {
-    "hash": "f870c967aaf59c09",
+    "hash": "1ac4485ca9e42957",
     "date": "2026-12-06"
   },
   "/guides/github-2fa": {
-    "hash": "e5af2989478fc5f3",
+    "hash": "7fa92055d3c17010",
     "date": "2026-12-06"
   },
   "/guides/google-account-2fa": {
-    "hash": "722513608de21369",
+    "hash": "8ab6fdcb2fea0792",
     "date": "2026-12-06"
   },
   "/guides/aws-mfa": {
-    "hash": "8a0ade7564f88069",
+    "hash": "a40146e13c28a82f",
     "date": "2026-12-06"
   },
   "/guides/cloudflare-2fa": {
-    "hash": "bd76a76b84a77dc9",
+    "hash": "2c85cc49578ab9f9",
     "date": "2026-12-06"
   },
   "/guides/stripe-2fa": {
-    "hash": "5b2626b92f954ef0",
+    "hash": "d8738d7f9513cc8f",
     "date": "2026-12-06"
   },
   "/security": {

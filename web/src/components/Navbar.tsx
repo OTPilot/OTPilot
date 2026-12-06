@@ -22,7 +22,7 @@ const SOLUTIONS = [
   {
     heading: 'For agents & automation',
     items: [
-      { label: '2FA for AI agents', href: '/2fa-for-ai-agents', text: 'Jobs that sign in with 2FA, without the agent seeing the secrets.', tag: 'New' },
+      { label: '2FA for AI agents', href: '/2fa-for-ai-agents', text: 'Jobs that sign in with 2FA: your agent gets a session, not the password.', tag: 'New' },
     ],
   },
 ]
@@ -161,7 +161,7 @@ function SolutionsMenu() {
         ref={menuRef}
         id={menuId}
         hidden={!open}
-        className="absolute top-full -left-2 w-[820px] p-4 grid grid-cols-3 gap-x-5 gap-y-1 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/50"
+        className="fixed left-1/2 -translate-x-1/2 top-[60px] w-[min(820px,calc(100vw-2rem))] p-4 grid grid-cols-3 gap-x-5 gap-y-1 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl shadow-black/50"
       >
         {SOLUTIONS.map(group => (
           <div key={group.heading}>

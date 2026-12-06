@@ -218,6 +218,7 @@ export default function AiAgents() {
           <h2 className="text-3xl md:text-4xl font-bold text-white tracking-tight text-center mb-4">How it works</h2>
           <p className="text-zinc-400 text-center max-w-xl mx-auto mb-14">
             You stay in the extension. Your agent stays in the terminal. The secrets stay with OTPilot.
+            {' '}<a href="/2fa-for-ai-agents" className="text-violet-300 hover:text-violet-200">Automating jobs across many 2FA accounts?</a>
           </p>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
             {steps.map(s => (

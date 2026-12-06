@@ -14,55 +14,55 @@ import { FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
 const useCases = [
   {
     title: 'QA on staging and test accounts',
-    text: 'Your agent signs in to each environment\'s test accounts, 2FA included, and hands the session to Playwright. No shared phone, no TOTP secret in the test repo.',
+    text: 'Your agent asks OTPilot to sign in to a test account, 2FA included, and starts its Playwright run from the session it gets back. No shared phone, no 2FA secret in the test repo.',
   },
   {
     title: 'Back-office and finance portals',
-    text: 'Statements, invoices and reports behind a 2FA login: the agent signs in, downloads what the job needs, and you get the result.',
+    text: 'Portals with statements, invoices and reports behind a 2FA login: your job starts signed in, and does the rest (finding and downloading what it needs) itself.',
   },
   {
     title: 'Daily checks on dashboards',
-    text: 'Admin panels and consoles a person used to open every morning. The agent signs in when the job runs, on the site saved in the account and nowhere else.',
+    text: 'Admin panels and consoles someone used to open every morning: when your job runs, it gets a signed-in session for the site saved in the account, and only that site.',
   },
   {
     title: 'Many accounts, one process',
-    text: 'Client portals, regions, tenants: allow the agent the twenty accounts a job touches, each one on its own, and see every use in the log.',
+    text: 'Client portals, regions, tenants: allow the agent the accounts a job touches, each one on its own, and see each use in the agent\'s recent activity.',
   },
   {
     title: 'End-to-end tests with 2FA',
-    text: 'A test that logs in with 2FA gets a fresh code injected at run time (MY_APP/totp), so it passes without anyone holding a phone.',
+    text: 'A test that signs in by itself gets a fresh 2FA code in an environment variable from OTPilot\'s run tool (an "Acme staging/totp" reference), with no 2FA secret in the repo.',
   },
   {
     title: 'Scripts with API keys and secrets',
-    text: 'psql, curl, deploy scripts: secrets go in as environment variables for that one command and are scrubbed from the output the agent reads.',
+    text: 'psql, curl, deploy scripts: secrets go in as environment variables for that one command, and OTPilot scrubs the values it knows from the output. Only run commands you trust.',
   },
 ]
 
 const compare: [string, string, string][] = [
-  ['Where the secret lives', 'In plaintext, in a .env file or a CI variable', 'Encrypted for that agent\'s key; the agent is never handed it'],
-  ['What the agent can do with it', 'Read it, print it, reuse it anywhere', 'Ask OTPilot to sign in, on the account\'s own site only'],
-  ['Who decides', 'Whoever has the file', 'You, per agent and per account, in the extension'],
-  ['Limits', 'None', 'Scope (2FA only, sign-in, fields), expiry, or ask every time'],
-  ['Record', 'None', 'Every use: which agent, which account, when'],
-  ['Taking it back', 'Rotate the secret everywhere it was copied', 'Revoke the agent or one account, in one click'],
+  ['What the process holds', 'The 2FA secret itself, in a .env file or a CI variable', 'Nothing: it asks OTPilot to sign in, and gets a session'],
+  ['If it leaks', 'Whoever has the secret can generate codes until it is rotated', 'An agent\'s grants are encrypted for its own key, and you can revoke them'],
+  ['Where it can be used', 'Anywhere the secret is copied', 'Only on the site saved in the account'],
+  ['Who decides', 'Whoever can read the file', 'You, per agent and per account, in the extension'],
+  ['Limits', 'Whatever your secret store offers', 'Scope (2FA only, sign-in, fields), expiry, or ask every time'],
+  ['Taking it back', 'Rotate the secret everywhere it went', 'Revoke future OTPilot access in one click; end open sessions at the site'],
 ]
 
 const handled = [
   {
-    title: 'The whole sign-in',
-    text: 'Username, password and the 2FA code; two-step pages, "Continue with email", and 2FA steps that show a phone prompt first: OTPilot picks the authenticator app.',
+    title: 'The whole sign-in, on supported pages',
+    text: 'Username, password and the 2FA code, including two-step pages and "Continue with email". On a 2FA step that shows a phone prompt first, OTPilot looks for the authenticator-app option.',
   },
   {
     title: 'Sign in with Google or GitHub',
-    text: 'For sites without a password, when you allow it for that account. Google\'s password only goes to Google\'s own sign-in page, and your agent gets the site\'s session, not your Google one.',
+    text: 'For sites without a password, when you turn it on for that account and allow the agent exactly one Google or GitHub login. That password only goes to the provider\'s own sign-in page, and the session your agent gets is the site\'s, not the provider\'s.',
   },
   {
-    title: 'Headless by default',
-    text: 'Sign-ins run in a browser no one sees, on your computer or the server where your agent runs. On a computer with a screen, a bot check opens a window so you can clear it.',
+    title: 'Unattended, headless',
+    text: 'Accounts you allowed in advance work without anyone at the keyboard, in a browser no one sees, on your computer or a server. On a computer with a screen, a bot check before the sign-in opens a window you can clear.',
   },
   {
-    title: 'It reads the page',
-    text: 'A code sent by email, sign-ins limited for now, a wrong password: OTPilot says so to the agent instead of retrying, so a job never locks an account.',
+    title: 'Stops instead of retrying',
+    text: 'When a site still needs a person (a code it emailed, a captcha, sign-ins limited for now, a rejected password), OTPilot stops and tells the agent what the page said, without submitting the form again.',
   },
 ]
 
@@ -73,23 +73,23 @@ const faq = [
   },
   {
     q: 'Which agents and tools does it work with?',
-    a: 'Any agent that supports the Model Context Protocol (MCP): Claude Code, Claude Desktop, Codex, Cursor and others. Signed-in sessions are Playwright storageState files, so the agent\'s browser automation can load them.',
+    a: 'Agents that can run a local MCP server (stdio): Claude Code, Claude Desktop, Codex, Cursor and others. Your job calls the OTPilot MCP server: browser_login to start from a signed-in Playwright session (a storageState file), or run to inject a fresh code or a secret into a command that signs in itself.',
   },
   {
     q: 'Can the agent see the password or the 2FA code?',
-    a: 'Not through OTPilot: no tool returns a secret, and errors never include one. An agent that runs commands decides what those commands do, though, and an agent with its own shell on your machine could read the MCP server\'s stored key. Only allow what you would trust the agent with; for sensitive accounts allow only the 2FA code, limit the commands, or turn on "ask every time".',
+    a: 'No OTPilot tool returns a password or a 2FA code: browser_login returns a session file, run returns the command\'s output with the secret values OTPilot knows scrubbed out (not a security boundary). An agent that runs commands decides what they do, and an agent with its own shell on your machine could read the MCP server\'s stored key. Only allow what you would trust the agent with; for sensitive accounts allow only the 2FA code, limit the commands, or turn on "ask every time".',
   },
   {
     q: 'Does it work unattended?',
-    a: 'Yes, for accounts you allowed until you revoke them: the job doesn\'t need Chrome open or anyone at the keyboard. Accounts set to "ask every time", and new accounts the agent asks for, wait for your approval in the extension.',
+    a: 'Yes, on supported sign-in flows, for accounts you allowed until you revoke them: the job doesn\'t need Chrome open or anyone at the keyboard. Accounts set to "ask every time", and new accounts the agent asks for, wait for your approval in the extension. A site can still ask for a person (a captcha, a code it emailed); then OTPilot stops and says so.',
   },
   {
     q: 'What happens when a site asks for something OTPilot can\'t do?',
-    a: 'It stops and tells the agent why: a code the site emailed, a captcha, a permission to give, sign-ins limited for now. Nothing is resubmitted on its own.',
+    a: 'It stops and tells the agent what it found (a code the site emailed, a captcha, a permission to give, sign-ins limited for now) when the page says so. Nothing is resubmitted on its own.',
   },
   {
     q: 'What does it cost?',
-    a: `It is included in every plan. Free connects ${FREE_AGENTS} agent with as many accounts as you like and ${FREE_AGENT_USES} uses a month (a use is one sign-in or one command); Personal and Team have no limit on uses.`,
+    a: `It is included in every plan. Free connects ${FREE_AGENTS} agent with as many accounts as you like and ${FREE_AGENT_USES} uses a month (a use is one browser_login, or one run that uses an account, even when the site turns it down); Personal and Team have no limit on uses.`,
   },
 ]
 
@@ -108,7 +108,7 @@ export default function AgentAutomation() {
     <div className="min-h-screen bg-[#0a0a0f]">
       <Seo
         title="2FA for AI agents and automation — OTPilot"
-        description="The authenticator your AI agents and automations can use: they sign in with passwords and 2FA codes, and run jobs across many accounts, without ever seeing the secrets. Approved per agent and per account."
+        description="2FA for AI agents and automation: your agent signs in to supported sites with passwords and authenticator codes, and gets back a session, not the password or the code. Approved per agent and per account."
         path="/2fa-for-ai-agents"
         image="https://otpilot.app/og-agents.png"
         imageAlt="OTPilot for AI agents: an agent signs in through OTPilot while the extension asks to allow it, without the agent seeing the password"
@@ -121,6 +121,7 @@ export default function AgentAutomation() {
         })}</script>
       </Head>
       <Navbar />
+      <main>
 
       {/* Hero */}
       <section className="relative pt-36 pb-20 px-6 overflow-hidden">
@@ -129,19 +130,20 @@ export default function AgentAutomation() {
           <div className="absolute top-1/2 left-1/4 w-[400px] h-[400px] bg-teal-500/8 rounded-full blur-[110px]" />
         </div>
         <div className="relative max-w-6xl mx-auto text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-violet-400/25 bg-violet-500/10 text-violet-300 text-xs font-medium mb-8">
+          <h1 className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-violet-400/25 bg-violet-500/10 text-violet-300 text-xs font-medium mb-8">
             2FA for AI agents and automation
-          </div>
-          <h1 className="text-5xl md:text-7xl font-bold text-white tracking-tight leading-[1.05] mb-6">
+          </h1>
+          <p className="text-5xl md:text-7xl font-bold text-white tracking-tight leading-[1.05] mb-6">
             The authenticator
             <br />
             <span className="bg-gradient-to-r from-violet-300 via-teal-300 to-emerald-300 bg-clip-text text-transparent">
               your agents can use.
             </span>
-          </h1>
+          </p>
           <p className="text-lg md:text-xl text-zinc-400 max-w-2xl mx-auto mb-10 leading-relaxed">
-            Jobs that sign in to many accounts with 2FA, every day, without a person typing codes.
-            Your agent gets the session; the passwords and 2FA secrets stay with OTPilot.
+            Your agent signs in to supported sites with your passwords and authenticator codes, and OTPilot hands
+            back a signed-in Playwright session, not the password or the code. Built for jobs that touch many 2FA
+            accounts, every day.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center items-center mb-16">
             <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className={CTA}>
@@ -157,7 +159,7 @@ export default function AgentAutomation() {
           <div className="max-w-3xl mx-auto">
             <AgentTerminal />
           </div>
-          <p className="mt-5 text-xs text-zinc-600">Claude Code · Claude Desktop · Codex · Cursor · any MCP agent</p>
+          <p className="mt-5 text-xs text-zinc-400">Claude Code · Claude Desktop · Codex · Cursor · agents that run a local MCP server</p>
         </div>
       </section>
 
@@ -165,7 +167,7 @@ export default function AgentAutomation() {
       <section className="py-20 px-6 border-t border-white/5">
         <div className="max-w-6xl mx-auto">
           <h2 className="text-3xl md:text-4xl font-bold text-white tracking-tight text-center mb-4">
-            For the jobs that stop at the 2FA step
+            Automate sign-in on supported sites
           </h2>
           <p className="text-zinc-400 text-center max-w-2xl mx-auto mb-12">
             Agents can already run the process. What stops them is the login: a password nobody wants to paste, and a
@@ -174,7 +176,7 @@ export default function AgentAutomation() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {useCases.map(u => (
               <div key={u.title} className="p-6 rounded-2xl border border-violet-400/10 bg-gradient-to-br from-violet-400/[0.08] to-teal-400/[0.03]">
-                <p className="text-white font-semibold mb-2">{u.title}</p>
+                <h3 className="text-white font-semibold mb-2">{u.title}</h3>
                 <p className="text-zinc-400 text-sm leading-relaxed">{u.text}</p>
               </div>
             ))}
@@ -186,26 +188,31 @@ export default function AgentAutomation() {
       <section className="py-20 px-6 border-t border-white/5">
         <div className="max-w-5xl mx-auto">
           <h2 className="text-3xl md:text-4xl font-bold text-white tracking-tight text-center mb-4">
-            Instead of a TOTP secret in a .env file
+            Instead of a 2FA secret in a .env file
           </h2>
           <p className="text-zinc-400 text-center max-w-2xl mx-auto mb-10">
             The usual way to automate a 2FA login is to give the script the 2FA secret itself. Whoever reads that file
-            has the account forever.
+            can generate codes until the secret is rotated.
           </p>
-          <div className="overflow-x-auto rounded-2xl border border-white/8">
-            <table className="w-full text-sm text-left border-collapse">
+          <div
+            className="overflow-x-auto rounded-2xl border border-white/8 focus-visible:outline focus-visible:outline-2 focus-visible:outline-teal-400"
+            tabIndex={0}
+            role="region"
+            aria-label="2FA secret in a .env file compared with OTPilot"
+          >
+            <table className="w-full min-w-[560px] text-sm text-left border-collapse">
               <thead>
                 <tr className="bg-white/[0.03]">
-                  <th className="py-3 px-4 text-zinc-500 font-medium" />
-                  <th className="py-3 px-4 text-zinc-300 font-semibold">Secret in .env / CI</th>
-                  <th className="py-3 px-4 text-teal-300 font-semibold">OTPilot</th>
+                  <th scope="col" className="py-3 px-4 text-zinc-400 font-medium">Question</th>
+                  <th scope="col" className="py-3 px-4 text-zinc-300 font-semibold">2FA secret in .env / CI</th>
+                  <th scope="col" className="py-3 px-4 text-teal-300 font-semibold">OTPilot</th>
                 </tr>
               </thead>
               <tbody>
                 {compare.map(([what, env, otp]) => (
                   <tr key={what} className="border-t border-white/5">
-                    <td className="py-3 px-4 text-zinc-300 font-medium">{what}</td>
-                    <td className="py-3 px-4 text-zinc-500">{env}</td>
+                    <th scope="row" className="py-3 px-4 text-zinc-300 font-medium">{what}</th>
+                    <td className="py-3 px-4 text-zinc-400">{env}</td>
                     <td className="py-3 px-4 text-zinc-300">{otp}</td>
                   </tr>
                 ))}
@@ -227,7 +234,7 @@ export default function AgentAutomation() {
                 <div className="flex gap-2.5">
                   <Check />
                   <div>
-                    <p className="text-white font-semibold mb-1.5">{h.title}</p>
+                    <h3 className="text-white font-semibold mb-1.5">{h.title}</h3>
                     <p className="text-zinc-400 text-sm leading-relaxed">{h.text}</p>
                   </div>
                 </div>
@@ -274,6 +281,7 @@ export default function AgentAutomation() {
         </div>
       </section>
 
+      </main>
       <Footer />
     </div>
   )
