@@ -324,6 +324,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir: tmpdir(), show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
+    expect(r.note).toMatch(/API token in OTPilot/)
   }, 60_000)
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
@@ -494,7 +495,7 @@ describe('browser_login', () => {
   it('says why a sign-in didn\'t finish: no form, a bot check (before or after sending)', async ctx => {
     if (!browserOk) ctx.skip()
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/API token in OTPilot/) })
     const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, outDir: tmpdir(), show: false })
     expect(after).toMatchObject({ status: 'needs_user', why: 'bot_check' })
     expect(after.note).toMatch(/bot check.*once the sign-in was sent/)

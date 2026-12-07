@@ -3,6 +3,14 @@
 
 ## Unreleased
 
+### MCP (`@otpilot/mcp` 0.3.14)
+
+- **A site that blocks automated sign-in points the agent to its API.** When `browser_login` stops at a bot check, the note suggests asking the user to save an API token in OTPilot and using `run` with it (Cloudflare: `cf` / `wrangler` with `CLOUDFLARE_API_TOKEN`; GitHub: `gh`), and the server instructions and the skill say to prefer a service's API or CLI over its dashboard (Cloudflare's dashboard runs Turnstile, which never lets an automated browser through).
+
+### Web
+
+- **[otpilot.app/agent-setup/prompt.md](https://otpilot.app/agent-setup/prompt.md)**: official instructions an AI agent follows to connect itself to OTPilot (add the MCP server for Claude Code, Claude Desktop, Codex, Cursor, Pi or any MCP client; run `connect`; tell the user when to check the code and approve it). The setup box on the AI agents pages offers it ("Set up OTPilot by following …"); in `llms.txt`.
+
 ### Claude plugin
 
 - **Ready for Anthropic's plugin directory** (local MCP servers are listed as plugins now; `.mcpb` listings are gone): the plugin runs an exact `@otpilot/mcp` version (the directory refuses `@latest`; a test keeps it equal to the package's), has a README saying what it runs, stores and sends, and a LICENSE; descriptions say the agent isn't handed the password or code (not that it never sees them). `claude plugin validate` passes for the plugin and the marketplace.
