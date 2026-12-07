@@ -78,6 +78,7 @@ The user manages everything in the extension; the agent only talks to the OTPilo
 - Free: unlimited passwords, 2FA codes and items on one browser; AI agents: 1 agent, 10 uses per month (a use = one browser_login or run).
 - Personal ($3/month or $30/year): sync across devices, unlimited AI agent uses; 30-day free trial, no card.
 - Team ($8/workspace/month or $80/year, 5 seats, +$2 per extra seat/month): Personal features for the whole team, unlimited agent uses, sharing with teammates and collections.
+- Audit log retention (agent activity, team activity): Free 7 days, Personal 30 days, Team 90 days; daily usage counts (no sites or commands) 12 months.
 
 ## Links
 

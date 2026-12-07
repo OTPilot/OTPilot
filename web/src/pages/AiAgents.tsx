@@ -5,7 +5,7 @@ import Footer from '../components/Footer'
 import AgentTerminal from '../components/AgentTerminal'
 import AgentSetup from '../components/AgentSetup'
 import { CHROME_STORE_URL } from '../lib/browser'
-import { FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
+import { AUDIT_RETENTION_DAYS, FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
 
 // The 2.1 feature page: OTPilot for AI agents. Every claim here must match
 // what the extension + the OTPilot MCP server do — check before adding one.
@@ -305,7 +305,7 @@ export default function AiAgents() {
                 <li className="flex gap-2.5"><Check />As many accounts as you like</li>
                 <li className="flex gap-2.5"><Check />{FREE_AGENT_USES} uses a month</li>
                 <li className="flex gap-2.5"><Check />Passwords and 2FA codes</li>
-                <li className="flex gap-2.5"><Check />Activity log and revoke</li>
+                <li className="flex gap-2.5"><Check />Activity log ({AUDIT_RETENTION_DAYS.free} days) and revoke</li>
               </ul>
             </div>
             <div className="p-7 rounded-2xl border border-violet-400/30 bg-gradient-to-b from-violet-500/10 to-teal-500/5">
@@ -315,7 +315,7 @@ export default function AiAgents() {
                 <li className="flex gap-2.5"><Check />Unlimited agents</li>
                 <li className="flex gap-2.5"><Check />Unlimited accounts per agent</li>
                 <li className="flex gap-2.5"><Check />Everything in your plan: sync, sharing…</li>
-                <li className="flex gap-2.5"><Check />Activity log and revoke</li>
+                <li className="flex gap-2.5"><Check />Activity log ({AUDIT_RETENTION_DAYS.personal} days; Team {AUDIT_RETENTION_DAYS.team}) and revoke</li>
               </ul>
             </div>
           </div>

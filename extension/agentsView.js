@@ -761,7 +761,8 @@ function renderAgentsActivity(detail) {
       ${agents.map(a => `<button type="button" class="ag-filter" data-agent="${esc(a.id)}"${only === a.id ? ' aria-pressed="true"' : ''}>${esc(a.name)}</button>`).join('')}</div>` : ''}
     ${only ? `<div class="ag-activity" data-agent="${esc(only)}"></div>`
       : all.length ? `<div class="ag-card">${activityRowsHTML(all, true)}</div>${all.length >= 50 ? '<div class="ag-note">The latest 50. Pick an agent to see all of its activity.</div>' : ''}`
-        : '<div class="ag-note">No agent has used an account yet.</div>'}`;
+        : '<div class="ag-note">No agent has used an account yet.</div>'}
+    ${_agentsData.activity_days ? `<div class="ag-note ag-retention">Activity is kept ${_agentsData.activity_days} days on your plan.</div>` : ''}`;
   detail.querySelectorAll('.ag-filter').forEach(b => b.addEventListener('click', () => goAgents({ kind: 'activity', ...(b.dataset.agent ? { agent: b.dataset.agent } : {}) })));
   if (only) mountAgentActivity(detail.querySelector('.ag-activity'), only);
 }
@@ -1017,11 +1018,13 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
 // their own (every 10 s): redrawn only when that changed, and never under a
 // form, sheet, menu or dialog the user has open.
 const agentsShape = d => JSON.stringify([
-  (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time])]),
+  (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.mcp_version, a.mcp_outdated, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time])]),
   (d?.requests || []).map(r => r.id),
   d?.usage ? [d.usage.used, d.usage.limit, d.usage.trial_available, d.usage.resets_at] : null,
   d?.limits ? [d.limits.agents, d.limits.uses] : null,
   (d?.activity || []).slice(0, 8).map(u => u.id ?? u.created_at),
+  // What the page says from the plan and npm (a plan change, a new MCP).
+  d?.activity_days ?? null, d?.mcp_latest ?? null,
 ]);
 const agentsBusy = panel => panel.querySelector('#agents-layer > *, .ag-grant:not(:empty), .ag-rename')
   || (panel.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));

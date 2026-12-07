@@ -70,6 +70,7 @@ export function installFakeAgents(page, { free = false } = {}) {
           activity: S.uses,
           limits: S.limits,
           ...(S.mcpLatest ? { mcp_latest: S.mcpLatest } : {}),
+          ...(S.activityDays ? { activity_days: S.activityDays } : {}),
           ...(S.usage === undefined ? {} : { usage: S.usage }),
         });
       }

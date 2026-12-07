@@ -4,6 +4,7 @@ mod error;
 mod mcp_latest;
 mod middleware;
 mod report;
+mod retention;
 mod routes;
 #[cfg(all(test, feature = "db-tests"))]
 mod test_support;
@@ -183,6 +184,7 @@ async fn main() -> anyhow::Result<()> {
 
     trial::spawn(state.clone());
     mcp_latest::spawn();
+    retention::spawn(state.clone());
 
     let cors = cors();
 
