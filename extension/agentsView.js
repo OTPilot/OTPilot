@@ -761,7 +761,8 @@ function renderAgentsActivity(detail) {
       ${agents.map(a => `<button type="button" class="ag-filter" data-agent="${esc(a.id)}"${only === a.id ? ' aria-pressed="true"' : ''}>${esc(a.name)}</button>`).join('')}</div>` : ''}
     ${only ? `<div class="ag-activity" data-agent="${esc(only)}"></div>`
       : all.length ? `<div class="ag-card">${activityRowsHTML(all, true)}</div>${all.length >= 50 ? '<div class="ag-note">The latest 50. Pick an agent to see all of its activity.</div>' : ''}`
-        : '<div class="ag-note">No agent has used an account yet.</div>'}`;
+        : '<div class="ag-note">No agent has used an account yet.</div>'}
+    ${_agentsData.activity_days ? `<div class="ag-note ag-retention">Activity is kept ${_agentsData.activity_days} days on your plan.</div>` : ''}`;
   detail.querySelectorAll('.ag-filter').forEach(b => b.addEventListener('click', () => goAgents({ kind: 'activity', ...(b.dataset.agent ? { agent: b.dataset.agent } : {}) })));
   if (only) mountAgentActivity(detail.querySelector('.ag-activity'), only);
 }

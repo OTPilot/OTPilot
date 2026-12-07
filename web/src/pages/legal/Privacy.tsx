@@ -1,5 +1,6 @@
 import { Seo } from '../../seo'
 import { Link } from 'react-router-dom'
+import { AUDIT_RETENTION_DAYS } from '../../lib/agents'
 
 export default function Privacy() {
   return (
@@ -137,6 +138,7 @@ export default function Privacy() {
           <section>
             <h2 className="text-white font-semibold text-lg mb-3">Data retention</h2>
             <p>Account data is retained while your account is active. Upon deletion, all synced data (vault items, devices, sync history, team memberships) is deleted immediately and permanently; items you placed in a team collection stay with that collection for its other members. Stripe billing records are retained as required by applicable financial regulations.</p>
+            <p className="mt-3"><strong className="text-zinc-300">Audit log retention.</strong> The activity OTPilot shows you (which AI agent used which account, on what site or command, and when; your team's invitations, sharing and revocations) is kept {AUDIT_RETENTION_DAYS.free} days on Free, {AUDIT_RETENTION_DAYS.personal} days on Personal (and its trial) and {AUDIT_RETENTION_DAYS.team} days on Team, by your current plan, then deleted. Daily counts of agent uses (no sites or commands) are kept 12 months, and agent error reports used for support 30 days.</p>
           </section>
 
           <section>

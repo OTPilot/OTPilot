@@ -663,6 +663,11 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
     .await?;
     let usage = free_usage(&state.db, auth.id).await?;
     let latest = crate::mcp_latest::get();
+    let plan: String = sqlx::query_scalar("SELECT plan FROM users WHERE id = $1")
+        .bind(auth.id)
+        .fetch_optional(&state.db)
+        .await?
+        .unwrap_or_else(|| "free".into());
     Ok(Json(json!({
         "agents": agents.iter().map(|a| json!({
             "id": a.id, "name": a.name, "machine": a.machine, "public_key": a.public_key,
@@ -694,6 +699,8 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
         "usage": usage.as_ref().map(|u| u.for_user(&state)),
         // The newest MCP on npm: the extension says an agent is out of date.
         "mcp_latest": latest,
+        // How long the activity is kept on the user's plan (retention.rs).
+        "activity_days": crate::retention::agent_activity_days(&plan),
     })))
 }
 
@@ -2149,6 +2156,79 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn activity_is_kept_for_the_plans_days_only() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let free = create_user(&db.pool, "free").await;
+        let personal = create_user(&db.pool, "personal").await;
+        let team = create_user(&db.pool, "team_lite").await;
+        let mut agents = vec![];
+        for u in [free, personal, team] {
+            let (agent, _) = connect(&app, u).await;
+            // A use 8, 31 and 91 days old, and one today.
+            for days in [0, 8, 31, 91] {
+                sqlx::query("INSERT INTO agent_uses (agent_id, action, detail, created_at) VALUES ($1, 'run', 'x', NOW() - make_interval(days => $2))")
+                    .bind(agent)
+                    .bind(days)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+            sqlx::query("INSERT INTO agent_events (agent_id, kind, detail, created_at) VALUES ($1, 'session', 's', NOW() - INTERVAL '31 days')")
+                .bind(agent)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO agent_usage_daily (agent_id, day, action, reason, uses) VALUES ($1, CURRENT_DATE - 366, 'run', '', 1), ($1, CURRENT_DATE - 300, 'run', '', 1)")
+                .bind(agent)
+                .execute(&db.pool)
+                .await
+                .unwrap();
+            agents.push(agent);
+        }
+        crate::retention::run(&db.pool).await.unwrap();
+        let kept = |agent: Uuid| {
+            let pool = db.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_uses WHERE agent_id = $1")
+                    .bind(agent)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        // Free 7 days, Personal 30, Team 90 (the counts from the trigger stay a year).
+        assert_eq!(kept(agents[0]).await, 1);
+        assert_eq!(kept(agents[1]).await, 2);
+        assert_eq!(kept(agents[2]).await, 3);
+        let events: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent_events WHERE detail = 's'")
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(events, 0);
+        let old_counts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_usage_daily WHERE day < CURRENT_DATE - 365",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(old_counts, 0);
+        let year_counts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM agent_usage_daily WHERE day = CURRENT_DATE - 300",
+        )
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(year_counts, 3);
+        // The extension is told how long its activity is kept.
+        let (_, body) = call(&app, personal, Method::GET, "/agents", None).await;
+        assert_eq!(body["activity_days"], json!(30));
+        let (_, body) = call(&app, free, Method::GET, "/agents", None).await;
+        assert_eq!(body["activity_days"], json!(7));
     }
 
     #[tokio::test]

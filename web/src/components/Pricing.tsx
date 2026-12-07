@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useBrowser, browserMeta } from '../lib/browser'
-import { FREE_AGENTS_LABEL } from '../lib/agents'
+import { FREE_AGENTS_LABEL, AUDIT_RETENTION_DAYS } from '../lib/agents'
 
 // A plan line; `isNew` adds the NEW tag (features of the latest release).
 type Feature = string | { text: string; isNew: true; href?: string }
@@ -41,6 +41,7 @@ export default function Pricing() {
         'Import from other password managers',
         'Master password lock',
         { text: `AI agents: ${FREE_AGENTS_LABEL}`, isNew: true, href: '/ai-agents' },
+        `Audit log retention: ${AUDIT_RETENTION_DAYS.free} days`,
       ],
     },
     {
@@ -60,6 +61,7 @@ export default function Pricing() {
         'Multi-device, multi-browser',
         'Cloud backup',
         { text: 'Unlimited AI agent uses', isNew: true, href: '/ai-agents' },
+        `Audit log retention: ${AUDIT_RETENTION_DAYS.personal} days`,
         'Cancel anytime',
       ],
     },
@@ -81,6 +83,7 @@ export default function Pricing() {
         'View / edit / manage permissions',
         'Invite & revoke access instantly',
         { text: 'Unlimited AI agents for every member', isNew: true, href: '/ai-agents' },
+        `Audit log retention: ${AUDIT_RETENTION_DAYS.team} days`,
         '+$2 / extra seat / month',
       ],
     },

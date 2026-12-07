@@ -3,6 +3,18 @@
 
 ## Unreleased
 
+### API
+
+- **Audit log retention**: a daily job (`retention.rs`) keeps agent activity 7 days on Free, 30 on Personal (and the trial) and 90 on Team, by the user's current plan; team activity 90 days; daily agent usage counts (no sites or commands) 12 months; agent error reports for support 30 days. `GET /agents` returns `activity_days`.
+
+### Extension
+
+- The Activity tab of the Agents view says how long activity is kept on the user's plan.
+
+### Web
+
+- Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
+
 ### MCP (`@otpilot/mcp` 0.3.14)
 
 - **A site that blocks automated sign-in points the agent to its API.** When `browser_login` stops at a bot check, the note suggests asking the user to save an API token in OTPilot and using `run` with it (Cloudflare: `cf` / `wrangler` with `CLOUDFLARE_API_TOKEN`; GitHub: `gh`), and the server instructions and the skill say to prefer a service's API or CLI over its dashboard (Cloudflare's dashboard runs Turnstile, which never lets an automated browser through).
