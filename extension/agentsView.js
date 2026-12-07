@@ -1018,11 +1018,13 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
 // their own (every 10 s): redrawn only when that changed, and never under a
 // form, sheet, menu or dialog the user has open.
 const agentsShape = d => JSON.stringify([
-  (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time])]),
+  (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.mcp_version, a.mcp_outdated, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time])]),
   (d?.requests || []).map(r => r.id),
   d?.usage ? [d.usage.used, d.usage.limit, d.usage.trial_available, d.usage.resets_at] : null,
   d?.limits ? [d.limits.agents, d.limits.uses] : null,
   (d?.activity || []).slice(0, 8).map(u => u.id ?? u.created_at),
+  // What the page says from the plan and npm (a plan change, a new MCP).
+  d?.activity_days ?? null, d?.mcp_latest ?? null,
 ]);
 const agentsBusy = panel => panel.querySelector('#agents-layer > *, .ag-grant:not(:empty), .ag-rename')
   || (panel.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
