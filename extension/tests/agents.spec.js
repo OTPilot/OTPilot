@@ -1065,6 +1065,14 @@ test('with two agents, Activity shows every use and filters by agent', async ({ 
   await expect(detail.locator(`.ag-activity[data-agent="${ids.a}"] .ag-log`)).toHaveCount(1);
   await expect(detail.locator('.ag-log')).toContainText('from claude');
   await expect(detail.locator('.ag-filter[aria-pressed=true]')).toHaveText('Claude Code');
+  // How long it's kept on the user's plan (the server says).
+  await expect(detail.locator('.ag-retention')).toHaveCount(0);
+  await page.evaluate(() => { fakeAgents.activityDays = 7; });
+  await page.evaluate(() => renderAgentsPanel());
+  await expect(detail.locator('.ag-retention')).toHaveText('Activity is kept 7 days on your plan.');
+  // A plan change reaches an idle tab with the next refresh (the server's answer differs).
+  await page.evaluate(() => { fakeAgents.activityDays = 90; });
+  await expect(detail.locator('.ag-retention')).toHaveText('Activity is kept 90 days on your plan.', { timeout: 20_000 });
 });
 
 test('opened from the page card, the popup goes straight to what waits', async ({ context, extensionId }) => {
