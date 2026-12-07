@@ -220,6 +220,13 @@ export const unsolvedCheck = (page: Page) => page.evaluate(() => {
 }).catch(() => false)
 
 /**
+ * What to suggest when a site blocks automated sign-in: its API, with a key
+ * the user keeps in OTPilot (Cloudflare's dashboard never lets a browser
+ * OTPilot drives through Turnstile; its API and CLI take a token).
+ */
+export const API_HINT = 'If this service has an API or a CLI (Cloudflare: an API token with cf or wrangler; GitHub: a token with gh), ask the user to save an API token in OTPilot and allow it to you, then use run with it (e.g. { "CLOUDFLARE_API_TOKEN": "Cloudflare API/API key" }) instead of signing in.'
+
+/**
  * A second step after the password: the address (/two-factor, /mfa, /webauthn…)
  * or the page's title and headings say so. Never the whole text: a signed-in
  * page may mention 2FA in its settings.
@@ -457,11 +464,11 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await codeField(page))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
-      if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note, blocked: true, why: 'bot_check' }
+      if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note: `${note} ${API_HINT}`, blocked: true, why: 'bot_check' }
       // A visible window: the check often passes by itself, or the person clears it.
       const until = Date.now() + HUMAN_MS
       while (Date.now() < until && !(await formShown())) await page.waitForTimeout(1000)
-      if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in.`, why: 'bot_check' }
+      if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in. ${API_HINT}`, why: 'bot_check' }
     }
     const sent: string[] = []
     let filledSomething = false
@@ -686,8 +693,8 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       if (unsolved) {
         why = 'bot_check'
         note = headless
-          ? 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that a browser no one sees can\'t pass. Call browser_login with show_browser: true so the user can clear it, or ask the user to sign in.'
-          : 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that nobody cleared in time in the window OTPilot opened (now closed). Call browser_login with show_browser: true again when the user is ready to clear it, or ask the user to sign in.'
+          ? `The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that a browser no one sees can't pass. Call browser_login with show_browser: true so the user can clear it, or ask the user to sign in. ${API_HINT}`
+          : `The sign-in form has a bot check (Cloudflare Turnstile or a captcha) that nobody cleared in time in the window OTPilot opened (now closed); some sites (Cloudflare's dashboard) never let an automated browser through. Call browser_login with show_browser: true again when the user is ready to clear it, or ask the user to sign in. ${API_HINT}`
       }
       // What the page itself says (limited, wrong password), when nothing more specific is known.
       const said = filledSomething && !note && !checked && !unsolved && !!accountAt(page.url()) ? await siteSays(page) : null
@@ -706,7 +713,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         title: await page.title(),
         why: why ?? (!filledSomething ? 'no_form' : checked ? 'bot_check' : slow ? 'no_answer' : 'still_asking'),
         note: note || (checked
-          ? 'The site showed a bot check (captcha) once the sign-in was sent. Ask the user to sign in, or call browser_login with show_browser: true so they can clear it.'
+          ? `The site showed a bot check (captcha) once the sign-in was sent. Ask the user to sign in, or call browser_login with show_browser: true so they can clear it. ${API_HINT}`
           : slow
           ? `The site didn't answer the sign-in within ${Math.round(submitWait.busyMs / 1000)} s (it may be waking up). Call browser_login again once: nothing is resubmitted meanwhile.`
           : filledSomething
