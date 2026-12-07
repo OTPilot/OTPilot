@@ -47,6 +47,8 @@ With the Playwright MCP or a test runner, pass the same file as the storage stat
 
 A site behind a bot check gets a visible browser window where the user may have to solve it (`show_browser: false` never opens one, e.g. on a server). If it can't finish, its note says why (a bot check such as Cloudflare Turnstile inside the form, a code the site emailed, sign-ins limited for now, a wrong password): tell the user that, in their words, and what they can do (clear the check in a window with `show_browser: true`, sign in themselves, try later); don't retry in a loop.
 
+**Prefer the API when there is one.** Cloud dashboards often block automated browsers: Cloudflare's dashboard runs Turnstile, which never lets a browser OTPilot drives through. For a service with an API or a CLI (Cloudflare's `cf` or `wrangler`, GitHub's `gh`, Stripe, AWS…), ask the user to save an API token in OTPilot (an "API credential" item, the token in its API key field) and allow it to you, then use `run` with it, e.g. `{ "CLOUDFLARE_API_TOKEN": "Cloudflare API/API key" }`. Sign in with `browser_login` for what only the website does.
+
 ## Run a command that needs a secret
 
 Call `run` with the secrets as environment variables written as references `"<account>/<field>"`:

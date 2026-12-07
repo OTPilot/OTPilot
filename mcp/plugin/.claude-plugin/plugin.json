@@ -1,6 +1,6 @@
 {
   "name": "otpilot",
-  "version": "0.3.13",
+  "version": "0.3.14",
   "description": "Sign in to websites with the passwords and 2FA codes you allow in OTPilot, and run commands with secrets, without handing the agent the password or the code.",
   "author": {
     "name": "OTPilot",

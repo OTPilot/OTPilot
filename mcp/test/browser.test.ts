@@ -324,6 +324,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir: tmpdir(), show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
+    expect(r.note).toMatch(/API token in OTPilot/)
   }, 60_000)
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {

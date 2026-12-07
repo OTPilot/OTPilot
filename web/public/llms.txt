@@ -58,6 +58,7 @@ Invitation flow:
 The user manages everything in the extension; the agent only talks to the OTPilot MCP server on the user's computer. Its tools never return a secret: it signs in to websites (password + 2FA, on the account's own site only) and hands the session to the agent's browser, or runs a command with secrets injected as environment variables and scrubbed from the output.
 
 - Use cases (https://otpilot.app/2fa-for-ai-agents): jobs that sign in to many accounts with 2FA without a person typing codes — QA on staging and test accounts, back-office and finance portals, daily dashboard checks, end-to-end tests that need a fresh 2FA code, scripts with API keys — instead of putting a TOTP secret in a .env file or CI variable
+- Setup: tell the agent "Set up OTPilot by following https://otpilot.app/agent-setup/prompt.md" — it adds the OTPilot MCP server (Claude Code, Claude Desktop, Codex, Cursor, Pi, any MCP client) and runs connect; the user checks the code and approves it in the extension
 - Two approvals: an agent connects with a verification code checked in the extension and gets no accounts; each account is then allowed per agent, with a scope (2FA code only, whole sign-in, chosen fields) and a duration, or "ask every time"
 - Team plans: accounts teammates share with the user (directly or through a collection) can be allowed too; the agent's copy follows the shared item and goes when the user loses access to it
 - Each allowed account is encrypted for that agent's own key (kept in the OS keychain); the server stores ciphertext plus grant metadata (agent name, scopes, expiry, allowed commands, and the sites and programs each use touched); revoking an agent cuts its access
@@ -83,6 +84,7 @@ The user manages everything in the extension; the agent only talks to the OTPilo
 - Website: https://otpilot.app
 - OTPilot for AI agents: https://otpilot.app/ai-agents
 - 2FA for AI agents and automation: https://otpilot.app/2fa-for-ai-agents
+- Agent setup instructions (for an AI agent to connect itself to OTPilot): https://otpilot.app/agent-setup/prompt.md
 - Guide, Playwright login with 2FA (no TOTP secret in tests): https://otpilot.app/guides/playwright-2fa-login
 - Guide, let Claude sign in to websites with 2FA: https://otpilot.app/guides/claude-sign-in-2fa
 - MCP server on npm: https://www.npmjs.com/package/@otpilot/mcp

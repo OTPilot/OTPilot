@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@otpilot/mcp@0.3.13",
+        "@otpilot/mcp@0.3.14",
         "--profile",
         "claude-code"
       ]

@@ -102,6 +102,10 @@ export default function AgentSetup() {
           <p className="text-sm text-zinc-300">In the extension, open <b className="text-white">Agents</b> and allow it the accounts it may use — or let it ask as it works.</p>
         </li>
       </ol>
+      <div className="px-5 pb-5">
+        <p className="text-sm text-zinc-400 mb-2">Or let your agent set itself up: paste this into it.</p>
+        <pre className="text-[12.5px] font-mono text-zinc-200 bg-black/40 border border-white/10 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap">Set up OTPilot by following https://otpilot.app/agent-setup/prompt.md</pre>
+      </div>
     </div>
   )
 }
