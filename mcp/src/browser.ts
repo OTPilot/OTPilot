@@ -464,7 +464,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await codeField(page))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
-      if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note, blocked: true, why: 'bot_check' }
+      if (headless) return { status: 'needs_user', url: bare(page.url()), title: await page.title(), note: `${note} ${API_HINT}`, blocked: true, why: 'bot_check' }
       // A visible window: the check often passes by itself, or the person clears it.
       const until = Date.now() + HUMAN_MS
       while (Date.now() < until && !(await formShown())) await page.waitForTimeout(1000)

@@ -20,11 +20,11 @@ claude plugin marketplace add OTPilot/OTPilot
 claude plugin install otpilot@otpilot
 ```
 
-This installs the MCP server and a skill that teaches you when to use it. Then tell the user to run `/reload-plugins`. Use the profile name `claude-code` below.
+This installs the MCP server and a skill that teaches you when to use it. Use the profile name `claude-code` below.
 
 ### Claude Desktop
 
-Add this under `"mcpServers"` in `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`), keeping what's there, then tell the user to restart Claude Desktop. Use the profile name `claude-desktop` below.
+Add this under `"mcpServers"` in `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`), keeping what's there. Use the profile name `claude-desktop` below.
 
 ```json
 "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }
@@ -54,7 +54,7 @@ Add under `"mcpServers"` in `~/.cursor/mcp.json`, keeping what's there. Use the 
 pi mcp add otpilot -- npx -y @otpilot/mcp@latest --profile pi
 ```
 
-Then tell the user to run `/reload` in a running session. Use the profile name `pi` below.
+Use the profile name `pi` below.
 
 ### Any other MCP client
 
@@ -79,18 +79,29 @@ The command waits until they do, then saves this agent's key in the operating sy
 npx -y @otpilot/mcp@latest status --profile <profile>
 ```
 
-## 4. Accounts
+## 4. Reload the MCP server, then check
+
+The server started before the agent was connected found no key and stopped, so it has to start again now (not before step 3):
+
+- Claude Code: the user runs `/reload-plugins`.
+- Claude Desktop: the user quits and reopens Claude Desktop.
+- Codex, Cursor, Pi: start a new session (Pi: `/reload`; Cursor: reload its MCP servers in its settings).
+
+Then call OTPilot's `list_accounts` tool. If it answers (even "No accounts allowed yet"), the setup worked; if the tool isn't there, the server didn't start again.
+
+## 5. Accounts
 
 A new agent can use no account. The user allows accounts one by one in OTPilot (Agents → the agent → Add account), choosing what each allows: the whole sign-in, only the 2FA code, or chosen fields. You can also ask for one with the `request_access` tool; the user approves it in the extension.
 
 For services with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer an API token the user saves in OTPilot and the `run` tool over signing in to their dashboard: many dashboards block automated browsers.
 
-## 5. Tell the user
+## 6. Tell the user
 
 ```
 ┌─ OTPilot connected ──────────────────────────────────┐
 │  ✓ MCP server  <where it was added>                  │
 │  ✓ Agent       "<Agent name>", approved in OTPilot   │
+│  ✓ Tools       list_accounts answers                 │
 │                                                      │
 │  Next: allow it accounts in OTPilot → Agents         │
 └──────────────────────────────────────────────────────┘
