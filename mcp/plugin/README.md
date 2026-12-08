@@ -23,7 +23,7 @@ In Claude Code:
 ## Before you use it
 
 1. Install the OTPilot extension for Chrome or Edge and sign in to an OTPilot account (the free plan works).
-2. Connect this agent once: `npx -y @otpilot/mcp@0.3.14 connect --name "Claude Code"`. It shows a short code and opens a page on otpilot.app: check the code, click Codes match · Continue, then approve the agent in the extension (OTPilot → Agents). It starts with no accounts.
+2. Connect this agent once: `npx -y @otpilot/mcp@0.3.15 connect --name "Claude Code"`. It shows a short code and opens a page on otpilot.app: check the code, click Codes match · Continue, then approve the agent in the extension (OTPilot → Agents). It starts with no accounts.
 3. Allow accounts one by one in the extension, with what each can use (the whole sign-in, only the 2FA code, or chosen fields), for how long, and whether to ask every time.
 
 ## What it runs, stores and sends
