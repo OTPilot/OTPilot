@@ -317,10 +317,14 @@ const NOT_PASSWORD_WAY = /code|link|magic|passkey|security key|sms|phone|text|go
 /** A home page's link to its sign-in ("Log in", "Sign in"): never "Sign up". */
 const LOGIN_LINK = /^(log ?in|sign ?in|login|signin|log ?in to [^\n]{1,30}|sign ?in to [^\n]{1,30})$/i
 
-/** Sign-in providers a grant may allow ("Sign in with Google"), and where they sign in. */
+/**
+ * Sign-in providers a grant may allow ("Sign in with Google"), and where they sign in. A button is
+ * matched by its label: "Continue with Google" and the bare name, and the labels SSO gateways use
+ * for a workspace login (Cloudflare Access: "Google Workspace ・ GSuite"; "GitHub Enterprise").
+ */
 export const SSO_PROVIDERS = {
-  google: { name: 'Google', hosts: ['accounts.google.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google|^google$/i },
-  github: { name: 'GitHub', hosts: ['github.com'], cookies: /(^|\.)github\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) github|^github$/i },
+  google: { name: 'Google', hosts: ['accounts.google.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google( workspace)?\b|^google( workspace)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i },
+  github: { name: 'GitHub', hosts: ['github.com'], cookies: /(^|\.)github\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) github( enterprise)?\b|^github( enterprise)?$/i },
 } as const
 export type SsoProvider = keyof typeof SSO_PROVIDERS
 export type SsoAccount = { provider: SsoProvider; item: VaultItem }
