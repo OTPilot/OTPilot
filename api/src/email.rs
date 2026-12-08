@@ -421,12 +421,13 @@ pub async fn send_welcome_email(
         paras: vec![
             "OTPilot spots 2FA setup pages, saves the secret in one click and fills your codes when you sign in. No phone needed.".into(),
             "Passwords, notes and cards live in the same encrypted vault, unlocked with your master password.".into(),
+            "Add OTPilot to Chrome or Edge, then sign in with this email. From then on it fills your passwords and 2FA codes when you sign in.".into(),
         ],
-        cta: ("Open your dashboard", format!("{SITE}/dashboard")),
+        cta: ("Add OTPilot to Chrome", STORE_URL.into()),
         aside: Some((
-            "Want your vault on every browser? Personal adds end-to-end encrypted sync for $3/month or $30/year.",
-            "See plans",
-            format!("{SITE}/dashboard/billing"),
+            "Signed in already?",
+            "Your dashboard",
+            format!("{SITE}/dashboard"),
         )),
         ..Default::default()
     };
@@ -436,7 +437,6 @@ pub async fn send_welcome_email(
         );
         mail.details = trial_details(ends);
         mail.footnote = Some(TRIAL_AFTER.into());
-        mail.aside = None;
     }
     send(enabled, api_key, from, to, mail).await;
 }
