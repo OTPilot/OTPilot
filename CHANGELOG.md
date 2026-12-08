@@ -19,6 +19,10 @@
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
 
+### MCP (`@otpilot/mcp` 0.3.15)
+
+- **Sign in with Google through Cloudflare Access.** `browser_login` now recognises the labels SSO gateways give a workspace login (Cloudflare Access: "Google Workspace ・ GSuite"; also "Google Workspace", "G Suite" and "GitHub Enterprise"), so an account that allows Google sign-in gets past a Cloudflare Access page to the site's own sign-in. Links that only mention the provider ("Google Play", "Privacy (Google)", "GitHub Pages") are still not clicked, and nothing is typed outside the account's sites and Google's sign-in host, as before.
+
 ### MCP (`@otpilot/mcp` 0.3.14)
 
 - **A site that blocks automated sign-in points the agent to its API.** When `browser_login` stops at a bot check, the note suggests asking the user to save an API token in OTPilot and using `run` with it (Cloudflare: `cf` / `wrangler` with `CLOUDFLARE_API_TOKEN`; GitHub: `gh`), and the server instructions and the skill say to prefer a service's API or CLI over its dashboard (Cloudflare's dashboard runs Turnstile, which never lets an automated browser through).

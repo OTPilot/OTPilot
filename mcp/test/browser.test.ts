@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { browserLogin, submitWait } from '../src/browser.js'
+import { browserLogin, SSO_PROVIDERS, submitWait } from '../src/browser.js'
 import { generateTOTP } from '../src/extension.js'
 import { loginItem } from './helpers.js'
 
@@ -72,6 +72,7 @@ beforeAll(async () => {
     // Only a link by email: nothing OTPilot can sign in with.
     if (url.pathname === '/magic') return html('<button>Email me a sign-in link</button>')
     // "Continue with Google" leading somewhere that isn't Google's sign-in host.
+    if (url.pathname === '/cf-access') return html(`<a href="http://localhost:${(server.address() as { port: number }).port}/fake-google">Google Workspace &#x30FB; GSuite</a><form><input name="email" type="email" placeholder="you@example.com"><button type="button">Send login code</button></form>`)
     if (url.pathname === '/sso-only') return html(`<button onclick="location.href='http://localhost:${(server.address() as { port: number }).port}/fake-google'">Continue with Google</button>`)
     if (url.pathname === '/fake-google') { ssoPages++; return html('<form method="post" action="/fake-google-post"><input type="email" name="identifier"><input type="password" name="Passwd"><button>Next</button></form>') }
     if (url.pathname === '/fake-google-post') { ssoPosts++; return html('posted') }
@@ -350,6 +351,19 @@ describe('browser_login', () => {
     expect(ssoPosts).toBe(0)
   }, 40_000)
 
+  it('clicks Cloudflare Access\'s "Google Workspace ・ GSuite" for an account that allows Google', async ctx => {
+    if (!browserOk) ctx.skip()
+    const site = loginItem({ urls: ['127.0.0.1'], totp: undefined })
+    site.fields = site.fields.filter(f => f.id !== 'password')
+    const google = loginItem({ title: 'Google', urls: ['accounts.google.com', 'localhost'] })
+    const pagesBefore = ssoPages
+    const r = await browserLogin(site, { url: `${base}cf-access`, outDir: tmpdir(), sso: [{ provider: 'google', item: google }] })
+    // It got to the provider: the gateway's button was clicked, and nothing typed on a host that
+    // isn't Google's sign-in, as on /sso-only.
+    expect(ssoPages).toBe(pagesBefore + 1)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
+  }, 40_000)
+
   it('without a provider allowed, a site with no password form isn\'t a sign-in', async ctx => {
     if (!browserOk) ctx.skip()
     const site = loginItem({ urls: ['127.0.0.1'] })
@@ -529,5 +543,22 @@ describe('where browser_login saves sessions', () => {
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
+  })
+})
+
+describe('SSO provider buttons', () => {
+  const google = (label: string) => SSO_PROVIDERS.google.button.test(label)
+  const github = (label: string) => SSO_PROVIDERS.github.button.test(label)
+  it('match the labels sites and SSO gateways use', () => {
+    for (const label of ['Continue with Google', 'Sign in with Google', 'Log in using Google', 'Google', 'Google Workspace', 'Google Workspace ・ GSuite', 'Google Workspace · G Suite', 'Google Workspace - GSuite', 'G Suite', 'GSuite', 'Continue with Google Workspace']) {
+      expect(google(label), label).toBe(true)
+    }
+    for (const label of ['Continue with GitHub', 'GitHub', 'GitHub Enterprise', 'Sign in with GitHub Enterprise']) expect(github(label), label).toBe(true)
+  })
+  it('do not match links that only mention the provider', () => {
+    for (const label of ['Google Play', 'Privacy (Google)', 'Google Drive', 'Get it on Google Play', 'Googled it', 'Sign in with Googlebot', 'Google Workspace pricing', 'Send login code']) {
+      expect(google(label), label).toBe(false)
+    }
+    for (const label of ['GitHub Pages', 'Star us on GitHub', 'GitHub Enterprise Server docs']) expect(github(label), label).toBe(false)
   })
 })
