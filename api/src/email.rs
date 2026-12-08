@@ -877,7 +877,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn html_escapes_every_value() {
         let html = sample().html();
         assert!(!html.contains("<script>"));

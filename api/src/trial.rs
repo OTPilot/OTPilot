@@ -229,12 +229,20 @@ pub async fn tick(state: &AppState) -> Result<()> {
     }
     release(&state.db, "trial_ended_sent_at", &dropped).await?;
 
-    // The offer: only when the checkout can apply it.
-    if state.stripe_trial_offer_coupon_id.is_empty()
-        || state.stripe_personal_annual_price_id.is_empty()
+    // The offer: only when the checkout can apply it. Its own guard, so it
+    // never skips the getting-started email below.
+    if !state.stripe_trial_offer_coupon_id.is_empty()
+        && !state.stripe_personal_annual_price_id.is_empty()
     {
-        return Ok(());
+        send_offers(state).await?;
     }
+
+    activation(state).await?;
+    Ok(())
+}
+
+/// The 50% offer, a week after a trial ended unpaid.
+async fn send_offers(state: &AppState) -> Result<()> {
     let offers = sqlx::query_as::<_, (Uuid, String, DateTime<Utc>)>(
         "UPDATE users SET trial_offer_sent_at = NOW()
          WHERE plan = 'free' AND NOT has_personal_cloud AND subscribed_at IS NULL
@@ -263,10 +271,7 @@ pub async fn tick(state: &AppState) -> Result<()> {
             dropped.push(id);
         }
     }
-    release(&state.db, "trial_offer_sent_at", &dropped).await?;
-
-    activation(state).await?;
-    Ok(())
+    release(&state.db, "trial_offer_sent_at", &dropped).await
 }
 
 /// The getting-started email: once, 3 days after signing up, to an account
