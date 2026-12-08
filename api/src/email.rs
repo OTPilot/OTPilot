@@ -24,6 +24,9 @@ struct Mail {
     eyebrow: &'static str,
     title: String,
     paras: Vec<String>,
+    /// Steps after the paragraphs: a bold lead, its text, and an optional
+    /// picture (a path on the site, its alt text).
+    steps: Vec<Step>,
     /// Key facts shown in the code tile (label, value).
     details: Vec<(&'static str, String)>,
     cta: (&'static str, String),
@@ -31,6 +34,14 @@ struct Mail {
     footnote: Option<String>,
     /// A last line with a link: (text, link label, url).
     aside: Option<(&'static str, &'static str, String)>,
+}
+
+/// One step of a how-to email.
+struct Step {
+    lead: &'static str,
+    text: String,
+    /// (path on the site, alt text, width in px: at most the picture's own).
+    image: Option<(&'static str, &'static str, u32)>,
 }
 
 /// Escapes text for HTML (every value that comes from a user goes through it).
@@ -61,6 +72,27 @@ impl Mail {
                 format!(
                     r#"<p style="margin:0 0 14px;font:15px/1.6 {FONT};color:#475569;">{}</p>"#,
                     esc(p)
+                )
+            })
+            .collect();
+        let steps: String = self
+            .steps
+            .iter()
+            .map(|st| {
+                let image = st
+                    .image
+                    .map(|(path, alt, width)| {
+                        format!(
+                            r#"<img src="{SITE}{path}" width="{width}" alt="{alt}" style="display:block;width:100%;max-width:{width}px;height:auto;margin:10px 0 0;border:1px solid #e2e8f0;border-radius:10px;">"#,
+                            path = esc(path),
+                            alt = esc(alt),
+                        )
+                    })
+                    .unwrap_or_default();
+                format!(
+                    r#"<div style="margin:0 0 22px;"><p style="margin:0;font:15px/1.6 {FONT};color:#475569;"><strong style="color:#0f172a;">{lead}</strong> {text}</p>{image}</div>"#,
+                    lead = esc(st.lead),
+                    text = esc(&st.text),
                 )
             })
             .collect();
@@ -119,7 +151,7 @@ impl Mail {
 <tr><td style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:32px 30px;">
 <p style="margin:0 0 10px;font:500 12px {MONO};color:#0284c7;">— {eyebrow}</p>
 <h1 style="margin:0 0 16px;font:700 22px/1.3 {FONT};color:#0f172a;">{title}</h1>
-{paras}{tile}
+{paras}{steps}{tile}
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="background:#0284c7;border-radius:8px;"><a href="{cta_url}" style="display:block;padding:13px 20px;font:600 15px {FONT};color:#ffffff;text-decoration:none;">{cta_label}</a></td></tr></table>
 {footnote}{aside}
 </td></tr>
@@ -142,6 +174,9 @@ impl Mail {
         for p in &self.paras {
             out.push_str(p);
             out.push_str("\n\n");
+        }
+        for st in &self.steps {
+            out.push_str(&format!("{} {}\n\n", st.lead, st.text));
         }
         for (k, v) in &self.details {
             out.push_str(&format!("{k}: {v}\n"));
@@ -386,12 +421,13 @@ pub async fn send_welcome_email(
         paras: vec![
             "OTPilot spots 2FA setup pages, saves the secret in one click and fills your codes when you sign in. No phone needed.".into(),
             "Passwords, notes and cards live in the same encrypted vault, unlocked with your master password.".into(),
+            "Add OTPilot to Chrome or Edge, then sign in with this email. From then on it fills your passwords and 2FA codes when you sign in.".into(),
         ],
-        cta: ("Open your dashboard", format!("{SITE}/dashboard")),
+        cta: ("Add OTPilot to Chrome", STORE_URL.into()),
         aside: Some((
-            "Want your vault on every browser? Personal adds end-to-end encrypted sync for $3/month or $30/year.",
-            "See plans",
-            format!("{SITE}/dashboard/billing"),
+            "Signed in already?",
+            "Your dashboard",
+            format!("{SITE}/dashboard"),
         )),
         ..Default::default()
     };
@@ -401,7 +437,6 @@ pub async fn send_welcome_email(
         );
         mail.details = trial_details(ends);
         mail.footnote = Some(TRIAL_AFTER.into());
-        mail.aside = None;
     }
     send(enabled, api_key, from, to, mail).await;
 }
@@ -514,6 +549,7 @@ fn trial_reminder(
         cta: ("Keep sync", format!("{SITE}/dashboard/billing")),
         footnote: Some("If you don't subscribe, everything stays on your devices and keeps working. Only sync stops.".into()),
         aside: Some(("Paying yearly?", "Two months free", format!("{SITE}/dashboard/billing"))),
+        ..Default::default()
     }
 }
 
@@ -590,6 +626,85 @@ fn trial_offer(until: DateTime<Utc>) -> Mail {
         ],
         cta: ("Get 50% off", format!("{SITE}/dashboard/billing?offer=1")),
         footnote: Some("Staying on Free is fine too: everything keeps working on each device.".into()),
+        ..Default::default()
+    }
+}
+
+/// Getting started, sent once 3 days after signing up to someone with at
+/// most one item: how to add a login, a 2FA code, import, and connect an AI
+/// agent. Never says what their vault holds. `extension`: whether a device of
+/// theirs ever signed in (else the first step is installing it); `trial_until`:
+/// the Personal trial's end, while it runs.
+pub async fn send_getting_started_email(
+    enabled: bool,
+    api_key: Option<&str>,
+    from: &str,
+    to: &str,
+    extension: bool,
+    trial_until: Option<DateTime<Utc>>,
+) -> bool {
+    send(
+        enabled,
+        api_key,
+        from,
+        to,
+        getting_started(extension, trial_until),
+    )
+    .await
+}
+
+fn getting_started(extension: bool, trial_until: Option<DateTime<Utc>>) -> Mail {
+    let mut paras =
+        vec!["I'm Alberto, I build OTPilot. Here are the quickest ways to get going.".to_string()];
+    if !extension {
+        paras.push("First, add OTPilot to Chrome or Edge and sign in with this email.".into());
+    }
+    let steps = vec![
+        Step {
+            lead: "Add your first login.",
+            text: "Sign in to any site as usual: OTPilot offers to save the login, and fills it next time.".into(),
+            image: Some(("/email/login.png", "OTPilot offering to save a login after signing in", 480)),
+        },
+        Step {
+            lead: "Add a 2FA code.",
+            text: "When a site shows you a 2FA QR code (GitHub, Google, Stripe…), OTPilot spots it and offers to save it. From then on it fills the code when you sign in, no phone needed.".into(),
+            image: Some(("/email/2fa.png", "OTPilot filling a 2FA code on a sign-in page", 480)),
+        },
+        Step {
+            lead: "Bring everything at once.",
+            text: "Export a CSV from your current password manager (Chrome, Bitwarden, 1Password, LastPass, Dashlane…) and import it in OTPilot: Settings → From a password manager.".into(),
+            image: None,
+        },
+        Step {
+            lead: "Let your AI agents sign in.",
+            text: "Using Claude, Codex or Cursor? OTPilot lets them sign in to your accounts, 2FA included, without handing them the password or the code. You approve each agent and each account. Tell your agent: \"Set up OTPilot by following otpilot.app/agent-setup/prompt.md\".".into(),
+            image: Some(("/email/agents.png", "OTPilot asking you to allow Claude Code to sign in to an account", 374)),
+        },
+    ];
+    let details = trial_until
+        .map(|until| {
+            vec![
+                ("Personal trial until", long_date(until)),
+                ("Includes", "Sync across your devices".into()),
+            ]
+        })
+        .unwrap_or_default();
+    Mail {
+        subject: "Getting started with OTPilot: your first login, 2FA code and AI agent".into(),
+        eyebrow: "Getting started",
+        title: "Your first login, 2FA code and AI agent".into(),
+        paras,
+        steps,
+        details,
+        cta: if extension {
+            (
+                "Connect an AI agent",
+                format!("{SITE}/2fa-for-ai-agents#setup"),
+            )
+        } else {
+            ("Add OTPilot to Chrome", STORE_URL.into())
+        },
+        footnote: Some("If anything isn't clear, just reply: I read every email. — Alberto".into()),
         ..Default::default()
     }
 }
@@ -702,6 +817,63 @@ mod tests {
             ),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn getting_started_mockup() {
+        let Ok(dir) = std::env::var("MOCKUP_DIR") else {
+            return;
+        };
+        let until = chrono::Utc::now() + chrono::Duration::days(27);
+        std::fs::write(
+            format!("{dir}/with-extension.html"),
+            getting_started(true, Some(until)).html(),
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{dir}/no-extension.html"),
+            getting_started(false, Some(until)).html(),
+        )
+        .unwrap();
+        std::fs::write(
+            format!("{dir}/with-extension.txt"),
+            getting_started(true, None).text(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn getting_started_never_mentions_a_count_and_picks_its_button() {
+        let with = getting_started(true, None);
+        assert!(with.cta.1.ends_with("/2fa-for-ai-agents#setup"));
+        assert!(with.details.is_empty());
+        let without = getting_started(false, None);
+        assert!(without.cta.1.contains("chromewebstore.google.com"));
+        assert!(without
+            .paras
+            .iter()
+            .any(|p| p.contains("add OTPilot to Chrome")));
+        let until = DateTime::parse_from_rfc3339("2026-12-27T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let trial = getting_started(true, Some(until));
+        assert!(trial
+            .details
+            .iter()
+            .any(|(k, v)| *k == "Personal trial until" && v.contains("December 27, 2026")));
+        for mail in [&with, &without, &trial] {
+            let said = mail
+                .paras
+                .iter()
+                .chain(mail.steps.iter().map(|st| &st.text))
+                .chain(mail.details.iter().map(|(_, v)| v));
+            assert!(said
+                .clone()
+                .all(|t| !t.contains("0 item") && !t.contains("1 item") && !t.contains("empty")));
+            assert!(mail.html().contains("/email/login.png"));
+            assert!(mail.html().contains("max-width:374px"));
+        }
+        assert!(with.text().contains("Add your first login."));
     }
 
     #[test]
