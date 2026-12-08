@@ -277,6 +277,8 @@ async fn send_offers(state: &AppState) -> Result<()> {
 /// The getting-started email: once, 3 days after signing up, to an account
 /// with at most one vault item. Never says how many they have — the count
 /// only decides who gets it. A device row means the extension signed in.
+/// A vault synced only through the 1.x `accounts` blob can't be counted
+/// (`items_sql`), so it gets no email rather than one about a first login.
 async fn activation(state: &AppState) -> Result<()> {
     let due = sqlx::query_as::<_, ActivationDue>(
         "UPDATE users SET activation_sent_at = NOW()
@@ -285,6 +287,8 @@ async fn activation(state: &AppState) -> Result<()> {
            AND activation_sent_at IS NULL AND email IS NOT NULL AND deletion_started_at IS NULL
            AND (SELECT COUNT(*) FROM vault_items v
                 WHERE v.owner_id = users.id AND v.deleted_at IS NULL) <= $3
+           AND NOT (NOT EXISTS (SELECT 1 FROM vault_items v WHERE v.owner_id = users.id)
+                    AND EXISTS (SELECT 1 FROM accounts a WHERE a.user_id = users.id))
          RETURNING id, email,
            EXISTS (SELECT 1 FROM devices d WHERE d.user_id = users.id) AS extension,
            CASE WHEN plan = 'personal' AND NOT has_personal_cloud
@@ -479,7 +483,15 @@ mod tests {
             .await
             .unwrap();
         let old = signed_up_days_ago(&db.pool, ACTIVATION_LATEST_DAYS + 1).await;
+        // Synced only through the 1.x blob: its items can't be counted.
+        let legacy = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+        sqlx::query("INSERT INTO accounts (user_id, encrypted_blob) VALUES ($1, 'x')")
+            .bind(legacy)
+            .execute(&db.pool)
+            .await
+            .unwrap();
         let gone = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+
         sqlx::query("UPDATE users SET deletion_started_at = NOW() WHERE id = $1")
             .bind(gone)
             .execute(&db.pool)
@@ -493,6 +505,7 @@ mod tests {
             (one, true),
             (busy, false),
             (deleted, true),
+            (legacy, false),
             (old, false),
             (gone, false),
         ] {
