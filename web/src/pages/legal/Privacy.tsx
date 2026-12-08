@@ -118,7 +118,7 @@ export default function Privacy() {
               <li><strong className="text-zinc-300">Supabase</strong> — authentication (magic links, OAuth). GDPR-compliant, EU hosting available.</li>
               <li><strong className="text-zinc-300">Railway</strong> — API and database hosting.</li>
               <li><strong className="text-zinc-300">Stripe</strong> — payment processing. PCI DSS compliant.</li>
-              <li><strong className="text-zinc-300">Resend</strong> — transactional email delivery (welcome, new-device, plan-upgrade, team-invite, and shared-code notifications).</li>
+              <li><strong className="text-zinc-300">Resend</strong> — transactional email delivery (welcome, getting started, trial, new-device, plan-upgrade, team-invite, and shared-code notifications).</li>
               <li><strong className="text-zinc-300">Vercel</strong> — web frontend hosting and anonymous traffic analytics.</li>
               <li><strong className="text-zinc-300">Sentry</strong> — error monitoring and crash reporting.</li>
             </ul>
@@ -137,7 +137,8 @@ export default function Privacy() {
 
           <section>
             <h2 className="text-white font-semibold text-lg mb-3">Data retention</h2>
-            <p>Account data is retained while your account is active. Upon deletion, all synced data (vault items, devices, sync history, team memberships) is deleted immediately and permanently; items you placed in a team collection stay with that collection for its other members. Stripe billing records are retained as required by applicable financial regulations.</p>
+            <p>Three days after you sign up, if your vault holds at most one item, we send one getting-started email (how to add a login, a 2FA code and an AI agent). It never says what your vault holds, and it goes once.</p>
+            <p className="mt-3">Account data is retained while your account is active. Upon deletion, all synced data (vault items, devices, sync history, team memberships) is deleted immediately and permanently; items you placed in a team collection stay with that collection for its other members. Stripe billing records are retained as required by applicable financial regulations.</p>
             <p className="mt-3"><strong className="text-zinc-300">Audit log retention.</strong> Your AI agents' activity (which agent used which account, on what site or command, and when) is kept {AUDIT_RETENTION_DAYS.free} days on Free, {AUDIT_RETENTION_DAYS.personal} days on Personal (and its trial) and {AUDIT_RETENTION_DAYS.team} days on Team, by your current plan, then deleted. A team's activity (invitations, sharing, revocations) stays with the team for {AUDIT_RETENTION_DAYS.team} days, including entries about members who left it. Daily counts of agent uses (no sites or commands) are kept 12 months, and agent error reports used for support 30 days.</p>
           </section>
 

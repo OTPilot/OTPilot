@@ -5,6 +5,9 @@
 
 ### API
 
+- **Getting-started email**: once, 3 days after signing up, to an account with at most one vault item (migration `0034_activation_email.sql`, claimed by `activation_sent_at` so it never goes twice). It shows how to add a login, a 2FA code, import and connect an AI agent, with pictures; it never says what the vault holds. No extension installed yet: the button is the Chrome Web Store. In a trial: its end date.
+
+
 - **Audit log retention**: a daily job (`retention.rs`) keeps agent activity 7 days on Free, 30 on Personal (and the trial) and 90 on Team, by the user's current plan; team activity 90 days; daily agent usage counts (no sites or commands) 12 months; agent error reports for support 30 days. `GET /agents` returns `activity_days`.
 
 ### Extension
