@@ -12,7 +12,9 @@
 //! reminder (`REMINDER_DAYS` before the end), the "trial ended" email and,
 //! `OFFER_AFTER_DAYS` after the end, one offer of 50% off the first year
 //! (only with `STRIPE_TRIAL_OFFER_COUPON_ID` set; `offer_open` says whether
-//! the checkout applies it).
+//! the checkout applies it). The same pass sends the getting-started email
+//! once, `ACTIVATION_AFTER_DAYS` after signing up, to an account with at
+//! most one vault item.
 //! Each email is claimed by setting its column in the same UPDATE that picks
 //! the users, so two API instances never send one twice; one the email queue
 //! drops (full) is released for the next run. `sync-user` also
@@ -40,6 +42,13 @@ pub const OFFER_AFTER_DAYS: i32 = 7;
 const OFFER_LATEST_DAYS: i32 = 14;
 /// How long the offer stays open after its email.
 pub const OFFER_OPEN_DAYS: i32 = 7;
+/// Days after signing up the getting-started email goes out, once, to an
+/// account with at most this many vault items (never one with more).
+pub const ACTIVATION_AFTER_DAYS: i32 = 3;
+const ACTIVATION_MAX_ITEMS: i64 = 1;
+/// An account older than this gets no getting-started email (the feature
+/// shipped after they signed up, or they were being deleted).
+const ACTIVATION_LATEST_DAYS: i32 = 10;
 const TICK: Duration = Duration::from_secs(3600);
 
 /// Who the offer is still open to: its email went out less than
@@ -105,6 +114,18 @@ pub fn spawn(state: AppState) {
             }
         }
     });
+}
+
+/// A user the getting-started email is due for. The item count and whether
+/// a device ever signed in are read in the claiming UPDATE itself.
+#[derive(sqlx::FromRow)]
+struct ActivationDue {
+    id: Uuid,
+    email: String,
+    /// A device of theirs signed in to the extension at least once.
+    extension: bool,
+    /// The Personal trial's end, while it still runs.
+    trial_ends_at: Option<DateTime<Utc>>,
 }
 
 /// A user an email is due for, with what it says (counted in the claiming
@@ -208,12 +229,20 @@ pub async fn tick(state: &AppState) -> Result<()> {
     }
     release(&state.db, "trial_ended_sent_at", &dropped).await?;
 
-    // The offer: only when the checkout can apply it.
-    if state.stripe_trial_offer_coupon_id.is_empty()
-        || state.stripe_personal_annual_price_id.is_empty()
+    // The offer: only when the checkout can apply it. Its own guard, so it
+    // never skips the getting-started email below.
+    if !state.stripe_trial_offer_coupon_id.is_empty()
+        && !state.stripe_personal_annual_price_id.is_empty()
     {
-        return Ok(());
+        send_offers(state).await?;
     }
+
+    activation(state).await?;
+    Ok(())
+}
+
+/// The 50% offer, a week after a trial ended unpaid.
+async fn send_offers(state: &AppState) -> Result<()> {
     let offers = sqlx::query_as::<_, (Uuid, String, DateTime<Utc>)>(
         "UPDATE users SET trial_offer_sent_at = NOW()
          WHERE plan = 'free' AND NOT has_personal_cloud AND subscribed_at IS NULL
@@ -242,8 +271,50 @@ pub async fn tick(state: &AppState) -> Result<()> {
             dropped.push(id);
         }
     }
-    release(&state.db, "trial_offer_sent_at", &dropped).await?;
-    Ok(())
+    release(&state.db, "trial_offer_sent_at", &dropped).await
+}
+
+/// The getting-started email: once, 3 days after signing up, to an account
+/// with at most one vault item. Never says how many they have — the count
+/// only decides who gets it. A device row means the extension signed in.
+/// A vault synced only through the 1.x `accounts` blob can't be counted
+/// (`items_sql`), so it gets no email rather than one about a first login.
+async fn activation(state: &AppState) -> Result<()> {
+    let due = sqlx::query_as::<_, ActivationDue>(
+        "UPDATE users SET activation_sent_at = NOW()
+         WHERE created_at <= NOW() - make_interval(days => $1)
+           AND created_at > NOW() - make_interval(days => $2)
+           AND activation_sent_at IS NULL AND email IS NOT NULL AND deletion_started_at IS NULL
+           AND (SELECT COUNT(*) FROM vault_items v
+                WHERE v.owner_id = users.id AND v.deleted_at IS NULL) <= $3
+           AND NOT (NOT EXISTS (SELECT 1 FROM vault_items v WHERE v.owner_id = users.id)
+                    AND EXISTS (SELECT 1 FROM accounts a WHERE a.user_id = users.id))
+         RETURNING id, email,
+           EXISTS (SELECT 1 FROM devices d WHERE d.user_id = users.id) AS extension,
+           CASE WHEN plan = 'personal' AND NOT has_personal_cloud
+                     AND trial_ends_at > NOW() THEN trial_ends_at END AS trial_ends_at",
+    )
+    .bind(ACTIVATION_AFTER_DAYS)
+    .bind(ACTIVATION_LATEST_DAYS)
+    .bind(ACTIVATION_MAX_ITEMS)
+    .fetch_all(&state.db)
+    .await?;
+    let mut dropped = Vec::new();
+    for user in due {
+        let queued = crate::email::send_getting_started_email(
+            state.send_emails,
+            state.resend_api_key.as_deref(),
+            &state.from_email,
+            &user.email,
+            user.extension,
+            user.trial_ends_at,
+        )
+        .await;
+        if !queued {
+            dropped.push(user.id);
+        }
+    }
+    release(&state.db, "activation_sent_at", &dropped).await
 }
 
 #[cfg(all(test, feature = "db-tests"))]
@@ -361,6 +432,90 @@ mod tests {
         let r = row(&db.pool, user).await;
         assert_eq!((r.0.as_str(), r.3), ("team_lite", false));
     }
+    async fn activation_sent(db: &PgPool, user: Uuid) -> bool {
+        sqlx::query_scalar("SELECT activation_sent_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(user)
+            .fetch_one(db)
+            .await
+            .unwrap()
+    }
+
+    async fn signed_up_days_ago(db: &PgPool, days: i32) -> Uuid {
+        let user = create_user(db, "free").await;
+        sqlx::query(
+            "UPDATE users SET email = 'a@b.c', created_at = NOW() - make_interval(days => $2) WHERE id = $1",
+        )
+        .bind(user)
+        .bind(days)
+        .execute(db)
+        .await
+        .unwrap();
+        user
+    }
+
+    async fn add_item(db: &PgPool, user: Uuid) {
+        sqlx::query("INSERT INTO vault_items (id, owner_id, encrypted_item) VALUES ($1, $2, 'x')")
+            .bind(Uuid::new_v4())
+            .bind(user)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn getting_started_goes_once_after_3_days_with_at_most_one_item() {
+        let db = test_db().await;
+        let state = test_state(db.pool.clone());
+        let fresh = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS - 1).await;
+        let quiet = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+        let one = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+        add_item(&db.pool, one).await;
+        let busy = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+        add_item(&db.pool, busy).await;
+        add_item(&db.pool, busy).await;
+        // Deleted items don't count: back to one.
+        let deleted = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+        add_item(&db.pool, deleted).await;
+        add_item(&db.pool, deleted).await;
+        sqlx::query("UPDATE vault_items SET deleted_at = NOW() WHERE owner_id = $1 AND id = (SELECT id FROM vault_items WHERE owner_id = $1 LIMIT 1)")
+            .bind(deleted)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let old = signed_up_days_ago(&db.pool, ACTIVATION_LATEST_DAYS + 1).await;
+        // Synced only through the 1.x blob: its items can't be counted.
+        let legacy = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+        sqlx::query("INSERT INTO accounts (user_id, encrypted_blob) VALUES ($1, 'x')")
+            .bind(legacy)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let gone = signed_up_days_ago(&db.pool, ACTIVATION_AFTER_DAYS).await;
+
+        sqlx::query("UPDATE users SET deletion_started_at = NOW() WHERE id = $1")
+            .bind(gone)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+
+        tick(&state).await.unwrap();
+        for (user, sent) in [
+            (fresh, false),
+            (quiet, true),
+            (one, true),
+            (busy, false),
+            (deleted, true),
+            (legacy, false),
+            (old, false),
+            (gone, false),
+        ] {
+            assert_eq!(activation_sent(&db.pool, user).await, sent, "{user}");
+        }
+        // Once: a second pass sends nothing more.
+        tick(&state).await.unwrap();
+        assert!(activation_sent(&db.pool, quiet).await);
+    }
+
     #[tokio::test]
     async fn a_dropped_email_is_released_for_the_next_run() {
         let db = test_db().await;
