@@ -72,7 +72,8 @@ async function report(ctx: Ctx, itemId: string, action: string, detail: string) 
 /**
  * Whether an error is worth reporting for support: one OTPilot didn't write
  * (the browser's — Playwright's `browserType.launch: …`, a timeout —, the
- * system's — ENOENT —, an exception). OTPilot's own errors are answers to
+ * system's — ENOENT —, an exception). A missing browser is an answer too
+ * ("No browser to sign in with"): OTPilot wrote it, so it isn't reported. OTPilot's own errors are answers to
  * the agent (no such account, denied, not allowed), never reported: they also
  * name accounts and fields in words scrubError can't tell apart.
  */
@@ -81,7 +82,6 @@ export function unexpected(e: unknown): boolean {
   if (!(e instanceof Error)) return true
   return e.name !== 'Error' || 'code' in e
     || /^(?:browserType|browser|browserContext|page|frame|locator|elementHandle|context|apiRequestContext)\.[a-zA-Z]+:/.test(e.message)
-    || e.message.startsWith('No browser to sign in with')
 }
 
 /**

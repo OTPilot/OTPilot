@@ -466,7 +466,7 @@ describe('support reports', () => {
   it('only errors OTPilot didn\'t write are worth reporting', () => {
     expect(unexpected(new Error('No allowed account matches "Bank". Allowed: Staging, Prod.'))).toBe(false)
     expect(unexpected(new Error('browserType.launch: Executable doesn\'t exist'))).toBe(true)
-    expect(unexpected(new Error('No browser to sign in with: install Google Chrome'))).toBe(true)
+    expect(unexpected(new Error('No browser to sign in with: install Google Chrome'))).toBe(false)
     expect(unexpected(Object.assign(new Error('spawn uv ENOENT'), { code: 'ENOENT' }))).toBe(true)
     expect(unexpected(new TypeError('x is not a function'))).toBe(true)
     expect(unexpected('a string')).toBe(true)
