@@ -276,15 +276,17 @@ describe('browser_login', () => {
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
 
-  it.each(['success', 'unconfirmed', 'wrong origin'] as const)('handles one approved npm recovery: %s', async (outcome, ctx) => {
+  it.each(['success', 'unconfirmed', 'wrong origin', 'manual'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
     if (!browserOk) ctx.skip()
     const code = 'synthetic-recovery-value'
-    const host = outcome === 'wrong origin' ? 'https://accounts.example' : NPM_RECOVERY_ORIGIN
+    const manual = outcome === 'manual'
+    const host = manual || outcome === 'wrong origin' ? 'https://accounts.example' : NPM_RECOVERY_ORIGIN
     const getCode = vi.fn(async () => code)
     const posted: (string | null)[] = []
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
-      const browser = await launch(opts)
+      // Exercise browser_login's visible-mode logic without requiring a display.
+      const browser = await launch({ ...opts, headless: true })
       const newContext = browser.newContext.bind(browser)
       vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
         const ctx = await newContext(opts)
@@ -294,10 +296,10 @@ describe('browser_login', () => {
           if (url.origin !== host) return route.abort()
           const send = (body: string) => route.fulfill({ contentType: 'text/html', body: page(body) })
           if (url.pathname === '/login') return send('<form method="post" action="/login/otp"><input name="password" type="password"><button>Sign in</button></form>')
-          if (url.pathname === '/login/otp') return send('<h1>Two-Factor Authentication</h1><form method="post" action="/verify"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
-          if (url.pathname === '/verify') {
+          if (url.pathname === '/login/otp') return send(`<h1>Two-Factor Authentication</h1><form method="post" action="${manual ? '/account' : '/verify'}"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>${manual ? `<script>setTimeout(() => { document.querySelector('input').value = ${JSON.stringify(code)}; document.querySelector('form').requestSubmit() }, 1500)</script>` : ''}`)
+          if (url.pathname === '/verify' || url.pathname === '/account') {
             posted.push(new URLSearchParams(req.postData() || '').get('code'))
-            return send(outcome === 'success' ? '<a href="/logout">Sign out</a>' : '<h1>Try again later</h1>')
+            return send(outcome === 'success' || manual ? '<a href="/logout">Sign out</a>' : '<h1>Try again later</h1>')
           }
           return route.abort()
         })
@@ -307,16 +309,16 @@ describe('browser_login', () => {
     })
     try {
       const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
-        url: `${host}/login`, outDir: join(tmpdir(), `otpilot-recovery-${Date.now()}`), show: false, npmRecovery: getCode,
+        url: `${host}/login`, outDir: join(tmpdir(), `otpilot-recovery-${Date.now()}`), show: manual, npmRecovery: manual ? undefined : getCode,
       })
       if (outcome === 'wrong origin') {
         expect(getCode).not.toHaveBeenCalled()
         expect(posted).toEqual([])
       } else {
-        expect(getCode).toHaveBeenCalledTimes(1)
+        expect(getCode).toHaveBeenCalledTimes(manual ? 0 : 1)
         expect(posted).toEqual([code])
       }
-      if (outcome === 'success') expect(r.status).toBe('signed_in')
+      if (outcome === 'success' || manual) expect(r.status).toBe('signed_in')
       else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
     } finally { stub.mockRestore() }
   }, 40_000)

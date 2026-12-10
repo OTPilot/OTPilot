@@ -688,7 +688,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // after signing in with a provider), for the same rules: each step once.
     const nextField = async () => {
       const at = accountAt(page.url())
-      if (!at || requestedRecovery) return false
+      if (!at || requestedRecovery || why === 'recovery_code_required') return false
       const tried = triedFor(at)
       return !!((at === item && submittedPassword && canRequestRecovery(page) && (await recoveryField(page)))
         || (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
@@ -737,9 +737,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     // A sign-in that never got past the username (rejected, or a step OTPilot
     // can't see) isn't one: only a submitted password or code counts.
-    // In a visible window the person may type the code the site emailed them:
-    // once the page stops asking, that sign-in is done.
-    const personFinished = (why === 'code_sent' || (why === 'recovery_code_required' && !requestedRecovery && !headless && await npmSessionConfirmed(page))) && !headless && !stillAsking && !!accountAt(page.url())
+    // In a visible window the person may enter an emailed or recovery code
+    // themselves. The npm-only success check is for automated recovery, not
+    // a recovery the user finished themselves on another saved site.
+    const manualCode = why === 'code_sent' || (why === 'recovery_code_required' && !requestedRecovery && submittedPassword)
+    const personFinished = manualCode && !headless && !stillAsking && !!accountAt(page.url())
     if (personFinished) { why = undefined; note = undefined }
     const unfinished = !personFinished && (lastStep === 'username' || (!submittedPassword && lastStep !== 'otp'))
     // Signing in with a provider that stopped on the provider's pages (a
