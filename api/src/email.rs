@@ -597,6 +597,50 @@ fn plural(n: i64, word: &str) -> String {
     }
 }
 
+/// Sent after a Free account spends its last use for the month.
+pub async fn send_agent_limit_email(
+    state: &crate::AppState,
+    to: &str,
+    renews_on: chrono::NaiveDate,
+    billing_url: String,
+) {
+    let mail = agent_limit(renews_on, billing_url);
+    #[cfg(all(test, feature = "db-tests"))]
+    if let Some(mailbox) = &state.agent_limit_mailbox {
+        mailbox.send((to.to_string(), mail.text())).unwrap();
+        return;
+    }
+    send(
+        state.send_emails,
+        state.resend_api_key.as_deref(),
+        &state.from_email,
+        to,
+        mail,
+    )
+    .await;
+}
+
+fn agent_limit(renews_on: chrono::NaiveDate, billing_url: String) -> Mail {
+    let limit = crate::routes::agents::FREE_AGENT_USES;
+    let resets = renews_on.format("%B %-d, %Y");
+    Mail {
+        subject: "You've reached your free AI agent limit".into(),
+        eyebrow: "Free plan",
+        title: "You've used all your free agent uses".into(),
+        paras: vec![
+            format!("Your agents have used all {limit} uses included in Free this month. You'll get {limit} new uses on {resets} at 00:00 UTC."),
+            "Want to keep going now? OTPilot Personal includes unlimited agent uses and encrypted sync across your devices for $3/month or $30/year.".into(),
+        ],
+        details: vec![
+            ("Uses this month", format!("{limit} of {limit}")),
+            ("Resets at", format!("{resets} · 00:00 UTC")),
+        ],
+        cta: ("Upgrade to Personal", billing_url),
+        footnote: Some("Listing your accounts and asking for access stay free.".into()),
+        ..Default::default()
+    }
+}
+
 /// `trial::OFFER_AFTER_DAYS` after a trial ended unsubscribed: 50% off the
 /// first year (the Stripe coupon the annual checkout applies until `until`).
 pub async fn send_trial_offer_email(
@@ -840,6 +884,25 @@ mod tests {
             getting_started(true, None).text(),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn the_limit_email_says_when_uses_come_back_and_where_to_upgrade() {
+        let renews = chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let mail = agent_limit(renews, format!("{SITE}/dashboard/billing"));
+        let html = mail.html();
+        let text = mail.text();
+        for body in [&html, &text] {
+            assert!(body.contains("January 1, 2027 · 00:00 UTC"));
+            assert!(body.contains("10 of 10"));
+            assert!(body.contains("Upgrade to Personal"));
+            assert!(body.contains("https://otpilot.app/dashboard/billing"));
+            assert!(!body.contains("trial"));
+        }
+        if let Ok(dir) = std::env::var("MOCKUP_DIR") {
+            std::fs::write(format!("{dir}/agent-limit.html"), html).unwrap();
+            std::fs::write(format!("{dir}/agent-limit.txt"), text).unwrap();
+        }
     }
 
     #[test]
