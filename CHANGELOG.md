@@ -3,7 +3,7 @@
 
 ## Unreleased
 
-- **Recovery codes**: save individual codes as hidden custom fields. They aren't part of ordinary agent grants or `run`. When `browser_login` sees a recovery-code prompt, it stops without trying a TOTP and asks the user to enter the code in a visible browser.
+- **Recovery codes**: save individual codes as hidden fields on a login. They're excluded from standard agent grants and `run`. On `www.npmjs.com`, `browser_login` can request one code with `request_npm_recovery: true` and a separate **Allow once** approval in the extension. The code is reserved at approval and never retried automatically, even if npm does not confirm the sign-in. On other sites, recovery remains manual.
 
 ### API
 

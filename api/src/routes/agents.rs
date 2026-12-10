@@ -101,13 +101,19 @@ pub fn router() -> Router<AppState> {
             "/agents/{id}/grants/{item_id}",
             put(put_grant).delete(remove_grant),
         )
-        .route("/agents/requests/{id}", post(decide_request))
+        .route(
+            "/agents/requests/{id}",
+            post(decide_request).get(recovery_reservations),
+        )
         // The MCP server, with its token.
         .route("/agent/me", get(agent_me))
         .route("/agent/grants", get(agent_grants))
         .route("/agent/grants/open", post(open_grants))
         .route("/agent/requests", post(agent_request))
-        .route("/agent/requests/{id}", get(agent_request_status))
+        .route(
+            "/agent/requests/{id}",
+            get(agent_request_status).post(take_recovery),
+        )
         .route("/agent/uses", post(agent_use))
         .route("/agent/client", post(agent_client))
         .route("/agent/events", post(agent_event))
@@ -320,7 +326,8 @@ async fn expire(db: &sqlx::PgPool) -> Result<()> {
     .await?;
     sqlx::query(&format!(
         "UPDATE agent_requests SET status = 'denied', decided_at = NOW()
-         WHERE status = 'pending' AND created_at < NOW() - INTERVAL '{REQUEST_MINUTES} minutes'"
+         WHERE status = 'pending' AND (created_at < NOW() - INTERVAL '{REQUEST_MINUTES} minutes'
+            OR (tool = '{RECOVERY_TOOL}' AND created_at < NOW() - INTERVAL '90 seconds'))"
     ))
     .execute(db)
     .await?;
@@ -948,6 +955,35 @@ struct DecideRequest {
     decision: String,
     #[serde(default)]
     item_id: Option<Uuid>,
+    #[serde(default)]
+    recovery: Option<RecoveryApproval>,
+}
+
+#[derive(Deserialize)]
+struct RecoveryApproval {
+    code_tag: String,
+    record: Value,
+    wrapped_key: String,
+}
+
+const RECOVERY_TOOL: &str = "npm_recovery";
+const RECOVERY_GRANT: &str = "EXISTS (SELECT 1 FROM agent_grants g
+    WHERE g.agent_id = r.agent_id AND g.item_id = r.item_id AND g.scope->>'kind' = 'login'
+      AND (g.expires_at IS NULL OR g.expires_at > NOW()) AND g.updated_at <= r.created_at)";
+
+type RequestDecisionRow = (Uuid, Option<Uuid>, String, DateTime<Utc>, String);
+
+async fn recovery_reservations(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Vec<String>>> {
+    let tags = sqlx::query_scalar(
+        "SELECT spent.code_tag FROM agent_requests r JOIN agents a ON a.id = r.agent_id
+         JOIN agent_recovery_reservations spent ON spent.user_id = a.user_id AND spent.item_id = r.item_id
+         WHERE a.user_id = $1 AND r.id = $2 AND r.tool = $3 AND r.status = 'pending'",
+    ).bind(auth.id).bind(id).bind(RECOVERY_TOOL).fetch_all(&state.db).await?;
+    Ok(Json(tags))
 }
 
 /// Answers an agent's request. For a one-time use of an "ask every time"
@@ -959,8 +995,8 @@ async fn decide_request(
     Json(body): Json<DecideRequest>,
 ) -> Result<Json<Value>> {
     let mut tx = state.db.begin().await?;
-    let row: Option<(Uuid, Option<Uuid>, String, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT r.agent_id, r.item_id, r.status, r.created_at FROM agent_requests r
+    let row: Option<RequestDecisionRow> = sqlx::query_as(
+        "SELECT r.agent_id, r.item_id, r.status, r.created_at, r.tool FROM agent_requests r
          JOIN agents a ON a.id = r.agent_id
          WHERE r.id = $1 AND a.user_id = $2 FOR UPDATE OF r",
     )
@@ -968,12 +1004,15 @@ async fn decide_request(
     .bind(auth.id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (agent_id, requested_item, status, created_at) = row.ok_or(ApiError::NotFound)?;
+    let (agent_id, requested_item, status, created_at, tool) = row.ok_or(ApiError::NotFound)?;
     if status != "pending" {
         return Err(ApiError::BadRequest("already answered".into()));
     }
     // Past its wait, a request is denied whether or not expire() ran yet.
-    if Utc::now() - created_at > chrono::Duration::minutes(REQUEST_MINUTES.into()) {
+    let age = Utc::now() - created_at;
+    if age > chrono::Duration::minutes(REQUEST_MINUTES.into())
+        || (tool == RECOVERY_TOOL && age > chrono::Duration::seconds(90))
+    {
         return Err(ApiError::BadRequest("this request has expired".into()));
     }
     match body.decision.as_str() {
@@ -984,6 +1023,54 @@ async fn decide_request(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        }
+        "allow" if tool == RECOVERY_TOOL => {
+            let item = requested_item.ok_or(ApiError::NotFound)?;
+            let recovery = body
+                .recovery
+                .ok_or_else(|| ApiError::BadRequest("Approve a specific recovery code".into()))?;
+            if recovery.code_tag.len() != 64
+                || !recovery
+                    .code_tag
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                || recovery.wrapped_key.is_empty()
+                || recovery.wrapped_key.len() > 2048
+                || recovery
+                    .record
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<Uuid>().ok())
+                    != Some(id)
+                || validate_record(&recovery.record)?.len() > 4096
+            {
+                return Err(ApiError::BadRequest(
+                    "Invalid encrypted recovery code".into(),
+                ));
+            }
+            let reserved = sqlx::query(
+                "INSERT INTO agent_recovery_reservations (user_id, item_id, code_tag)
+                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+            )
+            .bind(auth.id)
+            .bind(item)
+            .bind(recovery.code_tag)
+            .execute(&mut *tx)
+            .await?;
+            if reserved.rows_affected() != 1 {
+                return Err(ApiError::BadRequest(
+                    "That recovery code was already reserved. Check it before choosing another."
+                        .into(),
+                ));
+            }
+            let approved = sqlx::query(&format!(
+                "UPDATE agent_requests r SET status = 'allowed', decided_at = NOW(), recovery_payload = $2
+                 WHERE id = $1 AND {RECOVERY_GRANT}"
+            )).bind(id).bind(json!({ "record": recovery.record, "wrapped_key": recovery.wrapped_key }))
+                .execute(&mut *tx).await?;
+            if approved.rows_affected() != 1 {
+                return Err(ApiError::NotFound);
+            }
         }
         "allow" => {
             // The grant this answers: the one asked for, or the one just written.
@@ -1290,6 +1377,8 @@ struct AgentRequestBody {
     tool: String,
     #[serde(default)]
     item_id: Option<Uuid>,
+    #[serde(default)]
+    recovery_use_id: Option<Uuid>,
 }
 
 /// The agent asks for an account it doesn't have (free text), or for one use
@@ -1314,6 +1403,15 @@ async fn agent_request(
     if body.item_id.is_none() && query.is_empty() {
         return Err(ApiError::BadRequest("query or item_id is required".into()));
     }
+    let tool = text(&body.tool, 40);
+    let recovery = tool == RECOVERY_TOOL;
+    if recovery && (body.item_id.is_none() || body.recovery_use_id.is_none())
+        || !recovery && body.recovery_use_id.is_some()
+    {
+        return Err(ApiError::BadRequest(
+            "Recovery requires an existing login grant and browser use ID".into(),
+        ));
+    }
     let usage = match body.item_id {
         Some(_) => {
             let user = agent_user(&state.db, agent.agent_id).await?;
@@ -1334,17 +1432,29 @@ async fn agent_request(
     if let Some(item) = body.item_id {
         let granted: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent_grants WHERE agent_id = $1 AND item_id = $2
-                             AND (expires_at IS NULL OR expires_at > NOW()))",
+                             AND (expires_at IS NULL OR expires_at > NOW())
+                             AND (NOT $3 OR scope->>'kind' = 'login'))",
         )
         .bind(agent.agent_id)
         .bind(item)
+        .bind(recovery)
         .fetch_one(&mut *tx)
         .await?;
         if !granted {
             return Err(ApiError::NotFound);
         }
-        if let Some(u) = usage.filter(|u| u.left() == 0) {
+        if let Some(u) = usage.as_ref().filter(|u| u.left() == 0 && !recovery) {
             return Ok(u.exhausted(&state));
+        }
+        // An npm recovery approval is a step inside an already-counted browser login.
+        if recovery && usage.is_some() {
+            let opened: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM agent_use_tokens WHERE agent_id = $1 AND $2 = ANY(item_ids)
+                  AND id = $3 AND tool = 'browser_login' AND created_at > NOW() - INTERVAL '10 minutes')"
+            ).bind(agent.agent_id).bind(item).bind(body.recovery_use_id).fetch_one(&mut *tx).await?;
+            if !opened {
+                return Err(ApiError::NotFound);
+            }
         }
     }
     let pending: i64 = sqlx::query_scalar(
@@ -1357,20 +1467,48 @@ async fn agent_request(
         return Err(ApiError::TooManyRequests);
     }
     let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO agent_requests (id, agent_id, query, reason, tool, item_id)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+    let inserted = sqlx::query(
+        "INSERT INTO agent_requests (id, agent_id, query, reason, tool, item_id, recovery_use_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
     )
     .bind(id)
     .bind(agent.agent_id)
     .bind(&query)
     .bind(text(&body.reason, 500))
-    .bind(text(&body.tool, 40))
+    .bind(tool)
     .bind(body.item_id)
+    .bind(body.recovery_use_id)
     .execute(&mut *tx)
     .await?;
+    if inserted.rows_affected() != 1 {
+        return Err(ApiError::BadRequest(
+            "This login already asked for recovery".into(),
+        ));
+    }
     tx.commit().await?;
     Ok(Json(json!({ "id": id, "status": "pending" })).into_response())
+}
+
+// Atomically remove the ciphertext before returning it. A retry or a
+// concurrent call never sees it, even if the first response was lost.
+async fn take_recovery(
+    State(state): State<AppState>,
+    agent: AgentAuth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let mut tx = state.db.begin().await?;
+    let payload: Value = sqlx::query_scalar(&format!(
+        "SELECT recovery_payload FROM agent_requests r
+         WHERE id = $1 AND agent_id = $2 AND tool = $3 AND status = 'allowed'
+           AND recovery_payload IS NOT NULL AND decided_at > NOW() - INTERVAL '{RELEASE_SECONDS} seconds'
+           AND {RECOVERY_GRANT} FOR UPDATE OF r"
+    )).bind(id).bind(agent.agent_id).bind(RECOVERY_TOOL).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
+    sqlx::query("UPDATE agent_requests SET recovery_payload = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Json(payload))
 }
 
 async fn agent_request_status(
@@ -3418,6 +3556,116 @@ mod tests {
         grant(&app, ana, agent, item, json!({ "ask_every_time": true })).await;
         let (_, b) = raw(&app, Some(&token), Method::GET, "/agent/grants", None).await;
         assert_eq!(b["grants"][0]["record"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn recovery_reserves_one_code_and_collects_once_without_releasing_grant() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let owner = create_user(&db.pool, "personal").await;
+        let stranger = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, owner).await;
+        let (_, other_token) = connect(&app, stranger).await;
+        let item = Uuid::new_v4();
+        assert_eq!(call(&app, owner, Method::PUT, &format!("/agents/{agent}/grants/{item}"), Some(json!({
+            "scope": { "kind": "login" }, "ask_every_time": true, "record": record(), "label": label(), "wrapped_key": "wk"
+        }))).await.0, StatusCode::OK);
+        let request = |use_id: Uuid| {
+            mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/requests",
+                Some(json!({
+                    "tool": RECOVERY_TOOL, "item_id": item, "recovery_use_id": use_id
+                })),
+            )
+        };
+        let use_id = Uuid::new_v4();
+        let (s, first) = request(use_id).await;
+        assert_eq!(s, StatusCode::OK, "{first}");
+        assert_eq!(request(use_id).await.0, StatusCode::BAD_REQUEST);
+        let (s, second) = request(Uuid::new_v4()).await;
+        assert_eq!(s, StatusCode::OK, "{second}");
+        let id = first["id"].as_str().unwrap();
+        let other_id = second["id"].as_str().unwrap();
+        let decide = format!("/agents/requests/{id}");
+        let take = format!("/agent/requests/{id}");
+        let envelope = |id: &str| {
+            let mut record = record();
+            record["id"] = json!(id);
+            record
+        };
+        let approval = |id: &str| json!({ "decision": "allow", "recovery": { "record": envelope(id), "wrapped_key": "wk", "code_tag": "a".repeat(64) } });
+        assert_eq!(
+            mcp(&app, &token, Method::POST, &take, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(&app, stranger, Method::POST, &decide, Some(approval(id)))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            call(
+                &app,
+                owner,
+                Method::POST,
+                &decide,
+                Some(json!({ "decision": "allow" }))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            call(&app, owner, Method::POST, &decide, Some(approval(id)))
+                .await
+                .0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(
+                &app,
+                owner,
+                Method::POST,
+                &format!("/agents/requests/{other_id}"),
+                Some(approval(other_id))
+            )
+            .await
+            .0,
+            StatusCode::BAD_REQUEST
+        );
+        let choices = format!("/agents/requests/{other_id}");
+        let (_, tags) = call(&app, owner, Method::GET, &choices, None).await;
+        assert_eq!(tags, json!(["a".repeat(64)]));
+        let (_, tags) = call(&app, stranger, Method::GET, &choices, None).await;
+        assert_eq!(tags, json!([]));
+        let (_, status) = mcp(&app, &token, Method::GET, &take, None).await;
+        assert_eq!(status["released"], false);
+        assert!(status.get("recovery_payload").is_none());
+        assert_eq!(
+            mcp(&app, &other_token, Method::POST, &take, None).await.0,
+            StatusCode::NOT_FOUND
+        );
+        let (a, b) = tokio::join!(
+            mcp(&app, &token, Method::POST, &take, None),
+            mcp(&app, &token, Method::POST, &take, None)
+        );
+        let (won, lost) = if a.0 == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(
+            won,
+            (
+                StatusCode::OK,
+                json!({ "record": envelope(id), "wrapped_key": "wk" })
+            )
+        );
+        assert_eq!(lost.0, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

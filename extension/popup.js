@@ -1699,7 +1699,7 @@ ${esc(acc.notes || '')}</textarea>
     </div>`;
   // Name · Username · Password · 2FA · Websites → Advanced settings (what
   // they control) → Tags · Notes · Custom fields · Related → AI agents → Sharing.
-  const extras = notesField + customFieldsHTML(acc.customFields) + relatedHTML(acc)
+  const extras = notesField + customFieldsHTML(acc.customFields, false, true) + relatedHTML(acc)
     + (_draftBase.some(b => b._id === acc._id) ? agentsSectionHTML(acc) : '')
     + sharingSectionHTML(acc);
   const advanced = advancedSettingsHTML(acc.autofill, acc.autoLogin);
@@ -2172,7 +2172,7 @@ ${value}</textarea>`
   </div>`;
 }
 
-function customSectionHTML(name, fields, readOnly) {
+function customSectionHTML(name, fields, readOnly, recovery = false) {
   const named = name !== '';
   return `<div class="cf-section${named ? ' cf-named' : ''}">
     <div class="cf-head">
@@ -2184,13 +2184,13 @@ function customSectionHTML(name, fields, readOnly) {
     <div class="cf-list">${fields.map(customFieldRowHTML).join('')}</div>
     ${readOnly ? '' : `<div class="cf-add-bar">${CF_ADD_KINDS.map(k =>
       `<button type="button" class="cf-add-kind${k.kind === 'text' ? ' cf-add' : ''}" data-kind="${k.kind}">+ ${k.label}</button>`).join('')}${named
-      ? '' : '<button type="button" class="cf-add-question">+ Security question</button><button type="button" class="cf-add-recovery">+ Recovery code</button>'}</div>`}
+      ? '' : `<button type="button" class="cf-add-question">+ Security question</button>${recovery ? '<button type="button" class="cf-add-recovery">+ Recovery code</button>' : ''}`}</div>`}
   </div>`;
 }
 
 // The default section first, then named ones in the order their first field
 // comes.
-function customFieldsHTML(fields, readOnly = false) {
+function customFieldsHTML(fields, readOnly = false, recovery = false) {
   const groups = new Map([['', []]]);
   for (const f of fields || []) {
     const name = (f.section || '').trim();
@@ -2199,7 +2199,7 @@ function customFieldsHTML(fields, readOnly = false) {
   }
   return `<div class="acc-field cf-fields"${readOnly ? ' data-readonly="1"' : ''}>
     ${readOnly ? '' : sqDatalistHTML()}
-    ${[...groups].map(([name, list]) => customSectionHTML(name, list, readOnly)).join('')}
+    ${[...groups].map(([name, list]) => customSectionHTML(name, list, readOnly, recovery)).join('')}
     ${readOnly ? '' : '<button type="button" class="coll-link cf-new-section">+ New section</button>'}
   </div>`;
 }

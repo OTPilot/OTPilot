@@ -68,16 +68,25 @@ const RECOVERY_NOTE = 'The site asks for a recovery code, not an authenticator c
 
 // A recovery code is not an authenticator code. Match the field itself, not
 // help links such as "Use a recovery code instead" beside a normal TOTP form.
-export async function asksForRecoveryCode(page: Page): Promise<boolean> {
+export const NPM_RECOVERY_ORIGIN = 'https://www.npmjs.com'
+
+async function recoveryField(page: Page): Promise<Locator | null> {
   const fields = page.locator('input:not([type="hidden"])').and(
     page.getByLabel(/\b(?:recovery|backup)\s+code\b/i).or(page.locator(
       'input[name="recoveryCode" i], input[name="recovery_code" i], input[name="recovery-code" i], input[name="backup_code" i]',
     )),
   )
   for (const field of (await fields.all()).slice(0, 10)) {
-    if (await field.isVisible().catch(() => false) && await field.isEditable({ timeout: 500 }).catch(() => false)) return true
+    if (await field.isVisible().catch(() => false) && await field.isEditable({ timeout: 500 }).catch(() => false)
+      && !(await field.evaluate(e => !!e.closest('[inert]')).catch(() => true))) return field
   }
-  return false
+  return null
+}
+
+async function npmSessionConfirmed(page: Page): Promise<boolean> {
+  const url = new URL(page.url())
+  if (url.origin !== NPM_RECOVERY_ORIGIN || /^\/(login|signup|forgot|reset|error)(?:\/|$)/i.test(url.pathname)) return false
+  return (await page.locator('a[href="/logout"], form[action="/logout"]').count()) > 0
 }
 
 /**
@@ -383,7 +392,9 @@ const HUMAN_MS = 120_000
  * real Chrome often passes on its own and the person can clear a captcha.
  * `show`: true = visible from the start, false = never.
  */
-export async function browserLogin(item: VaultItem, opts: { url?: string; outDir: string; show?: boolean | 'auto'; sso?: SsoAccount[] }): Promise<LoginResult> {
+type BrowserOptions = { url?: string; outDir: string; show?: boolean | 'auto'; sso?: SsoAccount[]; npmRecovery?: () => Promise<string | null> }
+
+export async function browserLogin(item: VaultItem, opts: BrowserOptions): Promise<LoginResult> {
   const show = opts.show ?? 'auto'
   if (show === true) return attempt(item, opts, false)
   const r = await attempt(item, opts, true)
@@ -392,7 +403,9 @@ export async function browserLogin(item: VaultItem, opts: { url?: string; outDir
   return attempt(item, opts, false)
 }
 
-async function attempt(item: VaultItem, opts: { url?: string; outDir: string; sso?: SsoAccount[] }, headless: boolean): Promise<LoginResult> {
+async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean): Promise<LoginResult> {
+  let requestedRecovery = false
+  const canRequestRecovery = (page: Page) => !!opts.npmRecovery && !requestedRecovery && new URL(page.url()).origin === NPM_RECOVERY_ORIGIN
   // After a submit: in a visible window a bot check showing up then is the
   // person's to clear, so it waits for them (never submitting again).
   // One deadline for all the waiting on the person, wherever it starts.
@@ -544,9 +557,40 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         if (!filledSomething && !ssoClicked) throw new Error(`The site sent the browser to ${new URL(page.url()).hostname}, which isn't one of "${item.title}"'s saved sites. Nothing was filled.`)
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
-      if (await asksForRecoveryCode(page)) {
+      const recovery = await recoveryField(page)
+      if (recovery) {
         why = 'recovery_code_required'
         note = RECOVERY_NOTE
+        if (!submittedPassword || acct !== item || !canRequestRecovery(page)) break
+        // The user approved one code for this call. Never ask for a second,
+        // even if navigation or the response makes the outcome ambiguous.
+        requestedRecovery = true
+        const challengeUrl = page.url()
+        const code = await opts.npmRecovery!()
+        if (!code) { note = 'No npm recovery code was released. Check the approval in OTPilot or finish signing in yourself.'; break }
+        sent.push(code)
+        noteSecrets(code)
+        const field = await recoveryField(page)
+        const typed = field && await field.evaluate((el, { origin, challengeUrl, code }) => {
+          if (!(el instanceof HTMLInputElement) || location.origin !== origin || location.href !== challengeUrl || el.disabled || el.readOnly || el.value) return false
+          const form = el.form
+          const safeForm = () => !!form && form.method === 'post' && new URL(form.action).origin === origin
+            && ['', '_self'].includes(form.target) && !document.querySelector('base[target]')
+          if (!safeForm()) return false
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(el, code)
+          el.dispatchEvent(new Event('input', { bubbles: true }))
+          el.dispatchEvent(new Event('change', { bubbles: true }))
+          if (el.value !== code || !safeForm() || el.form !== form || !el.isConnected) return false
+          HTMLFormElement.prototype.requestSubmit.call(form)
+          return true
+        }, { origin: NPM_RECOVERY_ORIGIN, challengeUrl, code }, { timeout: 1000 }).catch(() => false)
+        note = 'An npm recovery code was reserved, but sign-in was not confirmed. Check the sign-in before trying another code.'
+        if (!typed || !(await submitted(page, field!, null)) || wait.slow) break
+        lastStep = 'otp'
+        await settle(page)
+        if (await recoveryField(page) || (await firstVisible(page, PASSWORD)) || (await siteSays(page)) || !(await npmSessionConfirmed(page))) break
+        why = undefined
+        note = undefined
         break
       }
       const tried = triedFor(acct)
@@ -639,14 +683,15 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       }
       await settle(page)
     } }
-    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await asksForRecoveryCode(page)) || (await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await codeField(page)))) }
+    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await recoveryField(page)) || (await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await codeField(page)))) }
     // The step a page shows once the last one went through (a site's 2FA
     // after signing in with a provider), for the same rules: each step once.
     const nextField = async () => {
       const at = accountAt(page.url())
-      if (!at) return false
+      if (!at || requestedRecovery) return false
       const tried = triedFor(at)
-      return !!((lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
+      return !!((at === item && submittedPassword && canRequestRecovery(page) && (await recoveryField(page)))
+        || (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
         || (at.totp?.secret && (tried.has('password') || (at === item && ssoClicked)) && !tried.has('otp')
           // Its code field, or a 2FA step showing another method first (drive switches it to the app).
           && (!!(await codeField(page)) || (switches < 2 && (await challenge(page))))))
@@ -665,7 +710,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       && ((await challenge(page)) || !!(await codeField(page)))
     const pending = async () => (await asking()) || (!!accountAt(page.url())
       && ((lastStep === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
-    if (!headless && filledSomething && (await pending())) {
+    if (!headless && !requestedRecovery && filledSomething && (await pending())) {
       while (humanLeft() > 0 && (await pending())) {
         // The next step showed up once the person got through: OTPilot fills
         // it (each step still submitted once).
@@ -678,7 +723,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     }
     await settled(page)
     const stillAsking = await pending()
-    if (stillAsking && !!accountAt(page.url()) && (await asksForRecoveryCode(page))) {
+    if (stillAsking && why !== 'recovery_code_required' && !!accountAt(page.url()) && (await recoveryField(page))) {
       why = 'recovery_code_required'
       note = RECOVERY_NOTE
     }
@@ -694,7 +739,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     // can't see) isn't one: only a submitted password or code counts.
     // In a visible window the person may type the code the site emailed them:
     // once the page stops asking, that sign-in is done.
-    const personFinished = (why === 'code_sent' || why === 'recovery_code_required') && !headless && !stillAsking && !!accountAt(page.url())
+    const personFinished = (why === 'code_sent' || (why === 'recovery_code_required' && !requestedRecovery && !headless && await npmSessionConfirmed(page))) && !headless && !stillAsking && !!accountAt(page.url())
     if (personFinished) { why = undefined; note = undefined }
     const unfinished = !personFinished && (lastStep === 'username' || (!submittedPassword && lastStep !== 'otp'))
     // Signing in with a provider that stopped on the provider's pages (a
@@ -709,7 +754,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         note: `Signing in to "${item.title}" with ${name} stopped on ${name}'s pages (a permission to give, a check, or a step OTPilot doesn't handle). Ask the user to sign in with ${name} there once.`,
       }
     }
-    if (!filledSomething || stillAsking || unfinished) {
+    if (!filledSomething || stillAsking || unfinished || (why === 'recovery_code_required' && !personFinished)) {
       // The site never answered the last submit (still working on it after
       // the longest wait): it may well have signed in meanwhile.
       const slow = filledSomething && !note && wait.slow
