@@ -1224,6 +1224,7 @@ async fn open_grants(
         }
         counted_new = new.is_some();
     }
+    let mut limit_email = None;
     if let (Some(u), true) = (usage.as_mut(), counted_new) {
         // One at a time per user (the row's lock): at the last use left,
         // only one of two calls gets it.
@@ -1244,13 +1245,39 @@ async fn open_grants(
             return Ok(u.exhausted(&state));
         };
         u.used = used;
+        // Only the fresh call that transitions the monthly counter to the
+        // limit can schedule an email. Replays and rejected opens never do.
+        if used == FREE_AGENT_USES && state.send_emails && state.resend_api_key.is_some() {
+            limit_email = Some(u.renews());
+        }
     }
     tx.commit().await?;
+    if let Some(renews) = limit_email {
+        tokio::spawn(notify_agent_limit(state.clone(), user, renews));
+    }
     Ok(Json(json!({
         "grants": rows.iter().map(|g| g.json(true)).collect::<Vec<_>>(),
         "usage": usage.as_ref().map(|u| u.for_agent(&state)),
     }))
     .into_response())
+}
+
+/// Best effort after commit, without delaying access to the agent's grants.
+async fn notify_agent_limit(state: AppState, user: Uuid, renews: NaiveDate) {
+    let email = sqlx::query_scalar::<_, String>(
+        "SELECT email FROM users WHERE id = $1 AND plan = 'free'
+         AND email IS NOT NULL AND deletion_started_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(&state.db)
+    .await;
+    match email {
+        Ok(Some(email)) => {
+            crate::email::send_agent_limit_email(&state, &email, renews, upgrade_url(&state)).await;
+        }
+        Ok(None) => {}
+        Err(_) => tracing::warn!("[agents] could not look up the agent limit email recipient"),
+    }
 }
 
 #[derive(Deserialize)]
@@ -2743,6 +2770,60 @@ mod tests {
     }
 
     const THIS_MONTH: &str = "date_trunc('month', NOW() AT TIME ZONE 'UTC')::date";
+
+    #[tokio::test]
+    async fn only_the_last_free_use_queues_a_limit_email() {
+        let db = test_db().await;
+        let mut state = test_state(db.pool.clone());
+        let (mailbox, mut mail) = tokio::sync::mpsc::unbounded_channel();
+        state.agent_limit_mailbox = Some(mailbox);
+        state.send_emails = true;
+        state.resend_api_key = Some("unused-test-key".into());
+        let app = router().with_state(state);
+        let user = create_user(&db.pool, "free").await;
+        sqlx::query("UPDATE users SET email = 'limit@example.com' WHERE id = $1")
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (agent, token) = connect(&app, user).await;
+        let item = Uuid::new_v4();
+        give(&app, user, agent, item).await;
+        let items = [item];
+        set_uses(&db.pool, user, THIS_MONTH, FREE_AGENT_USES - 2).await;
+        let ninth = open(&app, &token, "run", &items).await;
+        assert_eq!(ninth.0, StatusCode::OK);
+        let quiet = std::time::Duration::from_millis(150);
+        assert!(tokio::time::timeout(quiet, mail.recv()).await.is_err());
+
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let (first, second) = tokio::join!(
+            open_as(&app, &token, a, "run", &items),
+            open_as(&app, &token, b, "run", &items),
+        );
+        let (winner, refused) = if first.0 == StatusCode::OK {
+            (a, second)
+        } else {
+            assert_eq!(second.0, StatusCode::OK, "{second:?}");
+            (b, first)
+        };
+        assert_eq!(refused.0, StatusCode::PAYMENT_REQUIRED, "{refused:?}");
+        assert_eq!(uses(&db.pool, user).await, FREE_AGENT_USES);
+        let (recipient, body) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), mail.recv())
+                .await
+                .expect("last use should queue the email")
+                .unwrap();
+        assert_eq!(recipient, "limit@example.com");
+        assert!(body.contains("10 of 10"));
+        assert!(body.contains("00:00 UTC"));
+
+        let replay = open_as(&app, &token, winner, "run", &items).await;
+        assert_eq!(replay.0, StatusCode::OK, "{replay:?}");
+        let blocked = open(&app, &token, "run", &items).await;
+        assert_eq!(blocked.0, StatusCode::PAYMENT_REQUIRED, "{blocked:?}");
+        assert!(tokio::time::timeout(quiet, mail.recv()).await.is_err());
+    }
 
     #[tokio::test]
     async fn free_counts_each_tool_call_as_one_use_up_to_ten() {

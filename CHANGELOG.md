@@ -5,6 +5,9 @@
 
 ### API
 
+- **Agent uses ran out**: a Free account that reaches its 10 agent uses in a month gets one email saying so, when they come back (the 1st, UTC) and where to upgrade (queued after the 10th use commits, at most once per UTC month).
+
+
 - **Welcome email**: its button is now "Add OTPilot to Chrome" (the Chrome Web Store), with a line on installing the extension and signing in with the same email; the dashboard moves to the small link below. The trial variant keeps it too.
 - **Getting-started email**: once, 3 days after signing up, to an account with at most one vault item (migration `0034_activation_email.sql`, claimed by `activation_sent_at` so it never goes twice). It shows how to add a login, a 2FA code, import and connect an AI agent, with pictures; it never says what the vault holds. No extension installed yet: the button is the Chrome Web Store. In a trial: its end date.
 
