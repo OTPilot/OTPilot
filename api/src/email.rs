@@ -604,12 +604,18 @@ pub async fn send_agent_limit_email(
     renews_on: chrono::NaiveDate,
     billing_url: String,
 ) {
+    let mail = agent_limit(renews_on, billing_url);
+    #[cfg(all(test, feature = "db-tests"))]
+    if let Some(mailbox) = &state.agent_limit_mailbox {
+        mailbox.send((to.to_string(), mail.text())).unwrap();
+        return;
+    }
     send(
         state.send_emails,
         state.resend_api_key.as_deref(),
         &state.from_email,
         to,
-        agent_limit(renews_on, billing_url),
+        mail,
     )
     .await;
 }
