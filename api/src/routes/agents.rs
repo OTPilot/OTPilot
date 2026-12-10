@@ -1224,6 +1224,7 @@ async fn open_grants(
         }
         counted_new = new.is_some();
     }
+    let mut limit_email = None;
     if let (Some(u), true) = (usage.as_mut(), counted_new) {
         // One at a time per user (the row's lock): at the last use left,
         // only one of two calls gets it.
@@ -1244,13 +1245,39 @@ async fn open_grants(
             return Ok(u.exhausted(&state));
         };
         u.used = used;
+        // Only the fresh call that transitions the monthly counter to the
+        // limit can schedule an email. Replays and rejected opens never do.
+        if used == FREE_AGENT_USES && state.send_emails && state.resend_api_key.is_some() {
+            limit_email = Some(u.renews());
+        }
     }
     tx.commit().await?;
+    if let Some(renews) = limit_email {
+        tokio::spawn(notify_agent_limit(state.clone(), user, renews));
+    }
     Ok(Json(json!({
         "grants": rows.iter().map(|g| g.json(true)).collect::<Vec<_>>(),
         "usage": usage.as_ref().map(|u| u.for_agent(&state)),
     }))
     .into_response())
+}
+
+/// Best effort after commit, without delaying access to the agent's grants.
+async fn notify_agent_limit(state: AppState, user: Uuid, renews: NaiveDate) {
+    let email = sqlx::query_scalar::<_, String>(
+        "SELECT email FROM users WHERE id = $1 AND plan = 'free'
+         AND email IS NOT NULL AND deletion_started_at IS NULL",
+    )
+    .bind(user)
+    .fetch_optional(&state.db)
+    .await;
+    match email {
+        Ok(Some(email)) => {
+            crate::email::send_agent_limit_email(&state, &email, renews, upgrade_url(&state)).await;
+        }
+        Ok(None) => {}
+        Err(_) => tracing::warn!("[agents] could not look up the agent limit email recipient"),
+    }
 }
 
 #[derive(Deserialize)]
