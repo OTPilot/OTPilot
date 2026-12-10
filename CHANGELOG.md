@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **Recovery codes**: save individual codes as hidden custom fields. They aren't part of ordinary agent grants or `run`. When `browser_login` sees a recovery-code prompt, it stops without trying a TOTP and asks the user to enter the code in a visible browser.
+
 ### API
 
 - **Agent uses ran out**: a Free account that reaches its 10 agent uses in a month gets one email saying so, when they come back (the 1st, UTC) and where to upgrade (queued after the 10th use commits, at most once per UTC month).

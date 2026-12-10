@@ -167,7 +167,7 @@ const Agents = (() => {
   // The parts an agent can be given: never a crypto wallet's recovery phrase,
   // passphrase or private keys (Vault.isWalletSecret) — they move funds —,
   // nor the answer to a security question (it recovers the account).
-  const withheld = p => p.walletSecret || p.securityQuestion;
+  const withheld = p => p.walletSecret || p.securityQuestion || p.recoveryCode;
   function partsFor(item) {
     return VaultShares.parts(item).filter(p => !withheld(p));
   }

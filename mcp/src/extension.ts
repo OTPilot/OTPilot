@@ -41,6 +41,8 @@ export const Vault = load<{
   fileOf(value: string | undefined): VaultFile | null
   fileText(file: VaultFile | null): string | null
   isWalletSecret(item: VaultItem, field: VaultField): boolean
+  isRecoveryCode(field: VaultField): boolean
+  withheldFromAgents(item: VaultItem, field: VaultField): boolean
 }>('vault.js', 'Vault')
 
 export const generateTOTP = load<(secret: string, period?: number, digits?: number) => Promise<string>>('totp.js', 'generateTOTP')

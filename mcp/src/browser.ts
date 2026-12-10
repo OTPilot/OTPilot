@@ -27,7 +27,7 @@ export type LoginResult = {
   why?: LoginWhy
 }
 
-export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'limited' | 'wrong_password' | 'site_error'
+export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'recovery_code_required' | 'limited' | 'wrong_password' | 'site_error'
 
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
@@ -62,6 +62,22 @@ async function firstVisible(page: Page, selector: string): Promise<Locator | nul
       && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))) return el
   }
   return null
+}
+
+const RECOVERY_NOTE = 'The site asks for a recovery code, not an authenticator code. Ask the user to enter it themselves in a visible browser; never ask them to paste it into chat.'
+
+// A recovery code is not an authenticator code. Match the field itself, not
+// help links such as "Use a recovery code instead" beside a normal TOTP form.
+export async function asksForRecoveryCode(page: Page): Promise<boolean> {
+  const fields = page.locator('input:not([type="hidden"])').and(
+    page.getByLabel(/\b(?:recovery|backup)\s+code\b/i).or(page.locator(
+      'input[name="recoveryCode" i], input[name="recovery_code" i], input[name="recovery-code" i], input[name="backup_code" i]',
+    )),
+  )
+  for (const field of (await fields.all()).slice(0, 10)) {
+    if (await field.isVisible().catch(() => false) && await field.isEditable({ timeout: 500 }).catch(() => false)) return true
+  }
+  return false
 }
 
 /**
@@ -528,6 +544,11 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
         if (!filledSomething && !ssoClicked) throw new Error(`The site sent the browser to ${new URL(page.url()).hostname}, which isn't one of "${item.title}"'s saved sites. Nothing was filled.`)
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
+      if (await asksForRecoveryCode(page)) {
+        why = 'recovery_code_required'
+        note = RECOVERY_NOTE
+        break
+      }
       const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
@@ -618,7 +639,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
       }
       await settle(page)
     } }
-    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await codeField(page)))) }
+    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await asksForRecoveryCode(page)) || (await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await codeField(page)))) }
     // The step a page shows once the last one went through (a site's 2FA
     // after signing in with a provider), for the same rules: each step once.
     const nextField = async () => {
@@ -657,7 +678,11 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     }
     await settled(page)
     const stillAsking = await pending()
-    const stuckAt2fa = stillAsking && (await secondStep())
+    if (stillAsking && !!accountAt(page.url()) && (await asksForRecoveryCode(page))) {
+      why = 'recovery_code_required'
+      note = RECOVERY_NOTE
+    }
+    const stuckAt2fa = stillAsking && why !== 'recovery_code_required' && (await secondStep())
     debug(`done: still asking ${stillAsking}, last step ${lastStep}${stuckAt2fa ? ', at a 2FA step' : ''}`)
     if (stuckAt2fa && !note) {
       why = item.totp?.secret ? '2fa_step' : 'no_2fa_code'
@@ -669,7 +694,7 @@ async function attempt(item: VaultItem, opts: { url?: string; outDir: string; ss
     // can't see) isn't one: only a submitted password or code counts.
     // In a visible window the person may type the code the site emailed them:
     // once the page stops asking, that sign-in is done.
-    const personFinished = why === 'code_sent' && !headless && !stillAsking && !!accountAt(page.url())
+    const personFinished = (why === 'code_sent' || why === 'recovery_code_required') && !headless && !stillAsking && !!accountAt(page.url())
     if (personFinished) { why = undefined; note = undefined }
     const unfinished = !personFinished && (lastStep === 'username' || (!submittedPassword && lastStep !== 'otp'))
     // Signing in with a provider that stopped on the provider's pages (a

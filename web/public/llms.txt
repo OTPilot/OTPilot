@@ -6,6 +6,8 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
+- Unreleased: save account recovery codes as hidden custom fields. `browser_login` distinguishes a recovery-code prompt from a TOTP prompt and asks the user to enter the code themselves. Recovery codes aren't included in standard agent grants.
+
 - 2.1.17: sync no longer retries an edit the server rejected forever; an agent's page says when its OTPilot MCP is out of date (restart the app to load it); agents unused for 30 days are flagged, with a way to revoke them
 - 2.1.16: an AI agent can "Sign in with Google" or "with GitHub" for an account when you allow it (sites like Vercel without a password), the provider's password used only on its own sign-in page and its session never handed to the agent; an agent's page shows the OTPilot MCP version and system it runs on
 - 2.1.15: optional sign-in as soon as a sign-in page loads; auto-fill settings in one place; deleting an item deletes it right away; a team member sees only the owner and the teammates they share something with

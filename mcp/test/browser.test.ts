@@ -78,6 +78,7 @@ beforeAll(async () => {
     if (url.pathname === '/fake-google-post') { ssoPosts++; return html('posted') }
     if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
     // Vercel: the email first, then a code the site emailed (not the app's).
+    if (url.pathname === '/recovery') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
     if (url.pathname === '/email-first') return html('<form method="post" action="/email-code"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code') return html('<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/emailed-code-post"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form>')
     if (url.pathname === '/emailed-code-post') { emailedCodePosts++; return html('posted') }
@@ -264,6 +265,13 @@ describe('browser_login', () => {
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-first`, outDir: tmpdir() })
     expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
     expect(r.sent).toEqual([])
+    expect(emailedCodePosts).toBe(0)
+  }, 40_000)
+
+  it('never puts a TOTP into a recovery-code prompt', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery`, outDir: tmpdir() })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
 
