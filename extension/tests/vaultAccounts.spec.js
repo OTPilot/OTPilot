@@ -42,6 +42,27 @@ test('saving from the v1 list keeps item fields it does not know about', async (
   expect(item.notes).toBe('keep me');
 });
 
+test('recovery codes stay hidden and out of ordinary agent copies', async ({ context, extensionId }) => {
+  const page = await openPopup(context, extensionId, [ACCOUNT]);
+  const result = await page.evaluate(async () => {
+    const [item] = (await VaultStore.readAll(await VaultKeys.getKey())).items;
+    const updated = VaultAccounts.withCustomFields(item, [{
+      id: 'recovery', label: 'Recovery code', value: 'mock-code', format: 'recovery-code',
+      kind: 'text', fill: { tag: 'input', type: 'text', name: 'code' },
+    }]);
+    return {
+      fields: VaultAccounts.customFieldsOf(updated),
+      stored: updated.fields.find(f => f.id === 'recovery'),
+      choices: Agents.partsFor(updated),
+      copy: Agents.copyOf(updated, { kind: 'fields', parts: ['f:recovery'] }),
+    };
+  });
+  expect(result.fields).toEqual([expect.objectContaining({ kind: 'hidden', format: 'recovery-code' })]);
+  expect(result.stored).not.toHaveProperty('fill');
+  expect(result.choices.some(f => f.key === 'f:recovery')).toBe(false);
+  expect(result.copy.fields.some(f => f.id === 'recovery')).toBe(false);
+});
+
 test('a save only deletes accounts the saver had loaded', async ({ context, extensionId }) => {
   const page = await openPopup(context, extensionId, [ACCOUNT]);
   const loaded = await readAccounts(page);

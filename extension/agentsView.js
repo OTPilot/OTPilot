@@ -470,6 +470,7 @@ function renderAgentsRequests(detail) {
       <span class="ag-grow"><span class="ag-t1">New agent</span><span class="ag-t2">${esc(a.name)} on ${esc(a.machine || 'an unknown computer')} wants to connect · ${esc(noticeAgo(a.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`),
     ...reqs.map(r => {
       const who = esc(agentById(r.agent_id)?.name || 'An agent');
+      if (r.tool === 'npm_recovery') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">npm recovery code</span><span class="ag-t2">${who} asks to use one code · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
       return r.item_id
         ? `<div class="ag-row" data-req="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Use ${esc(itemTitle(r.item_id))} now</span>
             <span class="ag-t2">${who}${r.tool ? ` · for <code>${esc(r.tool)}</code>` : ''} · ${esc(noticeAgo(r.created_at))}</span></span>
@@ -480,7 +481,7 @@ function renderAgentsRequests(detail) {
   ];
   detail.innerHTML = `<div class="ag-sec">Waiting for you</div>
     ${rows.length ? `<div class="ag-card">${rows.join('')}</div>
-      <div class="ag-safe">${AG_I.pulse}<span>Requests nobody answers expire after 10 minutes, and the agent is told so.</span></div>`
+      <div class="ag-safe">${AG_I.pulse}<span>Unanswered requests expire in 10 minutes (90 seconds for npm recovery).</span></div>`
       : '<div class="ag-note">Nothing is waiting for you.</div>'}`;
   detail.querySelectorAll('button.ag-row[data-kind]').forEach(b => b.addEventListener('click', () => goAgents({ kind: b.dataset.kind, id: b.dataset.id })));
   detail.querySelectorAll('.ag-row[data-req]').forEach(row => {
@@ -626,8 +627,30 @@ function mountRequestPicker(container, r, agent, onPick) {
   mountPick(container.querySelector('.ag-pick'), onPick);
 }
 
+async function renderRecoveryRequest(detail, r, agent) {
+  detail.innerHTML = `<div class="ag-t1 ag-lg">Allow one npm recovery code?</div>
+    <div class="ag-note"><b>${esc(agent?.name || 'An agent')}</b> is asking to use a code from <b>${esc(itemTitle(r.item_id))}</b> on <b>www.npmjs.com</b>. Only approve if you expect this sign-in.</div>
+    <div class="ag-note">Approval reserves that code immediately. OTPilot won't send it again for this login, even if npm doesn't confirm the sign-in. Don't delete your original until you've checked the result.</div>
+    <div data-recovery-choice></div><div class="ag-foot"><button type="button" class="ag-btn danger" data-act="deny">Deny</button><span class="ag-grow"></span><button type="button" class="ag-btn primary" data-act="allow" disabled>Allow once</button></div>`;
+  detail.prepend(backLink('Requests', { kind: 'requests' }));
+  const allow = detail.querySelector('[data-act=allow]');
+  const choice = detail.querySelector('[data-recovery-choice]');
+  detail.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(detail, () => Agents.decide(r, 'deny')));
+  try {
+    const fields = await Agents.recoveryChoices(r);
+    if (!fields.length) { choice.textContent = 'Save a recovery code in the login first.'; return; }
+    choice.innerHTML = `<label>Recovery code <select><option value="">Choose a code</option>${fields.map((f, i) => `<option value="${esc(f.id)}"${f.reserved ? ' disabled' : ''}>Code ${i + 1}${f.reserved ? ' (reserved)' : ''}</option>`).join('')}</select></label>`;
+    const select = choice.querySelector('select');
+    select.addEventListener('change', () => { allow.disabled = !select.value; });
+    allow.addEventListener('click', () => {
+      if (select.value) void agentAct(detail, () => Agents.approveRecovery(agent, r, select.value));
+    });
+  } catch (e) { choice.textContent = agentError(e); }
+}
+
 function renderAgentRequest(detail, r) {
   const a = agentById(r.agent_id);
+  if (r.tool === 'npm_recovery') { void renderRecoveryRequest(detail, r, a); return; }
   const who = esc(a?.name || 'An agent');
   const head = `<div class="ag-head">${agentAv(true, true)}
     <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))}</div>

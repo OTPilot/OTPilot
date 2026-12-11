@@ -88,7 +88,7 @@ export async function loadGrants(api: Api, privateJwk: JsonWebKey): Promise<Gran
  * extension) has them dropped here.
  */
 export function withoutWalletSecrets(item: VaultItem): VaultItem {
-  return { ...item, fields: (item.fields || []).filter(f => !Vault.isWalletSecret(item, f) && f.format !== 'question') }
+  return { ...item, fields: (item.fields || []).filter(f => !Vault.withheldFromAgents(item, f)) }
 }
 
 const WALLET_SECRET_NAMES = ['seed', 'passphrase', 'privatekey', 'private key', 'recovery phrase', 'seed phrase', 'mnemonic']
@@ -450,6 +450,7 @@ export async function fieldValue(item: VaultItem, field: string): Promise<string
   const byId = item.fields.find(x => x.id.toLowerCase() === f)
   const byLabel = item.fields.find(x => (x.label || '').toLowerCase() === f)
   const hit = byId || byLabel
+  if (hit && Vault.isRecoveryCode(hit)) throw new Error('Recovery codes are not available through run.')
   const value = hit?.value ?? (f === 'username' || f === 'password' ? Vault.getValue(item, f) : '')
   if (!value) {
     const available = [...item.fields.filter(x => x.value).map(x => x.label || x.id), ...(item.totp?.secret ? ['totp'] : [])]

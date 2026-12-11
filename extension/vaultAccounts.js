@@ -53,7 +53,7 @@ const VaultAccounts = (() => {
   function customFieldsOf(item) {
     return (item.fields || []).filter(f => f.custom).map(f => ({
       id: f.id, label: f.label || '', value: f.value ?? '', kind: f.kind || 'text', ...(f.section ? { section: f.section } : {}),
-      ...(f.format === 'question' ? { format: 'question' } : {}),
+      ...(Vault.isSecurityQuestion(f) || Vault.isRecoveryCode(f) ? { format: f.format } : {}),
     }));
   }
 
@@ -75,9 +75,10 @@ const VaultAccounts = (() => {
         const fill = f.fill !== undefined ? fillDesc(f.fill) : null;
         if (fill) kept.fill = fill;
         else if (kept.fill !== undefined && !fillDesc(kept.fill)) delete kept.fill;
-        const question = f.format === 'question' || kept.format === 'question';
-        if (question) { kept.format = 'question'; delete kept.fill; }
-        const kind = question ? 'hidden' : f.kind || 'text';
+        const recovery = Vault.isRecoveryCode(f) || Vault.isRecoveryCode(kept);
+        const question = Vault.isSecurityQuestion(f) || Vault.isSecurityQuestion(kept);
+        if (recovery || question) { kept.format = recovery ? 'recovery-code' : 'question'; delete kept.fill; }
+        const kind = recovery || question ? 'hidden' : f.kind || 'text';
         return { ...kept, id: f.id || `c-${crypto.randomUUID()}`, label: String(f.label || '').trim(), value: String(f.value ?? ''), kind, custom: true, ...(section ? { section } : {}) };
       })
       .filter(f => f.label || f.value);
