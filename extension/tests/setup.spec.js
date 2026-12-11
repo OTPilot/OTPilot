@@ -91,6 +91,33 @@ test('detects QR image inside dynamically injected modal', async ({ context, ext
   await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
 });
 
+test('detects the Supabase QR when issuer comes before secret in the image alt', async ({ context, extensionId }) => {
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await seedStorage(popup);
+  const page = await context.newPage();
+  await page.route('**/account/security', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
+    <script src="/qrcode.js"></script>
+    <button>Generate QR code</button>
+    <script>
+      document.querySelector('button').onclick = () => {
+        const uri = 'otpauth://totp/Supabase:qa%2Btest%40example.com?issuer=Supabase&secret=${TEST_SECRET}';
+        const qr = qrcode(0, 'H'); qr.addData(uri); qr.make();
+        const img = new Image(190, 190);
+        img.alt = uri;
+        img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(qr.createSvgTag(4, 16));
+        const dialog = document.createElement('div'); dialog.setAttribute('role', 'dialog');
+        dialog.append(img); document.body.append(dialog);
+      };
+    </script>` }));
+  await page.goto('http://localhost:8765/account/security');
+  await page.getByRole('button', { name: 'Generate QR code' }).click();
+  const offer = page.locator('#otpilot-suggestion');
+  await expect(offer).toContainText('Supabase', { timeout: 5000 });
+  await offer.locator('.otpilot-primary').click();
+  await expect.poll(() => readAccounts(popup)).toEqual([expect.objectContaining({ name: 'Supabase', email: 'qa+test@example.com', secret: TEST_SECRET })]);
+});
+
 // ── qr-svg.html: inline <svg> QR (Sentry / qrcode.react pattern) ─────────────
 
 test('detects inline SVG QR code', async ({ context, extensionId }) => {
