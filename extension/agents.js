@@ -241,6 +241,7 @@ const Agents = (() => {
       label: await VaultCrypto.encryptItem(label, VaultCrypto.b64e(sk)),
       wrapped_key: await TeamKeys.wrapUserShare(sk, p.key),
       ...(opts.baseRevision != null ? { base_revision: opts.baseRevision } : {}),
+      ...(opts.createOnly ? { create_only: true } : {}),
       ...(opts.moveFrom ? { move_from: opts.moveFrom } : {}),
     };
     await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });

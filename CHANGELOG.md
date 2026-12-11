@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **Agent permissions**: add multiple accounts at once, review permissions per account, and see the Google and GitHub sign-in toggles without expanding advanced settings. `browser_login` tells you where to save an npm recovery code or authenticator secret, and distinguishes those from a code sent by email or SMS.
+
 - **2FA setup**: detect Supabase's authenticator QR and offer to save it even when the issuer appears before the secret in the setup link.
 
 - **Recovery codes**: save individual codes as hidden fields on a login. They're excluded from standard agent grants and `run`. On `www.npmjs.com`, `browser_login` can request one code with `request_npm_recovery: true` and a separate **Allow once** approval in the extension. The code is reserved at approval and never retried automatically, even if npm does not confirm the sign-in. On other sites, recovery remains manual.

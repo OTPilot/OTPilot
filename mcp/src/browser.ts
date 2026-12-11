@@ -64,7 +64,12 @@ async function firstVisible(page: Page, selector: string): Promise<Locator | nul
   return null
 }
 
-const RECOVERY_NOTE = 'The site asks for a recovery code, not an authenticator code. Ask the user to enter it themselves in a visible browser; never ask them to paste it into chat.'
+function recoveryNote(url: string): string {
+  const manual = 'This site asks for a recovery code, not an authenticator code. Ask the user to enter it directly in a visible browser (show_browser: true), never in chat.'
+  if (new URL(url).origin !== NPM_RECOVERY_ORIGIN) return manual
+  return 'npm wants a recovery code, not a 6-digit authenticator code. In OTPilot, open the npm login in Vault → Edit → Custom fields → + Recovery code, add one unused code per field, and Save. Then, only if the user explicitly wants to use a code, call browser_login with request_npm_recovery: true and have them choose a code in Agents → Requests → Allow once. Do not retry automatically or ask for a code in chat.'
+}
+const SENT_CODE_NOTE = 'The site sent a one-time sign-in code by email or text message. Ask the user to enter it directly in a visible browser (show_browser: true); do not save it in the vault or ask them to paste it into chat.'
 
 // A recovery code is not an authenticator code. Match the field itself, not
 // help links such as "Use a recovery code instead" beside a normal TOTP form.
@@ -72,7 +77,8 @@ export const NPM_RECOVERY_ORIGIN = 'https://www.npmjs.com'
 
 async function recoveryField(page: Page): Promise<Locator | null> {
   const fields = page.locator('input:not([type="hidden"])').and(
-    page.getByLabel(/\b(?:recovery|backup)\s+code\b/i).or(page.locator(
+    page.getByLabel(/^(?!.*(?:\b(?:authenticator|authentication|app|2fa|totp|security)\s+code\b.*\bor\b.*\b(?:recovery|backup)\s+code\b|\b(?:recovery|backup)\s+code\b.*\bor\b.*\b(?:authenticator|authentication|app|2fa|totp|security)\s+code\b)).*\b(?:recovery|backup)\s+code\b/i)
+      .or(page.getByPlaceholder(/^\s*(?:recovery|backup)\s+code\s*$/i)).or(page.locator(
       'input[name="recoveryCode" i], input[name="recovery_code" i], input[name="recovery-code" i], input[name="backup_code" i]',
     )),
   )
@@ -576,14 +582,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const recovery = await recoveryField(page)
       if (recovery) {
         why = 'recovery_code_required'
-        note = RECOVERY_NOTE
+        note = recoveryNote(page.url())
         if (!submittedPassword || acct !== item || !canRequestRecovery(page)) break
         // The user approved one code for this call. Never ask for a second,
         // even if navigation or the response makes the outcome ambiguous.
         requestedRecovery = true
         const challengeUrl = page.url()
         const code = await opts.npmRecovery!()
-        if (!code) { note = 'No npm recovery code was released. Check the approval in OTPilot or finish signing in yourself.'; break }
+        if (!code) { note = `No npm recovery code was released. ${recoveryNote(page.url())}`; break }
         sent.push(code)
         noteSecrets(code)
         const field = await recoveryField(page)
@@ -612,19 +618,19 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
-      const otp = acct.totp?.secret ? await codeField(page) : null
       const pass = await firstVisible(page, PASSWORD)
+      const codeInput = !pass || tried.has('password') ? await codeField(page) : null
+      if (codeInput && (await codeSentElsewhere(page))) {
+        why = 'code_sent'
+        note = SENT_CODE_NOTE
+        break
+      }
+      const otp = acct.totp?.secret ? codeInput : null
       debug(`step ${step} on ${bare(page.url())}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''} tried ${[...tried].join(',')}`)
       // The code once the password went in, even if the password field
       // lingers on the page beside it.
       if (otp && (!pass || tried.has('password'))) {
         if (tried.has('otp')) break
-        // A code the site sent by email or text message: never the app's code.
-        if (await codeSentElsewhere(page)) {
-          why = 'code_sent'
-          note = 'The site sent a sign-in code by email or text message and asks for it: OTPilot can\'t read it. Ask the user to sign in (or to enter that code).'
-          break
-        }
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
@@ -699,12 +705,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       await settle(page)
     } }
-    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await recoveryField(page)) || (await firstVisible(page, PASSWORD)) || (a.totp?.secret && (await codeField(page)))) }
+    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await recoveryField(page)) || (await firstVisible(page, PASSWORD)) || ((a.totp?.secret || why === 'code_sent') && (await codeField(page)))) }
     // The step a page shows once the last one went through (a site's 2FA
     // after signing in with a provider), for the same rules: each step once.
     const nextField = async () => {
       const at = accountAt(page.url())
-      if (!at || requestedRecovery || why === 'recovery_code_required') return false
+      if (!at || requestedRecovery || why === 'recovery_code_required' || (why === 'code_sent' && (await codeField(page)))) return false
       const tried = triedFor(at)
       return !!((at === item && submittedPassword && canRequestRecovery(page) && (await recoveryField(page)))
         || (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
@@ -730,7 +736,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       while (humanLeft() > 0 && (await pending())) {
         // The next step showed up once the person got through: OTPilot fills
         // it (each step still submitted once).
-        if (await nextField()) { await drive(); continue }
+        if (await nextField()) {
+          // The person entered the emailed code; the following step is supported.
+          if (why === 'code_sent') { why = undefined; note = undefined }
+          await drive()
+          continue
+        }
         // The site limited sign-ins: nothing for the person to finish here.
         if ((await siteSays(page)) === 'limited') break
         await page.waitForTimeout(1000)
@@ -741,7 +752,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const stillAsking = await pending()
     if (stillAsking && why !== 'recovery_code_required' && !!accountAt(page.url()) && (await recoveryField(page))) {
       why = 'recovery_code_required'
-      note = RECOVERY_NOTE
+      note = recoveryNote(page.url())
     }
     const stuckAt2fa = stillAsking && why !== 'recovery_code_required' && (await secondStep())
     debug(`done: still asking ${stillAsking}, last step ${lastStep}${stuckAt2fa ? ', at a 2FA step' : ''}`)
@@ -749,7 +760,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       why = item.totp?.secret ? '2fa_step' : 'no_2fa_code'
       note = item.totp?.secret
         ? 'After the password the site asks for a second step (a passkey, a security key or a prompt on a phone) and OTPilot found no option to use the authenticator app\'s code instead. Ask the user to sign in, or to choose the authenticator app as that site\'s default 2FA method.'
-        : 'After the password the site asks for a 2FA code, and this account gives this agent no 2FA code.'
+        : 'This agent has no 2FA code for this login. If the site supports authenticator apps, open its security settings and get the setup QR or secret. In OTPilot, open the login in Vault → Edit, save it in 2FA secret, and make sure the agent is allowed Everything to sign in. Do not save an emailed code or the current six-digit code as the secret.'
     }
     // A sign-in that never got past the username (rejected, or a step OTPilot
     // can't see) isn't one: only a submitted password or code counts.

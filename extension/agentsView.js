@@ -153,11 +153,13 @@ function setAgentsLayer(html) {
 }
 function closeAgentsOverlays() {
   const l = agentsLayer();
-  if (!l?.firstChild) return;
+  if (!l?.firstChild || l.querySelector('[data-ag-saving]')) return;
+  const sheet = l.querySelector('.ag-sheet');
   const back = l.contains(document.activeElement) && _agentsOpener;
   l.innerHTML = '';
   _agentsOpener = null;
   if (back?.isConnected) back.focus({ preventScroll: true });
+  sheet?.dispatchEvent(new Event('ag-closed'));
 }
 // Focus into an overlay: its `first` control, else its first focusable one.
 function focusAgentsOverlay(box, first) {
@@ -537,6 +539,9 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
     <div class="ag-opts" role="radiogroup">${opts.map(([v, b, s, dis]) => `<label class="ag-opt${dis ? ' dis' : ''}">
       <input type="radio" name="ag-scope" class="ag-scope" value="${v}"${scope.kind === v ? ' checked' : ''}${dis ? ' disabled' : ''}>
       <span class="ag-grow"><b>${b}</b><span>${esc(s)}</span></span>${def === v ? '<em class="ag-def">Default</em>' : ''}</label>`).join('')}</div>
+    ${isLogin ? `<div class="ag-sso"${scope.kind === 'login' ? '' : ' hidden'}><div class="ag-lbl">Also allow sign-in with</div>
+      <div class="ag-providers">${Object.entries(Agents.SSO_LABELS).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>
+      <span class="ag-note">Requires a separate login for that provider already allowed to this agent. Does not read email codes.</span></div>` : ''}
     <div class="ag-fields"${scope.kind === 'fields' ? '' : ' hidden'}>
       ${parts.map(p => `<label><input type="checkbox" value="${esc(p.key)}"${chosen.has(p.key) ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}
       ${withheld ? `<span class="ag-note">${withheld} are never given to AI agents.</span>` : ''}
@@ -546,10 +551,8 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
       ${keep ? `<label class="ag-dur"><input type="radio" name="ag-dur" value="keep" checked>As now (${esc(agentExpiry(current.expires_at))})</label>` : ''}
       ${AGENT_DURATIONS.map(([v, l]) => `<label class="ag-dur"><input type="radio" name="ag-dur" value="${v}"${dur === v ? ' checked' : ''}>${l}</label>`).join('')}
     </div>
-    <details class="ag-more"${current?.ask_every_time || current?.commands?.length || scope.sso?.length ? ' open' : ''}><summary>More options</summary>
-      <label class="ag-checkline"><input type="checkbox" class="ag-ask"${current?.ask_every_time ? ' checked' : ''}> Ask me every time it uses it</label>
-      ${isLogin ? `<div class="ag-sso"${scope.kind === 'login' ? '' : ' hidden'}>${Object.entries(Agents.SSO_LABELS).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> It can use “Sign in with ${l}”</label>`).join('')}
-        <span class="ag-note">Only with a ${Object.values(Agents.SSO_LABELS).join(' or ')} account you also allow this agent, and only on that provider's own sign-in page.</span></div>` : ''}
+    <label class="ag-checkline"><input type="checkbox" class="ag-ask"${current?.ask_every_time ? ' checked' : ''}> Ask me every time it uses it</label>
+    <details class="ag-more"${current?.commands?.length ? ' open' : ''}><summary>Advanced: command restrictions</summary>
       <label class="ag-cmds"><span>Only these commands</span><input type="text" class="ag-commands" placeholder="e.g. psql, curl" value="${esc((current?.commands || []).join(', '))}"></label>
     </details>
   </div>`;
@@ -572,7 +575,7 @@ function readGrantForm(box, current) {
   if (kind === 'fields' && !scope.parts.length) throw new Error('Pick at least one field');
   const sso = kind === 'login' ? [...box.querySelectorAll('.ag-sso-p:checked')].map(i => i.value) : [];
   if (sso.length) scope.sso = sso;
-  const dur = box.querySelector('input[name=ag-dur]:checked')?.value ?? '';
+  const dur = box.querySelector('.ag-dur input:checked')?.value ?? '';
   return {
     scope,
     expiresAt: dur === 'keep' ? current?.expires_at ?? null : durationToIso(dur),
@@ -593,17 +596,23 @@ function mountPick(pick, onPick) {
 }
 
 // A searchable list of vault items (and items shared with the user); `onPick(item)`.
-function mountItemPicker(container, initial, onPick) {
-  container.innerHTML = `<input type="text" class="ag-search" placeholder="Search the vault…" aria-label="Search the vault"><div class="ag-pick"></div>`;
+function mountAddPicker(container, have, selected, toggle) {
+  container.innerHTML = `<input type="text" class="ag-search" placeholder="Search the vault…" aria-label="Search the vault"><div class="ag-pick ag-multi"></div>`;
   const input = container.querySelector('.ag-search');
   const pick = container.querySelector('.ag-pick');
+  const mark = b => b.setAttribute('aria-pressed', String(selected.has(b.dataset.id)));
   const show = () => {
-    const found = input.value.trim() ? Agents.candidates(input.value, _agentsItems) : initial;
-    pick.innerHTML = found.map(i => pickRowHTML(i)).join('') || '<div class="ag-note">Nothing matches.</div>';
-    mountPick(pick, onPick);
+    const items = _agentsItems.filter(i => !have.has(i.id));
+    const found = input.value.trim() ? Agents.candidates(input.value, items) : items;
+    pick.innerHTML = found.map(i => pickRowHTML(i)).join('') || '<div class="ag-note">No accounts available to add.</div>';
+    pick.querySelectorAll('button').forEach(b => {
+      mark(b);
+      b.addEventListener('click', () => { toggle(itemById(b.dataset.id)); mark(b); });
+    });
   };
   input.addEventListener('input', show);
   show();
+  return show;
 }
 
 // The accounts that match what an agent asked for — only those: a request
@@ -938,43 +947,111 @@ function openRevokeDialog(a) {
   modal.querySelector('[data-act=cancel]').focus();
 }
 
-// Adding an account: search the vault, then what it can use. `asks`: its
-// account requests still waiting; the newest is answered by what's added
-// (unless unticked).
+// Single-account adds stay one step. A batch previews a separate scope for
+// each item and never implicitly chooses an answer to a waiting request.
 function openAddSheet(a, asks = []) {
   const have = new Set(a.grants.map(g => g.item_id));
   const ask = asks[asks.length - 1];
-  const sheet = openAgentsSheet('Add an account', `
-    <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Add an account</div><div class="ag-t2">${esc(a.name)} can use it without ever seeing the values.</div></div>
+  const sheet = openAgentsSheet('Add accounts', `
+    <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Add accounts</div><div class="ag-t2">Choose what ${esc(a.name)} may use.</div></div>
       <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${AG_I.x}</button></div>
     <div class="ag-sheet-b"><div class="ag-picker"></div><div class="ag-grant"></div>
-      ${ask ? `<label class="ag-checkline"><input type="checkbox" class="ag-answers" checked> Answers its request for <b>${esc(ask.query || 'an account')}</b></label>` : ''}</div>
+      <div class="ag-note ag-selection" role="status"></div>
+      ${ask ? `<label class="ag-checkline ag-answer-row" hidden><input type="checkbox" class="ag-answers" checked> Answers its request for <b>${esc(ask.query || 'an account')}</b></label>` : ''}</div>
     <div class="ag-foot"><button type="button" class="ag-btn" data-act="cancel">Cancel</button><span class="ag-grow"></span>
       <button type="button" class="ag-btn primary" data-act="allow" disabled>Allow</button></div>`);
-  let chosen = null;
+  const picker = sheet.querySelector('.ag-picker');
+  const grant = sheet.querySelector('.ag-grant');
+  const answerRow = sheet.querySelector('.ag-answer-row');
+  const status = sheet.querySelector('.ag-selection');
   const allow = sheet.querySelector('[data-act=allow]');
-  mountItemPicker(sheet.querySelector('.ag-picker'), _agentsItems.filter(i => i.type === 'login' && !have.has(i.id)).slice(0, 8), item => {
-    chosen = item;
-    sheet.querySelector('.ag-grant').innerHTML = agentGrantFormHTML(item, a.grants.find(g => g.item_id === item.id));
-    mountGrantForm(sheet);
-    allow.disabled = false;
-    allow.textContent = `Allow ${item.title || 'it'}`;
+  const cancel = sheet.querySelector('[data-act=cancel]');
+  const picked = new Map();
+  let review = false, batch = false, finished = false, added = 0;
+  const summary = ({ item, form }) => {
+    try {
+      const opts = readGrantForm(form, null);
+      const duration = form.querySelector('.ag-dur input:checked')?.parentElement.textContent.trim();
+      return [Agents.scopeSummary(item, opts.scope), duration, opts.askEveryTime && 'Ask every time', opts.commands.length && 'Commands restricted'].filter(Boolean).join(' · ');
+    } catch { return 'Choose permissions'; }
+  };
+  const render = () => {
+    picker.hidden = review;
+    grant.replaceChildren();
+    const n = picked.size;
+    if (!review && n === 1) grant.append(picked.values().next().value.form);
+    if (review) for (const entry of picked.values()) {
+      const row = document.createElement('details');
+      row.className = 'ag-batch-account';
+      row.innerHTML = `<summary><b>${esc(entry.item.title || 'Untitled')}</b><span></span></summary>`;
+      const caption = row.querySelector('span');
+      const update = () => { caption.textContent = summary(entry); };
+      row.append(entry.form);
+      row.addEventListener('input', update);
+      update();
+      grant.append(row);
+    }
+    status.textContent = added ? `${plural(added, 'account', 'accounts')} added · ${n} remaining` : n > 1 ? `${n} selected${ask ? ' · Answer its request separately from Requests.' : ''}` : '';
+    if (answerRow) answerRow.hidden = batch || review || added > 0 || n !== 1;
+    allow.disabled = !n;
+    allow.textContent = review ? `Allow ${plural(n, 'account', 'accounts')}` : n > 1 ? `Review ${n} accounts` : n === 1 ? `Allow ${picked.values().next().value.item.title || 'it'}` : 'Allow';
+    cancel.textContent = review ? 'Back' : 'Cancel';
+  };
+  const refreshPicker = mountAddPicker(picker, have, picked, item => {
+    if (picked.has(item.id)) picked.delete(item.id);
+    else {
+      const form = document.createElement('div');
+      form.innerHTML = agentGrantFormHTML(item, null);
+      form.querySelectorAll('input[type=radio]').forEach(r => { r.name += `-${item.id}`; });
+      mountGrantForm(form);
+      picked.set(item.id, { item, form });
+    }
+    render();
   });
+  sheet.addEventListener('ag-closed', () => { if (added && !finished) void renderAgentsPanel(); });
   sheet.querySelector('[data-act=close]').addEventListener('click', closeAgentsOverlays);
-  sheet.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
-  allow.addEventListener('click', () => agentAct(sheet, async () => {
-    const answers = ask && sheet.querySelector('.ag-answers')?.checked;
-    await Agents.grant(a, chosen, readGrantForm(sheet, a.grants.find(g => g.item_id === chosen.id)));
-    if (!answers) return;
-    // The account is added either way. A request that expired or was
-    // answered elsewhere meanwhile has nothing left to answer; any other
-    // failure leaves it waiting, and the page says so.
-    await Agents.answer(ask, 'allow', chosen.id).catch(e => {
-      const gone = e.status === 404 || (e.status === 400 && /already answered|expired/.test(e.message));
-      if (!gone) _agentsNote = { agentId: a.id, text: `${chosen.title || 'The account'} is added, but its request couldn't be answered (${agentError(e)}). Answer it from Requests.` };
+  cancel.addEventListener('click', () => {
+    if (review) { review = batch = false; render(); picker.querySelector('input').focus(); }
+    else closeAgentsOverlays();
+  });
+  allow.addEventListener('click', () => {
+    if (!review && picked.size > 1) {
+      review = batch = true;
+      render();
+      grant.querySelector('summary')?.focus();
+      return;
+    }
+    void agentAct(sheet, async () => {
+      const entries = [...picked.values()];
+      const prepared = entries.map(({ item, form }) => {
+        try { return { item, opts: { ...readGrantForm(form, null), createOnly: true } }; }
+        catch (e) { form.closest('details')?.setAttribute('open', ''); throw new Error(`${item.title || 'Account'}: ${e.message}`); }
+      });
+      const answers = !batch && !added && ask && sheet.querySelector('.ag-answers')?.checked;
+      const failures = [];
+      sheet.dataset.agSaving = '';
+      try {
+        for (const { item, opts } of prepared) {
+          try { await Agents.grant(a, item, opts); }
+          catch (e) { failures.push(`${item.title || 'Account'}: ${agentError(e)}`); continue; }
+          have.add(item.id);
+          picked.delete(item.id);
+          added++;
+          if (answers) await Agents.answer(ask, 'allow', item.id).catch(e => {
+            const gone = e.status === 404 || (e.status === 400 && /already answered|expired/.test(e.message));
+            if (!gone) _agentsNote = { agentId: a.id, text: `${item.title || 'The account'} is added, but its request couldn't be answered (${agentError(e)}). Answer it from Requests.` };
+          });
+        }
+      } finally { delete sheet.dataset.agSaving; }
+      if (failures.length) {
+        refreshPicker();
+        render();
+        throw new Error(failures.join(' · '));
+      }
+      finished = true;
     });
-  }));
-  sheet.querySelector('.ag-search').focus();
+  });
+  picker.querySelector('input').focus();
 }
 
 // An account the agent can use: its permissions, changed or removed here.

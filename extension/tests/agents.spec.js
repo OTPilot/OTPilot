@@ -941,7 +941,6 @@ test("an account's sheet changes what the agent can use, or removes it", async (
   const sheet = sheetOf(page);
   await expect(sheet.locator('input.ag-scope[value=login]')).toBeChecked();
   await sheet.locator('input.ag-scope[value="2fa"]').check();
-  await sheet.locator('.ag-more summary').click();
   await sheet.locator('.ag-ask').check();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(row).toContainText('2FA code only');
@@ -973,7 +972,7 @@ test('a login can let the agent use "Sign in with Google"', async ({ context, ex
   const row = detail.locator('.ag-row[data-item]', { hasText: 'GitHub' });
   await row.click();
   let sheet = sheetOf(page);
-  await sheet.locator('.ag-more summary').click();
+  await expect(sheet.locator('.ag-sso-p[value=google]')).toBeVisible();
   await sheet.locator('.ag-sso-p[value=google]').check();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(row).toContainText('· or with Google');
@@ -982,12 +981,71 @@ test('a login can let the agent use "Sign in with Google"', async ({ context, ex
   // Only for a whole sign-in: the 2FA code alone drops it.
   await row.click();
   sheet = sheetOf(page);
-  await expect(sheet.locator('.ag-more')).toHaveAttribute('open', '');
+  await expect(sheet.locator('.ag-sso-p[value=google]')).toBeChecked();
   await sheet.locator('input.ag-scope[value="2fa"]').check();
   await expect(sheet.locator('.ag-sso')).toBeHidden();
   await sheet.getByRole('button', { name: 'Save' }).click();
   await expect(row).toContainText('2FA code only');
   expect(await page.evaluate(({ a, i }) => fakeAgents.agents.get(a).grants.get(i).scope, { a: agentId, i: gh })).toEqual({ kind: '2fa' });
+});
+
+test('add multiple accounts after searching, with separate scopes and visible provider controls', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    return a.id;
+  });
+  await openAgent(page, agentId);
+  await page.locator('#agents-detail').getByRole('button', { name: 'Add account' }).click();
+  const sheet = sheetOf(page);
+  const find = sheet.getByRole('textbox', { name: 'Search the vault' });
+  await find.fill('Bank');
+  await sheet.locator('.ag-pick button', { hasText: 'Bank' }).click();
+  const google = sheet.locator('.ag-sso-p[value=google]');
+  await expect(google).toBeVisible();
+  await expect(google).not.toBeChecked();
+  await google.check();
+  await find.fill('GitHub');
+  await sheet.locator('.ag-pick button', { hasText: 'GitHub' }).click();
+  await sheet.getByRole('button', { name: 'Review 2 accounts' }).click();
+  await expect(sheet.locator('.ag-batch-account summary', { hasText: 'Bank' })).toContainText('or with Google');
+  const github = sheet.locator('.ag-batch-account').filter({ has: page.locator('summary > b', { hasText: /^GitHub$/ }) });
+  await github.locator(':scope > summary').click();
+  await expect(github.locator('.ag-sso-p[value=google]')).not.toBeChecked();
+  await github.locator('input.ag-scope[value="2fa"]').check();
+  await sheet.getByRole('button', { name: 'Allow 2 accounts' }).click();
+  await expect(sheet).toHaveCount(0);
+  const bank = await itemId(page, 'Bank'), gh = await itemId(page, 'GitHub');
+  expect(await page.evaluate(({ a, bank, gh }) => [fakeAgents.agents.get(a).grants.get(bank).scope, fakeAgents.agents.get(a).grants.get(gh).scope], { a: agentId, bank, gh }))
+    .toEqual([{ kind: 'login', sso: ['google'] }, { kind: '2fa' }]);
+});
+
+test('a partially failed batch keeps only the accounts left to add', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    const real = Agents.grant;
+    window.grantCalls = [];
+    Agents.grant = async (agent, item, opts) => {
+      window.grantCalls.push(item.title);
+      if (item.title === 'GitHub' && window.grantCalls.length === 2) throw new Error('Try again');
+      return real(agent, item, opts);
+    };
+    return a.id;
+  });
+  await openAgent(page, agentId);
+  await page.locator('#agents-detail').getByRole('button', { name: 'Add account' }).click();
+  const sheet = sheetOf(page);
+  for (const title of ['Bank', 'GitHub']) await sheet.locator('.ag-pick button', { hasText: title }).click();
+  await sheet.getByRole('button', { name: 'Review 2 accounts' }).click();
+  await sheet.getByRole('button', { name: 'Allow 2 accounts' }).click();
+  await expect(sheet.getByRole('status')).toContainText('1 account added · 1 remaining');
+  await expect(sheet.locator('.ag-err')).toContainText('GitHub: Try again');
+  await sheet.getByRole('button', { name: 'Allow 1 account' }).click();
+  await expect(sheet).toHaveCount(0);
+  expect(await page.evaluate(() => window.grantCalls)).toEqual(['Bank', 'GitHub', 'GitHub']);
 });
 
 test('revoking an agent asks first: Cancel keeps it, Revoke agent removes it', async ({ context, extensionId }) => {
