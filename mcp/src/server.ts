@@ -6,12 +6,13 @@ import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
 import { Api, ApiError, VERSION } from './api.js'
-import { browserLogin, sessionDir, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { browserLogin, sessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
-import { Vault, type VaultItem } from './extension.js'
+import { Vault, VaultCrypto, type EncryptedRecord, type VaultItem } from './extension.js'
+import { unwrap } from './ecies.js'
 import type { Credentials } from './store.js'
 
 export { VERSION }
@@ -23,6 +24,7 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 - Never ask the user to paste a password, a 2FA code or a secret into the chat: use OTPilot instead.
 - list_accounts shows the accounts the user allowed you. To use another one, call request_access; the user approves it in the OTPilot browser extension. browser_login and run ask by themselves when an account isn't allowed yet, or doesn't allow what they need (its sign-in, its 2FA code, a field): the user sees the request in OTPilot.
 - browser_login signs in with the authenticator app's code. When a site shows another 2FA method first (a passkey, a security key, a prompt on a phone), OTPilot looks for the site's option to use the authenticator app instead; if it still can't finish, tell the user what the site asked for. Never sign in by hand or ask the user for a code.
+- For npm, set request_npm_recovery only when the user explicitly wants to use a recovery code. A second approval in the extension is required; the code is reserved even if npm does not confirm success. Never retry recovery automatically or ask for a code in chat.
 - To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
 - For a service with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer run with an API token the user keeps in OTPilot over signing in to its dashboard: many dashboards block automated browsers (Cloudflare's Turnstile never lets one through). If the user hasn't saved a token, ask them to (request_access names what you need).
 - To run a command that needs a secret, call run with env values written as "<account>/<field>" (fields: username, password, totp for a fresh 2FA code, notes, or a custom field's label). Secrets are removed from the output.
@@ -60,6 +62,7 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   window_closed: 'window closed',
   sso_step: 'stopped at the sign-in provider',
   code_sent: 'the site sent a code by email or SMS',
+  recovery_code_required: 'the site asks for a recovery code',
   limited: 'the site limited sign-ins for now',
   wrong_password: 'the site said the password is wrong',
   site_error: 'the site answered with an error',
@@ -296,18 +299,36 @@ export function buildServer(ctx: Ctx): McpServer {
       url: z.string().url().optional().describe('The page to start from (must be one of the account\'s sites). Defaults to its first saved site.'),
       reason: z.string().max(500).optional().describe('Why, shown to the user if this account asks every time.'),
       show_browser: z.boolean().optional().describe('true: sign in in a visible browser window; false: never open one. Default: headless, and a visible window only when the site shows a bot check (the user may have to solve it there).'),
+      request_npm_recovery: z.boolean().optional().describe('Only if the user explicitly asks for npm recovery: request one code approval in the extension if www.npmjs.com asks for a recovery code. The approved code is reserved even if the outcome is uncertain; never retry automatically.'),
     },
-  }, ({ account, url, reason, show_browser }) => tool('browser_login')(async () => {
+  }, ({ account, url, reason, show_browser, request_npm_recovery }) => tool('browser_login')(async () => {
     // Before opening the account: a sign-in never ends with nowhere to save it.
     const outDir = sessionDir()
     const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '')
     // "Sign in with Google / GitHub": only providers this login's grant allows,
     // each with the one account of that provider this agent may sign in with.
     const providers = await ssoGrants(ctx, grant)
-    const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', randomUUID(), wait.ms)
+    const useId = randomUUID()
+    const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms)
     const item = items.get(grant.itemId)!
     const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
-    const result = await browserLogin(item, { url, outDir, show: show_browser ?? 'auto', sso })
+    const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
+      try {
+        const req = await ctx.api.post<{ id: string }>('/agent/requests', {
+          tool: 'npm_recovery', item_id: grant.itemId, query: 'www.npmjs.com', reason: reason || '', recovery_use_id: useId,
+        })
+        if (await waitForAnswer(ctx.api, req.id, wait.ms) !== 'allowed') return null
+        const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {})
+        const key = VaultCrypto.b64e(await unwrap(payload.wrapped_key, ctx.creds.privateJwk))
+        const opened = await VaultCrypto.decryptItem(payload.record, key) as VaultItem & { item_id?: string; origin?: string }
+        if (opened.id !== req.id || opened.item_id !== grant.itemId || opened.origin !== NPM_RECOVERY_ORIGIN) return null
+        const code = opened.fields?.length === 1 && opened.fields[0].id === 'recovery' ? opened.fields[0].value : null
+        if (!code || code.length > 256 || /\s/.test(code)) return null
+        noteSecrets(code)
+        return code
+      } catch { return null }
+    } : undefined
+    const result = await browserLogin(item, { url, outDir, show: show_browser ?? 'auto', sso, npmRecovery })
     // A sign-in that didn't finish is logged as a try (it still used the password).
     const host = new URL(result.url).hostname
     await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${host} · ${LOGIN_WHY[result.why]}` : host)

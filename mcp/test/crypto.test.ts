@@ -70,7 +70,7 @@ describe('grants', () => {
     await expect(fieldValue(wallet, 'private key')).rejects.toThrow(/never available to agents/)
   })
 
-  it('never hands out the answer to a security question, even when its copy carries it', async () => {
+  it('drops security answers and recovery codes from ordinary agent copies', async () => {
     const keys = await generateKeyPair()
     const bank = loginItem({
       title: 'Bank',
@@ -78,6 +78,7 @@ describe('grants', () => {
         { id: 'username', label: 'Username', kind: 'text', value: 'me' },
         { id: 'c-1', label: 'City of birth', kind: 'hidden', format: 'question', custom: true, section: 'Security questions', value: 'Rosario' },
         { id: 'c-2', label: 'Customer no.', kind: 'text', custom: true, value: '77' },
+        { id: 'c-3', label: 'Recovery code', kind: 'hidden', format: 'recovery-code', custom: true, value: 'mock-recovery-code' },
       ],
     })
     const row = await grantRow(bank, keys.publicKey)
@@ -86,6 +87,7 @@ describe('grants', () => {
     const opened = (await openGrants(api, keys.privateJwk, [g], 'run', '')).items.get(g.itemId)!
     expect(opened.fields.map(f => f.id)).toEqual(['username', 'c-2'])
     await expect(fieldValue(opened, 'City of birth')).rejects.toThrow(/no "City of birth"/)
+    await expect(fieldValue(bank, 'c-3')).rejects.toThrow(/not available through run/)
   })
 
   it('a fresh 2FA code from the extension\'s own TOTP (RFC 6238 vector)', async () => {

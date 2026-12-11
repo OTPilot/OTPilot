@@ -174,8 +174,8 @@ const Importers = (() => {
   // OTPilot's `fields` cell: a JSON list of { id, label, value, kind, custom, section? }
   // (lossless), or — from an earlier export — "Label: value" lines.
   // A field's `format` the export keeps: a crypto wallet's secrets and
-  // addresses, security questions.
-  const FIELD_FORMATS = ['bip39', 'key', 'address', 'question'];
+  // addresses, security questions and recovery codes.
+  const FIELD_FORMATS = ['bip39', 'key', 'address', 'question', 'recovery-code'];
 
   function parseFieldsCell(text) {
     const t = String(text || '').trim();
@@ -186,7 +186,7 @@ const Importers = (() => {
         if (Array.isArray(list)) {
           return list.filter(f => f && (f.label || f.id)).map(f => ({
             id: String(f.id || ''), label: String(f.label || ''), value: String(f.value ?? ''),
-            kind: Vault.FIELD_KINDS.includes(f.kind) ? f.kind : 'text', custom: !!f.custom,
+            kind: Vault.isRecoveryCode(f) ? 'hidden' : Vault.FIELD_KINDS.includes(f.kind) ? f.kind : 'text', custom: !!f.custom,
             ...(f.section ? { section: String(f.section).slice(0, 60) } : {}),
             ...(FIELD_FORMATS.includes(f.format) ? { format: f.format } : {}),
           }));

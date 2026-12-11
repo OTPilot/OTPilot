@@ -1699,7 +1699,7 @@ ${esc(acc.notes || '')}</textarea>
     </div>`;
   // Name · Username · Password · 2FA · Websites → Advanced settings (what
   // they control) → Tags · Notes · Custom fields · Related → AI agents → Sharing.
-  const extras = notesField + customFieldsHTML(acc.customFields) + relatedHTML(acc)
+  const extras = notesField + customFieldsHTML(acc.customFields, false, true) + relatedHTML(acc)
     + (_draftBase.some(b => b._id === acc._id) ? agentsSectionHTML(acc) : '')
     + sharingSectionHTML(acc);
   const advanced = advancedSettingsHTML(acc.autofill, acc.autoLogin);
@@ -2156,22 +2156,23 @@ function customFieldRowHTML(f = {}) {
     <span class="cf-actions"><button type="button" class="btn-eye cf-del" title="Remove">✕</button></span>
   </div>`;
   }
-  return `<div class="cf-row" data-id="${id}" data-kind="${esc(kind)}">
-    <input class="cf-label" type="text" placeholder="Label" value="${esc(f.label || '')}" maxlength="60" aria-label="Field label">
+  const recovery = Vault.isRecoveryCode(f);
+  return `<div class="cf-row" data-id="${id}" data-kind="${esc(recovery ? 'hidden' : kind)}"${recovery ? ' data-format="recovery-code"' : ''}>
+    <input class="cf-label" type="text" placeholder="Label" value="${esc(f.label || (recovery ? 'Recovery code' : ''))}" maxlength="60" aria-label="Field label">
     ${kind === 'multiline'
       ? `<textarea class="cf-value" placeholder="Value" aria-label="Field value">
 ${value}</textarea>`
-      : `<input class="cf-value" type="${hidden ? 'password' : 'text'}" placeholder="${placeholder}" value="${value}" autocomplete="off" aria-label="Field value">`}
+      : `<input class="cf-value" type="${hidden || recovery ? 'password' : 'text'}" placeholder="${recovery ? 'One recovery code' : placeholder}" value="${value}" autocomplete="off" aria-label="Field value">`}
     <span class="cf-actions">
-      ${hidden ? `<button type="button" class="btn-eye cf-eye" title="Show/hide">${SVG_EYE}</button>` : ''}
+      ${hidden || recovery ? `<button type="button" class="btn-eye cf-eye" title="Show/hide">${SVG_EYE}</button>` : ''}
       <button type="button" class="btn-eye cf-copy" title="Copy">⧉</button>
-      <button type="button" class="btn-eye cf-hide${hidden ? ' on' : ''}" title="${hidden ? 'Hidden — click to show it as plain text' : 'Plain text — click to hide it'}">${hidden ? '🔒' : '🔓'}</button>
+      ${recovery ? '' : `<button type="button" class="btn-eye cf-hide${hidden ? ' on' : ''}" title="${hidden ? 'Hidden — click to show it as plain text' : 'Plain text — click to hide it'}">${hidden ? '🔒' : '🔓'}</button>`}
       <button type="button" class="btn-eye cf-del" title="Remove">✕</button>
     </span>
   </div>`;
 }
 
-function customSectionHTML(name, fields, readOnly) {
+function customSectionHTML(name, fields, readOnly, recovery = false) {
   const named = name !== '';
   return `<div class="cf-section${named ? ' cf-named' : ''}">
     <div class="cf-head">
@@ -2183,13 +2184,13 @@ function customSectionHTML(name, fields, readOnly) {
     <div class="cf-list">${fields.map(customFieldRowHTML).join('')}</div>
     ${readOnly ? '' : `<div class="cf-add-bar">${CF_ADD_KINDS.map(k =>
       `<button type="button" class="cf-add-kind${k.kind === 'text' ? ' cf-add' : ''}" data-kind="${k.kind}">+ ${k.label}</button>`).join('')}${named
-      ? '' : '<button type="button" class="cf-add-question">+ Security question</button>'}</div>`}
+      ? '' : `<button type="button" class="cf-add-question">+ Security question</button>${recovery ? '<button type="button" class="cf-add-recovery">+ Recovery code</button>' : ''}`}</div>`}
   </div>`;
 }
 
 // The default section first, then named ones in the order their first field
 // comes.
-function customFieldsHTML(fields, readOnly = false) {
+function customFieldsHTML(fields, readOnly = false, recovery = false) {
   const groups = new Map([['', []]]);
   for (const f of fields || []) {
     const name = (f.section || '').trim();
@@ -2198,7 +2199,7 @@ function customFieldsHTML(fields, readOnly = false) {
   }
   return `<div class="acc-field cf-fields"${readOnly ? ' data-readonly="1"' : ''}>
     ${readOnly ? '' : sqDatalistHTML()}
-    ${[...groups].map(([name, list]) => customSectionHTML(name, list, readOnly)).join('')}
+    ${[...groups].map(([name, list]) => customSectionHTML(name, list, readOnly, recovery)).join('')}
     ${readOnly ? '' : '<button type="button" class="coll-link cf-new-section">+ New section</button>'}
   </div>`;
 }
@@ -2212,9 +2213,9 @@ function readCustomFields(body) {
       value: row.querySelector('.cf-value').value,
       kind: row.dataset.kind || 'text',
       ...(section ? { section } : {}),
-      ...(row.dataset.format === 'question' ? { format: 'question' } : {}),
+      ...(['question', 'recovery-code'].includes(row.dataset.format) ? { format: row.dataset.format } : {}),
     };
-  }).filter(f => f.label || f.value);
+  }).filter(f => Vault.isRecoveryCode(f) ? f.value.trim() : f.label || f.value);
 }
 
 function mountCustomFields(body) {
@@ -2257,6 +2258,7 @@ function mountCustomFields(body) {
     section.querySelectorAll('.cf-row').forEach(wire);
     section.querySelectorAll('.cf-add-kind').forEach(btn => btn.addEventListener('click', () => addRow(section, btn.dataset.kind)));
     section.querySelector('.cf-add-question')?.addEventListener('click', () => addQuestion());
+    section.querySelector('.cf-add-recovery')?.addEventListener('click', () => addRow(section, 'hidden', { format: 'recovery-code' }));
     section.querySelector('.cf-section-del')?.addEventListener('click', async () => {
       const name = section.querySelector('.cf-section-name').value.trim() || 'this section';
       const filled = [...section.querySelectorAll('.cf-row')].some(r => r.querySelector('.cf-label').value.trim() || r.querySelector('.cf-value').value);
@@ -2571,7 +2573,7 @@ ${esc(item.notes || '')}</textarea>
     if (entry.role === 'view') {
       body.querySelectorAll('input, textarea').forEach(el => { el.readOnly = true; });
       body.querySelectorAll('.cat-choice').forEach(el => { el.disabled = true; });
-      body.querySelectorAll(`.cf-del, .cf-hide, .cf-add-kind, .cf-add-question, .cf-new-section, .cf-section-del${entry.share ? '' : ', .btn-del'}`).forEach(el => el.remove());
+      body.querySelectorAll(`.cf-del, .cf-hide, .cf-add-kind, .cf-add-question, .cf-add-recovery, .cf-new-section, .cf-section-del${entry.share ? '' : ', .btn-del'}`).forEach(el => el.remove());
     }
   }
   body.querySelector('.item-totp')?.addEventListener('input', e => { e.target.dataset.dirty = '1'; });

@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **Recovery codes**: save individual codes as hidden fields on a login. They're excluded from standard agent grants and `run`. On `www.npmjs.com`, `browser_login` can request one code with `request_npm_recovery: true` and a separate **Allow once** approval in the extension. The code is reserved at approval and never retried automatically, even if npm does not confirm the sign-in. On other sites, recovery remains manual.
+
 ### API
 
 - **Agent uses ran out**: a Free account that reaches its 10 agent uses in a month gets one email saying so, when they come back (the 1st, UTC) and where to upgrade (queued after the 10th use commits, at most once per UTC month).

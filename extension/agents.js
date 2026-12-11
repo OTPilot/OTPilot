@@ -167,7 +167,7 @@ const Agents = (() => {
   // The parts an agent can be given: never a crypto wallet's recovery phrase,
   // passphrase or private keys (Vault.isWalletSecret) — they move funds —,
   // nor the answer to a security question (it recovers the account).
-  const withheld = p => p.walletSecret || p.securityQuestion;
+  const withheld = p => p.walletSecret || p.securityQuestion || p.recoveryCode;
   function partsFor(item) {
     return VaultShares.parts(item).filter(p => !withheld(p));
   }
@@ -265,6 +265,44 @@ const Agents = (() => {
   async function decide(request, decision, grantArgs) {
     if (decision === 'allow' && grantArgs) await grant(grantArgs.agent, grantArgs.item, grantArgs.opts);
     await answer(request, decision, grantArgs?.item?.id);
+  }
+
+  async function recoveryItem(request) {
+    const key = await VaultKeys.getKey();
+    if (!key || await VaultLock.state() !== 'unlocked') throw new Error('Unlock your vault first');
+    const { items } = await VaultStore.readAll(key);
+    const item = items.find(i => i.id === request.item_id && !i.deleted && i.type === 'login');
+    if (!item || !Vault.loginCoversHost(item.urls, 'www.npmjs.com')) throw new Error('This request needs your own npm login');
+    return { key, item, fields: item.fields.filter(f => Vault.isRecoveryCode(f) && f.value?.trim()) };
+  }
+
+  // Deduplicate even when the same code was saved in two fields. A keyed
+  // tag prevents the server from guessing short codes from the reservation.
+  async function recoveryTag(key, itemId, value) {
+    const mac = await crypto.subtle.importKey('raw', VaultCrypto.b64d(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const tag = await crypto.subtle.sign('HMAC', mac, new TextEncoder().encode(`otpilot:npm-recovery:v1:${itemId}:${value.trim().toLowerCase()}`));
+    return Array.from(new Uint8Array(tag), b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  async function recoveryChoices(request) {
+    const { key, item, fields } = await recoveryItem(request);
+    const reserved = new Set(await ok(`/agents/requests/${request.id}`));
+    return Promise.all(fields.map(async f => ({ id: f.id, reserved: reserved.has(await recoveryTag(key, item.id, f.value)) })));
+  }
+
+  async function approveRecovery(agent, request, fieldId) {
+    if (request.tool !== 'npm_recovery' || request.agent_id !== agent?.id) throw new Error('Invalid recovery request');
+    const pin = (await pins())[agent.id];
+    if (!pin || pin.key !== agent.public_key) throw new Error('Check this agent’s code on this device first');
+    const { item, key, fields } = await recoveryItem(request);
+    const value = fields.find(f => f.id === fieldId)?.value.trim();
+    if (!value || value.length > 256 || /\s/.test(value)) throw new Error('Choose a field containing one recovery code');
+    const code_tag = await recoveryTag(key, item.id, value);
+    const sk = VaultCrypto.generateKey();
+    const record = await VaultCrypto.encryptItem({ id: request.id, item_id: item.id, origin: 'https://www.npmjs.com', fields: [{ id: 'recovery', kind: 'hidden', value }] }, VaultCrypto.b64e(sk));
+    const wrapped_key = await TeamKeys.wrapUserShare(sk, pin.key);
+    if (await VaultKeys.getKey() !== key || await VaultLock.state() !== 'unlocked') throw new Error('The vault was locked or changed');
+    await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', recovery: { code_tag, record, wrapped_key } }) });
   }
 
   // Only the answer (the grant, when one is needed, is already written).
@@ -443,7 +481,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, candidates, syncCopies,
+    code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies,
     hostOfQuery: q => { const h = hostOf(q); return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(h) ? h : null; },
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };
