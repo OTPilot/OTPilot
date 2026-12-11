@@ -89,6 +89,13 @@ async function npmSessionConfirmed(page: Page): Promise<boolean> {
   return (await page.locator('a[href="/logout"], form[action="/logout"]').count()) > 0
 }
 
+async function manualRecoveryConfirmed(page: Page): Promise<boolean> {
+  // The field disappearing alone could be a rejection or an error page.
+  const logout = /^(log[ -]?out|sign[ -]?out)$/i
+  return (await page.getByRole('link', { name: logout }).first().isVisible())
+    || (await page.getByRole('button', { name: logout }).first().isVisible())
+}
+
 /**
  * The 2FA code field: one that says so (autocomplete, name), or, on a page
  * that is a 2FA step (challenge()), its only numeric field showing (Google's
@@ -740,8 +747,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // In a visible window the person may enter an emailed or recovery code
     // themselves. The npm-only success check is for automated recovery, not
     // a recovery the user finished themselves on another saved site.
-    const manualCode = why === 'code_sent' || (why === 'recovery_code_required' && !requestedRecovery && submittedPassword)
-    const personFinished = manualCode && !headless && !stillAsking && !!accountAt(page.url())
+    const personFinished = !headless && !stillAsking && !!accountAt(page.url()) && (why === 'code_sent'
+      || (why === 'recovery_code_required' && !requestedRecovery && submittedPassword
+        && !(await siteSays(page)) && (await manualRecoveryConfirmed(page))))
+    if (!personFinished && !headless && !stillAsking && why === 'recovery_code_required' && !requestedRecovery) {
+      note = 'OTPilot could not confirm the recovery sign-in. Check the site before trying another code.'
+    }
     if (personFinished) { why = undefined; note = undefined }
     const unfinished = !personFinished && (lastStep === 'username' || (!submittedPassword && lastStep !== 'otp'))
     // Signing in with a provider that stopped on the provider's pages (a
