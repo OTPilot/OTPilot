@@ -874,13 +874,21 @@ async function tryDecodeQrImages() {
 }
 
 async function findOtpAuthUri() {
-  // 1. Anchor tag with otpauth:// href
-  const a = document.querySelector('a[href^="otpauth://totp/"]');
-  if (a) return a.href;
-  // 2. URI anywhere in the HTML
-  const m = document.body.innerHTML.match(/otpauth:\/\/totp\/[^"'\s<>&#]+/);
-  if (m) return decodeURIComponent(m[0]);
-  // 3. QR code image (BarcodeDetector)
+  // Read the real attributes, not serialized HTML. Supabase puts the URI
+  // in the QR image's alt, with issuer before secret: innerHTML escapes the
+  // separator and used to truncate the URI before reaching the secret.
+  for (const [selector, attr] of [['a[href^="otpauth://totp/"]', 'href'], ['img[alt^="otpauth://totp/"]', 'alt']]) {
+    for (const el of document.querySelectorAll(selector)) {
+      const uri = el.getAttribute(attr);
+      if (parseOtpAuthUri(uri)) return uri;
+    }
+  }
+  // Legacy markup that embeds the URI elsewhere. Decode HTML separators but
+  // leave percent escapes intact; the URL parser decodes each component.
+  for (const [match] of document.body.innerHTML.matchAll(/otpauth:\/\/totp\/[^"'\s<>#]+/g)) {
+    const uri = match.replace(/&amp;/g, '&');
+    if (parseOtpAuthUri(uri)) return uri;
+  }
   return tryDecodeQrImages();
 }
 
@@ -960,7 +968,8 @@ function findPlainTextSecret() {
 function parseOtpAuthUri(uri) {
   try {
     const url = new URL(uri);
-    const params = new URLSearchParams(url.search);
+    if (url.protocol !== 'otpauth:' || url.hostname !== 'totp') return null;
+    const params = url.searchParams;
     const secret = params.get('secret');
     if (!secret) return null;
     const label = decodeURIComponent(url.pathname.slice(1));
@@ -1326,7 +1335,7 @@ async function runDetection() {
   _detectionInFlight = true;
   try {
     const uri = await findOtpAuthUri();
-    const parsed = uri ? parseOtpAuthUri(uri) : findPlainTextSecret();
+    const parsed = (uri && parseOtpAuthUri(uri)) || findPlainTextSecret();
     if (!parsed) return false;
 
     const state = await vaultState();
