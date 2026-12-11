@@ -1379,6 +1379,18 @@
     .ag-radio { width: 15px; height: 15px; border-radius: 50%; border: 1.5px solid var(--ink-5); flex-shrink: 0; position: relative; }
     .ag-pick button.sel .ag-radio { border-color: var(--accent-2); }
     .ag-pick button.sel .ag-radio::after { content: ''; position: absolute; inset: 2.5px; border-radius: 50%; background: var(--accent-2); }
+    .ag-multi .ag-radio { border-radius: 4px; }
+    .ag-multi button[aria-pressed=true] { background: rgba(var(--accent-2-rgb),.08); }
+    .ag-multi button[aria-pressed=true] .ag-radio { border-color: var(--accent-2); background: var(--accent-2); }
+    .ag-multi button[aria-pressed=true] .ag-radio::after { content: '✓'; position: absolute; inset: -2px 0 0; text-align: center; color: var(--on-accent, white); font-size: 11px; }
+    .ag-selection:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+    .ag-answer-row[hidden] { display: none; }
+    .ag-batch-account { border-bottom: 1px solid var(--border); padding: 8px 0; }
+    .ag-batch-account summary { cursor: pointer; }
+    .ag-batch-account summary span { display: block; color: var(--ink-3); font-size: 12px; margin: 3px 0 0 17px; }
+    .ag-batch-account .ag-form { padding: 8px 0 2px 17px; }
+    .ag-providers { display: flex; flex-wrap: wrap; gap: 0 16px; margin-bottom: 4px; }
+    .ag-sso .ag-note { display: block; }
     .ag-form { display: flex; flex-direction: column; gap: 10px; }
     .ag-opts { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
     .ag-opt { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-bottom: 1px solid var(--bg-deep); background: var(--surface); cursor: pointer; }

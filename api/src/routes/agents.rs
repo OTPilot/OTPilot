@@ -781,6 +781,9 @@ struct GrantRequest {
     /// changed meanwhile is never brought back (404).
     #[serde(default)]
     base_revision: Option<i64>,
+    /// The add sheet must not overwrite permissions added on another device.
+    #[serde(default)]
+    create_only: bool,
     /// Moving the grant of item `move_from` to this item (the vault gave the
     /// item a new id): in one step, only while that grant is still at
     /// `base_revision`.
@@ -819,6 +822,11 @@ async fn put_grant(
         )));
     }
     check_scope(&body.scope)?;
+    if body.create_only && (body.move_from.is_some() || body.base_revision.is_some()) {
+        return Err(ApiError::BadRequest(
+            "create_only cannot update or move a grant".into(),
+        ));
+    }
     if body.commands.len() > MAX_COMMANDS
         || body
             .commands
@@ -885,6 +893,11 @@ async fn put_grant(
         .await?;
     } else {
         let current: Option<i64> = revision_of(item_id).fetch_optional(&mut *tx).await?;
+        if body.create_only && current.is_some() {
+            return Err(ApiError::BadRequest(
+                "This account is already allowed. Edit its existing permissions instead.".into(),
+            ));
+        }
         if body.base_revision.is_some() && body.base_revision != current {
             return Err(ApiError::NotFound);
         }
@@ -2210,6 +2223,30 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn create_only_never_overwrites_an_existing_grant() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let user = create_user(&db.pool, "personal").await;
+        let (agent, _) = connect(&app, user).await;
+        let item = Uuid::new_v4();
+        let (s, first) = grant(&app, user, agent, item, json!({"create_only": true})).await;
+        assert_eq!(s, StatusCode::OK, "{first}");
+        let (s, _) = grant(
+            &app,
+            user,
+            agent,
+            item,
+            json!({"create_only": true, "scope": {"kind": "login"}}),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (_, list) = call(&app, user, Method::GET, "/agents", None).await;
+        let saved = &list["agents"][0]["grants"][0];
+        assert_eq!(saved["scope"]["kind"], "2fa");
+        assert_eq!(saved["revision"], first["revision"]);
     }
 
     #[tokio::test]
