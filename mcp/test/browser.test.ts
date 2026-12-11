@@ -50,7 +50,7 @@ beforeAll(async () => {
       ? html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
       : html('wrong user')
     if (url.pathname === '/pass') return form.get('pw') === 'hunter2-secret'
-      ? html('<form method="post" action="/otp"><input name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"><button>Verify</button></form>')
+      ? html('<form method="post" action="/otp"><label>Authenticator code or backup code <input name="code" placeholder="Authenticator code or backup code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label><button>Verify</button></form>')
       : html('<form method="post" action="/pass"><input type="password" name="pw"></form>')
     // A single-page sign-in that takes a while to answer, then rejects.
     if (url.pathname === '/spa') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p id="err"></p>
@@ -79,6 +79,10 @@ beforeAll(async () => {
     if (url.pathname === '/fake-google-post') { ssoPosts++; return html('posted') }
     if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
     // Vercel: the email first, then a code the site emailed (not the app's).
+    if (url.pathname === '/recovery-help') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Enter a backup code if you cannot access your authenticator <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
+    if (url.pathname === '/email-then-pass') return html('<form method="post" action="/email-code-manual"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
+    if (url.pathname === '/email-code-manual') return html(`<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/email-code-ok"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form><script>setTimeout(() => { document.querySelector('input').value = '123456'; document.querySelector('form').requestSubmit() }, 1500)</script>`)
+    if (url.pathname === '/email-code-ok') return html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
     if (url.pathname === '/recovery') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
     if (url.pathname === '/email-first') return html('<form method="post" action="/email-code"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code') return html('<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/emailed-code-post"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form>')
@@ -261,13 +265,30 @@ describe('browser_login', () => {
     expect(googleClicks).toBe(0)
   }, 40_000)
 
-  it('never types the 2FA code into a code the site sent by email (it reads the page)', async ctx => {
+  it.each([null, { secret: SECRET }])('recognizes an emailed code even when no authenticator secret is granted (%j)', async (totp, ctx) => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-first`, outDir: tmpdir() })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}email-first`, outDir: tmpdir() })
     expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(r.note).toMatch(/do not save it in the vault/)
     expect(r.sent).toEqual([])
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
+
+  it('a recovery field explained by a lost authenticator never gets the TOTP', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery-help`, outDir: tmpdir(), show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+  }, 40_000)
+
+  it('continues to the password and TOTP after the person enters an emailed code', async ctx => {
+    if (!browserOk) ctx.skip()
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(opts => launch({ ...opts, headless: true }))
+    try {
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, outDir: join(tmpdir(), `otpilot-email-${Date.now()}`), show: true })
+      expect(r.status).toBe('signed_in')
+    } finally { stub.mockRestore() }
+  }, 60_000)
 
   it('never puts a TOTP into a recovery-code prompt', async ctx => {
     if (!browserOk) ctx.skip()
@@ -276,7 +297,7 @@ describe('browser_login', () => {
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
 
-  it.each(['success', 'unconfirmed', 'wrong origin', 'manual', 'manual rejected'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
+  it.each(['success', 'unconfirmed', 'wrong origin', 'manual', 'manual rejected', 'npm no opt-in'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
     if (!browserOk) ctx.skip()
     const code = 'synthetic-recovery-value'
     const manual = outcome === 'manual' || outcome === 'manual rejected'
@@ -309,15 +330,16 @@ describe('browser_login', () => {
     })
     try {
       const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
-        url: `${host}/login`, outDir: join(tmpdir(), `otpilot-recovery-${Date.now()}`), show: manual, npmRecovery: manual ? undefined : getCode,
+        url: `${host}/login`, outDir: join(tmpdir(), `otpilot-recovery-${Date.now()}`), show: manual, npmRecovery: manual || outcome === 'npm no opt-in' ? undefined : getCode,
       })
-      if (outcome === 'wrong origin') {
+      if (outcome === 'wrong origin' || outcome === 'npm no opt-in') {
         expect(getCode).not.toHaveBeenCalled()
         expect(posted).toEqual([])
       } else {
         expect(getCode).toHaveBeenCalledTimes(manual ? 0 : 1)
         expect(posted).toEqual([code])
       }
+      if (outcome === 'npm no opt-in') expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
       if (outcome === 'success' || outcome === 'manual') expect(r.status).toBe('signed_in')
       else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
     } finally { stub.mockRestore() }
@@ -511,7 +533,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir: tmpdir(), show: false })
     expect(r).toMatchObject({ status: 'needs_user', needs: '2fa' })
-    expect(r.note).toMatch(/no 2FA code/)
+    expect(r.note).toMatch(/no 2FA code.*save it in 2FA secret/)
   }, 60_000)
 
   it('reports a rejected password instead of claiming success', async ctx => {
