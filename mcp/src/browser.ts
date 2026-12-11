@@ -89,11 +89,20 @@ async function launch(headless: boolean): Promise<Browser> {
     () => chromium.launch({ channel: 'msedge', headless }),
     () => chromium.launch({ headless }),
   ]
-  let last: unknown
+  let failure: 'missing system dependencies' | 'sandbox or permissions' | 'other launch failure' | undefined
   for (const t of tries) {
-    try { return await t() } catch (e) { last = e }
+    try { return await t() } catch (e) {
+      const message = e instanceof Error ? e.message : ''
+      // Only treat explicit Playwright installation errors as absent. The
+      // bundled browser being absent must not hide a failure in Chrome/Edge.
+      if (/^browserType\.launch: (?:Executable doesn't exist at |Chromium distribution '(?:chrome|msedge)' is not found at )/.test(message)) continue
+      const kind = /missing dependencies|error while loading shared libraries|host system is missing/i.test(message)
+        ? 'missing system dependencies' : /sandbox|permission denied/i.test(message) ? 'sandbox or permissions' : 'other launch failure'
+      if (!failure || failure === 'other launch failure') failure = kind
+    }
   }
-  throw new Error(`No browser to sign in with: install Google Chrome, or run "npx playwright install chromium". (${String(last).split('\n')[0]})`)
+  if (failure) throw new Error(`browserType.launch: A browser could not start (${failure}). Try opening Chrome manually and check this machine's browser setup.`)
+  throw new Error('No browser to sign in with: install Google Chrome, or run "npx playwright install chromium".')
 }
 
 const settle = (page: Page) => page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})

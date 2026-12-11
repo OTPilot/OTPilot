@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { chromium } from 'playwright-core'
+import { browserLogin } from '../src/browser.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { generateKeyPair } from '../src/ecies.js'
@@ -453,6 +455,21 @@ describe('MCP server', () => {
 })
 
 describe('support reports', () => {
+  it.each([false, true])('classifies actual browser startup errors (installed browser fails: %s)', async broken => {
+    const launch = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      if (opts?.channel === 'chrome' && broken) throw new Error('browserType.launch: Host system is missing dependencies at /private/bin')
+      if (opts?.channel) throw new Error(`browserType.launch: Chromium distribution '${opts.channel}' is not found at /private/bin`)
+      throw new Error("browserType.launch: Executable doesn't exist at /private/bin")
+    })
+    try {
+      const error = await browserLogin(loginItem({ urls: ['example.com'] }), { outDir: '.', show: false }).catch(e => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(launch).toHaveBeenCalledTimes(3)
+      expect(error.message).toMatch(broken ? /missing system dependencies/ : /No browser to sign in with/)
+      expect(error.message).not.toContain('/private/bin')
+      expect(unexpected(error)).toBe(broken)
+    } finally { launch.mockRestore() }
+  });
   it('scrubError removes what names the user\'s things', () => {
     expect(scrubError('"GitHub" has no website saved')).toBe('"…" has no website saved')
     expect(scrubError('https://acme.example/login?u=x isn\'t one of "Acme"\'s saved sites')).toBe('<url> isn\'t one of "…"\'s saved sites')
