@@ -28,6 +28,12 @@
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
 
+### MCP (`@otpilot/mcp` 0.3.16)
+
+- **Recovery codes.** `browser_login` tells a recovery-code prompt from an authenticator-code prompt and never types the TOTP into it. On npm, with `request_npm_recovery: true`, it asks the user to approve one saved recovery code (**Allow once**), submits it once and never retries automatically; elsewhere the user enters it in a visible browser.
+- **Says what to set up.** A missing authenticator secret, an npm recovery code or an emailed / texted code each get a note saying what the user should do (and where in OTPilot), never asking for a code in chat. After the user enters an emailed code in a visible window, the sign-in continues with the password and 2FA.
+- **Browser start failures are reported.** Only a machine with no browser at all is treated as an answer; an installed Chrome or Edge that fails to start (missing libraries, sandbox) is reported with a fixed category and no paths.
+
 ### MCP (`@otpilot/mcp` 0.3.15)
 
 - **Sign in with Google through Cloudflare Access.** `browser_login` now recognises the labels SSO gateways give a workspace login (Cloudflare Access: "Google Workspace ・ GSuite"; also "Google Workspace", "G Suite" and "GitHub Enterprise"), so an account that allows Google sign-in gets past a Cloudflare Access page to the site's own sign-in. Links that only mention the provider ("Google Play", "Privacy (Google)", "GitHub Pages") are still not clicked, and nothing is typed outside the account's sites and Google's sign-in host, as before.
