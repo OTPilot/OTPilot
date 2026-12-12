@@ -15,7 +15,7 @@ export default function Privacy() {
           ← Back to home
         </Link>
         <h1 className="text-3xl font-bold text-white mb-2">Privacy Policy</h1>
-        <p className="text-zinc-500 text-sm mb-10">Last updated: October 2026</p>
+        <p className="text-zinc-500 text-sm mb-10">Last updated: December 2026</p>
 
         <div className="space-y-8 text-zinc-400 leading-relaxed text-sm">
           <section>
@@ -112,6 +112,18 @@ export default function Privacy() {
             </ul>
           </section>
 
+          <section id="analytics">
+            <h2 className="text-white font-semibold text-lg mb-3">Web analytics (Google Analytics 4)</h2>
+            <p>The <strong className="text-zinc-300">otpilot.app</strong> website uses Google Analytics 4 to understand how visitors use the site &mdash; which pages they visit, what they click and whether they install the extension or start a plan. This helps us improve the product.</p>
+            <p className="mt-3"><strong className="text-zinc-300">What is measured.</strong> Page views (pages visited, not the full URL — tokens and secrets are stripped before anything is sent), clicks on &ldquo;Add to Chrome&rdquo; and similar CTAs, checkout starts, completed purchases, trial starts, and agent connections. The <code className="bg-white/5 px-1.5 py-0.5 rounded text-zinc-300">plan</code> property (free / personal / team) is set for signed-in users.</p>
+            <p className="mt-3"><strong className="text-zinc-300">What is never included.</strong> Your email address, user ID, vault content, passwords, 2FA secrets, invitation tokens, agent pairing IDs, or any URL fragment (Supabase puts auth tokens there). The extension and the MCP server send nothing to Google Analytics.</p>
+            <p className="mt-3"><strong className="text-zinc-300">Cookies.</strong> Google Analytics sets <code className="bg-white/5 px-1.5 py-0.5 rounded text-zinc-300">_ga</code> and <code className="bg-white/5 px-1.5 py-0.5 rounded text-zinc-300">_ga_*</code> cookies (first-party, persistent, up to 2 years) to distinguish visitors and sessions. Data is retained for 14 months in Google Analytics.</p>
+            <p className="mt-3"><strong className="text-zinc-300">Consent banner (EEA, UK, Switzerland) — basic implementation.</strong> On your first visit the site checks your country. If you are in the European Economic Area, the United Kingdom or Switzerland, the Google Analytics script is <strong className="text-zinc-300">not loaded</strong> at all; a banner asks you to Accept or Reject. If you reject, the script is never loaded, no <code className="bg-white/5 px-1.5 py-0.5 rounded text-zinc-300">_ga</code> cookies are set and nothing is sent to Google. If you accept, the script loads and analytics begins from that moment. Outside those regions the script loads on your first visit without a banner. In all cases, if no prior choice is saved and the country check fails, we fall back to your browser&rsquo;s time zone to decide whether to show the banner.</p>
+            <p className="mt-3"><strong className="text-zinc-300">Changing your choice.</strong> The <strong className="text-zinc-300">Cookie settings</strong> link in the footer opens the banner again at any time. If you choose Reject after previously accepting, any existing <code className="bg-white/5 px-1.5 py-0.5 rounded text-zinc-300">_ga*</code> cookies are removed and the page reloads so the script stops running. Revoking consent stops analytics from that point; it does not delete data already received by Google.</p>
+            <p className="mt-3"><strong className="text-zinc-300">Opt out.</strong> Install the <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noopener noreferrer" className="text-teal-400 hover:text-teal-300 underline">Google Analytics Opt-out Browser Add-on</a>, or use the Cookie settings link in the footer to reject analytics.</p>
+            <p className="mt-3">Google Analytics is a data processor acting on our behalf under a Data Processing Agreement. See <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" className="text-teal-400 hover:text-teal-300 underline">Google&rsquo;s Privacy Policy</a>.</p>
+          </section>
+
           <section>
             <h2 className="text-white font-semibold text-lg mb-3">Third-party processors</h2>
             <ul className="space-y-2">
@@ -120,6 +132,7 @@ export default function Privacy() {
               <li><strong className="text-zinc-300">Stripe</strong> — payment processing. PCI DSS compliant.</li>
               <li><strong className="text-zinc-300">Resend</strong> — transactional email delivery (welcome, getting started, trial, agent-uses limit, new-device, plan-upgrade, team-invite, and shared-code notifications).</li>
               <li><strong className="text-zinc-300">Vercel</strong> — web frontend hosting and anonymous traffic analytics.</li>
+              <li><strong className="text-zinc-300">Google Analytics 4</strong> — web analytics (see above).</li>
               <li><strong className="text-zinc-300">Sentry</strong> — error monitoring and crash reporting.</li>
             </ul>
           </section>

@@ -26,14 +26,24 @@ export default function Callback() {
       navigate(next || '/dashboard', { replace: true })
     }
 
+    function handleSession(session: { user: { app_metadata?: Record<string, unknown> } } | null) {
+      if (!session) return
+      // Store the sign-in method so DashboardLayout can use it when it calls
+      // sync-user and receives is_new_user.
+      const provider = (session.user.app_metadata?.provider as string | undefined) ?? 'email'
+      const method: 'google' | 'email' = provider === 'google' ? 'google' : 'email'
+      sessionStorage.setItem('otpilot_signin_method', method)
+      redirectAfterLogin()
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session) {
-        redirectAfterLogin()
+        handleSession(session)
       } else {
         const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, s) => {
           if (s) {
             subscription.unsubscribe()
-            redirectAfterLogin()
+            handleSession(s)
           }
         })
       }

@@ -26,6 +26,12 @@ import AgentAutomation from './pages/AgentAutomation'
 import GuidePage from './pages/guides/GuidePage'
 import { GUIDES } from './pages/guides/guides'
 import './index.css'
+import {
+  readConsentChoice,
+  enableMeasurement,
+  isConsentRequired,
+  isConsentRequiredByTimezone,
+} from './lib/analytics'
 
 export const routes: RouteRecord[] = [
   {
@@ -65,6 +71,38 @@ export const routes: RouteRecord[] = [
 export const createRoot = ViteReactSSG({ routes, customCreateRouter: createRouter }, ({ isClient }) => {
   // Browser-only side effects (skipped during static build render).
   if (!isClient) return
+
+  // Decide whether to enable GA based on the saved choice and the visitor's
+  // country (from /api/geo, with a 1.5 s timeout, falling back to timezone).
+  // ConsentBanner handles the case where consent is pending.
+  ;(async () => {
+    const gaId = (window as unknown as Record<string, unknown>)['__otpilotGaId'] as string | undefined
+    if (!gaId) return
+    const choice = readConsentChoice()
+    if (choice === 'granted') {
+      // Saved choice: enable immediately.
+      enableMeasurement(gaId)
+      return
+    }
+    if (choice === 'denied') return // never load
+    // No prior choice: ask /api/geo (1.5 s timeout; fallback to timezone).
+    let country: string | null = null
+    try {
+      const ctrl = new AbortController()
+      const tid = setTimeout(() => ctrl.abort(), 1500)
+      const r = await fetch('/api/geo', { signal: ctrl.signal })
+      clearTimeout(tid)
+      if (r.ok) { const j = await r.json(); country = j.country ?? null }
+    } catch { /* timeout or network error */ }
+    const needsConsent = country
+      ? isConsentRequired(country)
+      : isConsentRequiredByTimezone()
+    if (!needsConsent) {
+      // Outside EEA/UK/CH: enable without a banner.
+      enableMeasurement(gaId)
+    }
+    // Inside EEA/UK/CH: ConsentBanner will call enableMeasurement on Accept.
+  })()
 
   // A stale tab can still hold a previous deploy's asset hashes; once Vercel
   // ships a new build those chunks 404 on dynamic import. Reload to pick up

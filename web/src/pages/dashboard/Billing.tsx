@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom'
 import { apiFetch } from '../../lib/api'
 import { formatTrialEnd, trialCarriesOver, trialOfferOpen, useUserPlan } from '../../lib/plan'
 import TrialCard from './TrialCard'
+import { track, savePurchasePending } from '../../lib/analytics'
 
 export default function Billing() {
   const [params] = useSearchParams()
@@ -20,7 +21,15 @@ export default function Billing() {
     try {
       const res = await apiFetch(path, { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) })
       if (!res.ok) throw new Error((await res.json()).error ?? 'Checkout failed')
-      const { url } = await res.json()
+      // The API returns { url, session_id, value } — value and session_id
+      // are set server-side so they match what Stripe actually created.
+      const { url, session_id, value } = await res.json()
+      const isTeamCheckout = path.includes('/team')
+      const planName = isTeamCheckout ? 'team_lite' : 'personal'
+      const billingPeriod = yearly ? 'annual' : 'monthly'
+      track('begin_checkout', { plan: planName, billing_period: billingPeriod, value, currency: 'USD' })
+      // Save pending purchase context keyed by the server's session_id.
+      savePurchasePending({ session_id, plan: planName, billing_period: billingPeriod, value })
       window.location.href = url
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')

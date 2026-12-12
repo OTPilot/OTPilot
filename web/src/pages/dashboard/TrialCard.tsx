@@ -5,6 +5,7 @@ import { apiFetch } from '../../lib/api'
 import {
   TRIAL_DAYS, TRIAL_ENDING_DAYS, formatTrialEnd, trialDaysLeft, type UserData,
 } from '../../lib/plan'
+import { track } from '../../lib/analytics'
 
 /** The Personal trial on the dashboard: days left while it runs, or the offer
  *  to start it (Free accounts that never had one). Nothing otherwise. */
@@ -66,6 +67,7 @@ function TrialOffer() {
         setError(res.status === 400 ? 'This account already had its trial.' : 'Could not start the trial. Try again in a moment.')
         return
       }
+      track('trial_start')
       await queryClient.invalidateQueries({ queryKey: ['user-plan'] })
     } catch {
       setError('Could not reach OTPilot. Check your connection and try again.')

@@ -5,6 +5,7 @@ import { supabase } from '../../lib/supabase'
 import { agentCode } from '../../lib/agentCode'
 import { notifyAgentWaiting } from '../../lib/extensionBridge'
 import Logo from '../../components/Logo'
+import { track, classifyAndTrackAuth } from '../../lib/analytics'
 
 // Opened by `otpilot-mcp connect` (docs/agents/plan.md): the signed-in user
 // claims the agent's pairing. Approval happens in the extension, where the
@@ -66,8 +67,22 @@ export default function AgentConnect() {
     setNetError(false)
     setState({ ...state, kind: 'claiming' })
     // A first sign-in lands here straight from Google: the API's account row
-    // is made by sync-user, which claiming needs.
-    await apiFetch('/auth/sync-user', { method: 'POST' }).catch(() => null)
+    // is made by sync-user, which claiming needs. Use the response to classify
+    // the session as sign_up or login.
+    const syncRes = await apiFetch('/auth/sync-user', { method: 'POST' }).catch(() => null)
+    if (syncRes?.ok) {
+      const syncData = await syncRes.json().catch(() => null)
+      if (syncData) {
+        const { data: { session } } = await supabase.auth.getSession()
+        classifyAndTrackAuth(
+          syncData.id,
+          session?.user?.last_sign_in_at,
+          !!syncData.is_new_user,
+          !!syncData.trial_active,
+          syncData.trial_ends_at,
+        )
+      }
+    }
     const res = await apiFetch(`/agents/pair/${id}/claim`, { method: 'POST' }).catch(() => null)
     if (!res) {
       setState({ ...state, kind: 'confirm' })
@@ -77,6 +92,7 @@ export default function AgentConnect() {
     if (res.ok) {
       setState({ ...state, kind: 'claimed' })
       notifyAgentWaiting()
+      track('agent_connected')
       return
     }
     const j = await res.json().catch(() => ({}))

@@ -60,12 +60,29 @@
       ]
     }
     </script>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=%VITE_GA_ID%"></script>
+    <!--
+      GA4 gtag stub only. The load decision (geo + saved choice) is made in
+      main.tsx via ConsentBanner / decideAndLoad. This keeps all consent logic
+      in TypeScript where it can be tested.
+
+      Consent Mode v2 defaults: everything denied. analytics.ts's
+      enableMeasurement() issues the update to 'granted' once authorised.
+      Ads are always denied (OTPilot runs no ads).
+
+      Enhanced Measurement stream settings (applied in GA4 UI, not here):
+        Disabled: Page changes via history, Site search, Form interactions.
+        Enabled: Scroll, Outbound clicks, Video, File downloads.
+    -->
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-      gtag('config', '%VITE_GA_ID%');
+      gtag('consent', 'default', {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied'
+      });
+      window.__otpilotGaId = '%VITE_GA_ID%';
     </script>
   </head>
   <body>

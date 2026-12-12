@@ -170,9 +170,12 @@ async fn create_checkout(
     let client = reqwest::Client::new();
     let user_id = auth.id.to_string();
     let email = auth.email.unwrap_or_default();
+    // Append {CHECKOUT_SESSION_ID} so the web can read the session id on return
+    // and fire a deduplicated purchase event.
+    let personal_success_url = append_session_id(&state.success_url);
     let mut params = vec![
         ("mode", "subscription"),
-        ("success_url", state.success_url.as_str()),
+        ("success_url", personal_success_url.as_str()),
         ("cancel_url", state.cancel_url.as_str()),
         ("line_items[0][price]", price),
         ("line_items[0][quantity]", "1"),
@@ -221,8 +224,21 @@ async fn create_checkout(
     let url = session["url"]
         .as_str()
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("No URL in Stripe response")))?;
+    let session_id = session["id"].as_str().unwrap_or("");
+    // Server-side value: 0 when the trial carries over (first charge deferred).
+    let trial_carries = trial_carry_over(user.trial_ends_at, chrono::Utc::now()).is_some();
+    let personal_prices = [
+        (state.stripe_personal_monthly_price_id.as_str(), 3u32),
+        (state.stripe_personal_annual_price_id.as_str(), 30),
+    ];
+    let offer_active = annual
+        && !state.stripe_trial_offer_coupon_id.is_empty()
+        && crate::trial::offer_until(&state.db, auth.id).await.ok().flatten().is_some();
+    let nominal = if annual { if offer_active { 15 } else { 30 } } else { 3 };
+    let _ = personal_prices; // kept for doc
+    let value: u32 = if trial_carries { 0 } else { nominal };
 
-    Ok(Json(json!({ "url": url })))
+    Ok(Json(json!({ "url": url, "session_id": session_id, "value": value })))
 }
 
 /// The Stripe `trial_end` (unix seconds) carrying a running trial over to a
@@ -297,9 +313,10 @@ async fn create_team_checkout(
     let client = reqwest::Client::new();
     let user_id = auth.id.to_string();
     let email = auth.email.unwrap_or_default();
+    let team_success_url = append_session_id(&state.success_url);
     let mut params = vec![
         ("mode", "subscription"),
-        ("success_url", state.success_url.as_str()),
+        ("success_url", team_success_url.as_str()),
         ("cancel_url", state.cancel_url.as_str()),
         ("line_items[0][price]", price),
         ("line_items[0][quantity]", "1"),
@@ -326,7 +343,9 @@ async fn create_team_checkout(
     let url = session["url"]
         .as_str()
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("No URL in Stripe response")))?;
-    Ok(Json(json!({ "url": url })))
+    let session_id = session["id"].as_str().unwrap_or("");
+    let team_value: u32 = if annual { 80 } else { 8 };
+    Ok(Json(json!({ "url": url, "session_id": session_id, "value": team_value })))
 }
 
 /// Adds one extra seat to the owner's Team Lite subscription (Stripe addon item).
@@ -713,6 +732,26 @@ fn verify_signature(payload: &[u8], sig_header: &str, secret: &str) -> Result<()
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Append `session_id={CHECKOUT_SESSION_ID}` to the query string of `url`
+/// so the web can read the Stripe session id on return and fire a deduplicated
+/// `purchase` analytics event.
+/// - Does not duplicate if `session_id` is already a parameter.
+/// - Inserts before the fragment (`#`), if any.
+fn append_session_id(url: &str) -> String {
+    // Split off any fragment.
+    let (base_and_query, fragment) = if let Some(i) = url.find('#') {
+        (&url[..i], &url[i..])
+    } else {
+        (url, "")
+    };
+    // Skip if already present.
+    if base_and_query.contains("session_id=") {
+        return url.to_string();
+    }
+    let sep = if base_and_query.contains('?') { '&' } else { '?' };
+    format!("{base_and_query}{sep}session_id={{CHECKOUT_SESSION_ID}}{fragment}")
 }
 
 #[cfg(all(test, feature = "db-tests"))]

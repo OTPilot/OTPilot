@@ -3,6 +3,7 @@ import { Seo } from '../../seo'
 import Navbar from '../../components/Navbar'
 import Footer from '../../components/Footer'
 import { CHROME_STORE_URL } from '../../lib/browser'
+import { track } from '../../lib/analytics'
 import { GUIDES, type Guide } from './guides'
 
 // One search-intent page (an alternative, a how-to): the answer first, then
@@ -120,6 +121,7 @@ function Cta({ center = false }: { center?: boolean }) {
       <a
         href={CHROME_STORE_URL}
         className="inline-flex items-center justify-center px-6 py-3 rounded-xl bg-gradient-to-r from-teal-400 to-emerald-400 text-zinc-950 font-semibold hover:opacity-90 transition-opacity"
+        onClick={() => track('extension_install_click', { location: 'guide' })}
       >
         Add to Chrome — it's free
       </a>
