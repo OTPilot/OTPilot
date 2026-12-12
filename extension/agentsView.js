@@ -522,6 +522,9 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
   const withheld = wallet && questions ? 'A wallet\'s recovery phrase and keys and the answers to security questions'
     : wallet ? 'A wallet\'s recovery phrase and keys'
     : questions ? 'Answers to security questions' : '';
+  // Recovery code fields grouped as a single checkbox in "Choose fields".
+  const rcParts = all.filter(p => p.recoveryCode);
+  const nonRcParts = parts.filter(p => !p.recoveryCode);
   const chosen = new Set(scope.kind === 'fields' ? scope.parts : []);
   // An expired grant being renewed has no time left to keep: an hour by default.
   // The same rule the list shows "expired" by (its last half minute counts).
@@ -543,7 +546,8 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
       <div class="ag-providers">${Object.entries(Agents.SSO_LABELS).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>
       <span class="ag-note">Requires a separate login for that provider already allowed to this agent. Does not read email codes.</span></div>` : ''}
     <div class="ag-fields"${scope.kind === 'fields' ? '' : ' hidden'}>
-      ${parts.map(p => `<label><input type="checkbox" value="${esc(p.key)}"${chosen.has(p.key) ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}
+      ${nonRcParts.map(p => `<label><input type="checkbox" value="${esc(p.key)}"${chosen.has(p.key) ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}
+      ${rcParts.length ? `<label><input type="checkbox" class="ag-rc-group" data-rc-keys="${esc(JSON.stringify(rcParts.map(p => p.key)))}"${rcParts.some(p => chosen.has(p.key)) ? ' checked' : ''}> Recovery codes</label>` : ''}
       ${withheld ? `<span class="ag-note">${withheld} are never given to AI agents.</span>` : ''}
     </div>
     <div class="ag-lbl">For how long</div>
@@ -570,7 +574,10 @@ function readGrantForm(box, current) {
   const kind = box.querySelector('input.ag-scope:checked')?.value;
   if (!kind) throw new Error('Pick what it can use');
   const scope = kind === 'fields'
-    ? { kind, parts: [...box.querySelectorAll('.ag-fields input:checked')].map(i => i.value) }
+    ? { kind, parts: [...box.querySelectorAll('.ag-fields input:checked')].flatMap(i => {
+        if (i.classList.contains('ag-rc-group')) return JSON.parse(i.dataset.rcKeys || '[]');
+        return [i.value];
+      }) }
     : { kind };
   if (kind === 'fields' && !scope.parts.length) throw new Error('Pick at least one field');
   const sso = kind === 'login' ? [...box.querySelectorAll('.ag-sso-p:checked')].map(i => i.value) : [];
