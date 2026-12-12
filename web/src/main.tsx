@@ -26,6 +26,13 @@ import AgentAutomation from './pages/AgentAutomation'
 import GuidePage from './pages/guides/GuidePage'
 import { GUIDES } from './pages/guides/guides'
 import './index.css'
+import {
+  readConsentChoice,
+  enableMeasurement,
+  disableMeasurement,
+  getMeasurementState,
+  resolveConsent,
+} from './lib/analytics'
 
 export const routes: RouteRecord[] = [
   {
@@ -65,6 +72,31 @@ export const routes: RouteRecord[] = [
 export const createRoot = ViteReactSSG({ routes, customCreateRouter: createRouter }, ({ isClient }) => {
   // Browser-only side effects (skipped during static build render).
   if (!isClient) return
+
+  // Decide whether to enable GA based on the saved choice and the visitor's
+  // country (from /api/geo via resolveConsent, shared with ConsentBanner).
+  ;(async () => {
+    const gaId = (window as unknown as Record<string, unknown>)['__otpilotGaId'] as string | undefined
+    if (!gaId) return
+    const choice = readConsentChoice()
+    if (choice === 'granted') {
+      enableMeasurement(gaId)
+      return
+    }
+    if (choice === 'denied') {
+      disableMeasurement()
+      return
+    }
+    // No prior choice: use the shared geo promise (also used by ConsentBanner).
+    const result = await resolveConsent()
+    // Only enable automatically if the user hasn't made an explicit choice
+    // while geo was resolving (e.g. rejected via Cookie settings).
+    if (result === 'not-required' && getMeasurementState() === 'pending') {
+      enableMeasurement(gaId)
+    }
+    // 'required': ConsentBanner will call enableMeasurement(gaId) on Accept.
+    // If state changed to 'disabled' (Reject while geo was in-flight), leave it.
+  })()
 
   // A stale tab can still hold a previous deploy's asset hashes; once Vercel
   // ships a new build those chunks 404 on dynamic import. Reload to pick up
