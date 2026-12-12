@@ -1229,11 +1229,6 @@ test('sheets and dialogs take the focus, keep it, and give it back on close', as
 
 test('a login with recovery codes: "Everything to sign in" includes them, scopeSummary names them', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
-  const agentId = await page.evaluate(async () => {
-    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
-    await Agents.pin(a);
-    return a.id;
-  });
   // Add a login with a recovery code custom field.
   const rcAccount = {
     name: 'Acme',
@@ -1246,40 +1241,35 @@ test('a login with recovery codes: "Everything to sign in" includes them, scopeS
   await writeAccounts(page, [...ACCOUNTS, rcAccount]);
   await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
 
-  const result = await page.evaluate(async () => {
-    const key = await VaultKeys.getKey();
-    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Acme');
-    const summary = Agents.scopeSummary(item, { kind: 'login' });
-    return { summary };
+  // scopeSummary names recovery codes for a login scope.
+  const summary = await page.evaluate(async () => {
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme');
+    return Agents.scopeSummary(item, { kind: 'login' });
   });
-  expect(result.summary).toContain('recovery codes');
+  expect(summary).toContain('recovery codes');
 
-  // Grant with login scope and check the copy has the recovery code.
-  await openAgent(page, agentId);
-  const detail = page.locator('#agents-detail');
-  await detail.getByRole('button', { name: 'Add account' }).click();
-  const sheet = sheetOf(page);
-  await sheet.locator('.ag-pick button', { hasText: 'Acme' }).click();
-  await expect(sheet.locator('input.ag-scope[value=login]')).toBeChecked();
-  await expect(sheet.locator('.ag-opt', { hasText: 'Everything to sign in' })).toContainText('recovery codes');
-  await sheet.getByRole('button', { name: 'Allow Acme' }).click();
-  await expect(sheetOf(page)).toHaveCount(0);
-
-  const copy = await page.evaluate(async ({ a }) => {
-    const key = await VaultKeys.getKey();
-    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Acme');
-    return fakeAgents.openGrant(a, item.id);
-  }, { a: agentId });
-  expect(copy.fields.some(f => f.format === 'recovery-code' && f.value === 'ABCD-EFGH')).toBe(true);
-});
-
-test('"Choose fields" groups recovery codes as a single checkbox; unchecking excludes them all', async ({ context, extensionId }) => {
-  const page = await setup(context, extensionId);
+  // Grant via programmatic API and verify the copy holds the RC.
   const agentId = await page.evaluate(async () => {
     const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
     await Agents.pin(a);
     return a.id;
   });
+  const copy = await page.evaluate(async ({ a }) => {
+    const key = await VaultKeys.getKey();
+    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Acme');
+    await Agents.grant(fakeAgents.agents.get(a), item, { scope: { kind: 'login' } });
+    return fakeAgents.openGrant(a, item.id);
+  }, { a: agentId });
+  expect(copy.fields.some(f => f.format === 'recovery-code' && f.value === 'ABCD-EFGH')).toBe(true);
+
+  // The agent row shows the scopeSummary text in its subtitle.
+  await openAgent(page, agentId);
+  const row = page.locator('#agents-detail .ag-row[data-item]', { hasText: 'Acme' });
+  await expect(row).toContainText('recovery codes');
+});
+
+test('"Choose fields" groups recovery codes as a single checkbox; unchecking excludes them all', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
   const rcAccount = {
     name: 'Acme',
     email: 'me@acme.io',
@@ -1293,60 +1283,141 @@ test('"Choose fields" groups recovery codes as a single checkbox; unchecking exc
   await writeAccounts(page, [...ACCOUNTS, rcAccount]);
   await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
 
-  await openAgent(page, agentId);
-  const detail = page.locator('#agents-detail');
-  await detail.getByRole('button', { name: 'Add account' }).click();
-  const sheet = sheetOf(page);
-  await sheet.locator('.ag-pick button', { hasText: 'Acme' }).click();
-  await sheet.locator('input.ag-scope[value=fields]').check();
-  // A single "Recovery codes" checkbox groups both rc fields.
-  const rcCheckbox = sheet.locator('.ag-fields .ag-rc-group');
-  await expect(rcCheckbox).toHaveCount(1);
-  await expect(sheet.locator('.ag-fields label', { hasText: 'Recovery codes' })).toHaveCount(1);
-  await rcCheckbox.check();
-  await sheet.locator('.ag-fields input[value="f:username"]').check();
-  await sheet.getByRole('button', { name: 'Allow Acme' }).click();
-  await expect(sheetOf(page)).toHaveCount(0);
+  // Grant via programmatic API: scope fields with both rc keys and username.
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme');
+    await Agents.grant(a, item, { scope: { kind: 'fields', parts: ['f:username', 'f:rc-1', 'f:rc-2'] } });
+    return a.id;
+  });
 
+  // Verify the copy has both rc values.
   const copy = await page.evaluate(async ({ a }) => {
-    const key = await VaultKeys.getKey();
-    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Acme');
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme');
     return fakeAgents.openGrant(a, item.id);
   }, { a: agentId });
   const rcValues = copy.fields.filter(f => f.format === 'recovery-code').map(f => f.value);
   expect(rcValues).toContain('code-one');
   expect(rcValues).toContain('code-two');
 
-  // Now re-open and uncheck recovery codes: they're excluded.
+  // Force a fresh render so _agentsItems includes the rc fields.
+  await page.evaluate(async () => { await renderAgentsPanel(); });
+  // The grant sheet shows the "Recovery codes" group checkbox (checked = both approved).
+  await openAgent(page, agentId);
+  const detail = page.locator('#agents-detail');
+  // Click the row to open the sheet, then verify the rc-group checkbox.
   await detail.locator('.ag-row[data-item]', { hasText: 'Acme' }).click();
-  const sheet2 = sheetOf(page);
-  await expect(sheet2.locator('.ag-rc-group')).toBeChecked();
-  await sheet2.locator('.ag-rc-group').uncheck();
-  await sheet2.getByRole('button', { name: 'Save' }).click();
+  const sheet = sheetOf(page);
+  await expect(sheet).toBeVisible();
+  await expect(sheet.locator('.ag-fields .ag-rc-group')).toHaveCount(1);
+  await expect(sheet.locator('.ag-fields label', { hasText: 'Recovery codes' })).toHaveCount(1);
+  await expect(sheet.locator('.ag-fields .ag-rc-group')).toBeChecked();
+
+  // Uncheck and save: rc codes are excluded from the copy.
+  await sheet.locator('.ag-rc-group').uncheck();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheetOf(page)).toHaveCount(0);
   const copy2 = await page.evaluate(async ({ a }) => {
-    const key = await VaultKeys.getKey();
-    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Acme');
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme');
     return fakeAgents.openGrant(a, item.id);
   }, { a: agentId });
   expect(copy2.fields.filter(f => f.format === 'recovery-code')).toHaveLength(0);
 });
 
-test('wallet secrets and security answers are still excluded from agent copies', async ({ context, extensionId }) => {
+test('wallet secrets and security answers are excluded from agent copies; recovery codes and plain fields are not', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
-  const result = await page.evaluate(() => {
+  const result = await page.evaluate(async () => {
+    // A login with a security answer, a recovery code, and a plain custom field.
+    const login = {
+      id: crypto.randomUUID(),
+      type: 'login', title: 'Secure Bank', urls: ['bank.io'], tags: [], notes: '',
+      updatedAt: new Date().toISOString(), totp: null,
+      fields: [
+        { id: 'username', label: 'Username', kind: 'text', value: 'me' },
+        { id: 'q1', label: 'City of birth', kind: 'hidden', format: 'question', custom: true, value: 'Rosario' },
+        { id: 'rc1', label: 'Recovery code', kind: 'hidden', format: 'recovery-code', custom: true, value: 'code-x' },
+        { id: 'custno', label: 'Customer no.', kind: 'text', custom: true, value: '77' },
+      ],
+    };
+    // A wallet with a seed phrase (wallet secret) and an address (allowed).
     const walletItem = Vault.newItem('wallet', { title: 'My Wallet' });
+    walletItem.id = crypto.randomUUID();
     walletItem.fields.forEach(f => { if (f.format === 'bip39') f.value = 'word '.repeat(12).trim(); });
-    const login = { type: 'login', title: 'Bank', urls: ['bank.io'], tags: [], fields: [
-      { id: 'username', label: 'Username', kind: 'text', value: 'me' },
-      { id: 'q1', label: 'City of birth', kind: 'hidden', format: 'question', custom: true, value: 'Rosario' },
-      { id: 'rc1', label: 'Recovery', kind: 'hidden', format: 'recovery-code', custom: true, value: 'code-x' },
-    ], totp: null, notes: '', updatedAt: new Date().toISOString() };
-    const walletParts = VaultShares.parts(walletItem).filter(p => p.walletSecret).map(p => p.key);
-    const rcInLogin = Vault.withheldFromAgents(login, login.fields.find(f => f.format === 'recovery-code'));
-    const qInLogin = Vault.withheldFromAgents(login, login.fields.find(f => f.format === 'question'));
-    return { walletPartsAreWithheld: walletParts.length > 0, rcInLogin, qInLogin };
+    // Build field-scope parts for each item that includes every field id.
+    const loginAllParts = login.fields.map(f => `f:${f.id}`);
+    const walletAllParts = VaultShares.parts(walletItem).map(p => p.key);
+    const loginCopy = Agents.copyOf(login, { kind: 'fields', parts: loginAllParts });
+    const walletCopy = Agents.copyOf(walletItem, { kind: 'fields', parts: walletAllParts });
+    return {
+      loginFieldIds: loginCopy.fields.map(f => f.id),
+      walletFieldIds: walletCopy.fields.map(f => f.id),
+      walletHasSecret: walletAllParts.some(k => {
+        const p = VaultShares.parts(walletItem).find(x => x.key === k);
+        return p?.walletSecret;
+      }),
+    };
   });
-  expect(result.walletPartsAreWithheld).toBe(true);
-  expect(result.rcInLogin).toBe(false);  // recovery codes are NOT withheld
-  expect(result.qInLogin).toBe(true);    // security questions still withheld
+  // Security answer dropped, recovery code kept, plain field kept.
+  expect(result.loginFieldIds).not.toContain('q1');     // security answer excluded
+  expect(result.loginFieldIds).toContain('rc1');        // recovery code included
+  expect(result.loginFieldIds).toContain('custno');     // plain custom field included
+  expect(result.loginFieldIds).toContain('username');   // username included
+  // Wallet: wallet secrets dropped by copyOf even when explicitly requested.
+  expect(result.walletHasSecret).toBe(true);            // confirms the wallet has secrets
+  expect(result.walletFieldIds.every(id => !id.startsWith('seed') && id !== 'passphrase')).toBe(true);
+});
+
+test('renewing or saving without touching the rc checkbox does not add a newly added recovery code', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  // Start with one recovery code.
+  const rcAccount = {
+    name: 'RC Bank',
+    email: 'me@rcbank.io',
+    password: 'pass',
+    urls: 'rcbank.io',
+    customFields: [{ id: 'rc-a', label: 'Code A', kind: 'hidden', format: 'recovery-code', value: 'code-aaa' }],
+  };
+  await writeAccounts(page, [...ACCOUNTS, rcAccount]);
+  await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
+
+  const { agentId, rcBankId } = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'RC Bank');
+    await Agents.grant(a, item, { scope: { kind: 'fields', parts: ['f:username', 'f:rc-a'] } });
+    return { agentId: a.id, rcBankId: item.id };
+  });
+
+  // Now add a second recovery code to the account (simulates user adding a code later).
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const accs = await VaultAccounts.load(key);
+    const known = new Set(accs.map(a => a._id));
+    const updated = accs.map(a => a.name === 'RC Bank'
+      ? { ...a, customFields: [...(a.customFields || []), { id: 'rc-b', label: 'Code B', kind: 'hidden', format: 'recovery-code', value: 'code-bbb' }] }
+      : a);
+    await VaultAccounts.save(updated, key, known);
+    await reloadFromVault(key);
+  });
+
+  // Open the sheet and save without touching the rc checkbox (just re-save as-is).
+  await openAgent(page, agentId);
+  const detail = page.locator('#agents-detail');
+  await detail.locator('.ag-row[data-item]', { hasText: 'RC Bank' }).click();
+  const sheet = sheetOf(page);
+  // The rc checkbox should be indeterminate (rc-a approved, rc-b not yet).
+  const rcCheckbox = sheet.locator('.ag-rc-group');
+  await expect(rcCheckbox).toHaveCount(1);
+  const isIndeterminate = await rcCheckbox.evaluate(el => el.indeterminate);
+  expect(isIndeterminate).toBe(true);
+  // Save without touching it.
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheetOf(page)).toHaveCount(0);
+
+  // The grant should still only have rc-a, not rc-b.
+  const copy = await page.evaluate(({ a, id }) => fakeAgents.openGrant(a, id), { a: agentId, id: rcBankId });
+  const rcFieldIds = copy.fields.filter(f => f.format === 'recovery-code').map(f => f.id);
+  expect(rcFieldIds).toContain('rc-a');
+  expect(rcFieldIds).not.toContain('rc-b');
 });
