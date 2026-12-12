@@ -5,6 +5,8 @@
  * - Never accessed at module-level in SSR/prerender (no top-level `window`).
  * - Never sends PII: no email, user id, item names, team names.
  * - URLs are sanitised before being sent (tokens, pairing ids and fragments stripped).
+ * - utm_*, gclid and ref query param values are passed through as-is (attribution).
+ * - track() / trackPageView() are silent until enableMeasurement() is called.
  * - No side-effects on import.
  */
 
@@ -12,10 +14,21 @@
 
 const ALLOWED_QUERY_PARAMS = new Set(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'ref'])
 
+/**
+ * Decode a URL pathname safely (handles %-encoded segments; never throws).
+ * React Router decodes path segments when matching, so a token like
+ * %2Fabc that round-trips through the router arrives decoded; we normalise
+ * before redacting so both encoded and decoded forms are caught.
+ */
+export function decodePathSafely(pathname: string): string {
+  try { return decodeURIComponent(pathname) } catch { return pathname }
+}
+
 /** Redact a path that may carry a secret or id segment (case-insensitive). */
 function sanitisePath(pathname: string): string {
+  const decoded = decodePathSafely(pathname)
   // /teams/accept/<token>  →  /teams/accept/[token]  (case-insensitive match)
-  return pathname.replace(/^(\/teams\/accept\/)([^/]+)(.*)/i, '$1[token]$3')
+  return decoded.replace(/^(\/teams\/accept\/)([^/]+)(.*)/i, '$1[token]$3')
 }
 
 /** Remove non-allowlisted query params and strip the fragment entirely. */
@@ -29,7 +42,7 @@ function sanitiseSearch(search: string): string {
   return out ? `?${out}` : ''
 }
 
-/** Full safe URL string to send as page_location / page_path. */
+/** Full safe URL string to send as page_location. */
 export function sanitiseUrl(raw: string): string {
   try {
     const u = new URL(raw, 'https://otpilot.app')
@@ -68,7 +81,7 @@ export function sanitiseReferrer(referrer: string): string {
       // Same-origin: apply full sanitisation.
       return sanitiseUrl(referrer)
     }
-    // Cross-origin: return only the origin (no path/query).
+    // Cross-origin: return only the origin (no path/query/fragment).
     return u.origin
   } catch {
     return ''
@@ -119,6 +132,72 @@ function getDataLayer(): unknown[] | null {
   return Array.isArray(g['dataLayer']) ? (g['dataLayer'] as unknown[]) : null
 }
 
+// ─── Measurement state ────────────────────────────────────────────────────────
+
+/**
+ * Measurement is enabled when:
+ *   - The GA script is loaded (outside EEA, or EEA with Accept), AND
+ *   - The user hasn't rejected.
+ * track() / trackPageView() are silent until enableMeasurement() is called.
+ */
+let _measurementEnabled = false
+
+export function isMeasurementEnabled(): boolean { return _measurementEnabled }
+
+/** Set measurement state directly — for unit tests only. */
+export function _setMeasurementEnabledForTest(v: boolean) { _measurementEnabled = v }
+
+/**
+ * Load the GA script (if not already loaded), set safe page context, and send
+ * the current page_view. Called by:
+ *   - ConsentBanner's Accept handler.
+ *   - main.tsx on startup when a 'granted' choice is already saved.
+ *   - main.tsx on startup when outside the EEA (geo-based decision in the hook).
+ */
+export function enableMeasurement(gaId: string) {
+  if (!isBrowser()) return
+  _measurementEnabled = true
+  const gtag = getGtag()
+  const dl = getDataLayer()
+  if (!gtag && !dl) return
+
+  // 1. Update consent to granted.
+  const consentUpdate = {
+    analytics_storage: 'granted',
+    ad_storage: 'denied',
+    ad_user_data: 'denied',
+    ad_personalization: 'denied',
+  }
+  if (gtag) {
+    gtag('consent', 'update', consentUpdate)
+    // 2. Set safe page context BEFORE config so the first hit is clean.
+    const loc = isBrowser() ? (g['location'] as Location | undefined) : undefined
+    if (loc) {
+      const safeLocation = sanitiseUrl(loc.href)
+      const safeRef = sanitiseReferrer(String((g['document'] as Document | undefined)?.referrer ?? ''))
+      gtag('set', {
+        page_location: safeLocation,
+        page_referrer: safeRef,
+      })
+    }
+    // 3. Config (no page_view — we fire it ourselves below).
+    gtag('js', new Date())
+    gtag('config', gaId, { send_page_view: false, history_based_change: false })
+    // 4. Load the script if not already present.
+    if (!(g['__otpilotGaLoaded'] as boolean)) {
+      g['__otpilotGaLoaded'] = true
+      const s = document.createElement('script')
+      s.async = true
+      s.src = `https://www.googletagmanager.com/gtag/js?id=${gaId}`
+      document.head.appendChild(s)
+    }
+    // 5. Send the page_view for the current page.
+    trackPageView(isBrowser() ? (g['location'] as Location).href : 'https://otpilot.app/')
+  } else if (dl) {
+    dl.push({ event: 'consent', consentArg: 'update', ...consentUpdate })
+  }
+}
+
 // ─── Consent ─────────────────────────────────────────────────────────────────
 
 export type ConsentChoice = 'granted' | 'denied' | null
@@ -128,6 +207,10 @@ const CONSENT_TTL_MS = 365 * 24 * 60 * 60 * 1000 // 12 months
 
 function getLocalStorage(): Storage | null {
   try { return (g['localStorage'] as Storage | undefined) ?? null } catch { return null }
+}
+
+export function getSessionStorage(): Storage | null {
+  try { return (g['sessionStorage'] as Storage | undefined) ?? null } catch { return null }
 }
 
 export function readConsentChoice(): ConsentChoice {
@@ -179,6 +262,7 @@ export function applyConsent(choice: 'granted' | 'denied') {
 // ─── Page view ────────────────────────────────────────────────────────────────
 
 export function trackPageView(url: string, referrer?: string) {
+  if (!_measurementEnabled) return
   const gtag = getGtag()
   if (!gtag) return
   const safe = sanitiseUrl(url)
@@ -206,6 +290,7 @@ export function trackPageView(url: string, referrer?: string) {
 // ─── Generic event ────────────────────────────────────────────────────────────
 
 export function track(event: string, params?: Record<string, unknown>) {
+  if (!_measurementEnabled) return
   const gtag = getGtag()
   if (!gtag) return
   gtag('event', event, params ?? {})
@@ -217,6 +302,117 @@ export function setUserPlan(plan: string) {
   const gtag = getGtag()
   if (!gtag) return
   gtag('set', 'user_properties', { plan })
+}
+
+// ─── Auth event: sign_up / login (shared classifier) ─────────────────────────
+
+/**
+ * Shared classifier for sign_up / login analytics events.
+ * Called with a successful sync-user response anywhere it runs:
+ * DashboardLayout, AgentConnect, AcceptInvite.
+ *
+ * Deduplication: keyed on `userId + lastSignInAt` in localStorage.
+ * This covers the same session across tabs and pages, without silencing
+ * the next real sign-in.
+ */
+export function classifyAndTrackAuth(
+  userId: string,
+  lastSignInAt: string | null | undefined,
+  isNewUser: boolean,
+  trialActive: boolean,
+  trialEndsAt: string | null | undefined,
+) {
+  const ls = getLocalStorage()
+  if (!ls) return
+  const dedupKey = 'otpilot_auth_sent'
+  const sessionKey = `${userId}:${lastSignInAt ?? ''}`
+  if (ls.getItem(dedupKey) === sessionKey) return
+  ls.setItem(dedupKey, sessionKey)
+  const ss = getSessionStorage()
+  const method = (ss?.getItem('otpilot_signin_method') as 'google' | 'email' | null) ?? 'email'
+  if (isNewUser) {
+    track('sign_up', { method })
+    if (trialActive && trialEndsAt) {
+      track('trial_start')
+    }
+  } else {
+    track('login', { method })
+  }
+}
+
+// ─── Purchase return handler ──────────────────────────────────────────────────
+
+/**
+ * Valid Stripe Checkout session id: cs_(test|live)_<alphanum>.
+ */
+const CS_ID_RE = /^cs_(test|live)_[A-Za-z0-9]+$/
+
+export type PurchasePending = {
+  session_id: string   // the id the server gave us at checkout creation
+  plan: string
+  billing_period: string
+  value: number
+}
+
+const PENDING_KEY = 'otpilot_checkout_pending'
+const SENT_KEY = 'otpilot_purchase_sent'
+
+export function savePurchasePending(pending: PurchasePending) {
+  try { getLocalStorage()?.setItem(PENDING_KEY, JSON.stringify(pending)) } catch { /* ignore */ }
+}
+
+/**
+ * Handle a Stripe Checkout return: validate the session_id from the URL
+ * against the pending record, dedupe, fire purchase, and clean the URL.
+ *
+ * @param searchParams  Current URL search string (window.location.search)
+ * @param navigate      Function to update the URL (router's navigate or history.replaceState wrapper)
+ * @returns true if a purchase event was fired
+ */
+export function handlePurchaseReturn(
+  searchParams: string,
+  replaceUrl: (search: string) => void,
+): boolean {
+  const params = new URLSearchParams(searchParams)
+  const sessionId = params.get('session_id') ?? ''
+  const hasUpgraded = params.get('upgraded') === '1'
+  if (!hasUpgraded && !sessionId) return false
+
+  // Always clean the URL (remove session_id + upgraded), preserving the rest.
+  params.delete('session_id')
+  params.delete('upgraded')
+  replaceUrl(params.toString())
+
+  if (!CS_ID_RE.test(sessionId)) return false
+
+  // Load and validate the pending record.
+  let pending: PurchasePending | null = null
+  try {
+    const raw = getLocalStorage()?.getItem(PENDING_KEY)
+    if (raw) pending = JSON.parse(raw) as PurchasePending
+  } catch { /* ignore */ }
+
+  if (!pending) return false
+  // Verify this session_id matches what we initiated.
+  if (pending.session_id !== sessionId) return false
+
+  // Deduplicate by session id.
+  let sentIds: string[] = []
+  try { sentIds = JSON.parse(getLocalStorage()?.getItem(SENT_KEY) ?? '[]') } catch { /* ignore */ }
+  if (sentIds.includes(sessionId)) return false
+
+  track('purchase', {
+    transaction_id: sessionId,
+    value: pending.value,
+    currency: 'USD',
+    plan: pending.plan,
+    billing_period: pending.billing_period,
+  })
+
+  sentIds.push(sessionId)
+  try { getLocalStorage()?.setItem(SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
+  try { getLocalStorage()?.removeItem(PENDING_KEY) } catch { /* ignore */ }
+  return true
 }
 
 // ─── EEA/UK/CH detection for consent banner ──────────────────────────────────

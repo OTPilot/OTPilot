@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { apiFetch } from '../lib/api'
 import { supabase } from '../lib/supabase'
+import { classifyAndTrackAuth } from '../lib/analytics'
 
 export default function AcceptInvite() {
   const { token } = useParams()
@@ -12,6 +13,21 @@ export default function AcceptInvite() {
     ;(async () => {
       const { data: { session } } = await supabase.auth.getSession()
       if (!session) { setState('need-auth'); return }
+      // sync-user before accepting the invite so the account row exists
+      // and we can classify the session correctly.
+      const syncRes = await apiFetch('/auth/sync-user', { method: 'POST' }).catch(() => null)
+      if (syncRes?.ok) {
+        const syncData = await syncRes.json().catch(() => null)
+        if (syncData) {
+          classifyAndTrackAuth(
+            syncData.id,
+            session.user.last_sign_in_at,
+            !!syncData.is_new_user,
+            !!syncData.trial_active,
+            syncData.trial_ends_at,
+          )
+        }
+      }
       const res = await apiFetch(`/teams/accept/${token}`, { method: 'POST' })
       if (res.ok) {
         setState('ok')

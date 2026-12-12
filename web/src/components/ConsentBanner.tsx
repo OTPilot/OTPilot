@@ -1,26 +1,32 @@
 /**
- * ConsentBanner — GDPR/ePrivacy cookie consent for EU/EEA/UK/CH visitors.
+ * ConsentBanner — cookie consent for EEA/UK/CH visitors.
  *
- * Basic consent implementation: the gtag script is not loaded until Accept.
- * On Accept: calls window.__otpilotLoadGtag('granted') and saves the choice.
- * On Reject: saves the choice, deletes any _ga* cookies.
- * "Cookie settings" in the footer calls window.__otpilotOpenConsent() to
- * re-open this banner at any time — including to change Accept → Reject.
+ * Basic consent: the GA script is not loaded until Accept.
  *
- * The banner is shown when:
- *   1. The visitor is in the EEA/UK/CH (detected via GET /api/geo, with a
- *      timezone fallback if the endpoint fails), AND
- *   2. No prior choice is stored in localStorage.
- *   OR the user opens "Cookie settings" explicitly.
+ * Opening the banner ("Cookie settings") shows it without geo and without
+ * changing any saved choice. The choice is updated only when the user clicks
+ * Accept or Reject.
+ *
+ * Accept:
+ *   - Saves 'granted', calls enableMeasurement(gaId).
+ *   - If GA was already running (prior Accept in this session), issues a
+ *     consent update to 'granted' (no reload needed).
+ *
+ * Reject:
+ *   - Saves 'denied', deletes _ga* cookies.
+ *   - If GA is currently running (measurement was enabled this session),
+ *     reloads the page so the script stops executing.
+ *   - If GA was never loaded, nothing else to do.
  */
 import { useEffect, useState, useCallback } from 'react'
 import {
+  enableMeasurement,
   applyConsent,
+  isMeasurementEnabled,
   isConsentRequired,
   isConsentRequiredByTimezone,
   readConsentChoice,
   saveConsentChoice,
-  clearConsentChoice,
 } from '../lib/analytics'
 
 const w = globalThis as unknown as Record<string, unknown>
@@ -32,7 +38,6 @@ function deleteGaCookies() {
   for (const c of cookies) {
     const name = c.split('=')[0].trim()
     if (name === '_ga' || name.startsWith('_ga_')) {
-      // Delete for the current domain and its parent domains.
       const hostname = window.location.hostname
       const parts = hostname.split('.')
       for (let i = 0; i < parts.length - 1; i++) {
@@ -49,8 +54,8 @@ type BannerState = 'hidden' | 'loading' | 'visible'
 
 function getInitialState(): BannerState {
   if (typeof window === 'undefined') return 'hidden'
-  // If there's already a saved choice, the banner is hidden by default.
-  // "Cookie settings" can re-open it via __otpilotOpenConsent().
+  // If there's already a saved choice, the banner starts hidden.
+  // The footer's "Cookie settings" can re-open it via __otpilotOpenConsent().
   return readConsentChoice() !== null ? 'hidden' : 'loading'
 }
 
@@ -61,11 +66,11 @@ export default function ConsentBanner() {
 
   const accept = useCallback(() => {
     saveConsentChoice('granted')
-    // Load gtag and grant analytics.
-    if (typeof w['__otpilotLoadGtag'] === 'function') {
-      ;(w['__otpilotLoadGtag'] as (s: string) => void)('granted')
+    const gaId = w['__otpilotGaId'] as string | undefined
+    if (gaId) {
+      enableMeasurement(gaId)
     } else {
-      // Fallback: gtag already loaded (outside-EEA first visit).
+      // GA already loaded (outside-EEA first visit): just update consent.
       applyConsent('granted')
     }
     hide()
@@ -75,16 +80,19 @@ export default function ConsentBanner() {
     saveConsentChoice('denied')
     applyConsent('denied')
     deleteGaCookies()
-    hide()
+    // If measurement was already running this session, reload to stop it.
+    if (isMeasurementEnabled()) {
+      window.location.reload()
+    } else {
+      hide()
+    }
   }, [hide])
 
-  // Register the __otpilotOpenConsent hook whenever the banner is not loading.
-  // We register it always so the footer button always works.
+  // Register __otpilotOpenConsent once.
+  // Opening the banner does NOT clear the saved choice — it shows the banner
+  // so the user can change their mind and click Accept or Reject.
   useEffect(() => {
-    w['__otpilotOpenConsent'] = () => {
-      clearConsentChoice()
-      setState('loading')
-    }
+    w['__otpilotOpenConsent'] = () => setState('visible')
   }, [])
 
   useEffect(() => {
@@ -92,20 +100,27 @@ export default function ConsentBanner() {
 
     let cancelled = false
 
-    fetch('/api/geo')
+    // Geo-first: ask /api/geo with a 1.5 s timeout.
+    // Timezone is only the fallback when geo fails or returns no country.
+    const ctrl = new AbortController()
+    const tid = setTimeout(() => ctrl.abort(), 1500)
+
+    fetch('/api/geo', { signal: ctrl.signal })
       .then((r) => r.json())
       .then(({ country }: { country: string | null }) => {
+        clearTimeout(tid)
         if (cancelled) return
         if (readConsentChoice() !== null) { setState('hidden'); return }
         setState(isConsentRequired(country) ? 'visible' : 'hidden')
       })
       .catch(() => {
+        // Timeout or network error: fall back to timezone.
         if (cancelled) return
         if (readConsentChoice() !== null) { setState('hidden'); return }
         setState(isConsentRequiredByTimezone() ? 'visible' : 'hidden')
       })
 
-    return () => { cancelled = true }
+    return () => { cancelled = true; ctrl.abort() }
   }, [state])
 
   if (state !== 'visible') return null

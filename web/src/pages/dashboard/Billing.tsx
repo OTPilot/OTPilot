@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { apiFetch } from '../../lib/api'
 import { formatTrialEnd, trialCarriesOver, trialOfferOpen, useUserPlan } from '../../lib/plan'
 import TrialCard from './TrialCard'
-import { track } from '../../lib/analytics'
+import { track, savePurchasePending } from '../../lib/analytics'
 
 export default function Billing() {
   const [params] = useSearchParams()
@@ -21,21 +21,15 @@ export default function Billing() {
     try {
       const res = await apiFetch(path, { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) })
       if (!res.ok) throw new Error((await res.json()).error ?? 'Checkout failed')
-      const { url } = await res.json()
-      // Fire begin_checkout only after Stripe confirmed the session.
+      // The API returns { url, session_id, value } — value and session_id
+      // are set server-side so they match what Stripe actually created.
+      const { url, session_id, value } = await res.json()
       const isTeamCheckout = path.includes('/team')
       const planName = isTeamCheckout ? 'team_lite' : 'personal'
       const billingPeriod = yearly ? 'annual' : 'monthly'
-      // value=0 when the trial carries over (first charge is deferred).
-      const rawValue = planName === 'team_lite'
-        ? (yearly ? 80 : 8)
-        : (yearly ? (personalOffer ? 15 : 30) : 3)
-      const value = !isTeamCheckout && trialCarriesOver(userData?.trial_ends_at) ? 0 : rawValue
       track('begin_checkout', { plan: planName, billing_period: billingPeriod, value, currency: 'USD' })
-      // Store checkout context in sessionStorage for the purchase event on return.
-      try {
-        sessionStorage.setItem('otpilot_checkout', JSON.stringify({ plan: planName, billing_period: billingPeriod, value }))
-      } catch { /* private mode */ }
+      // Save pending purchase context keyed by the server's session_id.
+      savePurchasePending({ session_id, plan: planName, billing_period: billingPeriod, value })
       window.location.href = url
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
@@ -87,45 +81,6 @@ export default function Billing() {
   const personalOffer = !!offerUntil && yearly && !isPaid
   const isOwner = !!team && !!userData && team.owner_id === userData.id
   const isNonOwnerMember = isTeam && !!team && !isOwner
-
-  // Fire purchase event once when returning from a successful Stripe Checkout.
-  const purchaseTrackedRef = useRef(false)
-  useEffect(() => {
-    if (!justUpgraded || purchaseTrackedRef.current) return
-    purchaseTrackedRef.current = true
-    try {
-      const urlParams = new URLSearchParams(window.location.search)
-      const sessionId = urlParams.get('session_id') ?? ''
-      // Only process if Stripe returned a valid cs_... session id.
-      if (!sessionId.startsWith('cs_')) return
-      // Deduplicate: don't fire for the same session id twice.
-      const SENT_KEY = 'otpilot_purchase_sent'
-      let sentIds: string[] = []
-      try { sentIds = JSON.parse(localStorage.getItem(SENT_KEY) ?? '[]') } catch { /* ignore */ }
-      if (sentIds.includes(sessionId)) return
-      const stored = sessionStorage.getItem('otpilot_checkout')
-      if (!stored) return
-      const { plan: checkoutPlan, billing_period, value } = JSON.parse(stored) as {
-        plan: string; billing_period: string; value: number
-      }
-      track('purchase', {
-        transaction_id: sessionId,
-        value,
-        currency: 'USD',
-        plan: checkoutPlan,
-        billing_period,
-      })
-      // Record as sent; keep only last 20 to bound storage.
-      sentIds.push(sessionId)
-      try { localStorage.setItem(SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
-      sessionStorage.removeItem('otpilot_checkout')
-      // Clean session_id from the URL bar without a navigation.
-      const clean = new URLSearchParams(window.location.search)
-      clean.delete('session_id')
-      const qs = clean.toString()
-      history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''))
-    } catch { /* ignore */ }
-  }, [justUpgraded])
 
   if (isNonOwnerMember) {
     return (

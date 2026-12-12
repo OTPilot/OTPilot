@@ -3,6 +3,7 @@ import {
   sanitiseUrl,
   sanitisePath2,
   sanitiseReferrer,
+  decodePathSafely,
   getPageType,
   isConsentRequired,
   isConsentRequiredByTimezone,
@@ -11,6 +12,10 @@ import {
   readConsentChoice,
   saveConsentChoice,
   clearConsentChoice,
+  classifyAndTrackAuth,
+  handlePurchaseReturn,
+  savePurchasePending,
+  _setMeasurementEnabledForTest,
 } from './analytics'
 
 // ─── URL sanitisation ────────────────────────────────────────────────────────
@@ -182,6 +187,9 @@ describe('isConsentRequiredByTimezone', () => {
 // ─── track() with no window/gtag ─────────────────────────────────────────────
 
 describe('track without gtag', () => {
+  beforeEach(() => _setMeasurementEnabledForTest(true))
+  afterEach(() => _setMeasurementEnabledForTest(false))
+
   it('does nothing when gtag is absent', () => {
     const g = globalThis as Record<string, unknown>
     const orig = g['gtag']
@@ -190,9 +198,20 @@ describe('track without gtag', () => {
     if (orig !== undefined) g['gtag'] = orig
   })
 
-  it('calls gtag when it exists', () => {
+  it('does nothing when measurement is disabled', () => {
+    _setMeasurementEnabledForTest(false)
     const g = globalThis as Record<string, unknown>
-    // analytics.ts checks typeof window === 'undefined'; set window = globalThis.
+    g['window'] = g
+    const calls: unknown[][] = []
+    g['gtag'] = (...args: unknown[]) => calls.push(args)
+    track('extension_install_click', { location: 'hero' })
+    expect(calls).toHaveLength(0)
+    delete g['gtag']; delete g['window']
+  })
+
+  it('calls gtag when it exists and measurement is enabled', () => {
+    const g = globalThis as Record<string, unknown>
+    // analytics.ts checks isBrowser() via typeof g['window']; set window = globalThis.
     g['window'] = g
     const calls: unknown[][] = []
     g['gtag'] = (...args: unknown[]) => calls.push(args)
@@ -344,22 +363,42 @@ describe('consent load decision (via readConsentChoice + isConsentRequiredByTime
   })
 })
 
-// ─── is_new_user sign_up vs login logic ───────────────────────────────────────────
 
-// The DashboardLayout logic is:
-//   if (!sessionStorage.getItem('otpilot_auth_event_sent')) {
-//     is_new_user ? track('sign_up', {method}) : track('login', {method})
-//   }
-// We test the helper functions it relies on (track + sessionStorage flag).
-describe('sign_up vs login tracking (via track + sessionStorage)', () => {
+// ─── decodePathSafely ─────────────────────────────────────────────────────────
+
+describe('decodePathSafely', () => {
+  it('decodes percent-encoded characters', () => {
+    expect(decodePathSafely('/teams%2Faccept%2Fabc')).toBe('/teams/accept/abc')
+  })
+
+  it('returns the original string on invalid encoding', () => {
+    expect(decodePathSafely('/bad%GGpath')).toBe('/bad%GGpath')
+  })
+
+  it('redacts encoded token after decode (via sanitiseUrl)', () => {
+    const encoded = 'https://otpilot.app/teams/accept/abc%20def'
+    const result = sanitiseUrl(encoded)
+    expect(result).toContain('[token]')
+  })
+})
+
+// ─── classifyAndTrackAuth (production function) ───────────────────────────────
+
+describe('classifyAndTrackAuth', () => {
+  let store: Record<string, string> = {}
   let session: Record<string, string> = {}
   let events: unknown[][] = []
 
   beforeEach(() => {
-    session = {}
-    events = []
+    store = {}; session = {}; events = []
+    _setMeasurementEnabledForTest(true)
     const g = globalThis as Record<string, unknown>
     g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+    }
     g['sessionStorage'] = {
       getItem: (k: string) => session[k] ?? null,
       setItem: (k: string, v: string) => { session[k] = v },
@@ -369,84 +408,140 @@ describe('sign_up vs login tracking (via track + sessionStorage)', () => {
   })
 
   afterEach(() => {
+    _setMeasurementEnabledForTest(false)
     const g = globalThis as Record<string, unknown>
-    delete g['gtag']; delete g['sessionStorage']; delete g['window']
+    delete g['gtag']; delete g['localStorage']; delete g['sessionStorage']; delete g['window']
   })
 
-  it('fires sign_up for new user', () => {
-    track('sign_up', { method: 'google' })
-    expect(events[0][1]).toBe('sign_up')
-    expect((events[0][2] as Record<string, unknown>).method).toBe('google')
+  it('fires sign_up for a new user', () => {
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', true, false, null)
+    const signUp = events.find(e => e[1] === 'sign_up')
+    expect(signUp).toBeTruthy()
+    expect(signUp![2]).toMatchObject({ method: 'email' })
   })
 
-  it('fires login for returning user', () => {
-    track('login', { method: 'email' })
-    expect(events[0][1]).toBe('login')
+  it('fires login for a returning user', () => {
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', false, false, null)
+    const login = events.find(e => e[1] === 'login')
+    expect(login).toBeTruthy()
   })
 
-  it('track does not fire twice with the same guard pattern', () => {
-    // Simulate the sessionStorage guard: only fire if flag not set.
-    function fireOnce(isNew: boolean) {
-      if (session['otpilot_auth_event_sent']) return
-      session['otpilot_auth_event_sent'] = '1'
-      track(isNew ? 'sign_up' : 'login', { method: 'email' })
-    }
-    fireOnce(true)
-    fireOnce(true) // second call should not fire
-    expect(events).toHaveLength(1)
+  it('fires trial_start alongside sign_up when trial is active', () => {
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', true, true, '2026-01-31T00:00:00Z')
+    expect(events.some(e => e[1] === 'sign_up')).toBe(true)
+    expect(events.some(e => e[1] === 'trial_start')).toBe(true)
+  })
+
+  it('deduplicates by user+lastSignInAt in localStorage', () => {
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', true, false, null)
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', true, false, null)
+    expect(events.filter(e => e[1] === 'sign_up')).toHaveLength(1)
+  })
+
+  it('fires again for a different sign-in time (new session)', () => {
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', false, false, null)
+    classifyAndTrackAuth('user1', '2026-01-02T12:00:00Z', false, false, null)
+    expect(events.filter(e => e[1] === 'login')).toHaveLength(2)
+  })
+
+  it('reads sign-in method from sessionStorage', () => {
+    session['otpilot_signin_method'] = 'google'
+    classifyAndTrackAuth('user1', '2026-01-01T12:00:00Z', false, false, null)
+    const login = events.find(e => e[1] === 'login')
+    expect((login![2] as Record<string, unknown>).method).toBe('google')
   })
 })
 
-// ─── Purchase dedupe (session_id validation) ─────────────────────────────────────────
+// ─── handlePurchaseReturn (production function) ───────────────────────────────
 
-// Tests for the purchase event's dedupe logic (from Billing.tsx).
-// We test the pure logic:
-//   1. session_id must start with 'cs_'.
-//   2. Already-sent ids (localStorage) prevent re-firing.
-describe('purchase dedupe logic', () => {
-  function simulatePurchase(
-    sessionId: string,
-    sentIds: string[],
-    checkoutStored: boolean,
-  ): { fired: boolean; newSentIds: string[] } {
-    // Returns whether a purchase event would fire and the new sentIds list.
-    if (!sessionId.startsWith('cs_')) return { fired: false, newSentIds: sentIds }
-    if (sentIds.includes(sessionId)) return { fired: false, newSentIds: sentIds }
-    if (!checkoutStored) return { fired: false, newSentIds: sentIds }
-    const updated = [...sentIds, sessionId].slice(-20)
-    return { fired: true, newSentIds: updated }
-  }
+describe('handlePurchaseReturn', () => {
+  let store: Record<string, string> = {}
+  let events: unknown[][] = []
+  let replaced: string | null = null
 
-  it('fires for a valid cs_ session_id with checkout context', () => {
-    const { fired } = simulatePurchase('cs_abc123', [], true)
+  const replaceUrl = (qs: string) => { replaced = qs }
+
+  beforeEach(() => {
+    store = {}; events = []; replaced = null
+    _setMeasurementEnabledForTest(true)
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+    }
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+  })
+
+  afterEach(() => {
+    _setMeasurementEnabledForTest(false)
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['localStorage']; delete g['window']
+  })
+
+  it('fires purchase when session_id matches pending and format is valid', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(fired).toBe(true)
+    const purchase = events.find(e => e[1] === 'purchase')
+    expect(purchase).toBeTruthy()
+    expect((purchase![2] as Record<string, unknown>).transaction_id).toBe('cs_live_abc123')
+    expect((purchase![2] as Record<string, unknown>).value).toBe(3)
+  })
+
+  it('does not fire when session_id does not match pending', () => {
+    savePurchasePending({ session_id: 'cs_live_other', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(fired).toBe(false)
+  })
+
+  it('does not fire for an invalid session_id format', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=bad_id', replaceUrl)
+    expect(fired).toBe(false)
+  })
+
+  it('does not fire when no pending record exists', () => {
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(fired).toBe(false)
+  })
+
+  it('does not fire twice for the same session_id (dedupe)', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const firedAgain = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(firedAgain).toBe(false)
+  })
+
+  it('cleans session_id and upgraded from the URL', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(replaced).toBe('')
+  })
+
+  it('preserves other query params when cleaning', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123&utm_source=email', replaceUrl)
+    expect(replaced).toBe('utm_source=email')
+  })
+
+  it('handles test session ids (cs_test_...)', () => {
+    savePurchasePending({ session_id: 'cs_test_xyz789', plan: 'team_lite', billing_period: 'annual', value: 80 })
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=cs_test_xyz789', replaceUrl)
     expect(fired).toBe(true)
   })
 
-  it('does not fire for a non-cs_ id', () => {
-    const { fired } = simulatePurchase('some_other_id', [], true)
+  it('returns false when only upgraded=1 is present (no session_id)', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const fired = handlePurchaseReturn('?upgraded=1', replaceUrl)
     expect(fired).toBe(false)
   })
 
-  it('does not fire when session_id already sent', () => {
-    const { fired } = simulatePurchase('cs_abc123', ['cs_abc123'], true)
-    expect(fired).toBe(false)
-  })
-
-  it('does not fire when no checkout context is stored', () => {
-    const { fired } = simulatePurchase('cs_abc123', [], false)
-    expect(fired).toBe(false)
-  })
-
-  it('records the session_id after firing', () => {
-    const { newSentIds } = simulatePurchase('cs_abc123', [], true)
-    expect(newSentIds).toContain('cs_abc123')
-  })
-
-  it('caps the sent list at 20 entries', () => {
-    const existing = Array.from({ length: 20 }, (_, i) => `cs_${i}`)
-    const { newSentIds } = simulatePurchase('cs_new', existing, true)
-    expect(newSentIds).toHaveLength(20)
-    expect(newSentIds).toContain('cs_new')
-    expect(newSentIds).not.toContain('cs_0')
+  it('still cleans the URL when no purchase fires', () => {
+    // Even if the purchase doesn't fire, upgraded and session_id are removed.
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(replaced).not.toBeNull()
   })
 })

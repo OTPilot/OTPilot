@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { NavLink, Outlet, Navigate, useNavigate } from 'react-router-dom'
+import { NavLink, Outlet, Navigate, useNavigate, useLocation } from 'react-router-dom'
 import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../lib/useAuth'
 import { useCrisp } from '../../lib/useCrisp'
@@ -7,7 +7,8 @@ import { supabase } from '../../lib/supabase'
 import { apiFetch } from '../../lib/api'
 import { noteAccount } from '../../lib/accountSwitch'
 import Logo from '../../components/Logo'
-import { track, setUserPlan } from '../../lib/analytics'
+import { setUserPlan, classifyAndTrackAuth, handlePurchaseReturn } from '../../lib/analytics'
+import type { UserData } from '../../lib/plan'
 
 const navItems = [
   { to: '/dashboard',          label: 'Overview',  end: true },
@@ -20,6 +21,7 @@ const navItems = [
 export default function DashboardLayout() {
   const { user, loading } = useAuth()
   const navigate = useNavigate()
+  const { search } = useLocation()
   useCrisp({ email: user?.email, name: user?.user_metadata?.full_name })
   const queryClient = useQueryClient()
 
@@ -28,10 +30,27 @@ export default function DashboardLayout() {
   // never sees another's plan/team/devices.
   useEffect(() => { noteAccount(queryClient, user?.id) }, [user?.id, queryClient])
 
+  // Handle Stripe Checkout return: validate session_id, fire purchase, clean URL.
+  useEffect(() => {
+    if (!search.includes('upgraded=1') && !search.includes('session_id=')) return
+    handlePurchaseReturn(search, (qs) => {
+      const newSearch = qs ? `?${qs}` : ''
+      navigate(
+        { pathname: window.location.pathname, search: newSearch },
+        { replace: true },
+      )
+    })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   // Hide Billing from team members who aren't the owner (the owner manages billing).
-  const { data: me } = useQuery<{ id: string }>({
+  const { data: me } = useQuery<UserData>({
     queryKey: ['user-plan'],
-    queryFn: () => apiFetch('/auth/sync-user', { method: 'POST' }).then((r) => r.json()),
+    queryFn: async () => {
+      const r = await apiFetch('/auth/sync-user', { method: 'POST' })
+      if (!r.ok) throw new Error('sync-user failed')
+      return r.json()
+    },
     enabled: !!user,
   })
   const { data: team } = useQuery<{ owner_id: string } | null>({
@@ -42,32 +61,19 @@ export default function DashboardLayout() {
   const isNonOwnerMember = !!team && !!me && team.owner_id !== me.id
   const items = navItems.filter((i) => i.to !== '/dashboard/billing' || !isNonOwnerMember)
 
-  // Set user plan property (every time it changes) and fire sign_up / login /
-  // trial_start once per session based on is_new_user from sync-user.
+  // Set user plan property and classify this session as sign_up or login.
   useEffect(() => {
-    if (!me) return
-    const userData = me as unknown as {
-      plan: string
-      is_new_user?: boolean
-      trial_active?: boolean
-      trial_ends_at?: string | null
-    }
-    // Always update the plan property (don't freeze with a ref).
-    setUserPlan(userData.plan)
-    // Fire sign_up or login exactly once per session, keyed on session storage.
-    if (!sessionStorage.getItem('otpilot_auth_event_sent')) {
-      sessionStorage.setItem('otpilot_auth_event_sent', '1')
-      const method = sessionStorage.getItem('otpilot_signin_method') as 'google' | 'email' | null ?? 'email'
-      if (userData.is_new_user) {
-        track('sign_up', { method })
-        if (userData.trial_active && userData.trial_ends_at) {
-          track('trial_start')
-        }
-      } else {
-        track('login', { method })
-      }
-    }
-  }, [me])
+    if (!me || !user) return
+    setUserPlan(me.plan)
+    const lastSignIn = user.last_sign_in_at
+    classifyAndTrackAuth(
+      user.id,
+      lastSignIn,
+      !!me.is_new_user,
+      !!me.trial_active,
+      me.trial_ends_at,
+    )
+  }, [me, user])
 
   if (loading) {
     return (

@@ -61,93 +61,28 @@
     }
     </script>
     <!--
-      Consent Mode v2 + basic implementation.
+      GA4 gtag stub only. The load decision (geo + saved choice) is made in
+      main.tsx via ConsentBanner / decideAndLoad. This keeps all consent logic
+      in TypeScript where it can be tested.
 
-      We follow the "basic" model: the gtag script is not loaded at all until
-      we know the visitor's consent state. Reading the saved choice from
-      localStorage is synchronous, so we can decide right here:
+      Consent Mode v2 defaults: everything denied. analytics.ts's
+      enableMeasurement() issues the update to 'granted' once authorised.
+      Ads are always denied (OTPilot runs no ads).
 
-        - Explicit 'granted' choice  → load gtag.
-        - Explicit 'denied' choice   → do not load gtag (no cookies, no pings).
-        - No prior choice, Europe/*  → do not load yet; ConsentBanner's Accept
-          will call window.__otpilotLoadGtag() to load it.
-        - No prior choice, elsewhere → load gtag (analytics granted by default).
-
-      Ads storage is always denied globally.
-      Enhanced Measurement "Page changes based on browser history events" has
-      been disabled in the GA4 stream (along with site search and form
-      interactions); scroll, outbound, video and file downloads remain on.
+      Enhanced Measurement stream settings (applied in GA4 UI, not here):
+        Disabled: Page changes via history, Site search, Form interactions.
+        Enabled: Scroll, Outbound clicks, Video, File downloads.
     -->
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
-
-      // Ads always denied; analytics consent is set dynamically below.
       gtag('consent', 'default', {
         ad_storage: 'denied',
         ad_user_data: 'denied',
         ad_personalization: 'denied',
         analytics_storage: 'denied'
       });
-
-      (function() {
-        var GA_ID = '%VITE_GA_ID%';
-        var CONSENT_KEY = 'otpilot_consent';
-        var CONSENT_TTL = 365 * 24 * 60 * 60 * 1000;
-        var loaded = false;
-
-        function readChoice() {
-          try {
-            var raw = localStorage.getItem(CONSENT_KEY);
-            if (!raw) return null;
-            var obj = JSON.parse(raw);
-            if (Date.now() - obj.at > CONSENT_TTL) { localStorage.removeItem(CONSENT_KEY); return null; }
-            return obj.value; // 'granted' | 'denied'
-          } catch(e) { return null; }
-        }
-
-        function isEuropeTz() {
-          try { return Intl.DateTimeFormat().resolvedOptions().timeZone.startsWith('Europe/'); }
-          catch(e) { return false; }
-        }
-
-        function loadGtag(analyticsStorage) {
-          if (loaded) return;
-          loaded = true;
-          gtag('consent', 'update', {
-            analytics_storage: analyticsStorage || 'granted',
-            ad_storage: 'denied',
-            ad_user_data: 'denied',
-            ad_personalization: 'denied'
-          });
-          gtag('js', new Date());
-          // send_page_view: false — AnalyticsRouter fires our own sanitised page_view.
-          // history_based_change: false — already disabled in the GA4 stream;
-          // belt-and-suspenders to avoid any duplication on SPA navigation.
-          gtag('config', GA_ID, { send_page_view: false, history_based_change: false });
-          var s = document.createElement('script');
-          s.async = true;
-          s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
-          document.head.appendChild(s);
-        }
-
-        // Expose so ConsentBanner can call it after Accept.
-        window.__otpilotLoadGtag = function(storage) { loadGtag(storage); };
-
-        var choice = readChoice();
-        if (choice === 'denied') {
-          // Do not load.
-        } else if (choice === 'granted') {
-          loadGtag('granted');
-        } else {
-          // No prior choice.
-          if (!isEuropeTz()) {
-            // Outside EEA (best guess): load with analytics granted.
-            loadGtag('granted');
-          }
-          // Inside EEA timezone: wait for the ConsentBanner's decision.
-        }
-      })();
+      window.__otpilotGaId = '%VITE_GA_ID%';
     </script>
   </head>
   <body>
