@@ -3,6 +3,9 @@ import { apiFetch } from './api'
 
 /** What `POST /auth/sync-user` answers. */
 export type UserData = {
+  /** True when this call just created the users row (brand-new account).
+   * Used to fire a `sign_up` analytics event exactly once per session. */
+  is_new_user?: boolean
   id: string
   plan: string
   personal_subscription?: boolean

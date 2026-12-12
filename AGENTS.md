@@ -328,6 +328,66 @@ The API reports to Sentry when `SENTRY_DSN` is set (`main.rs`): only `tracing::e
 
 ---
 
+## Web analytics
+
+All analytics code lives in `web/src/lib/analytics.ts` (the only file that calls `gtag`). No analytics in the extension or the MCP — ever.
+
+### Events
+| Event | Where fired | Key params |
+|---|---|---|
+| `page_view` | `AnalyticsRouter` on every React Router navigation | `page_location`, `page_path`, `page_referrer`, `page_type` |
+| `extension_install_click` | Every "Add to Chrome" CTA | `location` (hero, pricing, guide, ai_agents_hero, ai_agents_footer, automation_hero, automation_footer, goodbye) |
+| `sign_up` | `classifyAndTrackAuth()` on successful sync-user response (is_new_user=true); fires in DashboardLayout, AgentConnect, AcceptInvite | `method: 'google'\|'email'` |
+| `login` | Same as above, is_new_user=false | `method` |
+| `trial_start` | With `sign_up` when trial_active on a new account; also from `TrialCard` on explicit POST /billing/trial | — |
+| `begin_checkout` | `Billing.tsx` after Stripe session created (uses server-returned value) | `plan`, `billing_period`, `value`, `currency` |
+| `purchase` | `handlePurchaseReturn()` in `DashboardLayout` on return from Stripe | `transaction_id` (server session_id), `value`, `currency`, `plan`, `billing_period` |
+| `agent_connected` | `AgentConnect.tsx` after successful claim | — |
+| `uninstall_feedback` | `Goodbye.tsx` after form submit | `reason` |
+
+User property `plan` (free/personal/team_lite/team_pro) is set in `DashboardLayout` after every sync-user response.
+
+### Privacy rules (never break these)
+- **No PII**: never send email, user id, item names, team names, or any secret.
+- **URLs are sanitised** before hitting GA: `/teams/accept/:token` → `/teams/accept/[token]`; `?p=` stripped from `/agents/connect`; non-allowlisted query params dropped; fragments never sent.
+- **No analytics in the extension or the MCP**.
+- `send_page_view: false` in the gtag config (we fire our own). `history_based_change: false` to prevent Enhanced Measurement duplication.
+- Consent Mode v2: EEA/UK/CH visitors get a banner (Accept / Reject); `analytics_storage` defaults to `denied` for them until a choice is made. Ads storage is always denied globally.
+
+### Vercel Edge Function
+`web/api/geo.ts` — `GET /api/geo` returns `{ country }` from `x-vercel-ip-country`. Used by `ConsentBanner` to decide whether to show.
+
+### GA4 stream settings (already applied, don't re-enable)
+- **Disabled in Enhanced Measurement:** Page changes based on browser history events, Site search, Form interactions.
+- **Enabled:** Scroll, Outbound clicks, Video engagement, File downloads.
+We control page_view ourselves (AnalyticsRouter + `send_page_view: false` + `history_based_change: false` in gtag config).
+
+### Consent implementation: basic mode
+
+#### Measurement states: `'pending' | 'enabled' | 'disabled'`
+- **pending** (default on page load): `track()` and `trackPageView()` go into an in-memory buffer (max 20). Flushed in order when state → enabled; dropped when state → disabled.
+- **enabled**: events sent to gtag immediately.
+- **disabled**: all calls are no-ops.
+
+#### Load decision (`main.tsx` + shared `resolveConsent()` promise)
+1. Saved choice `granted` → `enableMeasurement(gaId)` immediately.
+2. Saved choice `denied` → `disableMeasurement()` immediately.
+3. No prior choice → `resolveConsent()` (geo fetch, 1.5 s timeout including body read, timezone fallback; shared promise, fetched once per page load by both `main.tsx` and `ConsentBanner`).
+   - `'not-required'` → `enableMeasurement(gaId)`.
+   - `'required'` → wait; ConsentBanner's Accept calls `enableMeasurement(gaId)`.
+
+#### `enableMeasurement(gaId)` (idempotent)
+- Already enabled → only issues a consent update (no duplicate config or script load).
+- Sets safe `page_location` / `page_referrer` (sanitised), calls gtag config (`send_page_view: false`), loads the script once, flushes the pending buffer.
+
+#### Cookie settings (footer link)
+- Opens the banner without clearing any saved choice.
+- Accept → `enableMeasurement(gaId)` (idempotent if already enabled).
+- Reject → `disableMeasurement()`, delete `_ga*` cookies, reload if GA was running.
+
+#### URL params passed through
+`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `gclid`, `ref` are allowed through sanitisation unchanged (attribution). All other query params are removed from `page_location`.
+
 ## Periodic maintenance
 
 Agents working in this repo: check these when you start a task, and tell the user when one is due (offer to do it in its own PR).

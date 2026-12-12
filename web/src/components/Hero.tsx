@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useBrowser, browserMeta, type Browser } from '../lib/browser'
+import { track } from '../lib/analytics'
 import HeroDemo from './HeroDemo'
 
 function BrowserIcon({ browser }: { browser: Browser }) {
@@ -89,7 +90,8 @@ export default function Hero() {
           </p>
 
           <div className="flex flex-wrap gap-3">
-            <a href={meta.href!} target="_blank" rel="noopener noreferrer" className={PRIMARY}>
+            <a href={meta.href!} target="_blank" rel="noopener noreferrer" className={PRIMARY}
+              onClick={() => track('extension_install_click', { location: 'hero' })}>
               <BrowserIcon browser={shown} />
               Add to {meta.name} — It's free
             </a>
@@ -123,6 +125,7 @@ export default function Hero() {
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 min-h-11 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+                onClick={() => track('extension_install_click', { location: 'hero' })}
               >
                 <BrowserIcon browser={b} />
                 {browserMeta[b].name}

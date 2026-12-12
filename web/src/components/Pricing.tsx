@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useBrowser, browserMeta } from '../lib/browser'
 import { FREE_AGENTS_LABEL, AUDIT_RETENTION_DAYS } from '../lib/agents'
+import { track } from '../lib/analytics'
 
 // A plan line; `isNew` adds the NEW tag (features of the latest release).
 type Feature = string | { text: string; isNew: true; href?: string }
@@ -188,6 +189,7 @@ export default function Pricing() {
                   href={plan.ctaHref!}
                   target={plan.ctaExternal ? '_blank' : undefined}
                   rel={plan.ctaExternal ? 'noopener noreferrer' : undefined}
+                  onClick={plan.ctaExternal ? () => track('extension_install_click', { location: 'pricing' }) : undefined}
                   className={`w-full py-2.5 rounded-xl text-sm font-semibold text-center transition-all block ${
                     plan.highlight
                       ? 'bg-gradient-to-r from-teal-500 to-emerald-500 text-black hover:from-teal-400 hover:to-emerald-400'
