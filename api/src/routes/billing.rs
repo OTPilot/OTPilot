@@ -229,10 +229,20 @@ async fn create_checkout(
     let session_id = session["id"].as_str().unwrap_or("");
     // Value derived from the same booleans that built the Stripe form — no
     // second query. 0 when the trial carries over (first charge is deferred).
-    let nominal: u32 = if annual { if offer_applied { 15 } else { 30 } } else { 3 };
+    let nominal: u32 = if annual {
+        if offer_applied {
+            15
+        } else {
+            30
+        }
+    } else {
+        3
+    };
     let value: u32 = if trial_carries { 0 } else { nominal };
 
-    Ok(Json(json!({ "url": url, "session_id": session_id, "value": value })))
+    Ok(Json(
+        json!({ "url": url, "session_id": session_id, "value": value }),
+    ))
 }
 
 /// The Stripe `trial_end` (unix seconds) carrying a running trial over to a
@@ -339,7 +349,9 @@ async fn create_team_checkout(
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("No URL in Stripe response")))?;
     let session_id = session["id"].as_str().unwrap_or("");
     let team_value: u32 = if annual { 80 } else { 8 };
-    Ok(Json(json!({ "url": url, "session_id": session_id, "value": team_value })))
+    Ok(Json(
+        json!({ "url": url, "session_id": session_id, "value": team_value }),
+    ))
 }
 
 /// Adds one extra seat to the owner's Team Lite subscription (Stripe addon item).

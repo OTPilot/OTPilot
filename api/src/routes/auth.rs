@@ -241,7 +241,10 @@ async fn sync_user(
     .fetch_one(&state.db)
     .await?;
 
-    Ok(Json(SyncUserResponse { is_new_user, ..user }))
+    Ok(Json(SyncUserResponse {
+        is_new_user,
+        ..user
+    }))
 }
 
 #[derive(sqlx::FromRow)]
@@ -878,12 +881,16 @@ mod db_tests {
         // First call: row is inserted → is_new_user true.
         let (s, body) = call(&app, user, Method::POST, "/auth/sync-user", None).await;
         assert_eq!(s, StatusCode::OK);
-        assert_eq!(body["is_new_user"], true,
-            "first sync-user call must report is_new_user: true");
+        assert_eq!(
+            body["is_new_user"], true,
+            "first sync-user call must report is_new_user: true"
+        );
         // Second call: row already exists → is_new_user false.
         let (_, body2) = call(&app, user, Method::POST, "/auth/sync-user", None).await;
-        assert_eq!(body2["is_new_user"], false,
-            "subsequent sync-user calls must report is_new_user: false");
+        assert_eq!(
+            body2["is_new_user"], false,
+            "subsequent sync-user calls must report is_new_user: false"
+        );
     }
 
     #[tokio::test]
