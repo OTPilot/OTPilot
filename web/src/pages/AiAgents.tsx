@@ -6,6 +6,7 @@ import AgentTerminal from '../components/AgentTerminal'
 import AgentSetup from '../components/AgentSetup'
 import { CHROME_STORE_URL } from '../lib/browser'
 import { AUDIT_RETENTION_DAYS, FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
+import { track } from '../lib/analytics'
 
 // The 2.1 feature page: OTPilot for AI agents. Every claim here must match
 // what the extension + the OTPilot MCP server do — check before adding one.
@@ -175,6 +176,7 @@ export default function AiAgents() {
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-violet-400 to-teal-400 text-black font-semibold hover:opacity-90 transition-opacity shadow-lg shadow-violet-500/20"
+              onClick={() => track('extension_install_click', { location: 'ai_agents_hero' })}
             >
               Add to Chrome — it's free
             </a>
@@ -347,6 +349,7 @@ export default function AiAgents() {
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center justify-center px-6 py-3 rounded-xl bg-gradient-to-r from-violet-400 to-teal-400 text-black font-semibold hover:opacity-90 transition-opacity"
+              onClick={() => track('extension_install_click', { location: 'ai_agents_footer' })}
             >
               Add to Chrome — it's free
             </a>

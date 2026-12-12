@@ -328,6 +328,35 @@ The API reports to Sentry when `SENTRY_DSN` is set (`main.rs`): only `tracing::e
 
 ---
 
+## Web analytics
+
+All analytics code lives in `web/src/lib/analytics.ts` (the only file that calls `gtag`). No analytics in the extension or the MCP — ever.
+
+### Events
+| Event | Where fired | Key params |
+|---|---|---|
+| `page_view` | `AnalyticsRouter` on every React Router navigation | `page_location`, `page_path`, `page_type` |
+| `extension_install_click` | Every "Add to Chrome" CTA | `location` (hero, pricing, guide, ai_agents_hero, …) |
+| `login` | `Callback.tsx` after auth | `method: 'google'\|'email'` |
+| `sign_up` | `DashboardLayout` after first sync-user (account < 2 min old) | `method` |
+| `trial_start` | `TrialCard` on explicit start; `DashboardLayout` for auto-started trials at sign-up | — |
+| `begin_checkout` | `Billing.tsx` before redirecting to Stripe | `plan`, `billing_period`, `value`, `currency` |
+| `purchase` | `Billing.tsx` on return from Stripe (`?upgraded=1`) | `transaction_id`, `value`, `currency`, `plan`, `billing_period` |
+| `agent_connected` | `AgentConnect.tsx` after successful claim | — |
+| `uninstall_feedback` | `Goodbye.tsx` after form submit | `reason` |
+
+User property `plan` (free/personal/team_lite/team_pro) is set in `DashboardLayout` after every sync-user response.
+
+### Privacy rules (never break these)
+- **No PII**: never send email, user id, item names, team names, or any secret.
+- **URLs are sanitised** before hitting GA: `/teams/accept/:token` → `/teams/accept/[token]`; `?p=` stripped from `/agents/connect`; non-allowlisted query params dropped; fragments never sent.
+- **No analytics in the extension or the MCP**.
+- `send_page_view: false` in the gtag config (we fire our own). `history_based_change: false` to prevent Enhanced Measurement duplication.
+- Consent Mode v2: EEA/UK/CH visitors get a banner (Accept / Reject); `analytics_storage` defaults to `denied` for them until a choice is made. Ads storage is always denied globally.
+
+### Vercel Edge Function
+`web/api/geo.ts` — `GET /api/geo` returns `{ country }` from `x-vercel-ip-country`. Used by `ConsentBanner` to decide whether to show.
+
 ## Periodic maintenance
 
 Agents working in this repo: check these when you start a task, and tell the user when one is due (offer to do it in its own PR).

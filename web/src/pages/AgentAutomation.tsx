@@ -6,6 +6,7 @@ import AgentTerminal from '../components/AgentTerminal'
 import AgentSetup from '../components/AgentSetup'
 import { CHROME_STORE_URL } from '../lib/browser'
 import { FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
+import { track } from '../lib/analytics'
 
 // 2FA for AI agents and automation: the use-case page (recurring jobs that
 // sign in to many accounts with 2FA). Every claim here must match what the
@@ -145,7 +146,8 @@ export default function AgentAutomation() {
             accounts, every day.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center items-center mb-16">
-            <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className={CTA}>
+            <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className={CTA}
+              onClick={() => track('extension_install_click', { location: 'automation_hero' })}>
               Add to Chrome — it's free
             </a>
             <a
@@ -277,7 +279,8 @@ export default function AgentAutomation() {
           <div className="mt-16 p-8 rounded-2xl border border-violet-400/20 bg-violet-500/5 text-center">
             <p className="text-2xl font-bold text-white mb-2">Let the job finish on its own</p>
             <p className="text-zinc-400 mb-6">Passwords and 2FA for your agents, approved by you. Free to start.</p>
-            <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className={CTA}>
+            <a href={CHROME_STORE_URL} target="_blank" rel="noopener noreferrer" className={CTA}
+              onClick={() => track('extension_install_click', { location: 'automation_footer' })}>
               Add to Chrome — it's free
             </a>
           </div>

@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../../lib/supabase'
+import { track } from '../../lib/analytics'
 
 // Handles the redirect after magic link or OAuth sign-in.
 // Supabase puts the session tokens in the URL hash — the JS client
@@ -26,14 +27,28 @@ export default function Callback() {
       navigate(next || '/dashboard', { replace: true })
     }
 
+    function handleSession(session: { user: { app_metadata?: Record<string, unknown> } } | null) {
+      if (!session) return
+      // Determine sign-in method from Supabase's app_metadata.
+      const provider = (session.user.app_metadata?.provider as string | undefined) ?? 'email'
+      const method: 'google' | 'email' = provider === 'google' ? 'google' : 'email'
+      // sessionStorage flag so only the first callback tab fires this.
+      sessionStorage.setItem('otpilot_signup_method', method)
+      if (!sessionStorage.getItem('otpilot_auth_tracked')) {
+        sessionStorage.setItem('otpilot_auth_tracked', '1')
+        track('login', { method })
+      }
+      redirectAfterLogin()
+    }
+
     supabase.auth.getSession().then(({ data: { session } }) => {
       if (session) {
-        redirectAfterLogin()
+        handleSession(session)
       } else {
         const { data: { subscription } } = supabase.auth.onAuthStateChange((_e, s) => {
           if (s) {
             subscription.unsubscribe()
-            redirectAfterLogin()
+            handleSession(s)
           }
         })
       }

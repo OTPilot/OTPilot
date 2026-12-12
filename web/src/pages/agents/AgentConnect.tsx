@@ -5,6 +5,7 @@ import { supabase } from '../../lib/supabase'
 import { agentCode } from '../../lib/agentCode'
 import { notifyAgentWaiting } from '../../lib/extensionBridge'
 import Logo from '../../components/Logo'
+import { track } from '../../lib/analytics'
 
 // Opened by `otpilot-mcp connect` (docs/agents/plan.md): the signed-in user
 // claims the agent's pairing. Approval happens in the extension, where the
@@ -77,6 +78,7 @@ export default function AgentConnect() {
     if (res.ok) {
       setState({ ...state, kind: 'claimed' })
       notifyAgentWaiting()
+      track('agent_connected')
       return
     }
     const j = await res.json().catch(() => ({}))

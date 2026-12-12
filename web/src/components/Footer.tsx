@@ -91,7 +91,21 @@ export default function Footer() {
             </nav>
           ))}
         </div>
-        <p className="text-xs text-zinc-600 mt-12">© {new Date().getFullYear()} OTPilot</p>
+        <div className="mt-12 flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+          <p className="text-xs text-zinc-600">© {new Date().getFullYear()} OTPilot</p>
+          <button
+            type="button"
+            onClick={() => {
+              const w = window as unknown as Record<string, unknown>
+              if (typeof w['__otpilotOpenConsent'] === 'function') {
+                (w['__otpilotOpenConsent'] as () => void)()
+              }
+            }}
+            className="text-xs text-zinc-600 hover:text-zinc-400 transition-colors"
+          >
+            Cookie settings
+          </button>
+        </div>
       </div>
     </footer>
   )

@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { apiFetch } from '../../lib/api'
 import { formatTrialEnd, trialCarriesOver, trialOfferOpen, useUserPlan } from '../../lib/plan'
 import TrialCard from './TrialCard'
+import { track } from '../../lib/analytics'
 
 export default function Billing() {
   const [params] = useSearchParams()
@@ -17,6 +18,18 @@ export default function Billing() {
   async function checkout(path: string, body?: unknown) {
     setUpgrading(true)
     setError(null)
+    const isTeamCheckout = path.includes('/team')
+    const planName = isTeamCheckout ? 'team_lite' : 'personal'
+    const billingPeriod = yearly ? 'annual' : 'monthly'
+    // Value in USD: personal $3/mo or $30/yr; team $8/mo or $80/yr.
+    const value = planName === 'team_lite'
+      ? (yearly ? 80 : 8)
+      : (yearly ? (personalOffer ? 15 : 30) : 3)
+    track('begin_checkout', { plan: planName, billing_period: billingPeriod, value, currency: 'USD' })
+    // Store checkout context in sessionStorage for the purchase event on return.
+    try {
+      sessionStorage.setItem('otpilot_checkout', JSON.stringify({ plan: planName, billing_period: billingPeriod, value }))
+    } catch { /* private mode */ }
     try {
       const res = await apiFetch(path, { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) })
       if (!res.ok) throw new Error((await res.json()).error ?? 'Checkout failed')
@@ -72,6 +85,33 @@ export default function Billing() {
   const personalOffer = !!offerUntil && yearly && !isPaid
   const isOwner = !!team && !!userData && team.owner_id === userData.id
   const isNonOwnerMember = isTeam && !!team && !isOwner
+
+  // Fire purchase event once when returning from a successful Stripe Checkout.
+  const purchaseTrackedRef = useRef(false)
+  useEffect(() => {
+    if (!justUpgraded || purchaseTrackedRef.current) return
+    purchaseTrackedRef.current = true
+    try {
+      const stored = sessionStorage.getItem('otpilot_checkout')
+      if (stored) {
+        const { plan: checkoutPlan, billing_period, value } = JSON.parse(stored) as {
+          plan: string; billing_period: string; value: number
+        }
+        // Use session_id from URL if Stripe returns it, else a local dedupe id.
+        const urlParams = new URLSearchParams(window.location.search)
+        const transactionId = urlParams.get('session_id') ||
+          `${checkoutPlan}_${Date.now()}`
+        track('purchase', {
+          transaction_id: transactionId,
+          value,
+          currency: 'USD',
+          plan: checkoutPlan,
+          billing_period,
+        })
+        sessionStorage.removeItem('otpilot_checkout')
+      }
+    } catch { /* ignore */ }
+  }, [justUpgraded])
 
   if (isNonOwnerMember) {
     return (

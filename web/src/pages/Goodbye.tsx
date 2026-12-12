@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Head } from 'vite-react-ssg'
 import Logo from '../components/Logo'
 import { CHROME_STORE_URL } from '../lib/browser'
+import { track } from '../lib/analytics'
 
 // Opened by Chrome right after the extension is removed
 // (chrome.runtime.setUninstallURL in background.js): a short, anonymous
@@ -49,7 +50,12 @@ export default function Goodbye() {
           plan: params.get('p') || undefined,
         }),
       })
-      setState(res.ok ? 'sent' : 'error')
+      if (res.ok) {
+        track('uninstall_feedback', { reason })
+        setState('sent')
+      } else {
+        setState('error')
+      }
     } catch {
       setState('error')
     }

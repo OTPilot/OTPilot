@@ -60,13 +60,45 @@
       ]
     }
     </script>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=%VITE_GA_ID%"></script>
+    <!-- Consent Mode v2: default denies everything for EEA/UK/CH visitors;        -->
+    <!-- analytics_storage is granted for everyone else.                            -->
+    <!-- The ConsentBanner component calls gtag('consent','update',…) after a pick. -->
+    <!-- Ads storage is always denied (OTPilot runs no ads).                        -->
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
+      // EEA + UK + CH: deny everything by default, wait up to 500 ms for the
+      // banner's update before sending the first hit.
+      gtag('consent', 'default', {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'denied',
+        wait_for_update: 500,
+        region: [
+          'AT','BE','BG','CY','CZ','DE','DK','EE','ES','FI','FR','GR','HR','HU',
+          'IE','IT','LT','LU','LV','MT','NL','PL','PT','RO','SE','SI','SK',
+          'IS','LI','NO','GB','CH'
+        ]
+      });
+      // Rest of the world: analytics granted by default; ads always denied.
+      gtag('consent', 'default', {
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+        analytics_storage: 'granted'
+      });
       gtag('js', new Date());
-      gtag('config', '%VITE_GA_ID%');
+      // send_page_view: false — we fire page_view ourselves (AnalyticsRouter)
+      // so we can sanitise the URL and include page_type.
+      // history_based_change: false — prevents Enhanced Measurement from
+      // duplicating our own page_view events on SPA navigation.
+      gtag('config', '%VITE_GA_ID%', {
+        send_page_view: false,
+        history_based_change: false
+      });
     </script>
+    <script async src="https://www.googletagmanager.com/gtag/js?id=%VITE_GA_ID%"></script>
   </head>
   <body>
     <div id="root"></div>
