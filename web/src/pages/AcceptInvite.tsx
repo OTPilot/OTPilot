@@ -16,18 +16,21 @@ export default function AcceptInvite() {
       // sync-user before accepting the invite so the account row exists
       // and we can classify the session correctly.
       const syncRes = await apiFetch('/auth/sync-user', { method: 'POST' }).catch(() => null)
-      if (syncRes?.ok) {
-        const syncData = await syncRes.json().catch(() => null)
-        if (syncData) {
-          classifyAndTrackAuth(
-            syncData.id,
-            session.user.last_sign_in_at,
-            !!syncData.is_new_user,
-            !!syncData.trial_active,
-            syncData.trial_ends_at,
-          )
+      // Analytics is isolated: a failure here must never prevent the invite POST.
+      try {
+        if (syncRes?.ok) {
+          const syncData = await syncRes.json().catch(() => null)
+          if (syncData) {
+            classifyAndTrackAuth(
+              syncData.id,
+              session.user.last_sign_in_at,
+              !!syncData.is_new_user,
+              !!syncData.trial_active,
+              syncData.trial_ends_at,
+            )
+          }
         }
-      }
+      } catch { /* telemetry failure — continue */ }
       const res = await apiFetch(`/teams/accept/${token}`, { method: 'POST' })
       if (res.ok) {
         setState('ok')

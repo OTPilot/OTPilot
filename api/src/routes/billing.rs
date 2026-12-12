@@ -186,18 +186,20 @@ async fn create_checkout(
     ];
     // Subscribing during the trial keeps its remaining days: the first
     // charge comes when it would have ended.
-    let trial_end = trial_carry_over(user.trial_ends_at, chrono::Utc::now());
+    let now = chrono::Utc::now();
+    let trial_end = trial_carry_over(user.trial_ends_at, now);
+    let trial_carries = trial_end.is_some();
     if let Some(end) = trial_end.as_deref() {
         params.push(("subscription_data[trial_end]", end));
     }
     // The post-trial offer (its email): 50% off the first year, annual only.
     // Decided here, never by the client.
-    if annual
+    let offer_applied = annual
         && !state.stripe_trial_offer_coupon_id.is_empty()
         && crate::trial::offer_until(&state.db, auth.id)
             .await?
-            .is_some()
-    {
+            .is_some();
+    if offer_applied {
         params.push((
             "discounts[0][coupon]",
             state.stripe_trial_offer_coupon_id.as_str(),
@@ -225,17 +227,9 @@ async fn create_checkout(
         .as_str()
         .ok_or_else(|| ApiError::Internal(anyhow::anyhow!("No URL in Stripe response")))?;
     let session_id = session["id"].as_str().unwrap_or("");
-    // Server-side value: 0 when the trial carries over (first charge deferred).
-    let trial_carries = trial_carry_over(user.trial_ends_at, chrono::Utc::now()).is_some();
-    let personal_prices = [
-        (state.stripe_personal_monthly_price_id.as_str(), 3u32),
-        (state.stripe_personal_annual_price_id.as_str(), 30),
-    ];
-    let offer_active = annual
-        && !state.stripe_trial_offer_coupon_id.is_empty()
-        && crate::trial::offer_until(&state.db, auth.id).await.ok().flatten().is_some();
-    let nominal = if annual { if offer_active { 15 } else { 30 } } else { 3 };
-    let _ = personal_prices; // kept for doc
+    // Value derived from the same booleans that built the Stripe form — no
+    // second query. 0 when the trial carries over (first charge is deferred).
+    let nominal: u32 = if annual { if offer_applied { 15 } else { 30 } } else { 3 };
     let value: u32 = if trial_carries { 0 } else { nominal };
 
     Ok(Json(json!({ "url": url, "session_id": session_id, "value": value })))

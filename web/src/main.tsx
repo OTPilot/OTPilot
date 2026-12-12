@@ -30,6 +30,7 @@ import {
   readConsentChoice,
   enableMeasurement,
   disableMeasurement,
+  getMeasurementState,
   resolveConsent,
 } from './lib/analytics'
 
@@ -88,10 +89,13 @@ export const createRoot = ViteReactSSG({ routes, customCreateRouter: createRoute
     }
     // No prior choice: use the shared geo promise (also used by ConsentBanner).
     const result = await resolveConsent()
-    if (result === 'not-required') {
+    // Only enable automatically if the user hasn't made an explicit choice
+    // while geo was resolving (e.g. rejected via Cookie settings).
+    if (result === 'not-required' && getMeasurementState() === 'pending') {
       enableMeasurement(gaId)
     }
     // 'required': ConsentBanner will call enableMeasurement(gaId) on Accept.
+    // If state changed to 'disabled' (Reject while geo was in-flight), leave it.
   })()
 
   // A stale tab can still hold a previous deploy's asset hashes; once Vercel

@@ -304,6 +304,16 @@ export function enableMeasurement(gaId: string) {
       _trackEventNow(call.event, call.params)
     }
   }
+
+  // After flushing, send the current page_view if it wasn't already in the
+  // buffer (e.g. the user accepted via Cookie settings on a page navigated to
+  // while in 'disabled' state — the router fired trackPageView but it was
+  // dropped, so nothing was buffered). The dedupe check on _lastPageLocation
+  // prevents double-firing when the page_view was already flushed above.
+  if (isBrowser()) {
+    const loc = g['location'] as Location | undefined
+    if (loc) _trackPageViewNow(loc.href)
+  }
 }
 
 export function disableMeasurement() {
@@ -342,26 +352,37 @@ function _trackPageViewNow(url: string, referrer?: string) {
 
 // ─── Public page_view + event API ─────────────────────────────────────────────
 
-export function trackPageView(url: string, referrer?: string) {
-  if (_state === 'disabled') return
+export function trackPageView(url: string, referrer?: string): 'sent' | 'buffered' | 'dropped' {
+  if (_state === 'disabled') return 'dropped'
   if (_state === 'pending') {
     if (_pendingBuffer.length < MAX_BUFFER) {
       _pendingBuffer.push({ kind: 'page_view', url, referrer })
+      return 'buffered'
     }
-    return
+    return 'dropped'
   }
   _trackPageViewNow(url, referrer)
+  return 'sent'
 }
 
-export function track(event: string, params?: Record<string, unknown>) {
-  if (_state === 'disabled') return
+/**
+ * Track an analytics event.
+ * Returns:
+ *   'sent'     — delivered to gtag immediately.
+ *   'buffered' — queued in the pending buffer (will be flushed on enable).
+ *   'dropped'  — not sent (state disabled, or buffer full).
+ */
+export function track(event: string, params?: Record<string, unknown>): 'sent' | 'buffered' | 'dropped' {
+  if (_state === 'disabled') return 'dropped'
   if (_state === 'pending') {
     if (_pendingBuffer.length < MAX_BUFFER) {
       _pendingBuffer.push({ kind: 'event', event, params })
+      return 'buffered'
     }
-    return
+    return 'dropped' // buffer full
   }
   _trackEventNow(event, params)
+  return 'sent'
 }
 
 // ─── User property ────────────────────────────────────────────────────────────
@@ -486,13 +507,12 @@ let _geoPromise: Promise<'required' | 'not-required'> | null = null
 export function resolveConsent(): Promise<'required' | 'not-required'> {
   if (_geoPromise) return _geoPromise
   _geoPromise = (async () => {
+    const ctrl = new AbortController()
+    const tid = setTimeout(() => ctrl.abort(), 1500)
     try {
-      const ctrl = new AbortController()
-      // Timeout covers both the network request and the JSON body read.
-      const tid = setTimeout(() => ctrl.abort(), 1500)
       const r = await fetch('/api/geo', { signal: ctrl.signal })
-      clearTimeout(tid)
       if (r.ok) {
+        // Keep the timer running through body read so it covers slow transfers.
         const j = await r.json()
         const raw: unknown = j?.country
         const country = typeof raw === 'string' ? raw.toUpperCase() : null
@@ -501,7 +521,9 @@ export function resolveConsent(): Promise<'required' | 'not-required'> {
         }
       }
     } catch {
-      // Timeout, network error, or JSON parse failure — fall through to timezone.
+      // Timeout (abort), network error, or JSON parse failure — fall through.
+    } finally {
+      clearTimeout(tid)
     }
     return isConsentRequiredByTimezone() ? 'required' : 'not-required'
   })()
@@ -542,39 +564,50 @@ export function classifyAndTrackAuth(
 
   try {
     if (ls?.getItem(storageKey) !== null) return 'skipped'
-    // Write first (before tracking) to prevent double-firing in concurrent calls.
-    ls?.setItem(storageKey, '1')
-    // Prune old keys to stay under MAX_KEYS.
-    if (ls) {
-      const allKeys: string[] = []
-      for (let i = 0; i < ls.length; i++) {
-        const k = ls.key(i)
-        if (k?.startsWith(SENT_PREFIX)) allKeys.push(k)
-      }
-      if (allKeys.length > MAX_KEYS) {
-        // Remove oldest (first found — there's no timestamp, so just trim to MAX_KEYS).
-        for (const k of allKeys.slice(0, allKeys.length - MAX_KEYS)) {
-          ls.removeItem(k)
-        }
-      }
-    }
   } catch { /* storage unavailable */ }
 
   // ── classify + track ────────────────────────────────────────────────────────
-  const ss = getSessionStorage()
-  const method =
-    (ss?.getItem('otpilot_signin_method') as 'google' | 'email' | null) ?? 'email'
+  // Read the sign-in method from sessionStorage — isolated in try/catch so a
+  // storage failure here never prevents the caller's main operation.
+  let method: 'google' | 'email' = 'email'
+  try {
+    const ss = getSessionStorage()
+    method = (ss?.getItem('otpilot_signin_method') as 'google' | 'email' | null) ?? 'email'
+  } catch { /* ignore */ }
 
+  let result: 'sent' | 'buffered' | 'dropped'
   if (isNewUser) {
-    track('sign_up', { method })
+    result = track('sign_up', { method })
     if (trialActive && trialEndsAt) {
       track('trial_start')
     }
   } else {
-    track('login', { method })
+    result = track('login', { method })
   }
 
-  return _state === 'pending' ? 'buffered' : 'sent'
+  // Write the dedup key only if the event actually entered the system
+  // (sent or buffered). If dropped (buffer full or disabled), don't mark
+  // as sent — the next call should retry.
+  if (result !== 'dropped') {
+    try {
+      ls?.setItem(storageKey, '1')
+      // Prune old keys to stay under MAX_KEYS.
+      if (ls) {
+        const allKeys: string[] = []
+        for (let i = 0; i < ls.length; i++) {
+          const k = ls.key(i)
+          if (k?.startsWith(SENT_PREFIX)) allKeys.push(k)
+        }
+        if (allKeys.length > MAX_KEYS) {
+          for (const k of allKeys.slice(0, allKeys.length - MAX_KEYS)) {
+            ls.removeItem(k)
+          }
+        }
+      }
+    } catch { /* storage unavailable */ }
+  }
+
+  return result === 'dropped' ? 'skipped' : result
 }
 
 // ─── Purchase return handler ──────────────────────────────────────────────────
@@ -640,12 +673,7 @@ export function handlePurchaseReturn(
   } catch { /* ignore */ }
   if (sentIds.includes(sessionId)) return false
 
-  // Record as sent before tracking to prevent races.
-  sentIds.push(sessionId)
-  try { getLocalStorage()?.setItem(PURCHASE_SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
-  try { getLocalStorage()?.removeItem(PENDING_KEY) } catch { /* ignore */ }
-
-  track('purchase', {
+  const result = track('purchase', {
     transaction_id: sessionId,
     value: pending.value,
     currency: 'USD',
@@ -653,5 +681,14 @@ export function handlePurchaseReturn(
     billing_period: pending.billing_period,
   })
 
-  return true
+  // Record as sent only when the event actually entered the system.
+  // If dropped (disabled or buffer full), don't mark as sent so the next
+  // page load can retry. The URL is always cleaned regardless.
+  if (result !== 'dropped') {
+    sentIds.push(sessionId)
+    try { getLocalStorage()?.setItem(PURCHASE_SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
+    try { getLocalStorage()?.removeItem(PENDING_KEY) } catch { /* ignore */ }
+  }
+
+  return result !== 'dropped'
 }

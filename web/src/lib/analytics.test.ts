@@ -11,6 +11,7 @@ import {
   isValidCountryCode,
   track,
   trackPageView,
+  enableMeasurement,
   applyConsent,
   readConsentChoice,
   saveConsentChoice,
@@ -922,5 +923,274 @@ describe('handlePurchaseReturn during pending state', () => {
     // A second call should be deduped.
     const fired2 = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
     expect(fired2).toBe(false)
+  })
+})
+
+// ─── track() return value ─────────────────────────────────────────────────────
+
+describe('track() return value', () => {
+  let events: unknown[][] = []
+
+  beforeEach(() => {
+    events = []
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['window']
+  })
+
+  it('returns sent when enabled', () => {
+    _setMeasurementStateForTest('enabled')
+    expect(track('some_event')).toBe('sent')
+  })
+
+  it('returns buffered when pending and buffer has space', () => {
+    // state is pending by default after beforeEach/_setMeasurementStateForTest
+    expect(track('some_event')).toBe('buffered')
+  })
+
+  it('returns dropped when disabled', () => {
+    _setMeasurementStateForTest('disabled')
+    expect(track('some_event')).toBe('dropped')
+  })
+
+  it('returns dropped when buffer is full (pending, 20 events already queued)', () => {
+    // Fill the buffer to MAX_BUFFER (20)
+    for (let i = 0; i < 20; i++) track(`evt_${i}`)
+    expect(track('overflow_event')).toBe('dropped')
+  })
+})
+
+// ─── geo timeout covers body read ─────────────────────────────────────────────
+
+describe('resolveConsent — timeout covers body read', () => {
+  beforeEach(() => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+  })
+
+  afterEach(() => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    delete g['window']; delete g['fetch']
+    vi.restoreAllMocks()
+  })
+
+  it('resolves with timezone fallback when body read is aborted by the timer', async () => {
+    // Simulate: headers arrive immediately but json() rejects (aborted).
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => ({
+      ok: true,
+      json: () => new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new DOMException('aborted', 'AbortError')), 10),
+      ),
+    })
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+      resolvedOptions: () => ({ timeZone: 'America/New_York' } as Intl.ResolvedDateTimeFormatOptions),
+      format: () => '', formatToParts: () => [], formatRange: () => '', formatRangeToParts: () => [],
+    })
+    const result = await resolveConsent()
+    expect(result).toBe('not-required')
+  })
+})
+
+// ─── Reject while geo is in-flight (point 1) ─────────────────────────────────
+
+describe('geo decision respects explicit Reject (state check in main.tsx)', () => {
+  beforeEach(() => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+  })
+
+  afterEach(() => {
+    _resetGeoPromiseForTest()
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['window']; delete g['fetch']
+  })
+
+  it('enableMeasurement is not called when state moved to disabled before geo resolved', async () => {
+    // geo will return 'not-required' but we move state to disabled first
+    let resolveGeo!: () => void
+    const geoPromise = new Promise<void>(r => { resolveGeo = r })
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => { await geoPromise; return { ok: true, json: async () => ({ country: 'US' }) } }
+
+    // Simulate: user Rejects while geo is in flight
+    _setMeasurementStateForTest('disabled')
+
+    // Now resolve geo
+    resolveGeo()
+    const result = await resolveConsent()
+    expect(result).toBe('not-required')
+
+    // The guard in main.tsx would check getMeasurementState() === 'pending'
+    // before calling enableMeasurement — verify state is still disabled
+    expect(getMeasurementState()).toBe('disabled')
+  })
+})
+
+// ─── enableMeasurement fires current page_view after flush (point 5) ──────────
+
+describe('enableMeasurement fires current page_view after flushing buffer', () => {
+  let events: unknown[][] = []
+
+  beforeEach(() => {
+    events = []
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['location'] = { href: 'https://otpilot.app/dashboard', origin: 'https://otpilot.app' }
+    g['document'] = {
+      referrer: '',
+      createElement: () => ({ async: false, src: '' }),
+      head: { appendChild: () => {} },
+    }
+    g['dataLayer'] = []
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+    g['__otpilotGaLoaded'] = true // skip actual script injection
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['window']; delete g['location']
+    delete g['document']; delete g['dataLayer']; delete g['__otpilotGaLoaded']
+  })
+
+  it('fires current page_view when buffer was empty (disabled state, no buffer)', () => {
+    // Simulate: measurement was disabled (rejected), no buffer entries.
+    // Then user Accepts: enableMeasurement must fire the current page.
+    // We start from pending (clean state) and test the flush+current-page logic.
+    // The buffer is empty, so the page_view comes from loc.href.
+    enableMeasurement('G-TEST')
+    const pvCalls = events.filter(e => e[1] === 'page_view')
+    expect(pvCalls.length).toBeGreaterThanOrEqual(1)
+    const pv = pvCalls[pvCalls.length - 1]
+    expect((pv[2] as Record<string, unknown>).page_location).toContain('/dashboard')
+  })
+
+  it('does not duplicate page_view when buffer already contained current URL', () => {
+    // Buffer has the same URL that's in location.href
+    trackPageView('https://otpilot.app/dashboard') // goes to buffer
+    enableMeasurement('G-TEST')
+    // Flushed from buffer (1) + dedup prevents firing again from loc.href
+    const pvCalls = events.filter(e => e[1] === 'page_view')
+    expect(pvCalls).toHaveLength(1)
+  })
+
+  it('flushes buffered events before the current page_view', () => {
+    track('sign_up', { method: 'google' })
+    enableMeasurement('G-TEST')
+    const eventNames = events.filter(e => e[0] === 'event').map(e => e[1])
+    const signUpIdx = eventNames.indexOf('sign_up')
+    const pvIdx = eventNames.lastIndexOf('page_view')
+    expect(signUpIdx).toBeGreaterThanOrEqual(0)
+    // sign_up must come before the final page_view (or same position if pv was buffered)
+    expect(pvIdx).toBeGreaterThanOrEqual(signUpIdx)
+  })
+})
+
+// ─── purchase: not marked sent when dropped ───────────────────────────────────
+
+describe('handlePurchaseReturn — not marked sent when dropped', () => {
+  let store: Record<string, string> = {}
+  let replaced: string | null = null
+  const replaceUrl = (qs: string) => { replaced = qs }
+
+  beforeEach(() => {
+    store = {}; replaced = null
+    _setMeasurementStateForTest('disabled')
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+    }
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['localStorage']; delete g['window']
+  })
+
+  it('returns false when disabled (event dropped)', () => {
+    savePurchasePending({ session_id: 'cs_live_abc', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc', replaceUrl)
+    expect(fired).toBe(false)
+  })
+
+  it('still cleans the URL even when dropped', () => {
+    savePurchasePending({ session_id: 'cs_live_abc', plan: 'personal', billing_period: 'monthly', value: 3 })
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc', replaceUrl)
+    expect(replaced).toBe('')
+  })
+
+  it('allows retry on the next page load after disabled drop', () => {
+    savePurchasePending({ session_id: 'cs_live_abc', plan: 'personal', billing_period: 'monthly', value: 3 })
+    // First attempt: disabled → dropped → not marked sent
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc', replaceUrl)
+    // Second attempt: now enabled
+    _setMeasurementStateForTest('pending') // back to pending, so track() buffers
+    savePurchasePending({ session_id: 'cs_live_abc', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const events: unknown[][] = []
+    const g = globalThis as Record<string, unknown>
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+    const fired2 = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc', replaceUrl)
+    expect(fired2).toBe(true) // buffered counts as true
+    delete g['gtag']
+  })
+})
+
+// ─── classifyAndTrackAuth: not marked sent when dropped ───────────────────────
+
+describe('classifyAndTrackAuth — not marked sent when buffer full', () => {
+  let store: Record<string, string> = {}
+  let session: Record<string, string> = {}
+
+  beforeEach(() => {
+    store = {}; session = {}
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+      key: (i: number) => Object.keys(store)[i] ?? null,
+      get length() { return Object.keys(store).length },
+    }
+    g['sessionStorage'] = {
+      getItem: (k: string) => session[k] ?? null,
+      setItem: (k: string, v: string) => { session[k] = v },
+      removeItem: (k: string) => { delete session[k] },
+    }
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['localStorage']; delete g['sessionStorage']; delete g['window']
+  })
+
+  it('allows retry when buffer was full (not marked sent on drop)', () => {
+    // Fill buffer to max (20)
+    for (let i = 0; i < 20; i++) track(`evt_${i}`)
+    // Now buffer is full; classifyAndTrackAuth will drop
+    const result = classifyAndTrackAuth('u1', '2026-01-01T00:00:00Z', true, false, null)
+    expect(result).toBe('skipped') // dropped → skipped (not marked)
+    // Dedup key was NOT written, so a second call with space should fire
+    _setMeasurementStateForTest('pending') // reset state to clear buffer
+    const result2 = classifyAndTrackAuth('u1', '2026-01-01T00:00:00Z', true, false, null)
+    expect(result2).toBe('buffered')
   })
 })

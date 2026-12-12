@@ -70,19 +70,22 @@ export default function AgentConnect() {
     // is made by sync-user, which claiming needs. Use the response to classify
     // the session as sign_up or login.
     const syncRes = await apiFetch('/auth/sync-user', { method: 'POST' }).catch(() => null)
-    if (syncRes?.ok) {
-      const syncData = await syncRes.json().catch(() => null)
-      if (syncData) {
-        const { data: { session } } = await supabase.auth.getSession()
-        classifyAndTrackAuth(
-          syncData.id,
-          session?.user?.last_sign_in_at,
-          !!syncData.is_new_user,
-          !!syncData.trial_active,
-          syncData.trial_ends_at,
-        )
+    // Analytics is isolated: a failure here must never prevent the claim POST.
+    try {
+      if (syncRes?.ok) {
+        const syncData = await syncRes.json().catch(() => null)
+        if (syncData) {
+          const { data: { session } } = await supabase.auth.getSession()
+          classifyAndTrackAuth(
+            syncData.id,
+            session?.user?.last_sign_in_at,
+            !!syncData.is_new_user,
+            !!syncData.trial_active,
+            syncData.trial_ends_at,
+          )
+        }
       }
-    }
+    } catch { /* telemetry failure — continue */ }
     const res = await apiFetch(`/agents/pair/${id}/claim`, { method: 'POST' }).catch(() => null)
     if (!res) {
       setState({ ...state, kind: 'confirm' })
