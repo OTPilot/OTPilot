@@ -85,7 +85,7 @@ export async function loadGrants(api: Api, privateJwk: JsonWebKey): Promise<Gran
  * A crypto wallet's recovery phrase, passphrase and private keys move funds,
  * and a security question's answer recovers the account: the extension never
  * puts them in an agent's copy, and one that still carries them (an older
- * extension) has them dropped here.
+ * extension) has them dropped here. Recovery codes are allowed and pass through.
  */
 export function withoutWalletSecrets(item: VaultItem): VaultItem {
   return { ...item, fields: (item.fields || []).filter(f => !Vault.withheldFromAgents(item, f)) }
@@ -450,7 +450,6 @@ export async function fieldValue(item: VaultItem, field: string): Promise<string
   const byId = item.fields.find(x => x.id.toLowerCase() === f)
   const byLabel = item.fields.find(x => (x.label || '').toLowerCase() === f)
   const hit = byId || byLabel
-  if (hit && Vault.isRecoveryCode(hit)) throw new Error('Recovery codes are not available through run.')
   const value = hit?.value ?? (f === 'username' || f === 'password' ? Vault.getValue(item, f) : '')
   if (!value) {
     const available = [...item.fields.filter(x => x.value).map(x => x.label || x.id), ...(item.totp?.secret ? ['totp'] : [])]

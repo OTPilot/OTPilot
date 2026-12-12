@@ -42,7 +42,7 @@ test('saving from the v1 list keeps item fields it does not know about', async (
   expect(item.notes).toBe('keep me');
 });
 
-test('recovery codes stay hidden and out of ordinary agent copies', async ({ context, extensionId }) => {
+test('recovery codes stay hidden; they are now included in agent choices and copies', async ({ context, extensionId }) => {
   const page = await openPopup(context, extensionId, [ACCOUNT]);
   const result = await page.evaluate(async () => {
     const [item] = (await VaultStore.readAll(await VaultKeys.getKey())).items;
@@ -59,8 +59,8 @@ test('recovery codes stay hidden and out of ordinary agent copies', async ({ con
   });
   expect(result.fields).toEqual([expect.objectContaining({ kind: 'hidden', format: 'recovery-code' })]);
   expect(result.stored).not.toHaveProperty('fill');
-  expect(result.choices.some(f => f.key === 'f:recovery')).toBe(false);
-  expect(result.copy.fields.some(f => f.id === 'recovery')).toBe(false);
+  expect(result.choices.some(f => f.key === 'f:recovery')).toBe(true);
+  expect(result.copy.fields.some(f => f.id === 'recovery')).toBe(true);
 });
 
 test('a save only deletes accounts the saver had loaded', async ({ context, extensionId }) => {

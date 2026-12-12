@@ -156,18 +156,23 @@ const Agents = (() => {
   // Providers a login may sign in with through browser_login ("Sign in with
   // Google"): the agent then also needs that provider's account allowed.
   const SSO_LABELS = { google: 'Google', github: 'GitHub' };
-  const SCOPE_LABELS = { '2fa': '2FA code only', login: 'Username, password & 2FA', fields: 'Chosen fields' };
+  const SCOPE_LABELS = { '2fa': '2FA code only', login: 'Username, password, 2FA & sites', fields: 'Chosen fields' };
 
-  function partsOf(scope) {
+  function partsOf(scope, item) {
     if (scope.kind === '2fa') return ['totp', 'urls'];
-    if (scope.kind === 'login') return ['f:username', 'f:password', 'totp', 'urls'];
+    if (scope.kind === 'login') {
+      const base = ['f:username', 'f:password', 'totp', 'urls'];
+      if (!item) return base;
+      const rcKeys = (item.fields || []).filter(f => Vault.isRecoveryCode(f) && String(f.value ?? '') !== '').map(f => `f:${f.id}`);
+      return [...base, ...rcKeys];
+    }
     return [...(scope.parts || [])];
   }
 
   // The parts an agent can be given: never a crypto wallet's recovery phrase,
   // passphrase or private keys (Vault.isWalletSecret) — they move funds —,
-  // nor the answer to a security question (it recovers the account).
-  const withheld = p => p.walletSecret || p.securityQuestion || p.recoveryCode;
+  // nor the answer to a security question. Recovery codes are allowed.
+  const withheld = p => p.walletSecret || p.securityQuestion;
   function partsFor(item) {
     return VaultShares.parts(item).filter(p => !withheld(p));
   }
@@ -187,7 +192,8 @@ const Agents = (() => {
   function scopeSummary(item, scope) {
     if (scope.kind === 'login') {
       const has = id => !!Vault.getField(item, id)?.value;
-      const parts = [has('username') && 'username', has('password') && 'password', item.totp?.secret && '2FA'].filter(Boolean);
+      const hasRc = (item.fields || []).some(f => Vault.isRecoveryCode(f) && String(f.value ?? '') !== '');
+      const parts = [has('username') && 'username', has('password') && 'password', item.totp?.secret && '2FA', hasRc && 'recovery codes'].filter(Boolean);
       const sso = (scope.sso || []).map(p => SSO_LABELS[p]).filter(Boolean);
       const via = sso.length ? ` · or with ${sso.join(' / ')}` : '';
       if (!parts.length) return SCOPE_LABELS.login + via;
@@ -204,7 +210,7 @@ const Agents = (() => {
   // Wallet secrets and security answers are dropped here too, whatever the
   // scope says (one approved before this rule, or a field that became one).
   function copyOf(item, scope) {
-    const copy = VaultShares.project(item, { id: item.id, whole: false, parts: partsOf(scope) });
+    const copy = VaultShares.project(item, { id: item.id, whole: false, parts: partsOf(scope, item) });
     copy.fields = copy.fields.filter(f => !Vault.withheldFromAgents(item, f));
     return copy;
   }

@@ -523,6 +523,15 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
     : wallet ? 'A wallet\'s recovery phrase and keys'
     : questions ? 'Answers to security questions' : '';
   const chosen = new Set(scope.kind === 'fields' ? scope.parts : []);
+  // Recovery code fields grouped as a single checkbox in "Choose fields".
+  const rcParts = all.filter(p => p.recoveryCode);
+  const nonRcParts = parts.filter(p => !p.recoveryCode);
+  // Keys already approved (intersection of scope.parts and current rc keys).
+  const rcAllKeys = rcParts.map(p => p.key);
+  const rcApprovedKeys = rcAllKeys.filter(k => chosen.has(k));
+  // checked=all approved, indeterminate=some but not all, unchecked=none.
+  const rcAllApproved = rcApprovedKeys.length === rcAllKeys.length && rcAllKeys.length > 0;
+  const rcSomeApproved = rcApprovedKeys.length > 0 && rcApprovedKeys.length < rcAllKeys.length;
   // An expired grant being renewed has no time left to keep: an hour by default.
   // The same rule the list shows "expired" by (its last half minute counts).
   const expired = current?.expires_at && agentExpiry(current.expires_at) === 'expired';
@@ -543,7 +552,8 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
       <div class="ag-providers">${Object.entries(Agents.SSO_LABELS).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>
       <span class="ag-note">Requires a separate login for that provider already allowed to this agent. Does not read email codes.</span></div>` : ''}
     <div class="ag-fields"${scope.kind === 'fields' ? '' : ' hidden'}>
-      ${parts.map(p => `<label><input type="checkbox" value="${esc(p.key)}"${chosen.has(p.key) ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}
+      ${nonRcParts.map(p => `<label><input type="checkbox" value="${esc(p.key)}"${chosen.has(p.key) ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}
+      ${rcParts.length ? `<label><input type="checkbox" class="ag-rc-group" data-rc-keys="${esc(JSON.stringify(rcAllKeys))}" data-rc-approved="${esc(JSON.stringify(rcApprovedKeys))}"${rcAllApproved ? ' checked' : ''}> Recovery codes</label>` : ''}
       ${withheld ? `<span class="ag-note">${withheld} are never given to AI agents.</span>` : ''}
     </div>
     <div class="ag-lbl">For how long</div>
@@ -564,13 +574,44 @@ function mountGrantForm(box) {
     const sso = box.querySelector('.ag-sso');
     if (sso) sso.hidden = box.querySelector('input.ag-scope:checked')?.value !== 'login';
   }));
+  // Set indeterminate on the rc-group checkbox when only some codes were approved.
+  const rcGroup = box.querySelector('.ag-rc-group');
+  if (rcGroup) {
+    const approved = JSON.parse(rcGroup.dataset.rcApproved || '[]');
+    const all = JSON.parse(rcGroup.dataset.rcKeys || '[]');
+    if (approved.length > 0 && approved.length < all.length) {
+      rcGroup.indeterminate = true;
+      rcGroup.checked = false;
+    }
+    // A click on indeterminate → checked (all); checked → unchecked (none).
+    // The browser clears indeterminate on any change, so we just need to
+    // ensure a click on indeterminate goes to checked, not unchecked.
+    rcGroup.addEventListener('click', () => {
+      // indeterminate is already false here (browser cleared it).
+      // If the previous state was indeterminate the browser sets checked=false;
+      // we want checked=true (select all) in that case.
+      if (!rcGroup._wasIndeterminate) return;
+      rcGroup._wasIndeterminate = false;
+      rcGroup.checked = true;
+    });
+    rcGroup.addEventListener('mousedown', () => {
+      rcGroup._wasIndeterminate = rcGroup.indeterminate;
+    });
+  }
 }
 
 function readGrantForm(box, current) {
   const kind = box.querySelector('input.ag-scope:checked')?.value;
   if (!kind) throw new Error('Pick what it can use');
   const scope = kind === 'fields'
-    ? { kind, parts: [...box.querySelectorAll('.ag-fields input:checked')].map(i => i.value) }
+    ? { kind, parts: [...box.querySelectorAll('.ag-fields input')].flatMap(i => {
+        if (i.classList.contains('ag-rc-group')) {
+          if (i.indeterminate) return JSON.parse(i.dataset.rcApproved || '[]');
+          if (i.checked) return JSON.parse(i.dataset.rcKeys || '[]');
+          return [];
+        }
+        return i.checked ? [i.value] : [];
+      }) }
     : { kind };
   if (kind === 'fields' && !scope.parts.length) throw new Error('Pick at least one field');
   const sso = kind === 'login' ? [...box.querySelectorAll('.ag-sso-p:checked')].map(i => i.value) : [];
