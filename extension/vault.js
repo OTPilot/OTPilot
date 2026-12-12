@@ -245,9 +245,9 @@ const Vault = (() => {
   const isRecoveryCode = field => field?.format === 'recovery-code';
 
   // What never goes into an AI agent's copy: a wallet's secrets and the
-  // answers to security questions and recovery codes.
+  // answers to security questions.
   function withheldFromAgents(item, field) {
-    return isWalletSecret(item, field) || isSecurityQuestion(field) || isRecoveryCode(field);
+    return isWalletSecret(item, field) || isSecurityQuestion(field);
   }
 
   // A wallet's addresses: one field each, `format: 'address'`, the network as

@@ -70,7 +70,7 @@ describe('grants', () => {
     await expect(fieldValue(wallet, 'private key')).rejects.toThrow(/never available to agents/)
   })
 
-  it('drops security answers and recovery codes from ordinary agent copies', async () => {
+  it('drops security answers from ordinary agent copies; recovery codes are included', async () => {
     const keys = await generateKeyPair()
     const bank = loginItem({
       title: 'Bank',
@@ -85,9 +85,10 @@ describe('grants', () => {
     const api = new FakeApi((m, p, b) => (p === '/agent/grants' ? { body: { grants: [row] } } : p === '/agent/grants/open' ? openFrom([row], b) : undefined))
     const [g] = await loadGrants(api, keys.privateJwk)
     const opened = (await openGrants(api, keys.privateJwk, [g], 'run', '')).items.get(g.itemId)!
-    expect(opened.fields.map(f => f.id)).toEqual(['username', 'c-2'])
+    // Security questions are still dropped; recovery codes are now included.
+    expect(opened.fields.map(f => f.id)).toEqual(['username', 'c-2', 'c-3'])
     await expect(fieldValue(opened, 'City of birth')).rejects.toThrow(/no "City of birth"/)
-    await expect(fieldValue(bank, 'c-3')).rejects.toThrow(/not available through run/)
+    expect(await fieldValue(opened, 'Recovery code')).toBe('mock-recovery-code')
   })
 
   it('a fresh 2FA code from the extension\'s own TOTP (RFC 6238 vector)', async () => {

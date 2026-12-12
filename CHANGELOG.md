@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **Recovery codes in agent grants**: recovery codes (`format: 'recovery-code'`) are now included in agent copies. The "Everything to sign in" scope (scope `login`) includes them alongside username, password and 2FA; `scopeSummary` names them when the account has any (e.g. "Username, password, 2FA & recovery codes"). In "Choose fields", all of an account's recovery codes appear as a single "Recovery codes" checkbox. Agents with an existing `login` grant will receive the codes on the next `syncCopies` run. Wallet secrets and security question answers remain excluded. The npm `request_npm_recovery` flow is unaffected.
+
 - **Agent permissions**: add multiple accounts at once, review permissions per account, and see the Google and GitHub sign-in toggles without expanding advanced settings. `browser_login` tells you where to save an npm recovery code or authenticator secret, and distinguishes those from a code sent by email or SMS.
 
 - **2FA setup**: detect Supabase's authenticator QR and offer to save it even when the issuer appears before the secret in the setup link.
