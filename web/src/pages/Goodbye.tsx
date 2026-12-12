@@ -77,7 +77,8 @@ export default function Goodbye() {
           <div className="space-y-3">
             <h1 className="text-lg font-bold text-zinc-100">Thank you</h1>
             <p className="text-sm text-zinc-400">This goes straight to the person who builds OTPilot, and it shapes what gets fixed next.</p>
-            <a href={CHROME_STORE_URL} className="inline-block text-sm text-teal-400 hover:text-teal-300">Removed it by mistake? Install it again</a>
+            <a href={CHROME_STORE_URL} className="inline-block text-sm text-teal-400 hover:text-teal-300"
+              onClick={() => track('extension_install_click', { location: 'goodbye' })}>Removed it by mistake? Install it again</a>
           </div>
         ) : (
           <form onSubmit={send} className="space-y-4">
@@ -115,7 +116,8 @@ export default function Goodbye() {
             {state === 'error' && <p className="text-sm text-red-400">It couldn’t be sent. Check your connection and try again.</p>}
 
             <div className="flex items-center justify-between gap-3">
-              <a href={CHROME_STORE_URL} className="text-xs text-zinc-500 hover:text-zinc-300">Removed it by mistake?</a>
+              <a href={CHROME_STORE_URL} className="text-xs text-zinc-500 hover:text-zinc-300"
+                onClick={() => track('extension_install_click', { location: 'goodbye' })}>Removed it by mistake?</a>
               <button type="submit" disabled={!reason || state === 'sending'}
                 className="px-4 py-2 rounded-lg bg-teal-500 text-black text-sm font-semibold hover:bg-teal-400 disabled:opacity-50">
                 {state === 'sending' ? 'Sending…' : 'Send'}

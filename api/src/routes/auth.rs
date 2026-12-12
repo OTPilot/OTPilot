@@ -41,6 +41,10 @@ struct SyncUserResponse {
     /// The post-trial offer (50% off the first year) is open until then;
     /// the annual checkout applies it.
     trial_offer_until: Option<chrono::DateTime<Utc>>,
+    /// True when this call just created the users row (brand-new account).
+    /// Used by the web to fire a `sign_up` analytics event exactly once.
+    #[sqlx(default)]
+    is_new_user: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -237,7 +241,7 @@ async fn sync_user(
     .fetch_one(&state.db)
     .await?;
 
-    Ok(Json(user))
+    Ok(Json(SyncUserResponse { is_new_user, ..user }))
 }
 
 #[derive(sqlx::FromRow)]

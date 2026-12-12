@@ -12,18 +12,16 @@ import { trackPageView } from '../lib/analytics'
 
 export default function AnalyticsRouter() {
   const { pathname, search } = useLocation()
-  // Don't fire for the first hydration render (gtag config already fired
-  // the initial page_view via the script in index.html — but we control
-  // it ourselves now, so we do want to fire on mount too).
-  const mounted = useRef(false)
+  const prevUrlRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (typeof window === 'undefined') return
-    // On first mount (the initial page load) we also track: the gtag config
-    // in index.html has send_page_view: false.
     const url = window.location.origin + pathname + search
-    trackPageView(url)
-    if (!mounted.current) mounted.current = true
+    // On SPA navigations the browser's document.referrer doesn't update;
+    // pass the previous URL as the referrer explicitly.
+    const referrer = prevUrlRef.current ?? document.referrer
+    trackPageView(url, referrer)
+    prevUrlRef.current = url
   }, [pathname, search])
 
   return null

@@ -10,13 +10,12 @@
 
 // ─── URL sanitisation ────────────────────────────────────────────────────────
 
-const ALLOWED_QUERY_PARAMS = new Set(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'ref', 'q'])
+const ALLOWED_QUERY_PARAMS = new Set(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'ref'])
 
-/** Redact a path that may carry a secret or id segment. */
+/** Redact a path that may carry a secret or id segment (case-insensitive). */
 function sanitisePath(pathname: string): string {
-  // /teams/accept/<token>  →  /teams/accept/[token]
-  if (/^\/teams\/accept\/[^/]+/.test(pathname)) return '/teams/accept/[token]'
-  return pathname
+  // /teams/accept/<token>  →  /teams/accept/[token]  (case-insensitive match)
+  return pathname.replace(/^(\/teams\/accept\/)([^/]+)(.*)/i, '$1[token]$3')
 }
 
 /** Remove non-allowlisted query params and strip the fragment entirely. */
@@ -51,6 +50,31 @@ export function sanitisePath2(raw: string): string {
   }
 }
 
+/**
+ * Sanitise document.referrer before sending it to GA:
+ * - Same-origin referrers go through the full URL sanitiser (strip tokens).
+ * - Cross-origin referrers are truncated to just the origin (no path/query).
+ * - Empty / data: / blob: → empty string.
+ */
+export function sanitiseReferrer(referrer: string): string {
+  if (!referrer) return ''
+  try {
+    const u = new URL(referrer)
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return ''
+    const ownOrigin = typeof g['location'] !== 'undefined'
+      ? (g['location'] as Location).origin
+      : 'https://otpilot.app'
+    if (u.origin === ownOrigin) {
+      // Same-origin: apply full sanitisation.
+      return sanitiseUrl(referrer)
+    }
+    // Cross-origin: return only the origin (no path/query).
+    return u.origin
+  } catch {
+    return ''
+  }
+}
+
 // ─── Page type ────────────────────────────────────────────────────────────────
 
 export type PageType = 'landing' | 'guide' | 'comparison' | 'legal' | 'dashboard' | 'auth' | 'agents' | 'other'
@@ -64,11 +88,12 @@ export function getPageType(pathname: string): PageType {
   if (['/privacy', '/tos', '/gdpr', '/refunds', '/security'].includes(pathname)) return 'legal'
   // Comparison pages: check before guide prefixes (some paths start with guide-ish words)
   if (pathname.includes('-vs-') || pathname.includes('-alternative')) return 'comparison'
-  // Guides: everything under known guide prefixes (see guides.ts)
-  if (pathname.startsWith('/google-') || pathname.startsWith('/authy') || pathname.startsWith('/1password') ||
-      pathname.startsWith('/bitwarden') || pathname.startsWith('/keeper') || pathname.startsWith('/dashlane') ||
-      pathname.startsWith('/lastpass') || pathname.startsWith('/autofill') || pathname.startsWith('/two-factor') ||
-      pathname.startsWith('/totp') || pathname.startsWith('/how-to')) return 'guide'
+  // Guides: /guides/* or known top-level guide prefixes (see guides.ts)
+  if (pathname.startsWith('/guides/') || pathname.startsWith('/google-') || pathname.startsWith('/authy') ||
+      pathname.startsWith('/1password') || pathname.startsWith('/bitwarden') || pathname.startsWith('/keeper') ||
+      pathname.startsWith('/dashlane') || pathname.startsWith('/lastpass') || pathname.startsWith('/autofill') ||
+      pathname.startsWith('/two-factor') || pathname.startsWith('/totp') || pathname.startsWith('/how-to') ||
+      pathname.startsWith('/authenticator-extension') || pathname.startsWith('/ai-agent-password-manager')) return 'guide'
   return 'other'
 }
 
@@ -153,16 +178,27 @@ export function applyConsent(choice: 'granted' | 'denied') {
 
 // ─── Page view ────────────────────────────────────────────────────────────────
 
-export function trackPageView(url: string) {
+export function trackPageView(url: string, referrer?: string) {
   const gtag = getGtag()
   if (!gtag) return
   const safe = sanitiseUrl(url)
-  const safePath = sanitisePath2(new URL(safe, 'https://otpilot.app').pathname +
-    (safe.includes('?') ? '?' + safe.split('?')[1] : ''))
-  const pageType = getPageType(new URL(safe, 'https://otpilot.app').pathname)
+  const safeU = new URL(safe, 'https://otpilot.app')
+  const safePath = sanitisePath2(safeU.pathname + safeU.search)
+  const pageType = getPageType(safeU.pathname)
+  const safeRef = sanitiseReferrer(
+    referrer ?? (isBrowser() ? String((g['document'] as Document | undefined)?.referrer ?? '') : '')
+  )
+  // Fix page_location, page_path and page_referrer globally so all subsequent
+  // events (including those fired by gtag automatically) use safe values.
+  gtag('set', {
+    page_location: safe,
+    page_path: safePath,
+    page_referrer: safeRef,
+  })
   gtag('event', 'page_view', {
     page_location: safe,
     page_path: safePath,
+    page_referrer: safeRef,
     page_type: pageType,
   })
 }

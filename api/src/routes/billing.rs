@@ -170,9 +170,12 @@ async fn create_checkout(
     let client = reqwest::Client::new();
     let user_id = auth.id.to_string();
     let email = auth.email.unwrap_or_default();
+    // Append {CHECKOUT_SESSION_ID} so the web can read the session id on return
+    // and fire a deduplicated purchase event.
+    let personal_success_url = append_session_id(&state.success_url);
     let mut params = vec![
         ("mode", "subscription"),
-        ("success_url", state.success_url.as_str()),
+        ("success_url", personal_success_url.as_str()),
         ("cancel_url", state.cancel_url.as_str()),
         ("line_items[0][price]", price),
         ("line_items[0][quantity]", "1"),
@@ -297,9 +300,10 @@ async fn create_team_checkout(
     let client = reqwest::Client::new();
     let user_id = auth.id.to_string();
     let email = auth.email.unwrap_or_default();
+    let team_success_url = append_session_id(&state.success_url);
     let mut params = vec![
         ("mode", "subscription"),
-        ("success_url", state.success_url.as_str()),
+        ("success_url", team_success_url.as_str()),
         ("cancel_url", state.cancel_url.as_str()),
         ("line_items[0][price]", price),
         ("line_items[0][quantity]", "1"),
@@ -713,6 +717,14 @@ fn verify_signature(payload: &[u8], sig_header: &str, secret: &str) -> Result<()
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Append `?session_id={CHECKOUT_SESSION_ID}` (or `&…` if the URL already
+/// has a query string) so the web can read the Stripe session id on return
+/// and fire a deduplicated `purchase` analytics event.
+fn append_session_id(url: &str) -> String {
+    let sep = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{sep}session_id={{CHECKOUT_SESSION_ID}}")
 }
 
 #[cfg(all(test, feature = "db-tests"))]

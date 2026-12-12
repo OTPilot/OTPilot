@@ -1,7 +1,8 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   sanitiseUrl,
   sanitisePath2,
+  sanitiseReferrer,
   getPageType,
   isConsentRequired,
   isConsentRequiredByTimezone,
@@ -64,6 +65,16 @@ describe('sanitiseUrl', () => {
     const result = sanitiseUrl('/teams/accept/tok123')
     expect(result).toContain('[token]')
   })
+
+  it('token path redaction is case-insensitive', () => {
+    expect(sanitiseUrl('https://otpilot.app/Teams/Accept/abc123')).toBe(
+      'https://otpilot.app/Teams/Accept/[token]',
+    )
+  })
+
+  it('strips q param (removed from allowlist)', () => {
+    expect(sanitiseUrl('https://otpilot.app/?q=search+term')).toBe('https://otpilot.app/')
+  })
 })
 
 describe('sanitisePath2', () => {
@@ -95,6 +106,8 @@ describe('getPageType', () => {
     ['/security', 'legal'],
     ['/google-authenticator-for-chrome', 'guide'],
     ['/autofill-2fa-codes-chrome', 'guide'],
+    ['/guides/github-2fa', 'guide'],
+    ['/guides/stripe-2fa', 'guide'],
     ['/authy-alternative', 'comparison'],
     ['/bitwarden-vs-otpilot', 'comparison'],
     ['/goodbye', 'other'],
@@ -245,5 +258,195 @@ describe('consent persistence', () => {
     const payload = calls[0][2] as Record<string, string>
     expect(payload.analytics_storage).toBe('denied')
     delete g['gtag']
+  })
+})
+
+// ─── sanitiseReferrer ─────────────────────────────────────────────────────
+
+describe('sanitiseReferrer', () => {
+  beforeEach(() => {
+    // Set location.origin to simulate browser environment.
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['location'] = { origin: 'https://otpilot.app', hostname: 'otpilot.app' }
+  })
+
+  it('returns empty string for empty referrer', () => {
+    expect(sanitiseReferrer('')).toBe('')
+  })
+
+  it('sanitises same-origin referrer with token path', () => {
+    expect(sanitiseReferrer('https://otpilot.app/teams/accept/abc123')).toBe(
+      'https://otpilot.app/teams/accept/[token]',
+    )
+  })
+
+  it('returns only origin for cross-origin referrer', () => {
+    expect(sanitiseReferrer('https://google.com/search?q=otpilot')).toBe('https://google.com')
+  })
+
+  it('returns empty string for data: URI', () => {
+    expect(sanitiseReferrer('data:text/html,<h1>hi</h1>')).toBe('')
+  })
+
+  it('returns empty string for blob: URI', () => {
+    expect(sanitiseReferrer('blob:https://otpilot.app/abc')).toBe('')
+  })
+
+  it('strips non-allowlisted query from same-origin referrer', () => {
+    // upgraded=1 is not allowlisted.
+    const result = sanitiseReferrer('https://otpilot.app/dashboard?upgraded=1')
+    expect(result).toBe('https://otpilot.app/dashboard')
+  })
+
+  it('strips q param from same-origin referrer', () => {
+    const result = sanitiseReferrer('https://otpilot.app/?q=search')
+    expect(result).toBe('https://otpilot.app/')
+  })
+})
+
+// ─── Consent: basic load decision ───────────────────────────────────────────────
+
+// Tests for the inline script's load logic:
+// - Denied choice → gtag must NOT be loaded (no __otpilotLoadGtag call).
+// - Granted choice → gtag is loaded at page start.
+// - No choice + EU timezone → gtag held back until Accept.
+// We simulate this by testing that readConsentChoice() / isConsentRequiredByTimezone()
+// return the right values, which the index.html script uses.
+describe('consent load decision (via readConsentChoice + isConsentRequiredByTimezone)', () => {
+  let store: Record<string, string> = {}
+  beforeEach(() => {
+    store = {}
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+    }
+    clearConsentChoice()
+  })
+
+  it('readConsentChoice is null before any choice → script held back for EU', () => {
+    expect(readConsentChoice()).toBeNull()
+    // isConsentRequiredByTimezone should NOT throw:
+    expect(typeof isConsentRequiredByTimezone()).toBe('boolean')
+  })
+
+  it('after Reject, readConsentChoice returns denied → script not loaded', () => {
+    saveConsentChoice('denied')
+    expect(readConsentChoice()).toBe('denied')
+  })
+
+  it('after Accept, readConsentChoice returns granted → script loads', () => {
+    saveConsentChoice('granted')
+    expect(readConsentChoice()).toBe('granted')
+  })
+})
+
+// ─── is_new_user sign_up vs login logic ───────────────────────────────────────────
+
+// The DashboardLayout logic is:
+//   if (!sessionStorage.getItem('otpilot_auth_event_sent')) {
+//     is_new_user ? track('sign_up', {method}) : track('login', {method})
+//   }
+// We test the helper functions it relies on (track + sessionStorage flag).
+describe('sign_up vs login tracking (via track + sessionStorage)', () => {
+  let session: Record<string, string> = {}
+  let events: unknown[][] = []
+
+  beforeEach(() => {
+    session = {}
+    events = []
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['sessionStorage'] = {
+      getItem: (k: string) => session[k] ?? null,
+      setItem: (k: string, v: string) => { session[k] = v },
+      removeItem: (k: string) => { delete session[k] },
+    }
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+  })
+
+  afterEach(() => {
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['sessionStorage']; delete g['window']
+  })
+
+  it('fires sign_up for new user', () => {
+    track('sign_up', { method: 'google' })
+    expect(events[0][1]).toBe('sign_up')
+    expect((events[0][2] as Record<string, unknown>).method).toBe('google')
+  })
+
+  it('fires login for returning user', () => {
+    track('login', { method: 'email' })
+    expect(events[0][1]).toBe('login')
+  })
+
+  it('track does not fire twice with the same guard pattern', () => {
+    // Simulate the sessionStorage guard: only fire if flag not set.
+    function fireOnce(isNew: boolean) {
+      if (session['otpilot_auth_event_sent']) return
+      session['otpilot_auth_event_sent'] = '1'
+      track(isNew ? 'sign_up' : 'login', { method: 'email' })
+    }
+    fireOnce(true)
+    fireOnce(true) // second call should not fire
+    expect(events).toHaveLength(1)
+  })
+})
+
+// ─── Purchase dedupe (session_id validation) ─────────────────────────────────────────
+
+// Tests for the purchase event's dedupe logic (from Billing.tsx).
+// We test the pure logic:
+//   1. session_id must start with 'cs_'.
+//   2. Already-sent ids (localStorage) prevent re-firing.
+describe('purchase dedupe logic', () => {
+  function simulatePurchase(
+    sessionId: string,
+    sentIds: string[],
+    checkoutStored: boolean,
+  ): { fired: boolean; newSentIds: string[] } {
+    // Returns whether a purchase event would fire and the new sentIds list.
+    if (!sessionId.startsWith('cs_')) return { fired: false, newSentIds: sentIds }
+    if (sentIds.includes(sessionId)) return { fired: false, newSentIds: sentIds }
+    if (!checkoutStored) return { fired: false, newSentIds: sentIds }
+    const updated = [...sentIds, sessionId].slice(-20)
+    return { fired: true, newSentIds: updated }
+  }
+
+  it('fires for a valid cs_ session_id with checkout context', () => {
+    const { fired } = simulatePurchase('cs_abc123', [], true)
+    expect(fired).toBe(true)
+  })
+
+  it('does not fire for a non-cs_ id', () => {
+    const { fired } = simulatePurchase('some_other_id', [], true)
+    expect(fired).toBe(false)
+  })
+
+  it('does not fire when session_id already sent', () => {
+    const { fired } = simulatePurchase('cs_abc123', ['cs_abc123'], true)
+    expect(fired).toBe(false)
+  })
+
+  it('does not fire when no checkout context is stored', () => {
+    const { fired } = simulatePurchase('cs_abc123', [], false)
+    expect(fired).toBe(false)
+  })
+
+  it('records the session_id after firing', () => {
+    const { newSentIds } = simulatePurchase('cs_abc123', [], true)
+    expect(newSentIds).toContain('cs_abc123')
+  })
+
+  it('caps the sent list at 20 entries', () => {
+    const existing = Array.from({ length: 20 }, (_, i) => `cs_${i}`)
+    const { newSentIds } = simulatePurchase('cs_new', existing, true)
+    expect(newSentIds).toHaveLength(20)
+    expect(newSentIds).toContain('cs_new')
+    expect(newSentIds).not.toContain('cs_0')
   })
 })

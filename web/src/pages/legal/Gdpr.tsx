@@ -51,6 +51,13 @@ const processors = [
     link: 'https://stripe.com/privacy',
   },
   {
+    name: 'Google Analytics',
+    purpose: 'Web analytics (otpilot.app only — not the extension or MCP). Used only with consent from EEA/UK/CH visitors.',
+    location: 'USA / EU',
+    gdpr: 'DPA available · SCCs in place',
+    link: 'https://business.safety.google/privacy/',
+  },
+  {
     name: 'Sentry',
     purpose: 'Error monitoring and crash reporting',
     location: 'USA',
@@ -102,6 +109,10 @@ export default function Gdpr() {
               <div className="p-4 rounded-xl bg-white/[0.03] border border-white/8">
                 <p className="text-zinc-300 font-medium mb-1">Legitimate interests (Art. 6(1)(f))</p>
                 <p>Processing IP addresses for rate limiting and security is necessary to protect the service and its users from abuse.</p>
+              </div>
+              <div className="p-4 rounded-xl bg-white/[0.03] border border-white/8">
+                <p className="text-zinc-300 font-medium mb-1">Consent (Art. 6(1)(a))</p>
+                <p>Web analytics via Google Analytics 4 is processed only with your explicit consent (EEA, UK, Switzerland). The Google Analytics script is not loaded until you accept in the cookie banner. You can withdraw consent at any time using the “Cookie settings” link in the footer.</p>
               </div>
               <div className="p-4 rounded-xl bg-white/[0.03] border border-white/8">
                 <p className="text-zinc-300 font-medium mb-1">Legal obligation (Art. 6(1)(c))</p>

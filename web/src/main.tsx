@@ -26,7 +26,6 @@ import AgentAutomation from './pages/AgentAutomation'
 import GuidePage from './pages/guides/GuidePage'
 import { GUIDES } from './pages/guides/guides'
 import './index.css'
-import { readConsentChoice, applyConsent } from './lib/analytics'
 
 export const routes: RouteRecord[] = [
   {
@@ -66,11 +65,6 @@ export const routes: RouteRecord[] = [
 export const createRoot = ViteReactSSG({ routes, customCreateRouter: createRouter }, ({ isClient }) => {
   // Browser-only side effects (skipped during static build render).
   if (!isClient) return
-
-  // Restore saved consent choice as early as possible so the first event
-  // is sent with the right consent state.
-  const saved = readConsentChoice()
-  if (saved) applyConsent(saved)
 
   // A stale tab can still hold a previous deploy's asset hashes; once Vercel
   // ships a new build those chunks 404 on dynamic import. Reload to pick up

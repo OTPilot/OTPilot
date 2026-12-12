@@ -357,6 +357,19 @@ User property `plan` (free/personal/team_lite/team_pro) is set in `DashboardLayo
 ### Vercel Edge Function
 `web/api/geo.ts` — `GET /api/geo` returns `{ country }` from `x-vercel-ip-country`. Used by `ConsentBanner` to decide whether to show.
 
+### GA4 stream settings (already applied, don't re-enable)
+- **Disabled in Enhanced Measurement:** Page changes based on browser history events, Site search, Form interactions.
+- **Enabled:** Scroll, Outbound clicks, Video engagement, File downloads.
+We control page_view ourselves (AnalyticsRouter + `send_page_view: false` + `history_based_change: false` in gtag config).
+
+### Consent implementation: basic mode
+The gtag script is not loaded at all until consent state is known:
+- EEA/UK/CH + no prior choice: script not loaded; ConsentBanner's Accept calls `window.__otpilotLoadGtag('granted')`.
+- EEA/UK/CH + Accept saved: script loads at page load (inline script reads localStorage).
+- EEA/UK/CH + Reject saved: script never loads.
+- Outside EEA (by timezone): script loads at page load with analytics granted.
+Rejecting after Accept calls `applyConsent('denied')` and deletes `_ga*` cookies.
+
 ## Periodic maintenance
 
 Agents working in this repo: check these when you start a task, and tell the user when one is due (offer to do it in its own PR).

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 import { NavLink, Outlet, Navigate, useNavigate } from 'react-router-dom'
 import { useQueryClient, useQuery } from '@tanstack/react-query'
 import { useAuth } from '../../lib/useAuth'
@@ -28,9 +28,6 @@ export default function DashboardLayout() {
   // never sees another's plan/team/devices.
   useEffect(() => { noteAccount(queryClient, user?.id) }, [user?.id, queryClient])
 
-  // Track sign_up, trial_start, and set user plan property once per session.
-  const trackedRef = useRef(false)
-
   // Hide Billing from team members who aren't the owner (the owner manages billing).
   const { data: me } = useQuery<{ id: string }>({
     queryKey: ['user-plan'],
@@ -45,26 +42,29 @@ export default function DashboardLayout() {
   const isNonOwnerMember = !!team && !!me && team.owner_id !== me.id
   const items = navItems.filter((i) => i.to !== '/dashboard/billing' || !isNonOwnerMember)
 
-  // Set user plan property and fire sign_up / trial_start once per session.
+  // Set user plan property (every time it changes) and fire sign_up / login /
+  // trial_start once per session based on is_new_user from sync-user.
   useEffect(() => {
-    if (!me || trackedRef.current) return
+    if (!me) return
     const userData = me as unknown as {
       plan: string
-      created_at: string
+      is_new_user?: boolean
       trial_active?: boolean
       trial_ends_at?: string | null
     }
-    trackedRef.current = true
+    // Always update the plan property (don't freeze with a ref).
     setUserPlan(userData.plan)
-    // sign_up: account created within the last 2 minutes.
-    const ageMs = Date.now() - Date.parse(userData.created_at)
-    if (ageMs < 2 * 60 * 1000 && !sessionStorage.getItem('otpilot_signup_tracked')) {
-      sessionStorage.setItem('otpilot_signup_tracked', '1')
-      // Method was recorded by Callback; re-read it for the sign_up event.
-      const method = sessionStorage.getItem('otpilot_signup_method') as 'google' | 'email' | null ?? 'email'
-      track('sign_up', { method })
-      if (userData.trial_active && userData.trial_ends_at) {
-        track('trial_start')
+    // Fire sign_up or login exactly once per session, keyed on session storage.
+    if (!sessionStorage.getItem('otpilot_auth_event_sent')) {
+      sessionStorage.setItem('otpilot_auth_event_sent', '1')
+      const method = sessionStorage.getItem('otpilot_signin_method') as 'google' | 'email' | null ?? 'email'
+      if (userData.is_new_user) {
+        track('sign_up', { method })
+        if (userData.trial_active && userData.trial_ends_at) {
+          track('trial_start')
+        }
+      } else {
+        track('login', { method })
       }
     }
   }, [me])

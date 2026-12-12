@@ -18,22 +18,24 @@ export default function Billing() {
   async function checkout(path: string, body?: unknown) {
     setUpgrading(true)
     setError(null)
-    const isTeamCheckout = path.includes('/team')
-    const planName = isTeamCheckout ? 'team_lite' : 'personal'
-    const billingPeriod = yearly ? 'annual' : 'monthly'
-    // Value in USD: personal $3/mo or $30/yr; team $8/mo or $80/yr.
-    const value = planName === 'team_lite'
-      ? (yearly ? 80 : 8)
-      : (yearly ? (personalOffer ? 15 : 30) : 3)
-    track('begin_checkout', { plan: planName, billing_period: billingPeriod, value, currency: 'USD' })
-    // Store checkout context in sessionStorage for the purchase event on return.
-    try {
-      sessionStorage.setItem('otpilot_checkout', JSON.stringify({ plan: planName, billing_period: billingPeriod, value }))
-    } catch { /* private mode */ }
     try {
       const res = await apiFetch(path, { method: 'POST', ...(body ? { body: JSON.stringify(body) } : {}) })
       if (!res.ok) throw new Error((await res.json()).error ?? 'Checkout failed')
       const { url } = await res.json()
+      // Fire begin_checkout only after Stripe confirmed the session.
+      const isTeamCheckout = path.includes('/team')
+      const planName = isTeamCheckout ? 'team_lite' : 'personal'
+      const billingPeriod = yearly ? 'annual' : 'monthly'
+      // value=0 when the trial carries over (first charge is deferred).
+      const rawValue = planName === 'team_lite'
+        ? (yearly ? 80 : 8)
+        : (yearly ? (personalOffer ? 15 : 30) : 3)
+      const value = !isTeamCheckout && trialCarriesOver(userData?.trial_ends_at) ? 0 : rawValue
+      track('begin_checkout', { plan: planName, billing_period: billingPeriod, value, currency: 'USD' })
+      // Store checkout context in sessionStorage for the purchase event on return.
+      try {
+        sessionStorage.setItem('otpilot_checkout', JSON.stringify({ plan: planName, billing_period: billingPeriod, value }))
+      } catch { /* private mode */ }
       window.location.href = url
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Something went wrong')
@@ -92,24 +94,36 @@ export default function Billing() {
     if (!justUpgraded || purchaseTrackedRef.current) return
     purchaseTrackedRef.current = true
     try {
+      const urlParams = new URLSearchParams(window.location.search)
+      const sessionId = urlParams.get('session_id') ?? ''
+      // Only process if Stripe returned a valid cs_... session id.
+      if (!sessionId.startsWith('cs_')) return
+      // Deduplicate: don't fire for the same session id twice.
+      const SENT_KEY = 'otpilot_purchase_sent'
+      let sentIds: string[] = []
+      try { sentIds = JSON.parse(localStorage.getItem(SENT_KEY) ?? '[]') } catch { /* ignore */ }
+      if (sentIds.includes(sessionId)) return
       const stored = sessionStorage.getItem('otpilot_checkout')
-      if (stored) {
-        const { plan: checkoutPlan, billing_period, value } = JSON.parse(stored) as {
-          plan: string; billing_period: string; value: number
-        }
-        // Use session_id from URL if Stripe returns it, else a local dedupe id.
-        const urlParams = new URLSearchParams(window.location.search)
-        const transactionId = urlParams.get('session_id') ||
-          `${checkoutPlan}_${Date.now()}`
-        track('purchase', {
-          transaction_id: transactionId,
-          value,
-          currency: 'USD',
-          plan: checkoutPlan,
-          billing_period,
-        })
-        sessionStorage.removeItem('otpilot_checkout')
+      if (!stored) return
+      const { plan: checkoutPlan, billing_period, value } = JSON.parse(stored) as {
+        plan: string; billing_period: string; value: number
       }
+      track('purchase', {
+        transaction_id: sessionId,
+        value,
+        currency: 'USD',
+        plan: checkoutPlan,
+        billing_period,
+      })
+      // Record as sent; keep only last 20 to bound storage.
+      sentIds.push(sessionId)
+      try { localStorage.setItem(SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
+      sessionStorage.removeItem('otpilot_checkout')
+      // Clean session_id from the URL bar without a navigation.
+      const clean = new URLSearchParams(window.location.search)
+      clean.delete('session_id')
+      const qs = clean.toString()
+      history.replaceState(null, '', window.location.pathname + (qs ? '?' + qs : ''))
     } catch { /* ignore */ }
   }, [justUpgraded])
 

@@ -60,45 +60,95 @@
       ]
     }
     </script>
-    <!-- Consent Mode v2: default denies everything for EEA/UK/CH visitors;        -->
-    <!-- analytics_storage is granted for everyone else.                            -->
-    <!-- The ConsentBanner component calls gtag('consent','update',…) after a pick. -->
-    <!-- Ads storage is always denied (OTPilot runs no ads).                        -->
+    <!--
+      Consent Mode v2 + basic implementation.
+
+      We follow the "basic" model: the gtag script is not loaded at all until
+      we know the visitor's consent state. Reading the saved choice from
+      localStorage is synchronous, so we can decide right here:
+
+        - Explicit 'granted' choice  → load gtag.
+        - Explicit 'denied' choice   → do not load gtag (no cookies, no pings).
+        - No prior choice, Europe/*  → do not load yet; ConsentBanner's Accept
+          will call window.__otpilotLoadGtag() to load it.
+        - No prior choice, elsewhere → load gtag (analytics granted by default).
+
+      Ads storage is always denied globally.
+      Enhanced Measurement "Page changes based on browser history events" has
+      been disabled in the GA4 stream (along with site search and form
+      interactions); scroll, outbound, video and file downloads remain on.
+    -->
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
-      // EEA + UK + CH: deny everything by default, wait up to 500 ms for the
-      // banner's update before sending the first hit.
+
+      // Ads always denied; analytics consent is set dynamically below.
       gtag('consent', 'default', {
         ad_storage: 'denied',
         ad_user_data: 'denied',
         ad_personalization: 'denied',
-        analytics_storage: 'denied',
-        wait_for_update: 500,
-        region: [
-          'AT','BE','BG','CY','CZ','DE','DK','EE','ES','FI','FR','GR','HR','HU',
-          'IE','IT','LT','LU','LV','MT','NL','PL','PT','RO','SE','SI','SK',
-          'IS','LI','NO','GB','CH'
-        ]
+        analytics_storage: 'denied'
       });
-      // Rest of the world: analytics granted by default; ads always denied.
-      gtag('consent', 'default', {
-        ad_storage: 'denied',
-        ad_user_data: 'denied',
-        ad_personalization: 'denied',
-        analytics_storage: 'granted'
-      });
-      gtag('js', new Date());
-      // send_page_view: false — we fire page_view ourselves (AnalyticsRouter)
-      // so we can sanitise the URL and include page_type.
-      // history_based_change: false — prevents Enhanced Measurement from
-      // duplicating our own page_view events on SPA navigation.
-      gtag('config', '%VITE_GA_ID%', {
-        send_page_view: false,
-        history_based_change: false
-      });
+
+      (function() {
+        var GA_ID = '%VITE_GA_ID%';
+        var CONSENT_KEY = 'otpilot_consent';
+        var CONSENT_TTL = 365 * 24 * 60 * 60 * 1000;
+        var loaded = false;
+
+        function readChoice() {
+          try {
+            var raw = localStorage.getItem(CONSENT_KEY);
+            if (!raw) return null;
+            var obj = JSON.parse(raw);
+            if (Date.now() - obj.at > CONSENT_TTL) { localStorage.removeItem(CONSENT_KEY); return null; }
+            return obj.value; // 'granted' | 'denied'
+          } catch(e) { return null; }
+        }
+
+        function isEuropeTz() {
+          try { return Intl.DateTimeFormat().resolvedOptions().timeZone.startsWith('Europe/'); }
+          catch(e) { return false; }
+        }
+
+        function loadGtag(analyticsStorage) {
+          if (loaded) return;
+          loaded = true;
+          gtag('consent', 'update', {
+            analytics_storage: analyticsStorage || 'granted',
+            ad_storage: 'denied',
+            ad_user_data: 'denied',
+            ad_personalization: 'denied'
+          });
+          gtag('js', new Date());
+          // send_page_view: false — AnalyticsRouter fires our own sanitised page_view.
+          // history_based_change: false — already disabled in the GA4 stream;
+          // belt-and-suspenders to avoid any duplication on SPA navigation.
+          gtag('config', GA_ID, { send_page_view: false, history_based_change: false });
+          var s = document.createElement('script');
+          s.async = true;
+          s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
+          document.head.appendChild(s);
+        }
+
+        // Expose so ConsentBanner can call it after Accept.
+        window.__otpilotLoadGtag = function(storage) { loadGtag(storage); };
+
+        var choice = readChoice();
+        if (choice === 'denied') {
+          // Do not load.
+        } else if (choice === 'granted') {
+          loadGtag('granted');
+        } else {
+          // No prior choice.
+          if (!isEuropeTz()) {
+            // Outside EEA (best guess): load with analytics granted.
+            loadGtag('granted');
+          }
+          // Inside EEA timezone: wait for the ConsentBanner's decision.
+        }
+      })();
     </script>
-    <script async src="https://www.googletagmanager.com/gtag/js?id=%VITE_GA_ID%"></script>
   </head>
   <body>
     <div id="root"></div>
