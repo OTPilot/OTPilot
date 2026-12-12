@@ -6,13 +6,18 @@
  * - Never sends PII: no email, user id, item names, team names.
  * - URLs are sanitised before being sent (tokens, pairing ids and fragments stripped).
  * - utm_*, gclid and ref query param values are passed through as-is (attribution).
- * - track() / trackPageView() are silent until enableMeasurement() is called.
+ * - Measurement states: 'pending' | 'enabled' | 'disabled'.
+ * - track() / trackPageView() in 'pending': buffered (max 20); flushed on enable, dropped on disable.
+ * - track() / trackPageView() in 'disabled': no-op.
  * - No side-effects on import.
  */
 
 // ─── URL sanitisation ────────────────────────────────────────────────────────
 
-const ALLOWED_QUERY_PARAMS = new Set(['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'ref'])
+const ALLOWED_QUERY_PARAMS = new Set([
+  'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+  'gclid', 'ref',
+])
 
 /**
  * Decode a URL pathname safely (handles %-encoded segments; never throws).
@@ -24,11 +29,43 @@ export function decodePathSafely(pathname: string): string {
   try { return decodeURIComponent(pathname) } catch { return pathname }
 }
 
-/** Redact a path that may carry a secret or id segment (case-insensitive). */
-function sanitisePath(pathname: string): string {
-  const decoded = decodePathSafely(pathname)
-  // /teams/accept/<token>  →  /teams/accept/[token]  (case-insensitive match)
-  return decoded.replace(/^(\/teams\/accept\/)([^/]+)(.*)/i, '$1[token]$3')
+/**
+ * Sanitise a URL pathname by splitting into segments, decoding each for
+ * comparison, and redacting any segment that follows a known sentinel pair.
+ *
+ * /teams/accept/<token>  →  /teams/accept/[token]
+ * /agents/pair/<id>      →  /agents/pair/[token]
+ *
+ * Returns the canonical path with the redacted segment and nothing after it.
+ * This is correct: everything after the token is either empty or irrelevant.
+ */
+export function sanitisePathBySegments(pathname: string): string {
+  if (!pathname) return '/'
+  const rawParts = pathname.split('/')
+  const decoded = rawParts.map(decodePathSafely)
+
+  // Sentinel pairs: when these two consecutive segments appear, the next is a token.
+  const SENTINELS: [string, string][] = [
+    ['teams', 'accept'],
+    ['agents', 'pair'],
+  ]
+
+  for (const [a, b] of SENTINELS) {
+    const idx = decoded.findIndex(
+      (seg, i) =>
+        seg.toLowerCase() === a &&
+        decoded[i + 1]?.toLowerCase() === b,
+    )
+    if (idx !== -1 && rawParts[idx + 2] !== undefined) {
+      // Reconstruct the path using the original decoded segments before the
+      // sentinel pair, then the two lowercase sentinel segments, then [token].
+      const prefix = decoded.slice(1, idx).map(s => s)
+      const result = [...prefix, a, b, '[token]']
+      return '/' + result.join('/')
+    }
+  }
+
+  return '/' + decoded.slice(1).join('/')
 }
 
 /** Remove non-allowlisted query params and strip the fragment entirely. */
@@ -47,7 +84,7 @@ export function sanitiseUrl(raw: string): string {
   try {
     const u = new URL(raw, 'https://otpilot.app')
     // Fragment is intentionally dropped (Supabase puts tokens there).
-    return u.origin + sanitisePath(u.pathname) + sanitiseSearch(u.search)
+    return u.origin + sanitisePathBySegments(u.pathname) + sanitiseSearch(u.search)
   } catch {
     return 'https://otpilot.app/'
   }
@@ -57,7 +94,7 @@ export function sanitiseUrl(raw: string): string {
 export function sanitisePath2(raw: string): string {
   try {
     const u = new URL(raw, 'https://otpilot.app')
-    return sanitisePath(u.pathname) + sanitiseSearch(u.search)
+    return sanitisePathBySegments(u.pathname) + sanitiseSearch(u.search)
   } catch {
     return '/'
   }
@@ -90,23 +127,45 @@ export function sanitiseReferrer(referrer: string): string {
 
 // ─── Page type ────────────────────────────────────────────────────────────────
 
-export type PageType = 'landing' | 'guide' | 'comparison' | 'legal' | 'dashboard' | 'auth' | 'agents' | 'other'
+export type PageType =
+  | 'landing'
+  | 'guide'
+  | 'comparison'
+  | 'legal'
+  | 'dashboard'
+  | 'auth'
+  | 'agents'
+  | 'other'
 
 export function getPageType(pathname: string): PageType {
   if (pathname === '/') return 'landing'
   if (pathname.startsWith('/dashboard')) return 'dashboard'
-  // /auth/* but NOT /authy (the comparison page)
   if (pathname.startsWith('/auth/') || pathname === '/auth') return 'auth'
-  if (pathname.startsWith('/agents') || pathname.startsWith('/ai-agents') || pathname.startsWith('/2fa-for-ai-agents')) return 'agents'
+  if (
+    pathname.startsWith('/agents') ||
+    pathname.startsWith('/ai-agents') ||
+    pathname.startsWith('/2fa-for-ai-agents')
+  )
+    return 'agents'
   if (['/privacy', '/tos', '/gdpr', '/refunds', '/security'].includes(pathname)) return 'legal'
-  // Comparison pages: check before guide prefixes (some paths start with guide-ish words)
   if (pathname.includes('-vs-') || pathname.includes('-alternative')) return 'comparison'
-  // Guides: /guides/* or known top-level guide prefixes (see guides.ts)
-  if (pathname.startsWith('/guides/') || pathname.startsWith('/google-') || pathname.startsWith('/authy') ||
-      pathname.startsWith('/1password') || pathname.startsWith('/bitwarden') || pathname.startsWith('/keeper') ||
-      pathname.startsWith('/dashlane') || pathname.startsWith('/lastpass') || pathname.startsWith('/autofill') ||
-      pathname.startsWith('/two-factor') || pathname.startsWith('/totp') || pathname.startsWith('/how-to') ||
-      pathname.startsWith('/authenticator-extension') || pathname.startsWith('/ai-agent-password-manager')) return 'guide'
+  if (
+    pathname.startsWith('/guides/') ||
+    pathname.startsWith('/google-') ||
+    pathname.startsWith('/authy') ||
+    pathname.startsWith('/1password') ||
+    pathname.startsWith('/bitwarden') ||
+    pathname.startsWith('/keeper') ||
+    pathname.startsWith('/dashlane') ||
+    pathname.startsWith('/lastpass') ||
+    pathname.startsWith('/autofill') ||
+    pathname.startsWith('/two-factor') ||
+    pathname.startsWith('/totp') ||
+    pathname.startsWith('/how-to') ||
+    pathname.startsWith('/authenticator-extension') ||
+    pathname.startsWith('/ai-agent-password-manager')
+  )
+    return 'guide'
   return 'other'
 }
 
@@ -132,70 +191,185 @@ function getDataLayer(): unknown[] | null {
   return Array.isArray(g['dataLayer']) ? (g['dataLayer'] as unknown[]) : null
 }
 
-// ─── Measurement state ────────────────────────────────────────────────────────
+// ─── Measurement state (pending | enabled | disabled) ────────────────────────
 
-/**
- * Measurement is enabled when:
- *   - The GA script is loaded (outside EEA, or EEA with Accept), AND
- *   - The user hasn't rejected.
- * track() / trackPageView() are silent until enableMeasurement() is called.
- */
-let _measurementEnabled = false
+type MeasurementState = 'pending' | 'enabled' | 'disabled'
 
-export function isMeasurementEnabled(): boolean { return _measurementEnabled }
+let _state: MeasurementState = 'pending'
+
+/** Buffered calls while state is 'pending'. Max 20 entries. */
+const MAX_BUFFER = 20
+interface BufferedCall {
+  kind: 'event' | 'page_view'
+  event?: string
+  params?: Record<string, unknown>
+  url?: string
+  referrer?: string
+}
+const _pendingBuffer: BufferedCall[] = []
+
+export function isMeasurementEnabled(): boolean { return _state === 'enabled' }
+export function getMeasurementState(): MeasurementState { return _state }
 
 /** Set measurement state directly — for unit tests only. */
-export function _setMeasurementEnabledForTest(v: boolean) { _measurementEnabled = v }
+export function _setMeasurementStateForTest(s: MeasurementState) {
+  _state = s
+  _pendingBuffer.length = 0
+  _lastPageLocation = '' // reset consecutive page_view dedupe
+}
+
+// ─── Last page_view dedup ─────────────────────────────────────────────────────
+
+/** Deduplicate consecutive page_view calls for the same sanitised location. */
+let _lastPageLocation = ''
+
+// ─── enableMeasurement ───────────────────────────────────────────────────────
 
 /**
- * Load the GA script (if not already loaded), set safe page context, and send
- * the current page_view. Called by:
+ * Enable measurement: set safe page context, load the GA script (once), and
+ * flush the pending buffer. Idempotent: calling it again only issues a consent
+ * update (the script and config are skipped).
+ *
+ * Called by:
+ *   - main.tsx on startup when outside EEA or when a 'granted' choice is saved.
  *   - ConsentBanner's Accept handler.
- *   - main.tsx on startup when a 'granted' choice is already saved.
- *   - main.tsx on startup when outside the EEA (geo-based decision in the hook).
+ *   - resolveConsent() (the shared promise).
  */
 export function enableMeasurement(gaId: string) {
   if (!isBrowser()) return
-  _measurementEnabled = true
+
+  if (_state === 'enabled') {
+    // Already running: just refresh the consent grant (idempotent).
+    const gtag = getGtag()
+    if (gtag) {
+      gtag('consent', 'update', {
+        analytics_storage: 'granted',
+        ad_storage: 'denied',
+        ad_user_data: 'denied',
+        ad_personalization: 'denied',
+      })
+    }
+    return
+  }
+
+  _state = 'enabled'
+
   const gtag = getGtag()
   const dl = getDataLayer()
+
   if (!gtag && !dl) return
 
-  // 1. Update consent to granted.
   const consentUpdate = {
     analytics_storage: 'granted',
     ad_storage: 'denied',
     ad_user_data: 'denied',
     ad_personalization: 'denied',
   }
+
   if (gtag) {
     gtag('consent', 'update', consentUpdate)
-    // 2. Set safe page context BEFORE config so the first hit is clean.
-    const loc = isBrowser() ? (g['location'] as Location | undefined) : undefined
+
+    // Set safe page context BEFORE config so the first hit uses clean values.
+    const loc = g['location'] as Location | undefined
     if (loc) {
       const safeLocation = sanitiseUrl(loc.href)
-      const safeRef = sanitiseReferrer(String((g['document'] as Document | undefined)?.referrer ?? ''))
-      gtag('set', {
-        page_location: safeLocation,
-        page_referrer: safeRef,
-      })
+      const safeRef = sanitiseReferrer(
+        String((g['document'] as Document | undefined)?.referrer ?? ''),
+      )
+      gtag('set', { page_location: safeLocation, page_referrer: safeRef })
     }
-    // 3. Config (no page_view — we fire it ourselves below).
+
+    // Config (no auto page_view — we fire it ourselves).
     gtag('js', new Date())
     gtag('config', gaId, { send_page_view: false, history_based_change: false })
-    // 4. Load the script if not already present.
+
+    // Load the script once.
     if (!(g['__otpilotGaLoaded'] as boolean)) {
       g['__otpilotGaLoaded'] = true
-      const s = document.createElement('script')
+      const s = (g['document'] as Document).createElement('script')
       s.async = true
       s.src = `https://www.googletagmanager.com/gtag/js?id=${gaId}`
-      document.head.appendChild(s)
+      ;(g['document'] as Document).head.appendChild(s)
     }
-    // 5. Send the page_view for the current page.
-    trackPageView(isBrowser() ? (g['location'] as Location).href : 'https://otpilot.app/')
   } else if (dl) {
     dl.push({ event: 'consent', consentArg: 'update', ...consentUpdate })
   }
+
+  // Flush the pending buffer in order.
+  const toFlush = _pendingBuffer.splice(0)
+  for (const call of toFlush) {
+    if (call.kind === 'page_view') {
+      _trackPageViewNow(call.url ?? '', call.referrer)
+    } else if (call.event) {
+      _trackEventNow(call.event, call.params)
+    }
+  }
+}
+
+export function disableMeasurement() {
+  _state = 'disabled'
+  _pendingBuffer.length = 0
+}
+
+// ─── Internal emit helpers (bypass state check) ───────────────────────────────
+
+function _trackEventNow(event: string, params?: Record<string, unknown>) {
+  const gtag = getGtag()
+  if (!gtag) return
+  gtag('event', event, params ?? {})
+}
+
+function _trackPageViewNow(url: string, referrer?: string) {
+  const gtag = getGtag()
+  if (!gtag) return
+  const safe = sanitiseUrl(url)
+  if (safe === _lastPageLocation) return // consecutive dedupe
+  _lastPageLocation = safe
+  const safeU = new URL(safe, 'https://otpilot.app')
+  const safePath = sanitisePath2(safeU.pathname + safeU.search)
+  const pageType = getPageType(safeU.pathname)
+  const safeRef = sanitiseReferrer(
+    referrer ?? (isBrowser() ? String((g['document'] as Document | undefined)?.referrer ?? '') : ''),
+  )
+  gtag('set', { page_location: safe, page_path: safePath, page_referrer: safeRef })
+  gtag('event', 'page_view', {
+    page_location: safe,
+    page_path: safePath,
+    page_referrer: safeRef,
+    page_type: pageType,
+  })
+}
+
+// ─── Public page_view + event API ─────────────────────────────────────────────
+
+export function trackPageView(url: string, referrer?: string) {
+  if (_state === 'disabled') return
+  if (_state === 'pending') {
+    if (_pendingBuffer.length < MAX_BUFFER) {
+      _pendingBuffer.push({ kind: 'page_view', url, referrer })
+    }
+    return
+  }
+  _trackPageViewNow(url, referrer)
+}
+
+export function track(event: string, params?: Record<string, unknown>) {
+  if (_state === 'disabled') return
+  if (_state === 'pending') {
+    if (_pendingBuffer.length < MAX_BUFFER) {
+      _pendingBuffer.push({ kind: 'event', event, params })
+    }
+    return
+  }
+  _trackEventNow(event, params)
+}
+
+// ─── User property ────────────────────────────────────────────────────────────
+
+export function setUserPlan(plan: string) {
+  const gtag = getGtag()
+  if (!gtag) return
+  gtag('set', 'user_properties', { plan })
 }
 
 // ─── Consent ─────────────────────────────────────────────────────────────────
@@ -246,7 +420,6 @@ export function applyConsent(choice: 'granted' | 'denied') {
   if (!gtag && !dl) return
   const update = {
     analytics_storage: choice,
-    // Ads storage is always denied (no ads).
     ad_storage: 'denied',
     ad_user_data: 'denied',
     ad_personalization: 'denied',
@@ -259,61 +432,97 @@ export function applyConsent(choice: 'granted' | 'denied') {
   saveConsentChoice(choice)
 }
 
-// ─── Page view ────────────────────────────────────────────────────────────────
+// ─── EEA/UK/CH detection ──────────────────────────────────────────────────────
 
-export function trackPageView(url: string, referrer?: string) {
-  if (!_measurementEnabled) return
-  const gtag = getGtag()
-  if (!gtag) return
-  const safe = sanitiseUrl(url)
-  const safeU = new URL(safe, 'https://otpilot.app')
-  const safePath = sanitisePath2(safeU.pathname + safeU.search)
-  const pageType = getPageType(safeU.pathname)
-  const safeRef = sanitiseReferrer(
-    referrer ?? (isBrowser() ? String((g['document'] as Document | undefined)?.referrer ?? '') : '')
-  )
-  // Fix page_location, page_path and page_referrer globally so all subsequent
-  // events (including those fired by gtag automatically) use safe values.
-  gtag('set', {
-    page_location: safe,
-    page_path: safePath,
-    page_referrer: safeRef,
-  })
-  gtag('event', 'page_view', {
-    page_location: safe,
-    page_path: safePath,
-    page_referrer: safeRef,
-    page_type: pageType,
-  })
+/** Countries that require the consent banner (EEA + UK + CH). */
+const CONSENT_COUNTRIES = new Set([
+  // EU member states
+  'AT', 'BE', 'BG', 'CY', 'CZ', 'DE', 'DK', 'EE', 'ES', 'FI', 'FR', 'GR',
+  'HR', 'HU', 'IE', 'IT', 'LT', 'LU', 'LV', 'MT', 'NL', 'PL', 'PT', 'RO',
+  'SE', 'SI', 'SK',
+  // EEA non-EU
+  'IS', 'LI', 'NO',
+  // UK and Switzerland
+  'GB', 'CH',
+])
+
+/** Country code is valid if it is exactly two uppercase ASCII letters. */
+export function isValidCountryCode(code: string | null | undefined): code is string {
+  return typeof code === 'string' && /^[A-Z]{2}$/.test(code)
 }
 
-// ─── Generic event ────────────────────────────────────────────────────────────
-
-export function track(event: string, params?: Record<string, unknown>) {
-  if (!_measurementEnabled) return
-  const gtag = getGtag()
-  if (!gtag) return
-  gtag('event', event, params ?? {})
+/** Returns true if the visitor is in the EU/EEA/UK/CH based on country code. */
+export function isConsentRequired(country: string | null | undefined): boolean {
+  const upper = typeof country === 'string' ? country.toUpperCase() : ''
+  if (!isValidCountryCode(upper)) return isConsentRequiredByTimezone()
+  return CONSENT_COUNTRIES.has(upper)
 }
 
-// ─── User property ────────────────────────────────────────────────────────────
-
-export function setUserPlan(plan: string) {
-  const gtag = getGtag()
-  if (!gtag) return
-  gtag('set', 'user_properties', { plan })
+/** Fallback: infer from IANA timezone (Europe/*) when no country code is available. */
+export function isConsentRequiredByTimezone(): boolean {
+  if (typeof Intl === 'undefined') return false
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return tz.startsWith('Europe/')
+  } catch {
+    return false
+  }
 }
+
+// ─── Shared geo + consent decision (one promise, shared by main.tsx + banner) ─
+
+/**
+ * Resolves to 'required' | 'not-required' based on geo (1.5 s timeout,
+ * includes response body read) with timezone as fallback.
+ *
+ * Valid country code = exactly two uppercase ASCII letters (after normalisation).
+ * Any other value → timezone fallback.
+ *
+ * The promise is created lazily once and shared between main.tsx and
+ * ConsentBanner so geo is fetched exactly once per page load.
+ */
+let _geoPromise: Promise<'required' | 'not-required'> | null = null
+
+export function resolveConsent(): Promise<'required' | 'not-required'> {
+  if (_geoPromise) return _geoPromise
+  _geoPromise = (async () => {
+    try {
+      const ctrl = new AbortController()
+      // Timeout covers both the network request and the JSON body read.
+      const tid = setTimeout(() => ctrl.abort(), 1500)
+      const r = await fetch('/api/geo', { signal: ctrl.signal })
+      clearTimeout(tid)
+      if (r.ok) {
+        const j = await r.json()
+        const raw: unknown = j?.country
+        const country = typeof raw === 'string' ? raw.toUpperCase() : null
+        if (isValidCountryCode(country)) {
+          return CONSENT_COUNTRIES.has(country) ? 'required' : 'not-required'
+        }
+      }
+    } catch {
+      // Timeout, network error, or JSON parse failure — fall through to timezone.
+    }
+    return isConsentRequiredByTimezone() ? 'required' : 'not-required'
+  })()
+  return _geoPromise
+}
+
+/** Reset the shared geo promise — for unit tests only. */
+export function _resetGeoPromiseForTest() { _geoPromise = null }
 
 // ─── Auth event: sign_up / login (shared classifier) ─────────────────────────
 
 /**
  * Shared classifier for sign_up / login analytics events.
- * Called with a successful sync-user response anywhere it runs:
- * DashboardLayout, AgentConnect, AcceptInvite.
  *
- * Deduplication: keyed on `userId + lastSignInAt` in localStorage.
- * This covers the same session across tabs and pages, without silencing
- * the next real sign-in.
+ * Deduplication: keyed on `userId + lastSignInAt` in localStorage, max 5 keys
+ * kept (pruned when over limit). All storage access is in try/catch; the
+ * function never throws.
+ *
+ * Returns 'buffered' when measurement is pending (the event is buffered),
+ * 'sent' when it was delivered (or will be on flush), 'skipped' when deduped
+ * or disabled, so callers can mark the dedup key accordingly.
  */
 export function classifyAndTrackAuth(
   userId: string,
@@ -321,15 +530,41 @@ export function classifyAndTrackAuth(
   isNewUser: boolean,
   trialActive: boolean,
   trialEndsAt: string | null | undefined,
-) {
+): 'sent' | 'buffered' | 'skipped' {
+  if (_state === 'disabled') return 'skipped'
+
+  // ── dedupe ──────────────────────────────────────────────────────────────────
   const ls = getLocalStorage()
-  if (!ls) return
-  const dedupKey = 'otpilot_auth_sent'
+  const SENT_PREFIX = 'otpilot_auth_sent:'
+  const MAX_KEYS = 5
   const sessionKey = `${userId}:${lastSignInAt ?? ''}`
-  if (ls.getItem(dedupKey) === sessionKey) return
-  ls.setItem(dedupKey, sessionKey)
+  const storageKey = `${SENT_PREFIX}${sessionKey}`
+
+  try {
+    if (ls?.getItem(storageKey) !== null) return 'skipped'
+    // Write first (before tracking) to prevent double-firing in concurrent calls.
+    ls?.setItem(storageKey, '1')
+    // Prune old keys to stay under MAX_KEYS.
+    if (ls) {
+      const allKeys: string[] = []
+      for (let i = 0; i < ls.length; i++) {
+        const k = ls.key(i)
+        if (k?.startsWith(SENT_PREFIX)) allKeys.push(k)
+      }
+      if (allKeys.length > MAX_KEYS) {
+        // Remove oldest (first found — there's no timestamp, so just trim to MAX_KEYS).
+        for (const k of allKeys.slice(0, allKeys.length - MAX_KEYS)) {
+          ls.removeItem(k)
+        }
+      }
+    }
+  } catch { /* storage unavailable */ }
+
+  // ── classify + track ────────────────────────────────────────────────────────
   const ss = getSessionStorage()
-  const method = (ss?.getItem('otpilot_signin_method') as 'google' | 'email' | null) ?? 'email'
+  const method =
+    (ss?.getItem('otpilot_signin_method') as 'google' | 'email' | null) ?? 'email'
+
   if (isNewUser) {
     track('sign_up', { method })
     if (trialActive && trialEndsAt) {
@@ -338,24 +573,24 @@ export function classifyAndTrackAuth(
   } else {
     track('login', { method })
   }
+
+  return _state === 'pending' ? 'buffered' : 'sent'
 }
 
 // ─── Purchase return handler ──────────────────────────────────────────────────
 
-/**
- * Valid Stripe Checkout session id: cs_(test|live)_<alphanum>.
- */
+/** Valid Stripe Checkout session id: cs_(test|live)_<alphanum>. */
 const CS_ID_RE = /^cs_(test|live)_[A-Za-z0-9]+$/
 
 export type PurchasePending = {
-  session_id: string   // the id the server gave us at checkout creation
+  session_id: string
   plan: string
   billing_period: string
   value: number
 }
 
 const PENDING_KEY = 'otpilot_checkout_pending'
-const SENT_KEY = 'otpilot_purchase_sent'
+const PURCHASE_SENT_KEY = 'otpilot_purchase_sent'
 
 export function savePurchasePending(pending: PurchasePending) {
   try { getLocalStorage()?.setItem(PENDING_KEY, JSON.stringify(pending)) } catch { /* ignore */ }
@@ -365,8 +600,12 @@ export function savePurchasePending(pending: PurchasePending) {
  * Handle a Stripe Checkout return: validate the session_id from the URL
  * against the pending record, dedupe, fire purchase, and clean the URL.
  *
+ * URL cleaning: session_id and upgraded are removed; all other params (including
+ * utm_*) and the hash are preserved.
+ *
  * @param searchParams  Current URL search string (window.location.search)
- * @param navigate      Function to update the URL (router's navigate or history.replaceState wrapper)
+ * @param replaceUrl    Called with the cleaned query string ('' if none remain).
+ *                      The caller is responsible for preserving location.hash.
  * @returns true if a purchase event was fired
  */
 export function handlePurchaseReturn(
@@ -392,14 +631,19 @@ export function handlePurchaseReturn(
     if (raw) pending = JSON.parse(raw) as PurchasePending
   } catch { /* ignore */ }
 
-  if (!pending) return false
-  // Verify this session_id matches what we initiated.
-  if (pending.session_id !== sessionId) return false
+  if (!pending || pending.session_id !== sessionId) return false
 
   // Deduplicate by session id.
   let sentIds: string[] = []
-  try { sentIds = JSON.parse(getLocalStorage()?.getItem(SENT_KEY) ?? '[]') } catch { /* ignore */ }
+  try {
+    sentIds = JSON.parse(getLocalStorage()?.getItem(PURCHASE_SENT_KEY) ?? '[]')
+  } catch { /* ignore */ }
   if (sentIds.includes(sessionId)) return false
+
+  // Record as sent before tracking to prevent races.
+  sentIds.push(sessionId)
+  try { getLocalStorage()?.setItem(PURCHASE_SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
+  try { getLocalStorage()?.removeItem(PENDING_KEY) } catch { /* ignore */ }
 
   track('purchase', {
     transaction_id: sessionId,
@@ -409,38 +653,5 @@ export function handlePurchaseReturn(
     billing_period: pending.billing_period,
   })
 
-  sentIds.push(sessionId)
-  try { getLocalStorage()?.setItem(SENT_KEY, JSON.stringify(sentIds.slice(-20))) } catch { /* ignore */ }
-  try { getLocalStorage()?.removeItem(PENDING_KEY) } catch { /* ignore */ }
   return true
-}
-
-// ─── EEA/UK/CH detection for consent banner ──────────────────────────────────
-
-/** Countries that require the consent banner (EEA + UK + CH). */
-const CONSENT_COUNTRIES = new Set([
-  // EU member states
-  'AT','BE','BG','CY','CZ','DE','DK','EE','ES','FI','FR','GR','HR','HU',
-  'IE','IT','LT','LU','LV','MT','NL','PL','PT','RO','SE','SI','SK',
-  // EEA non-EU
-  'IS','LI','NO',
-  // UK and Switzerland
-  'GB','CH',
-])
-
-/** Returns true if the visitor is in the EU/EEA/UK/CH based on country code. */
-export function isConsentRequired(country: string | null | undefined): boolean {
-  if (!country) return isConsentRequiredByTimezone()
-  return CONSENT_COUNTRIES.has(country.toUpperCase())
-}
-
-/** Fallback: infer from IANA timezone (Europe/*) when no country code is available. */
-export function isConsentRequiredByTimezone(): boolean {
-  if (typeof Intl === 'undefined') return false
-  try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-    return tz.startsWith('Europe/')
-  } catch {
-    return false
-  }
 }

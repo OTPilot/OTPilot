@@ -3,28 +3,29 @@
  *
  * Basic consent: the GA script is not loaded until Accept.
  *
- * Opening the banner ("Cookie settings") shows it without geo and without
- * changing any saved choice. The choice is updated only when the user clicks
- * Accept or Reject.
+ * Opening the banner ("Cookie settings") shows it without changing any saved
+ * choice. The choice is updated only when the user clicks Accept or Reject.
+ *
+ * Uses the shared resolveConsent() promise so geo is fetched exactly once
+ * per page load (shared with main.tsx).
  *
  * Accept:
  *   - Saves 'granted', calls enableMeasurement(gaId).
- *   - If GA was already running (prior Accept in this session), issues a
- *     consent update to 'granted' (no reload needed).
+ *   - If GA was already running (prior Accept in this session), enableMeasurement
+ *     is idempotent: it only issues a consent update.
  *
  * Reject:
- *   - Saves 'denied', deletes _ga* cookies.
- *   - If GA is currently running (measurement was enabled this session),
- *     reloads the page so the script stops executing.
- *   - If GA was never loaded, nothing else to do.
+ *   - Saves 'denied', calls disableMeasurement(), deletes _ga* cookies.
+ *   - Reloads if GA is currently running (stops the script).
+ *   - Otherwise just hides.
  */
 import { useEffect, useState, useCallback } from 'react'
 import {
   enableMeasurement,
+  disableMeasurement,
   applyConsent,
   isMeasurementEnabled,
-  isConsentRequired,
-  isConsentRequiredByTimezone,
+  resolveConsent,
   readConsentChoice,
   saveConsentChoice,
 } from '../lib/analytics'
@@ -68,20 +69,22 @@ export default function ConsentBanner() {
     saveConsentChoice('granted')
     const gaId = w['__otpilotGaId'] as string | undefined
     if (gaId) {
+      // enableMeasurement is idempotent: safe to call even if already enabled.
       enableMeasurement(gaId)
     } else {
-      // GA already loaded (outside-EEA first visit): just update consent.
       applyConsent('granted')
     }
     hide()
   }, [hide])
 
   const reject = useCallback(() => {
+    const wasEnabled = isMeasurementEnabled()
     saveConsentChoice('denied')
+    disableMeasurement()
     applyConsent('denied')
     deleteGaCookies()
-    // If measurement was already running this session, reload to stop it.
-    if (isMeasurementEnabled()) {
+    // If GA was already running this session, reload to stop the script.
+    if (wasEnabled) {
       window.location.reload()
     } else {
       hide()
@@ -90,7 +93,7 @@ export default function ConsentBanner() {
 
   // Register __otpilotOpenConsent once.
   // Opening the banner does NOT clear the saved choice — it shows the banner
-  // so the user can change their mind and click Accept or Reject.
+  // so the user can change their mind.
   useEffect(() => {
     w['__otpilotOpenConsent'] = () => setState('visible')
   }, [])
@@ -100,27 +103,15 @@ export default function ConsentBanner() {
 
     let cancelled = false
 
-    // Geo-first: ask /api/geo with a 1.5 s timeout.
-    // Timezone is only the fallback when geo fails or returns no country.
-    const ctrl = new AbortController()
-    const tid = setTimeout(() => ctrl.abort(), 1500)
+    // Use the shared geo promise (fetched once, shared with main.tsx).
+    resolveConsent().then((result) => {
+      if (cancelled) return
+      // Recheck in case the user accepted via a banner opened programmatically.
+      if (readConsentChoice() !== null) { setState('hidden'); return }
+      setState(result === 'required' ? 'visible' : 'hidden')
+    })
 
-    fetch('/api/geo', { signal: ctrl.signal })
-      .then((r) => r.json())
-      .then(({ country }: { country: string | null }) => {
-        clearTimeout(tid)
-        if (cancelled) return
-        if (readConsentChoice() !== null) { setState('hidden'); return }
-        setState(isConsentRequired(country) ? 'visible' : 'hidden')
-      })
-      .catch(() => {
-        // Timeout or network error: fall back to timezone.
-        if (cancelled) return
-        if (readConsentChoice() !== null) { setState('hidden'); return }
-        setState(isConsentRequiredByTimezone() ? 'visible' : 'hidden')
-      })
-
-    return () => { cancelled = true; ctrl.abort() }
+    return () => { cancelled = true }
   }, [state])
 
   if (state !== 'visible') return null

@@ -31,17 +31,19 @@ export default function DashboardLayout() {
   useEffect(() => { noteAccount(queryClient, user?.id) }, [user?.id, queryClient])
 
   // Handle Stripe Checkout return: validate session_id, fire purchase, clean URL.
+  // Preserves the hash (e.g. #section) and any surviving query params.
   useEffect(() => {
     if (!search.includes('upgraded=1') && !search.includes('session_id=')) return
     handlePurchaseReturn(search, (qs) => {
       const newSearch = qs ? `?${qs}` : ''
       navigate(
-        { pathname: window.location.pathname, search: newSearch },
+        { pathname: window.location.pathname, search: newSearch, hash: window.location.hash },
         { replace: true },
       )
     })
+  // Run whenever the query string changes (e.g. navigating to ?upgraded=1).
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [search])
 
   // Hide Billing from team members who aren't the owner (the owner manages billing).
   const { data: me } = useQuery<UserData>({

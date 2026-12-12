@@ -740,18 +740,33 @@ fn hex_encode(bytes: &[u8]) -> String {
 /// - Does not duplicate if `session_id` is already a parameter.
 /// - Inserts before the fragment (`#`), if any.
 fn append_session_id(url: &str) -> String {
-    // Split off any fragment.
+    // Split off any fragment before touching the query.
     let (base_and_query, fragment) = if let Some(i) = url.find('#') {
         (&url[..i], &url[i..])
     } else {
         (url, "")
     };
-    // Skip if already present.
-    if base_and_query.contains("session_id=") {
+    // Split base from existing query string.
+    let (base, query) = if let Some(i) = base_and_query.find('?') {
+        (&base_and_query[..i], &base_and_query[i + 1..])
+    } else {
+        (base_and_query, "")
+    };
+    // Parse the query string and check using the key name, not a substring.
+    let already_set = query
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(k, _)| k == "session_id");
+    if already_set {
         return url.to_string();
     }
-    let sep = if base_and_query.contains('?') { '&' } else { '?' };
-    format!("{base_and_query}{sep}session_id={{CHECKOUT_SESSION_ID}}{fragment}")
+    let sep = if query.is_empty() { '?' } else { '&' };
+    let query_part = if query.is_empty() {
+        String::new()
+    } else {
+        format!("?{query}")
+    };
+    format!("{base}{query_part}{sep}session_id={{CHECKOUT_SESSION_ID}}{fragment}")
 }
 
 #[cfg(all(test, feature = "db-tests"))]

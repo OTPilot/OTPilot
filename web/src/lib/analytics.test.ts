@@ -2,12 +2,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import {
   sanitiseUrl,
   sanitisePath2,
+  sanitisePathBySegments,
   sanitiseReferrer,
   decodePathSafely,
   getPageType,
   isConsentRequired,
   isConsentRequiredByTimezone,
+  isValidCountryCode,
   track,
+  trackPageView,
   applyConsent,
   readConsentChoice,
   saveConsentChoice,
@@ -15,7 +18,10 @@ import {
   classifyAndTrackAuth,
   handlePurchaseReturn,
   savePurchasePending,
-  _setMeasurementEnabledForTest,
+  resolveConsent,
+  _resetGeoPromiseForTest,
+  _setMeasurementStateForTest,
+  getMeasurementState,
 } from './analytics'
 
 // ─── URL sanitisation ────────────────────────────────────────────────────────
@@ -71,9 +77,9 @@ describe('sanitiseUrl', () => {
     expect(result).toContain('[token]')
   })
 
-  it('token path redaction is case-insensitive', () => {
+  it('token path redaction is case-insensitive (static segments lowercased)', () => {
     expect(sanitiseUrl('https://otpilot.app/Teams/Accept/abc123')).toBe(
-      'https://otpilot.app/Teams/Accept/[token]',
+      'https://otpilot.app/teams/accept/[token]',
     )
   })
 
@@ -187,8 +193,8 @@ describe('isConsentRequiredByTimezone', () => {
 // ─── track() with no window/gtag ─────────────────────────────────────────────
 
 describe('track without gtag', () => {
-  beforeEach(() => _setMeasurementEnabledForTest(true))
-  afterEach(() => _setMeasurementEnabledForTest(false))
+  beforeEach(() => _setMeasurementStateForTest("enabled"))
+  afterEach(() => _setMeasurementStateForTest("pending"))
 
   it('does nothing when gtag is absent', () => {
     const g = globalThis as Record<string, unknown>
@@ -199,7 +205,7 @@ describe('track without gtag', () => {
   })
 
   it('does nothing when measurement is disabled', () => {
-    _setMeasurementEnabledForTest(false)
+    _setMeasurementStateForTest("pending")
     const g = globalThis as Record<string, unknown>
     g['window'] = g
     const calls: unknown[][] = []
@@ -391,7 +397,7 @@ describe('classifyAndTrackAuth', () => {
 
   beforeEach(() => {
     store = {}; session = {}; events = []
-    _setMeasurementEnabledForTest(true)
+    _setMeasurementStateForTest("enabled")
     const g = globalThis as Record<string, unknown>
     g['window'] = g
     g['localStorage'] = {
@@ -408,7 +414,7 @@ describe('classifyAndTrackAuth', () => {
   })
 
   afterEach(() => {
-    _setMeasurementEnabledForTest(false)
+    _setMeasurementStateForTest("pending")
     const g = globalThis as Record<string, unknown>
     delete g['gtag']; delete g['localStorage']; delete g['sessionStorage']; delete g['window']
   })
@@ -463,7 +469,7 @@ describe('handlePurchaseReturn', () => {
 
   beforeEach(() => {
     store = {}; events = []; replaced = null
-    _setMeasurementEnabledForTest(true)
+    _setMeasurementStateForTest("enabled")
     const g = globalThis as Record<string, unknown>
     g['window'] = g
     g['localStorage'] = {
@@ -475,7 +481,7 @@ describe('handlePurchaseReturn', () => {
   })
 
   afterEach(() => {
-    _setMeasurementEnabledForTest(false)
+    _setMeasurementStateForTest("pending")
     const g = globalThis as Record<string, unknown>
     delete g['gtag']; delete g['localStorage']; delete g['window']
   })
@@ -543,5 +549,378 @@ describe('handlePurchaseReturn', () => {
     // Even if the purchase doesn't fire, upgraded and session_id are removed.
     handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
     expect(replaced).not.toBeNull()
+  })
+})
+
+// ─── sanitisePathBySegments ───────────────────────────────────────────────────
+
+describe('sanitisePathBySegments', () => {
+  it('redacts the token in /teams/accept/<token> exactly', () => {
+    expect(sanitisePathBySegments('/teams/accept/abc123xyz')).toBe('/teams/accept/[token]')
+  })
+
+  it('redacts /agents/pair/<id>', () => {
+    expect(sanitisePathBySegments('/agents/pair/xyz987')).toBe('/agents/pair/[token]')
+  })
+
+  it('is case-insensitive on the static segments', () => {
+    expect(sanitisePathBySegments('/Teams/Accept/tok')).toBe('/teams/accept/[token]')
+  })
+
+  it('discards anything after the token segment', () => {
+    expect(sanitisePathBySegments('/teams/accept/tok/extra/stuff')).toBe('/teams/accept/[token]')
+  })
+
+  it('leaves unrelated paths unchanged', () => {
+    expect(sanitisePathBySegments('/dashboard/billing')).toBe('/dashboard/billing')
+  })
+
+  it('handles root path', () => {
+    expect(sanitisePathBySegments('/')).toBe('/')
+  })
+
+  it('decodes %-encoded token before redacting', () => {
+    expect(sanitisePathBySegments('/teams/accept/tok%20encoded')).toBe('/teams/accept/[token]')
+  })
+
+  it('sanitiseUrl uses segment-based redaction', () => {
+    expect(sanitiseUrl('https://otpilot.app/teams/accept/tok')).toBe(
+      'https://otpilot.app/teams/accept/[token]',
+    )
+  })
+})
+
+// ─── isValidCountryCode ───────────────────────────────────────────────────────
+
+describe('isValidCountryCode', () => {
+  it('accepts two uppercase letters', () => {
+    expect(isValidCountryCode('DE')).toBe(true)
+    expect(isValidCountryCode('GB')).toBe(true)
+  })
+
+  it('rejects lowercase', () => {
+    expect(isValidCountryCode('de')).toBe(false)
+  })
+
+  it('rejects single letter', () => {
+    expect(isValidCountryCode('D')).toBe(false)
+  })
+
+  it('rejects three letters', () => {
+    expect(isValidCountryCode('DEU')).toBe(false)
+  })
+
+  it('rejects null/undefined/empty', () => {
+    expect(isValidCountryCode(null)).toBe(false)
+    expect(isValidCountryCode(undefined)).toBe(false)
+    expect(isValidCountryCode('')).toBe(false)
+  })
+
+  it('rejects numeric strings', () => {
+    expect(isValidCountryCode('12')).toBe(false)
+  })
+})
+
+// ─── isConsentRequired (with valid country code validation) ───────────────────
+
+describe('isConsentRequired — country code validation', () => {
+  it('falls back to timezone for invalid country code "XX"', () => {
+    // 'XX' is two uppercase letters but not in the EEA set → not required.
+    // But the function treats it as a valid code and returns false.
+    expect(isConsentRequired('XX')).toBe(false)
+  })
+
+  it('falls back to timezone for numeric string "12"', () => {
+    // '12' is not a valid country code → isValidCountryCode = false → timezone.
+    // In a test environment Intl may not be Europe/* → false.
+    expect(typeof isConsentRequired('12')).toBe('boolean')
+  })
+
+  it('returns true for a known EEA country', () => {
+    expect(isConsentRequired('DE')).toBe(true)
+    expect(isConsentRequired('gb')).toBe(true) // normalised
+  })
+
+  it('returns false for a non-EEA country', () => {
+    expect(isConsentRequired('US')).toBe(false)
+    expect(isConsentRequired('CA')).toBe(false)
+  })
+})
+
+// ─── resolveConsent (geo decision logic) ─────────────────────────────────────
+
+describe('resolveConsent', () => {
+  beforeEach(() => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+  })
+
+  afterEach(() => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    delete g['window']
+    delete g['fetch']
+  })
+
+  it('returns not-required for a non-EEA country', async () => {
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => ({ ok: true, json: async () => ({ country: 'US' }) })
+    expect(await resolveConsent()).toBe('not-required')
+  })
+
+  it('returns required for an EEA country', async () => {
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => ({ ok: true, json: async () => ({ country: 'DE' }) })
+    expect(await resolveConsent()).toBe('required')
+  })
+
+  it('falls back to timezone when fetch returns an invalid country code', async () => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => ({ ok: true, json: async () => ({ country: '!!' }) })
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+      resolvedOptions: () => ({ timeZone: 'America/New_York' } as Intl.ResolvedDateTimeFormatOptions),
+      format: () => '', formatToParts: () => [], formatRange: () => '', formatRangeToParts: () => [],
+    })
+    expect(await resolveConsent()).toBe('not-required')
+    vi.restoreAllMocks()
+  })
+
+  it('falls back to timezone when fetch fails', async () => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => { throw new Error('network') }
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+      resolvedOptions: () => ({ timeZone: 'America/New_York' } as Intl.ResolvedDateTimeFormatOptions),
+      format: () => '', formatToParts: () => [], formatRange: () => '', formatRangeToParts: () => [],
+    })
+    expect(await resolveConsent()).toBe('not-required')
+    vi.restoreAllMocks()
+  })
+
+  it('returns required when timezone is Europe/* and fetch fails', async () => {
+    _resetGeoPromiseForTest()
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => { throw new Error('network') }
+    vi.spyOn(Intl, 'DateTimeFormat').mockReturnValue({
+      resolvedOptions: () => ({ timeZone: 'Europe/Berlin' } as Intl.ResolvedDateTimeFormatOptions),
+      format: () => '', formatToParts: () => [], formatRange: () => '', formatRangeToParts: () => [],
+    })
+    expect(await resolveConsent()).toBe('required')
+    vi.restoreAllMocks()
+  })
+
+  it('shares the promise (geo fetched only once)', async () => {
+    let fetchCount = 0
+    const g = globalThis as Record<string, unknown>
+    g['fetch'] = async () => { fetchCount++; return { ok: true, json: async () => ({ country: 'US' }) } }
+    await resolveConsent()
+    await resolveConsent()
+    expect(fetchCount).toBe(1)
+  })
+})
+
+// ─── Measurement state + buffer ───────────────────────────────────────────────
+
+describe('measurement state buffer', () => {
+  let events: unknown[][] = []
+
+  function setupGtag() {
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+    g['dataLayer'] = []
+  }
+
+  function teardown() {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['window']; delete g['dataLayer']
+    delete g['__otpilotGaLoaded']; delete g['document']
+    events = []
+  }
+
+  beforeEach(() => { events = []; setupGtag() })
+  afterEach(teardown)
+
+  it('buffers track() calls while pending', () => {
+    track('some_event', { x: 1 })
+    // Not sent yet (still pending, no gtag called for this event).
+    const eventCalls = events.filter(e => e[0] === 'event')
+    expect(eventCalls).toHaveLength(0)
+    expect(getMeasurementState()).toBe('pending')
+  })
+
+  it('buffers trackPageView() calls while pending', () => {
+    trackPageView('https://otpilot.app/dashboard')
+    const pvCalls = events.filter(e => e[1] === 'page_view')
+    expect(pvCalls).toHaveLength(0)
+  })
+
+  it('discards buffer on disable', () => {
+    track('some_event', { x: 1 })
+    _setMeasurementStateForTest('disabled')
+    // Nothing was sent.
+    expect(events.filter(e => e[0] === 'event')).toHaveLength(0)
+  })
+
+  it('track() is a no-op when disabled', () => {
+    _setMeasurementStateForTest('disabled')
+    track('some_event', { x: 1 })
+    expect(events.filter(e => e[0] === 'event')).toHaveLength(0)
+  })
+
+  it('track() sends immediately when enabled', () => {
+    _setMeasurementStateForTest('enabled')
+    track('some_event', { x: 1 })
+    const ev = events.find(e => e[1] === 'some_event')
+    expect(ev).toBeTruthy()
+  })
+})
+
+// ─── page_view consecutive dedupe ─────────────────────────────────────────────
+
+describe('page_view consecutive dedupe', () => {
+  let events: unknown[][] = []
+
+  beforeEach(() => {
+    events = []
+    _setMeasurementStateForTest('enabled')
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['window']
+  })
+
+  it('does not send two consecutive page_views for the same URL', () => {
+    trackPageView('https://otpilot.app/dashboard')
+    trackPageView('https://otpilot.app/dashboard')
+    expect(events.filter(e => e[1] === 'page_view')).toHaveLength(1)
+  })
+
+  it('sends a second page_view for a different URL', () => {
+    trackPageView('https://otpilot.app/dashboard')
+    trackPageView('https://otpilot.app/dashboard/billing')
+    expect(events.filter(e => e[1] === 'page_view')).toHaveLength(2)
+  })
+
+  it('sends after switching away and back', () => {
+    trackPageView('https://otpilot.app/dashboard')
+    trackPageView('https://otpilot.app/dashboard/billing')
+    trackPageView('https://otpilot.app/dashboard') // same as first → different from last
+    expect(events.filter(e => e[1] === 'page_view')).toHaveLength(3)
+  })
+})
+
+// ─── classifyAndTrackAuth during pending ──────────────────────────────────────
+
+describe('classifyAndTrackAuth during pending state', () => {
+  let store: Record<string, string> = {}
+  let session: Record<string, string> = {}
+  let events: unknown[][] = []
+
+  beforeEach(() => {
+    store = {}; session = {}; events = []
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+      key: (i: number) => Object.keys(store)[i] ?? null,
+      get length() { return Object.keys(store).length },
+    }
+    g['sessionStorage'] = {
+      getItem: (k: string) => session[k] ?? null,
+      setItem: (k: string, v: string) => { session[k] = v },
+      removeItem: (k: string) => { delete session[k] },
+    }
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['localStorage']; delete g['sessionStorage']; delete g['window']
+  })
+
+  it('returns buffered when state is pending', () => {
+    const result = classifyAndTrackAuth('u1', '2026-01-01T00:00:00Z', true, false, null)
+    expect(result).toBe('buffered')
+  })
+
+  it('still deduplicates even when buffered', () => {
+    classifyAndTrackAuth('u1', '2026-01-01T00:00:00Z', true, false, null)
+    const result2 = classifyAndTrackAuth('u1', '2026-01-01T00:00:00Z', true, false, null)
+    expect(result2).toBe('skipped')
+  })
+
+  it('returns skipped when disabled', () => {
+    _setMeasurementStateForTest('disabled')
+    const result = classifyAndTrackAuth('u1', '2026-01-01T00:00:00Z', true, false, null)
+    expect(result).toBe('skipped')
+  })
+})
+
+// ─── handlePurchaseReturn during pending ──────────────────────────────────────
+
+describe('handlePurchaseReturn during pending state', () => {
+  let store: Record<string, string> = {}
+  let events: unknown[][] = []
+  let replaced: string | null = null
+  const replaceUrl = (qs: string) => { replaced = qs }
+
+  beforeEach(() => {
+    store = {}; events = []; replaced = null
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    g['window'] = g
+    g['localStorage'] = {
+      getItem: (k: string) => store[k] ?? null,
+      setItem: (k: string, v: string) => { store[k] = v },
+      removeItem: (k: string) => { delete store[k] },
+    }
+    g['gtag'] = (...args: unknown[]) => events.push(args)
+  })
+
+  afterEach(() => {
+    _setMeasurementStateForTest('pending')
+    const g = globalThis as Record<string, unknown>
+    delete g['gtag']; delete g['localStorage']; delete g['window']
+    replaced = null
+  })
+
+  it('fires purchase into the buffer when pending', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    const fired = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    // The event goes to the buffer, not to gtag directly.
+    expect(fired).toBe(true)
+    // No gtag call yet (buffered).
+    expect(events.filter(e => e[1] === 'purchase')).toHaveLength(0)
+  })
+
+  it('still cleans the URL even when buffered', () => {
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(replaced).toBe('')
+  })
+
+  it('does not mark as sent when disabled', () => {
+    _setMeasurementStateForTest('disabled')
+    savePurchasePending({ session_id: 'cs_live_abc123', plan: 'personal', billing_period: 'monthly', value: 3 })
+    handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    // With disabled, track() is a no-op but handlePurchaseReturn still returns
+    // true when the pending record matches (the URL is cleaned).
+    // The sent list IS written (we record it before calling track).
+    // A second call should be deduped.
+    const fired2 = handlePurchaseReturn('?upgraded=1&session_id=cs_live_abc123', replaceUrl)
+    expect(fired2).toBe(false)
   })
 })

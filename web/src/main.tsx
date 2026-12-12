@@ -29,8 +29,8 @@ import './index.css'
 import {
   readConsentChoice,
   enableMeasurement,
-  isConsentRequired,
-  isConsentRequiredByTimezone,
+  disableMeasurement,
+  resolveConsent,
 } from './lib/analytics'
 
 export const routes: RouteRecord[] = [
@@ -73,35 +73,25 @@ export const createRoot = ViteReactSSG({ routes, customCreateRouter: createRoute
   if (!isClient) return
 
   // Decide whether to enable GA based on the saved choice and the visitor's
-  // country (from /api/geo, with a 1.5 s timeout, falling back to timezone).
-  // ConsentBanner handles the case where consent is pending.
+  // country (from /api/geo via resolveConsent, shared with ConsentBanner).
   ;(async () => {
     const gaId = (window as unknown as Record<string, unknown>)['__otpilotGaId'] as string | undefined
     if (!gaId) return
     const choice = readConsentChoice()
     if (choice === 'granted') {
-      // Saved choice: enable immediately.
       enableMeasurement(gaId)
       return
     }
-    if (choice === 'denied') return // never load
-    // No prior choice: ask /api/geo (1.5 s timeout; fallback to timezone).
-    let country: string | null = null
-    try {
-      const ctrl = new AbortController()
-      const tid = setTimeout(() => ctrl.abort(), 1500)
-      const r = await fetch('/api/geo', { signal: ctrl.signal })
-      clearTimeout(tid)
-      if (r.ok) { const j = await r.json(); country = j.country ?? null }
-    } catch { /* timeout or network error */ }
-    const needsConsent = country
-      ? isConsentRequired(country)
-      : isConsentRequiredByTimezone()
-    if (!needsConsent) {
-      // Outside EEA/UK/CH: enable without a banner.
+    if (choice === 'denied') {
+      disableMeasurement()
+      return
+    }
+    // No prior choice: use the shared geo promise (also used by ConsentBanner).
+    const result = await resolveConsent()
+    if (result === 'not-required') {
       enableMeasurement(gaId)
     }
-    // Inside EEA/UK/CH: ConsentBanner will call enableMeasurement on Accept.
+    // 'required': ConsentBanner will call enableMeasurement(gaId) on Accept.
   })()
 
   // A stale tab can still hold a previous deploy's asset hashes; once Vercel

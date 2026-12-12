@@ -363,14 +363,30 @@ User property `plan` (free/personal/team_lite/team_pro) is set in `DashboardLayo
 We control page_view ourselves (AnalyticsRouter + `send_page_view: false` + `history_based_change: false` in gtag config).
 
 ### Consent implementation: basic mode
-Load decision is made in `main.tsx` via `enableMeasurement()` from `analytics.ts`:
-1. Saved choice `granted`: enable immediately.
-2. Saved choice `denied`: never load.
-3. No prior choice: fetch `/api/geo` (1.5 s timeout; fallback to timezone).
-   - Outside EEA/UK/CH: call `enableMeasurement(gaId)` directly.
-   - Inside EEA/UK/CH: wait; ConsentBanner's Accept calls `enableMeasurement(gaId)`.
-`enableMeasurement`: sets safe `page_location`/`page_referrer`, calls gtag config, loads the script, then fires the current page_view.
-Rejecting after measurement was already enabled reloads the page (stops the script). Reject before load: no reload needed. `_ga*` cookies deleted in both cases.
+
+#### Measurement states: `'pending' | 'enabled' | 'disabled'`
+- **pending** (default on page load): `track()` and `trackPageView()` go into an in-memory buffer (max 20). Flushed in order when state → enabled; dropped when state → disabled.
+- **enabled**: events sent to gtag immediately.
+- **disabled**: all calls are no-ops.
+
+#### Load decision (`main.tsx` + shared `resolveConsent()` promise)
+1. Saved choice `granted` → `enableMeasurement(gaId)` immediately.
+2. Saved choice `denied` → `disableMeasurement()` immediately.
+3. No prior choice → `resolveConsent()` (geo fetch, 1.5 s timeout including body read, timezone fallback; shared promise, fetched once per page load by both `main.tsx` and `ConsentBanner`).
+   - `'not-required'` → `enableMeasurement(gaId)`.
+   - `'required'` → wait; ConsentBanner's Accept calls `enableMeasurement(gaId)`.
+
+#### `enableMeasurement(gaId)` (idempotent)
+- Already enabled → only issues a consent update (no duplicate config or script load).
+- Sets safe `page_location` / `page_referrer` (sanitised), calls gtag config (`send_page_view: false`), loads the script once, flushes the pending buffer.
+
+#### Cookie settings (footer link)
+- Opens the banner without clearing any saved choice.
+- Accept → `enableMeasurement(gaId)` (idempotent if already enabled).
+- Reject → `disableMeasurement()`, delete `_ga*` cookies, reload if GA was running.
+
+#### URL params passed through
+`utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `gclid`, `ref` are allowed through sanitisation unchanged (attribution). All other query params are removed from `page_location`.
 
 ## Periodic maintenance
 

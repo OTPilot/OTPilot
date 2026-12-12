@@ -8,7 +8,11 @@ import { track, savePurchasePending } from '../../lib/analytics'
 
 export default function Billing() {
   const [params] = useSearchParams()
-  const justUpgraded = params.get('upgraded') === '1'
+  // Capture justUpgraded in component state so the success indicator stays
+  // visible after DashboardLayout cleans the URL (?upgraded=1 is removed from
+  // location.search on mount). The initial value is captured once from params;
+  // useUserPlan is passed the stable state value, not the live params.
+  const [justUpgraded] = useState(() => params.get('upgraded') === '1')
   const { data: userData, isLoading } = useUserPlan(justUpgraded)
   const [upgrading, setUpgrading] = useState(false)
   const [error, setError] = useState<string | null>(null)
