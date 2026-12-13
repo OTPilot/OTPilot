@@ -1172,11 +1172,7 @@
         padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
         background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)',
         border: '1px solid var(--border, #1e3a5f)',
-        // Keep a visible focus ring (don't suppress outline entirely).
-        outline: '2px solid transparent', outlineOffset: '2px',
       });
-      nameInput.addEventListener('focus', () => { nameInput.style.outline = '2px solid var(--accent-2, #38bdf8)'; });
-      nameInput.addEventListener('blur', () => { nameInput.style.outline = '2px solid transparent'; });
       // Prevent the page's outside-click / focus-trap handlers from stealing focus.
       nameInput.addEventListener('focusin', e => e.stopPropagation());
       nameInput.addEventListener('focusout', e => e.stopPropagation());
@@ -1284,7 +1280,7 @@
             display: 'block', width: '100%', boxSizing: 'border-box', margin: '0 0 8px',
             padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
             background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)',
-            border: '1px solid var(--border, #1e3a5f)', outline: 'none',
+            border: '1px solid var(--border, #1e3a5f)',
           });
           nameInput.addEventListener('focusin', e => e.stopPropagation());
           nameInput.addEventListener('focusout', e => e.stopPropagation());
@@ -1319,10 +1315,6 @@
           if (picker) picker.style.display = 'none';
           nameInput.select();
           nameInput.focus();
-          // Visible focus ring for the new input.
-          Object.assign(nameInput.style, { outline: '2px solid transparent' });
-          nameInput.addEventListener('focus', () => { nameInput.style.outline = '2px solid var(--accent-2, #38bdf8)'; });
-          nameInput.addEventListener('blur', () => { nameInput.style.outline = '2px solid transparent'; });
           // Hide the original Update button; "Save as new" becomes the primary Save.
           save.style.display = 'none';
           save.className = '';

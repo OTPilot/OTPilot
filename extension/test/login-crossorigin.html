@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head>
+  <meta charset="utf-8">
+  <title>Sign in | CrossOrg App</title>
+  <meta property="og:site_name" content="CrossOrg App">
+</head>
+<body>
+  <!-- Sign-in form on login.localhost that redirects to localhost after submit.
+       Used to verify the page title is NOT leaked across origins. -->
+  <form id="frm">
+    <input type="email" name="email" autocomplete="username">
+    <input type="password" name="password" autocomplete="current-password">
+    <button type="submit">Sign in</button>
+  </form>
+  <script>
+    document.getElementById('frm').addEventListener('submit', e => {
+      e.preventDefault();
+      // Redirect to a different origin (localhost, not login.localhost).
+      window.location.href = 'http://localhost:8765/test/welcome.html';
+    });
+  </script>
+</body></html>

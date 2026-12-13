@@ -1,0 +1,6 @@
+/* The save overlay is top-frame only. CSS keeps the ring visible even when
+   the overlay's focus guard stops focus events before they reach the input. */
+#otpilot-login-save .otpilot-save-name:focus-visible {
+  outline: 2px solid var(--accent-2, #38bdf8);
+  outline-offset: 2px;
+}

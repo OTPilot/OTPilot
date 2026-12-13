@@ -36,5 +36,13 @@ const PublicSuffix = (() => {
     return n >= labels.length ? h : labels.slice(-(n + 1)).join('.');
   }
 
-  return { registrableDomain, updated: PUBLIC_SUFFIX_UPDATED };
+  // The label immediately to the left of the suffix, never a suffix label.
+  function registrableLabel(host) {
+    const h = String(host || '').toLowerCase().replace(/\.+$/, '');
+    if (!h || isIp(h)) return '';
+    const labels = h.split('.');
+    return labels[labels.length - suffixLength(labels) - 1] || '';
+  }
+
+  return { registrableDomain, registrableLabel, updated: PUBLIC_SUFFIX_UPDATED };
 })();

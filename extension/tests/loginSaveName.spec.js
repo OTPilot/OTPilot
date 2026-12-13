@@ -28,7 +28,18 @@ async function signIn(site, email, password, page = 'login-nav.html') {
   await site.click('button');
 }
 
-// ── suggestLoginName unit tests (via full E2E flow) ───────────────────────
+async function expectKeyboardFocusRing(site, input) {
+  await expect(input).toBeFocused();
+  await site.keyboard.press('Tab');
+  await expect(input).not.toBeFocused();
+  await site.keyboard.press('Shift+Tab');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveCSS('outline-style', 'solid');
+  await expect(input).toHaveCSS('outline-width', '2px');
+  await expect(input).not.toHaveCSS('outline-color', 'rgba(0, 0, 0, 0)');
+}
+
+// ── Name suggestions in the save flow ──────────────────────────────────
 
 test('offer pre-fills name from "Title | Brand" page title', async ({ context, extensionId }) => {
   await vaultWith(context, extensionId);
@@ -111,12 +122,14 @@ test('pressing Enter in the name field saves the login', async ({ context, exten
   );
 });
 
-test('suggested name is used when saving with default value', async ({ context, extensionId }) => {
+test('same-origin title is the fallback when saving with an empty name', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId);
   const site = await context.newPage();
   await signIn(site, 'c@example.com', 'pass3', 'login-title-brand.html');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toBeVisible();
+  const input = offer.locator('.otpilot-save-name');
+  await expect(input).toHaveValue('Acme Corp');
+  await input.clear();
   await offer.locator('.otpilot-save-confirm').click();
   await expect(offer).toHaveCount(0);
   await expect.poll(() => logins(popup)).toContainEqual(
@@ -154,6 +167,7 @@ test('"Save as new" reveals a name input pre-filled with the suggested name', as
   const nameInput = offer.locator('.otpilot-save-name');
   await expect(nameInput).toBeVisible();
   await expect(nameInput).toHaveValue('Acme Corp');
+  await expectKeyboardFocusRing(site, nameInput);
   // Click the Save button (now primary).
   await offer.locator('.otpilot-save-confirm').click();
   await expect(offer).toHaveCount(0);
@@ -200,30 +214,28 @@ test('a synthetic Escape from the page does not dismiss the save offer', async (
 
 // ── Regression: frame title does not leak to the suggested name ───────────
 
-test('frame title (even a non-generic branded one) is not used as suggested name', async ({ context, extensionId }) => {
-  // Frame has og:site_name="Acme Identity Portal" — a distinctive non-generic title.
-  // The top page title is "Sign in" (generic) → host fallback.
-  // forms.js skips IN_FRAME, so the frame's metadata is never sent.
+test('a same-site cross-origin frame uses the top host, not its title or the earlier username step title', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId);
   const site = await context.newPage();
-  const frameUrl = `http://localhost:8765/test/login-frame-branded.html`;
-  await site.goto(`http://localhost:8765/test/login-title-frame.html?frame=${encodeURIComponent(frameUrl)}`);
+  const top = 'http://otp.localhost:8765/test';
+  await site.goto(`${top}/login-step1-title.html`);
+  await site.fill('input[name="identifier"]', 'frame@example.com');
+  await site.getByRole('button', { name: 'Next' }).click();
+  await expect(site).toHaveURL(/login-step2\.html/);
+
+  const frameUrl = 'http://id.otp.localhost:8765/test/login-frame-branded.html';
+  await site.goto(`${top}/login-title-frame.html?frame=${encodeURIComponent(frameUrl)}`);
   const frame = site.frameLocator('#frm');
+  await expect(frame.locator('.otpilot-field-badge').first()).toBeVisible();
   await frame.locator('input[name="email"]').fill('frame@example.com');
   await frame.locator('input[name="password"]').fill('frame-pass');
   await frame.getByRole('button', { name: 'Sign in' }).click();
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toBeVisible({ timeout: 8000 });
-  // This is a kind='new' offer, so the name input is shown.
-  const nameInput = offer.locator('.otpilot-save-name');
-  await expect(nameInput).toBeVisible();
-  const val = await nameInput.inputValue();
-  // Must be the host fallback ("localhost"), NOT the frame's brand title.
-  expect(val).not.toContain('Acme');
-  expect(val).not.toContain('Identity');
-  expect(val).not.toContain('Portal');
-  // The host fallback for localhost is 'localhost'.
-  expect(val).toBe('localhost');
+  const input = offer.locator('.otpilot-save-name');
+  await expect(input).toHaveValue('otp.localhost');
+  await input.clear();
+  await offer.locator('.otpilot-save-confirm').click();
+  await expect.poll(() => logins(popup)).toEqual([{ title: 'otp.localhost', username: 'frame@example.com' }]);
 });
 
 // ── Regression: step-1 title only used when URL/username branch accepted it ──
@@ -274,4 +286,71 @@ test('two-step: step-1 brand title is NOT used when a different username is type
   await expect(nameInput).toBeVisible();
   // This is a plain login-nav.html (title: "Sign in") → host fallback, NOT "Acme Corp".
   await expect(nameInput).toHaveValue('localhost');
+});
+
+test('cross-origin redirect uses the host in the offer and as the empty-name save fallback', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  await site.goto('http://login.localhost:8765/test/login-crossorigin.html');
+  await site.fill('input[name="email"]', 'me@example.com');
+  await site.fill('input[name="password"]', 'x-pass');
+  await site.getByRole('button', { name: 'Sign in' }).click();
+  await expect(site).toHaveURL(`${SITE}/welcome.html`);
+  const offer = site.locator('#otpilot-login-save');
+  const input = offer.locator('.otpilot-save-name');
+  await expect(input).toHaveValue('login.localhost');
+  await input.clear();
+  await offer.locator('.otpilot-save-confirm').click();
+  await expect.poll(() => logins(popup)).toEqual([{ title: 'login.localhost', username: 'me@example.com' }]);
+});
+
+test('two-step sign-in does not inherit the title from a related origin', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  await site.goto('http://login.localhost:8765/test/login-step1-title.html');
+  await site.fill('input[name="identifier"]', 'acme@example.com');
+  await site.getByRole('button', { name: 'Next' }).click();
+  await expect(site).toHaveURL(/login-step2\.html/);
+  await site.goto(`${SITE}/login-step2.html`);
+  await site.fill('input[name="password"]', 'acme-pass');
+  await site.getByRole('button', { name: 'Sign in' }).click();
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer.locator('.otpilot-save-name')).toHaveValue('localhost');
+  await offer.locator('.otpilot-save-confirm').click();
+  await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', username: 'acme@example.com' }]);
+});
+
+test('keyboard focus visibly outlines the name input in a new offer', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  await signIn(site, 'me@example.com', 'a-pass', 'login-title-brand.html');
+  await expectKeyboardFocusRing(site, site.locator('#otpilot-login-save .otpilot-save-name'));
+});
+
+test('title matching uses the normalized registrable label, not a public suffix', async ({ context, extensionId: _ }) => {
+  const bg = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  const names = await bg.evaluate(() => [
+    suggestLoginName('Community | Acme', 'acme.com'),
+    suggestLoginName('École | Acme', 'acme.co.uk'),
+    suggestLoginName('École | Acme', 'login.ecole.co.uk'),
+    suggestLoginName('Acme | Support', 'portal.acme.github.io'),
+    suggestLoginName('Community | Other', 'com'),
+  ]);
+  expect(names).toEqual(['Acme', 'Acme', 'École', 'Acme', 'Other']);
+});
+
+test('title origin equality includes scheme and port and excludes frames and legacy captures', async ({ context, extensionId: _ }) => {
+  const bg = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+  const names = await bg.evaluate(() => {
+    const pending = { host: 'login.acme.com', pageTitle: 'Acme Corp', titleOrigin: 'https://login.acme.com:8443' };
+    const url = `${pending.titleOrigin}/welcome`;
+    return [
+      pendingLoginName(pending, { frameId: 0, url }),
+      pendingLoginName(pending, { frameId: 0, url: 'https://login.acme.com/welcome' }),
+      pendingLoginName(pending, { frameId: 0, url: 'http://login.acme.com:8443/welcome' }),
+      pendingLoginName(pending, { frameId: 1, url }),
+      pendingLoginName({ ...pending, titleOrigin: undefined }, { frameId: 0, url }),
+    ];
+  });
+  expect(names).toEqual(['Acme Corp', ...Array(4).fill('login.acme.com')]);
 });
