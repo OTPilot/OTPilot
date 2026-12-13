@@ -1,0 +1,14 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (two steps, visible empty password)</title></head>
+<body>
+  <!-- Two-step form in one page: password field is visible but empty when the
+       user is on the email step.  Enter from email must capture only the
+       username step (not attempt a full-credentials capture with an empty pw). -->
+  <form id="f" action="welcome.html" method="get">
+    <input type="email" name="email" autocomplete="username" id="email">
+    <input type="password" name="password" autocomplete="current-password" id="pw">
+    <button>Next</button>
+  </form>
+  <!-- Note: password field has no value — simulates a step where the user
+       has only filled the email so far. -->
+</body></html>

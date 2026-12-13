@@ -872,3 +872,80 @@ test('Enter in username field captures full credentials when button type=button 
   await expect(site.locator('h1')).toHaveText('Dashboard');
   await expect(site.locator('#otpilot-login-save')).toContainText('enter-btn@example.com');
 });
+
+// Cross-form isolation: Enter must not capture a password from a different form.
+test('Enter in email of form-A does not capture password belonging to form-B (separate forms)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-crossform.html`);
+  await site.locator('#email-a').evaluate(el => { el.value = 'crossform@example.com'; });
+  await site.locator('#pw-b').evaluate(el => { el.value = 'crossform-pass'; });
+  await site.locator('#email-a').focus();
+  await site.keyboard.press('Enter');
+  // form-A navigates to welcome.html (GET submit with only the email field).
+  await expect(site).toHaveURL(/welcome\.html/);
+  // No save offer: the password belongs to form-B, not form-A.
+  await site.waitForTimeout(2000);
+  await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+});
+
+test('Enter in email does not capture password with form="other" (attribute cross-ownership)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-crossform2.html`);
+  await site.locator('#email-a').evaluate(el => { el.value = 'crossform2@example.com'; });
+  await site.locator('input[type="password"]').evaluate(el => { el.value = 'crossform2-pass'; });
+  await site.locator('#email-a').focus();
+  await site.keyboard.press('Enter');
+  await expect(site).toHaveURL(/welcome\.html/);
+  // No save offer: the password has form="form-b" so it belongs to form-B.
+  await site.waitForTimeout(2000);
+  await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+});
+
+// Two-step flows: Enter from the username field must still produce a username step
+// when the password is hidden or visible-but-empty.
+test('Enter in email with hidden password step captures only the username (two-step, hidden pw)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-username-hidden-pw.html`);
+  await site.locator('#email').evaluate(el => { el.value = 'hidden-pw@example.com'; });
+  await site.locator('#email').focus();
+  await site.keyboard.press('Enter');
+  // Navigates to welcome.html. If the username was captured as a step, the
+  // background keeps it for the next password page. No save offer here
+  // (the password never arrived); no spurious capture of the hidden empty pw.
+  await expect(site).toHaveURL(/welcome\.html/);
+  await site.waitForTimeout(1200);
+  // The offer must not appear: there is no password in the pending login.
+  await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+});
+
+test('Enter in email with visible-but-empty password captures only the username (two-step, empty pw)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-username-empty-pw.html`);
+  await site.locator('#email').evaluate(el => { el.value = 'empty-pw@example.com'; });
+  // pw field left empty on purpose.
+  await site.locator('#email').focus();
+  await site.keyboard.press('Enter');
+  await expect(site).toHaveURL(/welcome\.html/);
+  await site.waitForTimeout(1200);
+  // No save offer: the password was empty, only a username step was captured.
+  await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+});
+
+test('Enter in email captures full credentials when password value is deferred (autofill after gesture)', async ({ context, extensionId }) => {
+  // Chrome may expose the autofilled password value only after the first user
+  // gesture. The deferred capture (setTimeout 0) must pick it up.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-deferred-autofill.html`);
+  await site.locator('#email').evaluate(el => { el.value = 'deferred@example.com'; });
+  // pw is intentionally NOT filled here; the page script sets it in a
+  // microtask on Enter (simulating Chrome deferred autofill commit).
+  await site.locator('#email').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('deferred@example.com');
+});

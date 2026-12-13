@@ -24,7 +24,7 @@
 
 ### Extension
 
-- **Save offer after Chrome autofill + Enter**: when Chrome fills both username and password at page load and the user presses Enter from the username field, OTPilot now captures the full credentials and offers to save them. Previously, Enter on a text/email field was treated as a username-only step even when a filled password was visible in the same form, so no save offer appeared on sites that use `<button type="button">` (common in React/Angular apps) or no `<form>` element at all — the browser never fires a `submit` event in those cases, leaving only the keydown path.
+- **Save offer after Chrome autofill + Enter**: when Chrome fills both username and password at page load and the user presses Enter from the username/email field, OTPilot now captures the full credentials and offers to save them. Previously, Enter on a text/email field was treated as a username-only step even when a filled password was visible in the same form, so no save offer appeared on sites that use `<button type="button">` (common in React/Angular apps) or no `<form>` element — the browser never fires a `submit` event in those cases, leaving only the keydown path. The fix identifies the sign-in password by real form ownership (`form.elements` / `el.form`) rather than DOM descendancy, so a password belonging to a different form is never captured by mistake. Two-step logins (visible-but-empty password, or hidden password) continue to produce a username step as before.
 
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
 

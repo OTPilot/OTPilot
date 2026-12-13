@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (cross-form Enter test)</title></head>
+<body>
+  <!-- Two forms: form A has the email field (username step).
+       Form B has the password, but it belongs to form B, not form A.
+       Enter from form A's email must NOT capture form B's password. -->
+  <form id="form-a" action="welcome.html" method="get">
+    <input type="email" name="email" autocomplete="username" id="email-a">
+    <button>Next</button>
+  </form>
+  <form id="form-b">
+    <input type="password" name="password" autocomplete="current-password" id="pw-b">
+    <button>Sign in</button>
+  </form>
+</body></html>

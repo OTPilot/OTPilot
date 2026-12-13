@@ -422,7 +422,13 @@
   // a new password) also sends its extra fields (`extras`, see extraFields).
   function findSubmittedFields(root = document) {
     // (A masked security answer is no password.)
-    const all = [...root.querySelectorAll('input[type="password"]')].filter(el => el.value && isPasswordShown(el) && !isAnswerControl(el));
+    // When root is a <form>, restrict to fields that legally belong to it
+    // (el.form === root), so a password with form="other-id" is never
+    // captured as part of this submission.
+    const ownedBy = root instanceof HTMLFormElement
+      ? el => el.form === root
+      : () => true;
+    const all = [...root.querySelectorAll('input[type="password"]')].filter(el => ownedBy(el) && el.value && isPasswordShown(el) && !isAnswerControl(el));
     const filled = all.filter(el => !isMaskedUsername(el));
     if (!filled.length) return null;
     const password = filled.find(isNewPassword) || filled[0];
@@ -432,8 +438,11 @@
     const questions = securityQuestions(password);
     const taken = el => questions.controls.has(el) || isQuestionOrAnswer(el) || followsQuestion(el);
     const precedes = el => el.compareDocumentPosition(filled[0]) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const beforeOwned = root instanceof HTMLFormElement
+      ? el => el.form === root
+      : () => true;
     const before = [...scope.querySelectorAll('input')].filter(el =>
-      ['text', 'email', 'tel'].includes(el.type) && el.value
+      beforeOwned(el) && ['text', 'email', 'tel'].includes(el.type) && el.value
       && !autocompleteOf(el).includes('one-time-code')
       && precedes(el)
       && !taken(el));
@@ -1004,11 +1013,49 @@
   // A hidden one is a later step of the same form, still to come.
   // (A read-only sign-in password or a masked username counts.)
   const hasVisiblePassword = root => [...root.querySelectorAll('input[type="password"]')].some(isPasswordShown);
+  // A visible password field that also has a value — the sign-in is on its
+  // password step and the credentials are ready to capture.
+  const hasFilledVisiblePassword = root => [...root.querySelectorAll('input[type="password"]')].some(
+    el => el.value && isPasswordShown(el) && !isAnswerControl(el) && !isMaskedUsername(el),
+  );
+
+  // Returns the single visible sign-in password that belongs to the same
+  // login group as `el`, or null when the association is ambiguous.
+  // "belongs to the same login group" means:
+  //   - With a <form>: pw.form === el.form  (real form ownership)
+  //   - Without a <form>: the nearest common ancestor that holds exactly
+  //     one visible sign-in password not owned by any form; if the page has
+  //     multiple independent groups we return null (ambiguous).
+  // The returned password may still be empty (Chrome may expose the
+  // autofilled value only after the first gesture); callers check .value.
+  function loginPasswordFor(el) {
+    const isSignInPw = p => p instanceof HTMLInputElement && p.type === 'password'
+      && isPasswordShown(p) && !isAnswerControl(p) && !isMaskedUsername(p);
+    if (el.form) {
+      // Form-owned: only passwords that legally belong to the same form.
+      const pw = [...el.form.elements].find(isSignInPw);
+      return pw || null;
+    }
+    // No form: walk up to find a container with exactly one visible sign-in
+    // password that also has no form association.
+    for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+      const pws = [...node.querySelectorAll('input[type="password"]')].filter(
+        p => !p.form && isSignInPw(p),
+      );
+      if (pws.length === 1) return pws[0];
+      if (pws.length > 1) return null; // ambiguous
+    }
+    return null;
+  }
 
   // The username step's value, and its extra fields: one filled field that
   // looks like a username; any other filled one must be an extra field.
   function findUsernameStep(root = document) {
-    if (hasVisiblePassword(root)) return null;
+    // Block only when a filled visible password is present (the sign-in is
+    // already at the password step, so this is not a username-only step).
+    // A visible-but-empty password means the second step hasn't been filled
+    // yet — still a valid username step.
+    if (hasFilledVisiblePassword(root)) return null;
     const filled = [...root.querySelectorAll('input')].filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && el.value.trim() && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code'));
@@ -1063,18 +1110,19 @@
     if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
     if (e.target.type === 'password') { capture(e.target.form || document); return; }
     if (!['text', 'email', 'tel'].includes(e.target.type)) return;
-    const scope = e.target.form || document;
-    // If a filled, visible password is present in the same scope, this is a
-    // full sign-in (Chrome autofilled both fields; user pressed Enter from the
-    // username field). Capture the full credentials immediately. Also try one
-    // tick later in case the browser exposes the autofilled password value only
-    // after the first interaction.
-    if (hasVisiblePassword(scope)) {
-      capture(scope);
-      // Deferred read: Chrome may commit the autofilled value after this tick.
-      setTimeout(() => { if (chrome.runtime?.id) capture(scope); }, 0);
+    // Find the sign-in password that belongs to the same login group as the
+    // field that received Enter (by real form ownership or nearest container).
+    // null means no matching password, or ambiguous group -> username-only step.
+    // The password may still be empty if Chrome has not yet exposed the
+    // autofilled value; a deferred capture handles that case.
+    const pw = loginPasswordFor(e.target);
+    if (pw) {
+      const captureScope = e.target.form || document;
+      capture(captureScope);
+      // Deferred: re-capture if Chrome exposes the autofilled value later.
+      if (!pw.value) setTimeout(() => { if (chrome.runtime?.id) capture(captureScope); }, 0);
     } else {
-      captureUsername(scope);
+      captureUsername(e.target.form || document);
     }
   }, true);
 
