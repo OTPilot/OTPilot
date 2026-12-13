@@ -965,6 +965,137 @@ test('Enter in email with visible-but-empty password stores the username step an
   await expect(site.locator('#otpilot-login-save')).toContainText('empty-pw@example.com');
 });
 
+// Read only the synthetic pending values from this test's isolated profile.
+async function pendingCapture(popup, kind) {
+  return popup.evaluate(async prefix => Object.entries(await chrome.storage.session.get(null))
+    .find(([key]) => key.startsWith(`${prefix}:`))?.[1] ?? null, kind);
+}
+
+async function enterInSyntheticLogin(site, markup, onEnter, selector = '#user') {
+  const url = `${SITE}/synthetic-login.html`;
+  await site.route(url, route => route.fulfill({ contentType: 'text/html', body: `<!doctype html><body>${markup}</body>` }));
+  await site.goto(url);
+  await site.evaluate(() => document.addEventListener('keydown', e => {
+    if (e.key === 'Enter') e.preventDefault();
+  }));
+  if (onEnter) await site.evaluate(onEnter);
+  await site.locator(selector).press('Enter');
+}
+
+for (const [container, deferred] of [['body', false], ['main', false], ['main', true]]) {
+  test(`Enter captures only the local credentials under ${container} (${deferred ? 'deferred' : 'immediate'})`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await context.newPage();
+    const fields = `<form><input type="email" autocomplete="username" value="foreign@example.com">
+      <input type="password" autocomplete="current-password" value="foreign-pass"></form>
+      <input id="user" type="email" value="local@example.com">
+      <input id="pw" type="password" autocomplete="current-password" value="${deferred ? '' : 'local-pass'}">`;
+    await enterInSyntheticLogin(site, container === 'body' ? fields : `<main>${fields}</main>`, deferred ? () => {
+      document.addEventListener('keydown', () => queueMicrotask(() => { document.querySelector('#pw').value = 'local-pass'; }));
+    } : null);
+    await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({
+      username: 'local@example.com', password: 'local-pass',
+    });
+  });
+}
+
+test('Enter uses real form ownership even for controls outside the form', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await enterInSyntheticLogin(site, `<form id="other"></form><form id="login">
+    <input form="other" type="email" autocomplete="username" value="foreign@example.com">
+    <input form="other" type="password" value="foreign-pass"></form>
+    <input form="login" id="user" type="email" value="external@example.com">
+    <input form="login" type="password" value="external-pass">`);
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({
+    username: 'external@example.com', password: 'external-pass',
+  });
+});
+
+test('deferred Enter keeps the original password when another control appears in the form', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await enterInSyntheticLogin(site, `<form><input id="user" type="email" value="local@example.com">
+    <input id="pw" type="password" autocomplete="current-password"></form>`, () => {
+    document.addEventListener('keydown', () => queueMicrotask(() => {
+      const password = document.querySelector('#pw');
+      password.insertAdjacentHTML('beforebegin', '<input type="password" autocomplete="current-password" value="new-control-pass">');
+      password.value = 'local-pass';
+    }));
+  });
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({
+    username: 'local@example.com', password: 'local-pass',
+  });
+});
+
+for (const [label, markup] of [
+  ['a separate form', `<form><input type="password" autocomplete="current-password" value="foreign-pass"></form>
+    <input id="user" type="email" value="step@example.com">`],
+  ['a reassigned descendant', `<form id="other"></form><form id="step">
+    <input id="user" type="email" value="step@example.com">
+    <input type="password" autocomplete="current-password">
+    <input form="other" type="password" autocomplete="current-password" value="foreign-pass"></form>`],
+  ['a sibling unlock panel without a form', `<section><input id="user" type="email" value="step@example.com"></section>
+    <aside><input type="password" autocomplete="current-password" value="foreign-pass"></aside>`],
+]) {
+  test(`Enter keeps the username step when the filled password belongs to ${label}`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await context.newPage();
+    await enterInSyntheticLogin(site, markup);
+    await expect.poll(() => pendingCapture(popup, 'pendingUsername')).toMatchObject({ username: 'step@example.com' });
+    expect(await pendingCapture(popup, 'pendingLogin')).toBeNull();
+    await site.goto(`${SITE}/login-step2.html`);
+    await site.fill('input[type="password"]', 'second-step-pass');
+    await site.click('button');
+    await expect(site.locator('#otpilot-login-save')).toContainText('step@example.com');
+    expect(await pendingCapture(popup, 'pendingLogin')).toMatchObject({
+      username: 'step@example.com', password: 'second-step-pass',
+    });
+  });
+}
+
+for (const moved of ['pw', 'user']) {
+  test(`deferred Enter does not capture when the ${moved} changes form owner`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await context.newPage();
+    await enterInSyntheticLogin(site, `<form id="other"></form><form id="step">
+      <input id="user" type="email" value="step@example.com">
+      <input id="pw" type="password" autocomplete="current-password"></form>
+      <script>document.addEventListener('keydown', e => {
+        if (e.key !== 'Enter') return;
+        queueMicrotask(() => {
+          document.getElementById('${moved}').setAttribute('form', 'other');
+          document.getElementById('pw').value = 'late-pass';
+          document.getElementById('step').insertAdjacentHTML('beforeend',
+            '<input type="password" autocomplete="current-password" value="replacement-pass">');
+        });
+      });</script>`);
+    await expect.poll(() => pendingCapture(popup, 'pendingUsername')).toMatchObject({ username: 'step@example.com' });
+    // Let the deferred capture run before asserting that nothing was stored.
+    await site.waitForTimeout(300);
+    expect(await pendingCapture(popup, 'pendingLogin')).toBeNull();
+  });
+}
+
+test('Enter captures a rejected password but never offers it while the form remains below the viewport', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await enterInSyntheticLogin(site, `<div style="height:200vh"></div><form>
+    <input id="user" type="email" value="rejected@example.com">
+    <input type="password" autocomplete="current-password" value="rejected-pass"></form>`, () => {
+    document.addEventListener('keydown', () => {
+      document.querySelector('#user').blur();
+      window.scrollTo(0, 0);
+    });
+  });
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({
+    username: 'rejected@example.com', password: 'rejected-pass',
+  });
+  await expect(site.locator('input[type="password"]')).not.toBeInViewport();
+  await site.waitForTimeout(2300);
+  await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+});
+
 test('Enter in email captures full credentials when password value is deferred (autofill after gesture)', async ({ context, extensionId }) => {
   // Chrome may expose the autofilled password value only after the first user
   // gesture. The deferred capture (setTimeout 0) must pick it up.
