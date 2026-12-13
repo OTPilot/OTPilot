@@ -740,3 +740,79 @@ test('signing in with a shared login\'s exact username and password offers no pe
   await signIn(other, 'ops@team.test', 'my-own-pass');
   await expect(other.locator('#otpilot-login-save')).toBeVisible();
 });
+
+// ── Autofill by another password manager ─────────────────────────────────────
+// When another password manager (or Chrome's built-in) fills the fields by
+// directly setting .value without firing input/change events, OTPilot must
+// still capture the sign-in and offer to save it.
+
+test('a form filled by another password manager (no input events, nav) is captured and offered', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-autofilled.html`);
+  // Simulate Chrome autofill / another manager: set .value directly, no events.
+  // Use addInitScript-style injection via evaluate with direct DOM property assignment.
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'autofilled@example.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'af-pass-1'; });
+  // Click the sign-in button (no Playwright fill — fields already have values).
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome\.html/);
+  await expect(site.locator('#otpilot-login-save')).toContainText('autofilled@example.com');
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+});
+
+test('a 2FA-only login updated by autofill of another manager (no input events, nav) is offered', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [
+    { name: 'Acme', email: 'me@acme.com', secret: TEST_SECRET, urls: 'localhost', password: '' },
+  ]);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-autofilled.html`);
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'me@acme.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'acme-pass-new'; });
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome\.html/);
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toContainText('Update the password for Acme?');
+  await offer.locator('.otpilot-save-confirm').click();
+  await expect.poll(async () => (await logins(popup)).map(l => l.password)).toEqual(['acme-pass-new']);
+});
+
+test('a SPA form filled by another manager (no input events, fetch-submit) is captured and offered', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-autofilled-spa.html`);
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'spa-af@example.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'spa-af-pass'; });
+  await site.click('#go');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('spa-af@example.com');
+});
+
+test('a form pre-filled in HTML before the content script loads is captured on submit', async ({ context, extensionId }) => {
+  // Values are set during HTML parsing (inline script), before document_idle.
+  // This is the closest simulation of Chrome native autofill at page load.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-autofilled-early.html`);
+  // Values already set; just click submit.
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome\.html/);
+  await expect(site.locator('#otpilot-login-save')).toContainText('early@example.com');
+});
+
+test('the save offer is not blocked by an off-screen password field on the welcome page', async ({ context, extensionId }) => {
+  // Some SPAs keep a hidden reauthentication modal (with a password input)
+  // in the DOM but positioned off-screen. This must not block the save offer
+  // shown after a successful sign-in.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-to-hidden-modal.html`);
+  await site.fill('input[name="email"]', 'modal-test@example.com');
+  await site.fill('input[name="password"]', 'modal-pass');
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome-hidden-password\.html/);
+  // The welcome page has a hidden off-screen password input but it must
+  // not block the save offer.
+  await expect(site.locator('#otpilot-login-save')).toContainText('modal-test@example.com');
+});

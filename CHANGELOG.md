@@ -24,6 +24,8 @@
 
 ### Extension
 
+- **Save offer after autofill**: the "save this login" offer now appears correctly when signing in with a form filled by Chrome's password manager or another extension. Some sites keep a hidden off-screen reauthentication form in the DOM at all times; OTPilot was (incorrectly) treating that form's password field as "a sign-in still in progress" and suppressing the offer on the next page. The check now requires the password field to be on-screen, so hidden modals no longer block the offer after a successful sign-in.
+
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
 
 ### Web

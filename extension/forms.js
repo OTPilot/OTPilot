@@ -1065,7 +1065,13 @@
     else if (['text', 'email', 'tel'].includes(e.target.type)) captureUsername(e.target.form || document);
   }, true);
 
-  const passwordFormShowing = () => [...document.querySelectorAll('input[type="password"]')].some(isPasswordShown);
+  // A password field that is actively on-screen (not just technically
+  // "shown": many SPAs keep a hidden reauthentication modal off-screen in
+  // the DOM at all times; those must not suppress the save offer on the
+  // page the user signed in to).
+  const passwordFormShowing = () => [...document.querySelectorAll('input[type="password"]')].some(
+    el => isPasswordShown(el) && seenOnScreen(el),
+  );
   // In a frame, the background asks this before offering the frame's sign-in
   // on its page (frameStillAsking): the same rule, read-only keypad PINs
   // included (one that held a value at first sight is a display).
