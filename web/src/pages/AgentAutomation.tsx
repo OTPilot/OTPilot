@@ -110,8 +110,8 @@ export default function AgentAutomation() {
         title="2FA for AI agents and automation — OTPilot"
         description="2FA for AI agents and automation: your agent signs in to supported sites with passwords and authenticator codes, and gets back a session, not the password or the code. Approved per agent and per account."
         path="/2fa-for-ai-agents"
-        image="https://otpilot.app/og-agents.png"
-        imageAlt="OTPilot for AI agents: an agent signs in through OTPilot while the extension asks to allow it, without the agent seeing the password"
+        image="https://otpilot.app/og-agents-2025.png"
+        imageAlt="OTPilot for AI agents: an AI agent signs in through OTPilot while the extension asks to allow it, without the agent seeing the password"
       />
       <Head>
         <script type="application/ld+json">{JSON.stringify({
