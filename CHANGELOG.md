@@ -7,6 +7,8 @@
 
 - **Refresh-token race fix**: concurrent background callers (alarm handlers, `refreshNotices`, `resolveIconUrls`…) that all see an expired token now share a single in-flight promise, preventing the double-refresh that triggers Supabase's token-reuse revocation and causes unexpected sign-outs.
 
+- **Offline auth**: a failed network request during token refresh keeps the session and lets sync be retried. Signing out or stopping sync still clears the local session and shared access when auth is offline. Home no longer offers a new trial on older signed-out installs with trial history but no remembered email.
+
 - **Sign-out reason**: `supabase.js` writes `signOutReason` (`'expired'` or `'signed-out'`) to `chrome.storage.local` so the popup can tell the user why they were signed out. Cleared on the next successful sign-in.
 
 - **Item limit copy removed**: stale mentions of a "Free limit" on items have been removed from `SecuritySection.tsx`, `Privacy.tsx`, and a comment in `teamVault.ts`. The Free plan has had no item limit since extension 2.1.11.

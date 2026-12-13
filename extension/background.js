@@ -1502,10 +1502,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === 'getAccessToken') {
     SupabaseAuth.getAccessToken()
       .then(token => sendResponse({ token }))
-      .catch(err => sendResponse({
-        token: null,
-        retryable: /retryable|auth server/i.test(err?.message ?? ''),
-      }));
+      .catch(() => sendResponse({ token: null, retryable: true }));
     return true;
   }
   if (msg.action === 'fetchImageBuffer') {

@@ -5074,7 +5074,7 @@ const billingUrl = () => CONFIG.DASHBOARD_URL + '/dashboard/billing';
 // the trial ending, the trial over, or (never had one) the nudge to try sync.
 async function homeBanner() {
   const d = await chrome.storage.local.get(['cloudSession', 'userPlan', 'userTrial', 'trialBanner', 'trialUsedHere']);
-  const seen = d.trialBanner ?? {}, now = Date.now();
+  const seen = d.trialBanner ?? {}, trial = d.userTrial, now = Date.now();
 
   // ── Signed-out state: decide first, before any trial logic ────────────────
   if (!d.cloudSession) {
@@ -5086,12 +5086,12 @@ async function homeBanner() {
       // Use a count-agnostic subtitle when there are no codes (notes-only vault).
       return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
     }
-    // No previous session: the trial nudge below handles new users.
+    // Older installs can have trial history without a remembered email.
+    if (trial?.endsAt) return null;
   }
 
   // ── Trial banners: only shown while signed in ─────────────────────────────
   if (d.cloudSession) {
-    const trial = d.userTrial;
     if (trial?.active && trial.endsAt) {
       const left = trialDaysLeft(trial.endsAt);
       if (left > TRIAL_ENDING_DAYS) return null;

@@ -85,20 +85,17 @@ const SupabaseAuth = (() => {
       body: JSON.stringify({ refresh_token: currentRefreshToken }),
     });
     if (!res.ok) {
-      // Permanent auth failure (expired/revoked token) — clear dead session so
-      // getSession() returns null and the UI shows the sign-in screen.
-      // On transient errors (5xx, network) we leave the session intact to retry.
-      // Check identity before clearing: if another context signed in with a new
-      // account while this call was in flight, don't clear the new session.
-      if (res.status === 400 || res.status === 401) {
-        const still = await loadSession();
-        if (still?.refresh_token === currentRefreshToken) {
-          await clearSession();
-          await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
-          // Clean up shared-item data so the background can't serve stale
-          // team copies after a session that expired outside doSync().
-          await cleanupSharedData();
-        }
+      // Rejections (including transport errors) are retryable. Only a
+      // rejected refresh token can expire the session.
+      if (res.status !== 400 && res.status !== 401) {
+        throw new Error('Could not reach the auth server. Try again.');
+      }
+      const still = await loadSession();
+      if (still?.refresh_token === currentRefreshToken) {
+        await clearSession();
+        await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+        // Clean up shared items even when expiry was detected outside doSync().
+        await cleanupSharedData();
       }
       return null;
     }
@@ -133,13 +130,8 @@ const SupabaseAuth = (() => {
     if (typeof window !== 'undefined') {
       return new Promise((resolve, reject) => {
         chrome.runtime.sendMessage({ action: 'getAccessToken' }, resp => {
-          if (chrome.runtime.lastError) {
-            // Messaging failure (worker not running, extension reloading) —
-            // treat as a transient / retryable failure, not a sign-out.
-            reject(new Error('Could not reach the auth server. Try again.'));
-            return;
-          }
-          if (resp?.retryable) {
+          if (chrome.runtime.lastError || !resp || resp.retryable) {
+            // A missing reply or a failed refresh cannot confirm expiry.
             reject(new Error('Could not reach the auth server. Try again.'));
             return;
           }
@@ -160,10 +152,8 @@ const SupabaseAuth = (() => {
       }
       const refreshed = await _refreshInFlight;
       if (refreshed) return refreshed.access_token;
-      // refreshed is null: either the session was cleared (400/401 → expired)
-      // or the refresh failed transiently (5xx/network, session intact).
-      // Check storage to tell them apart: if a session still exists the failure
-      // was transient and callers should retry, not sign the user out.
+      // Null means the worker expired the session or discarded a stale
+      // result. If another session exists, ask callers to retry.
       const still = await loadSession();
       if (still) throw new Error('Could not reach the auth server. Try again.');
       return null; // session gone — permanent failure already recorded
@@ -274,13 +264,17 @@ const SupabaseAuth = (() => {
   }
 
   async function signOut() {
-    const token = await getAccessToken();
-    if (token) {
-      await fetch(`${URL_BASE}/auth/v1/logout`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, apikey: ANON_KEY },
-      }).catch(() => {});
-    }
+    // Remote logout is best effort, including obtaining a token. Signing out
+    // on this browser must still work when the auth server is unreachable.
+    try {
+      const token = await getAccessToken();
+      if (token) {
+        await fetch(`${URL_BASE}/auth/v1/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, apikey: ANON_KEY },
+        });
+      }
+    } catch { /* continue with local sign-out */ }
     await clearSession();
     await chrome.storage.local.set({ signOutReason: 'signed-out' }).catch(() => {});
     // What the account could open as a team member — items shared with it,
