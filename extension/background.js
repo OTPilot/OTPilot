@@ -1496,10 +1496,16 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   // Single point for token refresh — prevents popup + background from refreshing
   // concurrently and triggering Supabase's refresh-token-reuse revocation.
+  // Sends { token } on success/permanent-failure and { token: null, retryable: true }
+  // when the refresh failed transiently (5xx / network) so the popup can show a
+  // retryable error without clearing the session.
   if (msg.action === 'getAccessToken') {
     SupabaseAuth.getAccessToken()
       .then(token => sendResponse({ token }))
-      .catch(() => sendResponse({ token: null }));
+      .catch(err => sendResponse({
+        token: null,
+        retryable: /retryable|auth server/i.test(err?.message ?? ''),
+      }));
     return true;
   }
   if (msg.action === 'fetchImageBuffer') {

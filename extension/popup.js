@@ -1378,6 +1378,10 @@ function sharedEntryOf({ collection, share, item, revision }) {
 // Items shared with me, as sharedItems rows (only those this device can open).
 async function sharedWithMe(fresh) {
   if (!_teamPlan) return [];
+  // Never serve shared items without a live session: the keys that decrypt them
+  // are tied to the account that received them.
+  const session = await SupabaseAuth.getSession();
+  if (!session) return [];
   let rows = [];
   try {
     rows = fresh ? await VaultShares.refresh()
@@ -5066,35 +5070,42 @@ const trialDaysLeft = endsAt => Math.min(TRIAL_DAYS, Math.max(0, Math.ceil((Date
 const trialDate = endsAt => new Date(endsAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const billingUrl = () => CONFIG.DASHBOARD_URL + '/dashboard/billing';
 
-// Which banner Home shows, if any: the trial ending, the trial over, or
-// (never had one) the nudge to try sync.
+// Which banner Home shows, if any: reconnect (returning signed-out user),
+// the trial ending, the trial over, or (never had one) the nudge to try sync.
 async function homeBanner() {
   const d = await chrome.storage.local.get(['cloudSession', 'userPlan', 'userTrial', 'trialBanner', 'trialUsedHere']);
-  const trial = d.userTrial, seen = d.trialBanner ?? {}, now = Date.now();
-  // The trial notices are about the signed-in account (a session that ended
-  // on its own leaves `userTrial` behind).
-  if (trial?.endsAt && !d.cloudSession) return null;
-  if (trial?.active && trial.endsAt) {
-    const left = trialDaysLeft(trial.endsAt);
-    if (left > TRIAL_ENDING_DAYS) return null;
-    // Hideable for a day, except on the last one.
-    if (left > 1 && seen.endingUntil > now) return null;
-    return { kind: 'ending', left, endsAt: trial.endsAt };
+  const seen = d.trialBanner ?? {}, now = Date.now();
+
+  // ── Signed-out state: decide first, before any trial logic ────────────────
+  if (!d.cloudSession) {
+    const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
+    if (lastSignedInEmail) {
+      // Honour explicit dismissals so we don't re-pester.
+      if ((seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
+      const codes = accounts.filter(a => a.secret).length;
+      // Use a count-agnostic subtitle when there are no codes (notes-only vault).
+      return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
+    }
+    // No previous session: the trial nudge below handles new users.
   }
-  if (trial?.endsAt && (d.userPlan ?? 'free') === 'free') {
-    const ended = Date.parse(trial.endsAt);
-    if (ended > now || seen.endedDismissed || now - ended > TRIAL_ENDED_BANNER_DAYS * DAY_MS) return null;
-    return { kind: 'ended' };
+
+  // ── Trial banners: only shown while signed in ─────────────────────────────
+  if (d.cloudSession) {
+    const trial = d.userTrial;
+    if (trial?.active && trial.endsAt) {
+      const left = trialDaysLeft(trial.endsAt);
+      if (left > TRIAL_ENDING_DAYS) return null;
+      // Hideable for a day, except on the last one.
+      if (left > 1 && seen.endingUntil > now) return null;
+      return { kind: 'ending', left, endsAt: trial.endsAt };
+    }
+    if (trial?.endsAt && (d.userPlan ?? 'free') === 'free') {
+      const ended = Date.parse(trial.endsAt);
+      if (ended > now || seen.endedDismissed || now - ended > TRIAL_ENDED_BANNER_DAYS * DAY_MS) return null;
+      return { kind: 'ended' };
+    }
   }
-  // A user who previously had a session: show a reconnect CTA regardless of
-  // the trial conditions and without the minimum-codes gate.
-  const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
-  if (lastSignedInEmail && !d.cloudSession) {
-    // Still honour explicit dismissals ("Not now") so we don't re-pester.
-    if ((seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
-    const codes = accounts.filter(a => a.secret).length;
-    return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
-  }
+
   if (d.trialUsedHere || (seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
   const codes = accounts.filter(a => a.secret).length;
   if (codes < TRIAL_NUDGE_MIN_CODES) return null;
@@ -5130,7 +5141,9 @@ async function renderHomeBanner() {
     nudge: b.returning
       ? {
           tone: '', title: 'Sign back in to sync',
-          sub: `Your ${b.codes} codes are saved here. Sign in as ${b.email} to sync them again.`,
+          sub: b.codes > 0
+            ? `Your ${b.codes} code${b.codes !== 1 ? 's are' : ' is'} saved here. Sign in as ${b.email} to sync again.`
+            : `Your items are saved here. Sign in as ${b.email} to sync again.`,
           go: 'Sign in', x: 'Not now',
         }
       : {

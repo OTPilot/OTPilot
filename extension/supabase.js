@@ -95,6 +95,9 @@ const SupabaseAuth = (() => {
         if (still?.refresh_token === currentRefreshToken) {
           await clearSession();
           await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+          // Clean up shared-item data so the background can't serve stale
+          // team copies after a session that expired outside doSync().
+          await cleanupSharedData();
         }
       }
       return null;
@@ -128,9 +131,18 @@ const SupabaseAuth = (() => {
     // at a time, preventing concurrent refresh races that trigger Supabase's
     // token-reuse detection and revoke the entire session.
     if (typeof window !== 'undefined') {
-      return new Promise(resolve => {
+      return new Promise((resolve, reject) => {
         chrome.runtime.sendMessage({ action: 'getAccessToken' }, resp => {
-          if (chrome.runtime.lastError) { resolve(null); return; }
+          if (chrome.runtime.lastError) {
+            // Messaging failure (worker not running, extension reloading) —
+            // treat as a transient / retryable failure, not a sign-out.
+            reject(new Error('Could not reach the auth server. Try again.'));
+            return;
+          }
+          if (resp?.retryable) {
+            reject(new Error('Could not reach the auth server. Try again.'));
+            return;
+          }
           resolve(resp?.token ?? null);
         });
       });
