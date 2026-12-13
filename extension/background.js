@@ -797,9 +797,14 @@ const PENDING_LOGIN_TTL = 3 * 60 * 1000;
 //
 // sanitizeTitle: strip C0/C1 control chars and problematic bidi marks from
 // any user-visible string before storing or displaying it.
-const CTRL_BIDI_RE = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+// U+200C (ZWNJ) and U+200D (ZWJ) are intentionally kept — they are used in
+// Persian names and emoji ZWJ sequences. All other bidi direction marks are removed.
+const CTRL_BIDI_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069\ufeff]/g;
 function sanitizeTitle(s) {
-  return (typeof s === 'string' ? s : '').replace(CTRL_BIDI_RE, '').replace(/\s+/g, ' ').trim();
+  if (typeof s !== 'string') return '';
+  // Replace whitespace controls (tab, CR, LF) with a space first so adjacent
+  // words stay separated rather than being joined.
+  return s.replace(/[\t\r\n]/g, ' ').replace(CTRL_BIDI_RE, '').replace(/\s+/g, ' ').trim();
 }
 
 const GENERIC_TITLE_RE = /\b(sign[\s\-]?in|log[\s\-]?in|login|log[\s\-]?out|logout|sign[\s\-]?up|register|create\s+account|activate?\s+account|activate?|forgot\s+password|reset\s+password|change\s+password|set\s+password|update\s+password|recover\s+password|password[\s\-]?reset|iniciar\s+sesi[oó]n|connexion|se\s+connecter|welcome|inicio\s+de\s+sesi[oó]n|acceso|acceder|ingresar|entrar|identif[ií]cate|identificaci[oó]n|acc[eè]s\b|connexion)\b/i;
@@ -808,25 +813,49 @@ const STEP_PART_RE = /^(step\s*\d+|part\s*\d+|page\s*\d+|\d+\s*of\s*\d+|\d+)$/i;
 // Separators with or without spaces — covers "Sign in | Acme", "Sign In|Acme",
 // "Acceso: BBVA", "Accès à mes comptes | BNP Paribas", "Sign in - Google".
 const TITLE_SEPARATORS = /\s*[|\u2013\u2014\u00b7:]\s*|\s+-\s+/;
-function suggestLoginName(pageTitle, host) {
-  const fromHost = () => (host || '').replace(/^www\./, '') || '';
-  if (!pageTitle || typeof pageTitle !== 'string') return fromHost();
-  const title = sanitizeTitle(pageTitle);
-  if (!title) return fromHost();
-  // Split on common separators; collect non-generic, non-step parts <= 40 chars.
+// Extract a brand name from one title string; returns null when nothing good.
+function _extractFromTitle(raw, host) {
+  if (!raw || typeof raw !== 'string') return null;
+  const title = sanitizeTitle(raw);
+  if (!title) return null;
   const parts = title.split(TITLE_SEPARATORS).map(p => p.trim()).filter(Boolean);
   const candidates = parts.filter(p => !GENERIC_TITLE_RE.test(p) && !STEP_PART_RE.test(p) && p.length <= 40);
-  if (!candidates.length) return fromHost();
-  // Prefer the part that best matches the host (looks like a brand name for
-  // this site) — e.g. "BNP Paribas" over "Accès à mes comptes".
-  const bareHost = fromHost().toLowerCase().split('.')[0];
-  if (bareHost) {
-    const hostMatch = candidates.find(p => p.toLowerCase().includes(bareHost) || bareHost.includes(p.toLowerCase()));
+  if (!candidates.length) return null;
+  // Build labels from every segment of the host (covers "login.acme.com" →
+  // labels: login, acme, com) plus the second-level domain explicitly.
+  const fh = ((host || '').replace(/^www\./, '') || '').toLowerCase();
+  const labels = new Set(fh.split('.').filter(Boolean));
+  const p2 = fh.split('.');
+  if (p2.length >= 2) labels.add(p2[p2.length - 2]);
+  if (labels.size) {
+    const hostMatch = candidates.find(p => {
+      const lp = p.toLowerCase();
+      return [...labels].some(l => lp.includes(l) || l.includes(lp));
+    });
     if (hostMatch) return hostMatch;
   }
   // Otherwise prefer the last candidate (brands tend to come last:
   // "Sign in | Acme" → "Acme"; "Sign In|Acme" → "Acme").
   return candidates[candidates.length - 1];
+}
+
+// suggestLoginName: try og:site_name, then application-name, then document.title
+// in order, returning the first non-null extraction; fall back to host.
+// pageTitle may be: a plain string (legacy) or the structured object
+// { ogSite, appName, pageTitle } sent by the updated content script.
+function suggestLoginName(pageTitle, host) {
+  const fromHost = () => (host || '').replace(/^www\./, '') || '';
+  if (!pageTitle) return fromHost();
+  // Legacy path: a plain string (older capture or iframe-inherited value).
+  if (typeof pageTitle === 'string') {
+    return _extractFromTitle(pageTitle, host) || fromHost();
+  }
+  // Structured path: try each source in priority order.
+  for (const src of [pageTitle.ogSite, pageTitle.appName, pageTitle.pageTitle]) {
+    const r = _extractFromTitle(src, host);
+    if (r) return r;
+  }
+  return fromHost();
 }
 
 const NEVER_SAVE = 'loginNeverSave';
@@ -912,11 +941,33 @@ async function storeCapture(sender, msg) {
   // or the username as an answer.
   const questions = cleanQuestions(msg.questions, password, ...(username ? [username] : []));
   // The page title / og:site_name is used to suggest a name for the new login.
-  // Fix: never use a frame's title (same-site != same-origin).
-  // Fix: prefer step-1's pageTitle (from pendingUsername) over step-2's so the
-  //      brand name from the sign-in start page survives a generic step-2 title.
-  const rawPageTitle = !ctx.frame ? sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '') : '';
-  const pageTitle = (pending && pending.pageTitle) || rawPageTitle;
+  // Never use a frame's title (same-site != same-origin).
+  // For frame captures, fall back to the page-superior host (ctx.top).
+  // Build structured title object from the three separate candidates sent by forms.js.
+  // Legacy path: msg.pageTitle may be a plain string from an older content script.
+  const rawPageTitle = !ctx.frame ? (() => {
+    if (msg.ogSite || msg.appName) {
+      return {
+        ogSite: sanitizeTitle(typeof msg.ogSite === 'string' ? msg.ogSite.slice(0, 200) : ''),
+        appName: sanitizeTitle(typeof msg.appName === 'string' ? msg.appName.slice(0, 200) : ''),
+        pageTitle: sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : ''),
+      };
+    }
+    // Legacy: single string (older content script or no metadata found).
+    return sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '');
+  })() : '';
+  // Use the step-1 title only in the branches where its URL is also accepted
+  // (the same-username branch) or the no-username branch that takes the whole
+  // step — not unconditionally, to avoid a stale step-1 title from a previous
+  // sign-in affecting a new unrelated capture.  pendingUsed tracks whether
+  // pending's url was consumed above.
+  const pendingTitleUsed = pending && (
+    // username matched → pending.url was used; also accept the step title.
+    (username && pending.username.toLowerCase() === username.toLowerCase() && pending.url) ||
+    // no captured username → took username + step from pending entirely.
+    (!username && step)
+  );
+  const pageTitle = (pendingTitleUsed && pending.pageTitle) ? pending.pageTitle : rawPageTitle;
   const id = crypto.randomUUID(); // offers and choices name the capture they're about
   await chrome.storage.session.set({ [pendingLoginKey(sender.tab.id)]: {
     id, host, username, password, at: Date.now(), ...(ctx.frame ? { top: ctx.top, frameId: sender.frameId } : {}),
@@ -941,10 +992,18 @@ async function captureUsername(sender, msg) {
   if (!host || !username || sender.tab?.id === undefined) return;
   const url = signInUrlOf(ctx.frame ? sender.tab.url : sender.url);
   const extras = cleanExtras(msg.extras, username);
-  // Carry the step-1 page title so suggestLoginName uses the brand name from the
-  // sign-in start page. Skip frames: same-site != same-origin, a frame's title
-  // must not propagate to another origin.
-  const pageTitle = !ctx.frame ? sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '') : '';
+  // Carry the step-1 page title. Skip frames: same-site != same-origin.
+  // Build structured object when the new fields are present.
+  const pageTitle = !ctx.frame ? (() => {
+    if (msg.ogSite || msg.appName) {
+      return {
+        ogSite: sanitizeTitle(typeof msg.ogSite === 'string' ? msg.ogSite.slice(0, 200) : ''),
+        appName: sanitizeTitle(typeof msg.appName === 'string' ? msg.appName.slice(0, 200) : ''),
+        pageTitle: sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : ''),
+      };
+    }
+    return sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '');
+  })() : '';
   await chrome.storage.session.set({ [pendingUsernameKey(sender.tab.id)]: {
     id: crypto.randomUUID(), host, username, at: Date.now(), ...(url ? { url } : {}), ...(extras.length ? { extras } : {}),
     ...(ctx.frame ? { frameId: sender.frameId } : {}),

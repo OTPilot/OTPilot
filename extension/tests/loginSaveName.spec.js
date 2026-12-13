@@ -200,29 +200,78 @@ test('a synthetic Escape from the page does not dismiss the save offer', async (
 
 // ── Regression: frame title does not leak to the suggested name ───────────
 
-test('frame title is not used as suggested name (cross-origin safety)', async ({ context, extensionId }) => {
-  // The page title is "Sign in" (generic) → host fallback "localhost".
-  // The frame title is "Sign in widget" (also generic) → should not matter.
-  // forms.js skips IN_FRAME, so the capture sees no pageTitle from the frame.
+test('frame title (even a non-generic branded one) is not used as suggested name', async ({ context, extensionId }) => {
+  // Frame has og:site_name="Acme Identity Portal" — a distinctive non-generic title.
+  // The top page title is "Sign in" (generic) → host fallback.
+  // forms.js skips IN_FRAME, so the frame's metadata is never sent.
   const popup = await vaultWith(context, extensionId);
   const site = await context.newPage();
-  // Navigate to the frame host page, then fill the frame's login form.
-  const frameUrl = `http://localhost:8765/test/frame-login.html`;
+  const frameUrl = `http://localhost:8765/test/login-frame-branded.html`;
   await site.goto(`http://localhost:8765/test/login-title-frame.html?frame=${encodeURIComponent(frameUrl)}`);
   const frame = site.frameLocator('#frm');
   await frame.locator('input[name="email"]').fill('frame@example.com');
   await frame.locator('input[name="password"]').fill('frame-pass');
   await frame.getByRole('button', { name: 'Sign in' }).click();
-  // The offer appears on the top page.
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toBeVisible({ timeout: 8000 });
+  // This is a kind='new' offer, so the name input is shown.
   const nameInput = offer.locator('.otpilot-save-name');
-  if (await nameInput.count() > 0) {
-    // The suggested name must come from the page (generic "Sign in" → host)
-    // not from the frame's title ("Sign in widget" → also generic → host).
-    // Either way, no frame-specific text should appear.
-    const val = await nameInput.inputValue();
-    expect(val).not.toContain('widget');
-    expect(val).not.toContain('frame');
-  }
+  await expect(nameInput).toBeVisible();
+  const val = await nameInput.inputValue();
+  // Must be the host fallback ("localhost"), NOT the frame's brand title.
+  expect(val).not.toContain('Acme');
+  expect(val).not.toContain('Identity');
+  expect(val).not.toContain('Portal');
+  // The host fallback for localhost is 'localhost'.
+  expect(val).toBe('localhost');
+});
+
+// ── Regression: step-1 title only used when URL/username branch accepted it ──
+
+test('two-step sign-in: step-1 brand title is used when usernames match', async ({ context, extensionId }) => {
+  // Step 1 page: "Sign in | Acme Corp" → suggests "Acme Corp".
+  // Step 2 page: "Sign in — step 2" (generic/step) → would fall back to host.
+  // With fix 3, step-1 title wins when the username matches.
+  const popup = await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-step1-title.html`);
+  await site.fill('input[name="identifier"]', 'acme@example.com');
+  await site.click('button[type="submit"]');
+  await expect(site).toHaveURL(/login-step2\.html/);
+  await site.fill('input[name="password"]', 'acme-pass');
+  await site.getByRole('button', { name: 'Sign in' }).click();
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toBeVisible();
+  const nameInput = offer.locator('.otpilot-save-name');
+  await expect(nameInput).toBeVisible();
+  // Step-1 title contributed "Acme Corp"
+  await expect(nameInput).toHaveValue('Acme Corp');
+  await offer.locator('.otpilot-save-confirm').click();
+  await expect.poll(() => logins(popup)).toContainEqual(
+    expect.objectContaining({ title: 'Acme Corp', username: 'acme@example.com' })
+  );
+});
+
+test('two-step: step-1 brand title is NOT used when a different username is typed', async ({ context, extensionId }) => {
+  // If the user abandons the first step and signs in again with a different
+  // account, the step-1 title from the previous flow must not leak.
+  const popup = await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  // Start step 1 with one username (gets the title stored)
+  await site.goto(`${SITE}/login-step1-title.html`);
+  await site.fill('input[name="identifier"]', 'old@example.com');
+  await site.click('button[type="submit"]');
+  await expect(site).toHaveURL(/login-step2\.html/);
+  // Now go back and start fresh with a different username on login-nav.html
+  await site.goto(`${SITE}/login-nav.html`);
+  await site.fill('input[name="email"]', 'new@example.com');
+  await site.fill('input[name="password"]', 'new-pass');
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome\.html/);
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toBeVisible();
+  const nameInput = offer.locator('.otpilot-save-name');
+  await expect(nameInput).toBeVisible();
+  // This is a plain login-nav.html (title: "Sign in") → host fallback, NOT "Acme Corp".
+  await expect(nameInput).toHaveValue('localhost');
 });

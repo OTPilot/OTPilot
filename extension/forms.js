@@ -991,12 +991,15 @@
     if (sig === _lastCapture.sig && Date.now() - _lastCapture.at < 1500) return;
     _lastCapture = { sig, at: Date.now() };
     _capturedAt = Date.now();
-    // og:site_name > application-name > document.title: best signal for naming the login.
-    // Only from the top frame — a frame's title must not cross origins.
-    const ogSite = !IN_FRAME ? document.querySelector('meta[property="og:site_name"]')?.content?.trim() : '';
-    const appName = !IN_FRAME ? document.querySelector('meta[name="application-name"]')?.content?.trim() : '';
-    const pageTitle = (ogSite || appName || (!IN_FRAME ? document.title : '') || '').slice(0, 200);
-    chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields, ...(pageTitle ? { pageTitle } : {}) }).catch(() => {});
+    // og:site_name, application-name and document.title — sent separately so
+    // the background can validate each for quality and fall through gracefully.
+    // Top frame only: a frame's title must not cross origins.
+    const _pt = !IN_FRAME ? {
+      ogSite: document.querySelector('meta[property="og:site_name"]')?.content?.trim().slice(0, 200) || '',
+      appName: document.querySelector('meta[name="application-name"]')?.content?.trim().slice(0, 200) || '',
+      pageTitle: document.title?.trim().slice(0, 200) || '',
+    } : {};
+    chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields, ..._pt }).catch(() => {});
     // A single-page app may never navigate: ask again once it settles.
     setTimeout(offerSave, 2000);
   }
@@ -1035,11 +1038,13 @@
     if (!chrome.runtime?.id) return;
     const step = findUsernameStep(root);
     if (!step) return;
-    // Send page title for step-1 so the background can prefer it over step-2's.
-    const ogSiteU = !IN_FRAME ? document.querySelector('meta[property="og:site_name"]')?.content?.trim() : '';
-    const appNameU = !IN_FRAME ? document.querySelector('meta[name="application-name"]')?.content?.trim() : '';
-    const pageTitleU = (ogSiteU || appNameU || (!IN_FRAME ? document.title : '') || '').slice(0, 200);
-    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username: step.username, ...(step.extras.length ? { extras: step.extras } : {}), ...(pageTitleU ? { pageTitle: pageTitleU } : {}) }).catch(() => {});
+    // Send all three metadata candidates for step-1 (top frame only).
+    const _ptU = !IN_FRAME ? {
+      ogSite: document.querySelector('meta[property="og:site_name"]')?.content?.trim().slice(0, 200) || '',
+      appName: document.querySelector('meta[name="application-name"]')?.content?.trim().slice(0, 200) || '',
+      pageTitle: document.title?.trim().slice(0, 200) || '',
+    } : {};
+    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username: step.username, ...(step.extras.length ? { extras: step.extras } : {}), ..._ptU }).catch(() => {});
   }
 
   // A click counts as submitting a sign-in only on a submit button (a
@@ -1101,7 +1106,13 @@
   }
 
   const resolve = (offer, choice, target, name) => chrome.runtime.sendMessage({ action: 'vaultResolvePendingLogin', id: offer.id, choice, target, ...(name ? { name } : {}) }).catch(() => ({ ok: false }));
-  const closeSave = () => document.getElementById(SAVE_ID)?.remove();
+  let _activeFocusGuards = []; // window focus-guard listeners for the current save overlay
+  const closeSave = () => {
+    document.getElementById(SAVE_ID)?.remove();
+    // Explicitly retire all active focus-guard listeners so they never fire again.
+    for (const [type, fn] of _activeFocusGuards) window.removeEventListener(type, fn, true);
+    _activeFocusGuards = [];
+  };
 
   function saveButton(label, primary) {
     const b = document.createElement('button');
@@ -1118,6 +1129,8 @@
   function renderSave(el, offer) {
     el.innerHTML = `${OVERLAY_HEADER}<div class="otpilot-save-body" style="padding:10px 12px 12px;color:var(--ink-0, #f1f5f9);font-size:13px;"></div>`;
     el.querySelector('.otpilot-overlay-close').addEventListener('click', trusted(() => { resolve(offer, 'dismiss'); closeSave(); }));
+    // Escape from anywhere in the overlay (e.g. after Tab to a button) dismisses it.
+    el.addEventListener('keydown', e => { if (e.isTrusted && e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); } });
     const body = el.querySelector('.otpilot-save-body');
     const first = (offer.candidates || [])[0];
     const title = offer.kind !== 'update' ? `Save this login for <b>${esc(offer.host)}</b>?`
@@ -1152,13 +1165,18 @@
       nameInput.value = offer.suggestedName || offer.host || '';
       nameInput.maxLength = 60;
       nameInput.placeholder = 'Login name';
+      nameInput.id = 'otpilot-save-name-new';
       nameInput.className = 'otpilot-save-name';
       Object.assign(nameInput.style, {
         display: 'block', width: '100%', boxSizing: 'border-box', margin: '0 0 10px',
         padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
         background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)',
-        border: '1px solid var(--border, #1e3a5f)', outline: 'none',
+        border: '1px solid var(--border, #1e3a5f)',
+        // Keep a visible focus ring (don't suppress outline entirely).
+        outline: '2px solid transparent', outlineOffset: '2px',
       });
+      nameInput.addEventListener('focus', () => { nameInput.style.outline = '2px solid var(--accent-2, #38bdf8)'; });
+      nameInput.addEventListener('blur', () => { nameInput.style.outline = '2px solid transparent'; });
       // Prevent the page's outside-click / focus-trap handlers from stealing focus.
       nameInput.addEventListener('focusin', e => e.stopPropagation());
       nameInput.addEventListener('focusout', e => e.stopPropagation());
@@ -1173,23 +1191,23 @@
       // (Radix, react-focus-lock, etc.). Register at window capture so we run first;
       // retire each listener when the overlay closes (avoids leaking handlers).
       const overlayEl = el;
-      const _focusGuards = [];
       for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
         const h = evt => {
-          if (!document.getElementById(SAVE_ID)) { for (const [t, fn] of _focusGuards) window.removeEventListener(t, fn, true); _focusGuards.length = 0; return; }
+          if (!document.getElementById(SAVE_ID)) return; // already removed by closeSave
           const out = type === 'focusout' || type === 'blur';
           if (evt.target === overlayEl || (out && evt.relatedTarget === overlayEl)
               || evt.target === nameInput || (out && evt.relatedTarget === nameInput)) {
             evt.stopImmediatePropagation();
           }
         };
-        _focusGuards.push([type, h]);
+        _activeFocusGuards.push([type, h]);
         window.addEventListener(type, h, true);
       }
-      // Visible label so the user knows what the field is.
+      // Visible label associated with the input (for= links them for a11y).
       const nameLabel = document.createElement('label');
+      nameLabel.htmlFor = 'otpilot-save-name-new';
       nameLabel.textContent = 'Login name:';
-      Object.assign(nameLabel.style, { display: 'block', color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '3px' });
+      Object.assign(nameLabel.style, { display: 'block', color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '3px', cursor: 'default' });
       body.appendChild(nameLabel);
       body.appendChild(nameInput);
       // Select all so the user can type a new name immediately.
@@ -1277,26 +1295,34 @@
             if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); return; }
             if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); done('new'); }
           });
-          const _asnFocusGuards = [];
           for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
             const h = evt => {
-              if (!document.getElementById(SAVE_ID)) { for (const [t, fn] of _asnFocusGuards) window.removeEventListener(t, fn, true); _asnFocusGuards.length = 0; return; }
+              if (!document.getElementById(SAVE_ID)) return; // already removed by closeSave
               const out = type === 'focusout' || type === 'blur';
               if (evt.target === nameInput || (out && evt.relatedTarget === nameInput)) evt.stopImmediatePropagation();
             };
-            _asnFocusGuards.push([type, h]);
+            _activeFocusGuards.push([type, h]);
             window.addEventListener(type, h, true);
           }
-          // Add a visible label for the name field.
-          const nameLabel = document.createElement('div');
-          nameLabel.textContent = 'Save as new login:';
-          Object.assign(nameLabel.style, { color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '4px' });
+          // Update the overlay heading to reflect the "save as new" mode.
+          const titleEl = el.querySelector('.otpilot-save-title');
+          if (titleEl) titleEl.innerHTML = `Save a new login for <b>${esc(offer.host)}</b>?`;
+          // Add a visible label (for= links label to input for a11y).
+          nameInput.id = 'otpilot-save-name-asn';
+          const nameLabel = document.createElement('label');
+          nameLabel.htmlFor = 'otpilot-save-name-asn';
+          nameLabel.textContent = 'Login name:';
+          Object.assign(nameLabel.style, { display: 'block', color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '4px', cursor: 'default' });
           body.insertBefore(nameLabel, row);
           body.insertBefore(nameInput, row);
           // Hide picker (candidate select) if present — it no longer applies.
           if (picker) picker.style.display = 'none';
           nameInput.select();
           nameInput.focus();
+          // Visible focus ring for the new input.
+          Object.assign(nameInput.style, { outline: '2px solid transparent' });
+          nameInput.addEventListener('focus', () => { nameInput.style.outline = '2px solid var(--accent-2, #38bdf8)'; });
+          nameInput.addEventListener('blur', () => { nameInput.style.outline = '2px solid transparent'; });
           // Hide the original Update button; "Save as new" becomes the primary Save.
           save.style.display = 'none';
           save.className = '';
