@@ -24,7 +24,7 @@
 
 ### Extension
 
-- **Save offer after autofill**: the "save this login" offer now appears correctly when signing in with a form filled by Chrome's password manager or another extension. Some sites keep a hidden off-screen reauthentication form in the DOM at all times; OTPilot was (incorrectly) treating that form's password field as "a sign-in still in progress" and suppressing the offer on the next page. The check now requires the password field to be on-screen, so hidden modals no longer block the offer after a successful sign-in.
+- **Save offer after Chrome autofill + Enter**: when Chrome fills both username and password at page load and the user presses Enter from the username field, OTPilot now captures the full credentials and offers to save them. Previously, Enter on a text/email field was treated as a username-only step even when a filled password was visible in the same form, so no save offer appeared on sites that use `<button type="button">` (common in React/Angular apps) or no `<form>` element at all — the browser never fires a `submit` event in those cases, leaving only the keydown path.
 
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
 

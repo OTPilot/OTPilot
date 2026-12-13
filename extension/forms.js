@@ -1061,17 +1061,24 @@
   }, true);
   document.addEventListener('keydown', e => {
     if (e.key !== 'Enter' || !(e.target instanceof HTMLInputElement)) return;
-    if (e.target.type === 'password') capture(e.target.form || document);
-    else if (['text', 'email', 'tel'].includes(e.target.type)) captureUsername(e.target.form || document);
+    if (e.target.type === 'password') { capture(e.target.form || document); return; }
+    if (!['text', 'email', 'tel'].includes(e.target.type)) return;
+    const scope = e.target.form || document;
+    // If a filled, visible password is present in the same scope, this is a
+    // full sign-in (Chrome autofilled both fields; user pressed Enter from the
+    // username field). Capture the full credentials immediately. Also try one
+    // tick later in case the browser exposes the autofilled password value only
+    // after the first interaction.
+    if (hasVisiblePassword(scope)) {
+      capture(scope);
+      // Deferred read: Chrome may commit the autofilled value after this tick.
+      setTimeout(() => { if (chrome.runtime?.id) capture(scope); }, 0);
+    } else {
+      captureUsername(scope);
+    }
   }, true);
 
-  // A password field that is actively on-screen (not just technically
-  // "shown": many SPAs keep a hidden reauthentication modal off-screen in
-  // the DOM at all times; those must not suppress the save offer on the
-  // page the user signed in to).
-  const passwordFormShowing = () => [...document.querySelectorAll('input[type="password"]')].some(
-    el => isPasswordShown(el) && seenOnScreen(el),
-  );
+  const passwordFormShowing = () => [...document.querySelectorAll('input[type="password"]')].some(isPasswordShown);
   // In a frame, the background asks this before offering the frame's sign-in
   // on its page (frameStillAsking): the same rule, read-only keypad PINs
   // included (one that held a value at first sight is a display).

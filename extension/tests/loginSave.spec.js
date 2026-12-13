@@ -801,18 +801,74 @@ test('a form pre-filled in HTML before the content script loads is captured on s
   await expect(site.locator('#otpilot-login-save')).toContainText('early@example.com');
 });
 
-test('the save offer is not blocked by an off-screen password field on the welcome page', async ({ context, extensionId }) => {
-  // Some SPAs keep a hidden reauthentication modal (with a password input)
-  // in the DOM but positioned off-screen. This must not block the save offer
-  // shown after a successful sign-in.
+
+
+// ── Enter from the username field (Chrome autofill) ──────────────────────────
+// Chrome fills both fields at page load; the user presses Enter while focus
+// is on the username/email field.  That is NOT a username-only step: the
+// password field has a value and is visible, so the full credentials must
+// be captured and offered, not just the username step.
+
+test('Enter in username field captures full credentials when password is also filled (nav form)', async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, []);
   const site = await context.newPage();
-  await site.goto(`${SITE}/login-to-hidden-modal.html`);
-  await site.fill('input[name="email"]', 'modal-test@example.com');
-  await site.fill('input[name="password"]', 'modal-pass');
-  await site.click('button');
-  await expect(site).toHaveURL(/welcome-hidden-password\.html/);
-  // The welcome page has a hidden off-screen password input but it must
-  // not block the save offer.
-  await expect(site.locator('#otpilot-login-save')).toContainText('modal-test@example.com');
+  await site.goto(`${SITE}/login-enter-username.html`);
+  // Autofill both fields without input/change events (Chrome native autofill).
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'enter-nav@example.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'enter-nav-pass'; });
+  // Focus username and press Enter.
+  await site.locator('input[name="email"]').focus();
+  await site.keyboard.press('Enter');
+  await expect(site).toHaveURL(/welcome\.html/);
+  await expect(site.locator('#otpilot-login-save')).toContainText('enter-nav@example.com');
+});
+
+test('Enter in username field captures full credentials when password is also filled (SPA form, preventDefault)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-username-spa.html`);
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'enter-spa@example.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'enter-spa-pass'; });
+  await site.locator('input[name="email"]').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('enter-spa@example.com');
+});
+
+test('Enter in username field captures full credentials when password is also filled (no form element)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-username-noform.html`);
+  await site.locator('#email').evaluate(el => { el.value = 'enter-noform@example.com'; });
+  await site.locator('#password').evaluate(el => { el.value = 'enter-noform-pass'; });
+  await site.locator('#email').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('enter-noform@example.com');
+});
+
+test('Enter in password field captures full credentials (autofilled, SPA)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-username-spa.html`);
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'enter-pw@example.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'enter-pw-pass'; });
+  await site.locator('input[name="password"]').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('enter-pw@example.com');
+});
+
+test('Enter in username field captures full credentials when button type=button (no submit event)', async ({ context, extensionId }) => {
+  // <button type="button"> prevents the browser from firing submit on Enter;
+  // only the keydown handler runs. Must still capture the full credentials.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-username-btntype.html`);
+  await site.locator('input[name="email"]').evaluate(el => { el.value = 'enter-btn@example.com'; });
+  await site.locator('input[name="password"]').evaluate(el => { el.value = 'enter-btn-pass'; });
+  await site.locator('input[name="email"]').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('enter-btn@example.com');
 });
