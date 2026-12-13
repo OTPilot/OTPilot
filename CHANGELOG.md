@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **Login name from page title**: when saving a new login from a sign-in page, OTPilot now suggests the site's name instead of the raw host. The capture sends `og:site_name` (or `application-name`, or `document.title`) from the sign-in page; the background picks the first meaningful part after stripping generic phrases ("Sign in", "Login", "Change password"…) and separators. The save overlay shows the suggested name in an editable field (`.otpilot-save-name`) so the user can adjust it before saving — Enter saves, Escape dismisses. "Save as new" (from an update offer) similarly expands a name input on the first click, then saves on the second. The edited name travels in `msg.name` to `vaultResolvePendingLogin` (trimmed, max 60 chars).
+
 - **Recovery codes in agent grants**: recovery codes (`format: 'recovery-code'`) are now included in agent copies. The "Everything to sign in" scope (scope `login`) includes them alongside username, password and 2FA; `scopeSummary` names them when the account has any (e.g. "Username, password, 2FA & recovery codes"). In "Choose fields", all of an account's recovery codes appear as a single "Recovery codes" checkbox. Agents with an existing `login` grant will receive the codes on the next `syncCopies` run. Wallet secrets and security question answers remain excluded. The npm `request_npm_recovery` flow is unaffected.
 
 - **Agent permissions**: add multiple accounts at once, review permissions per account, and see the Google and GitHub sign-in toggles without expanding advanced settings. `browser_login` tells you where to save an npm recovery code or authenticator secret, and distinguishes those from a code sent by email or SMS.

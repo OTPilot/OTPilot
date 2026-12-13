@@ -785,6 +785,34 @@ async function autoSignIn(sender) {
 // tab to offer saving them. The password never goes back to a page: the
 // offer only names the host, the username and the login it would update.
 const PENDING_LOGIN_TTL = 3 * 60 * 1000;
+// Derive a human-friendly login name from the page's title or og:site_name.
+// Pure function; no DOM or Chrome APIs.
+//
+// Priority: og:site_name / application-name (sent as pageTitle by forms.js,
+// already the best of those two) > cleaned document.title > host.
+// Cleaning removes generic sign-in phrases and separators, keeping the first
+// (or only) part that names the site/brand.
+// Falls back to the host-derived name when nothing useful remains or the
+// cleaned result exceeds 40 characters.
+const GENERIC_TITLE_RE = /\b(sign[\s\-]?in|log[\s\-]?in|login|log[\s\-]?out|logout|sign[\s\-]?up|register|create\s+account|activate?\s+account|activate?|forgot\s+password|reset\s+password|change\s+password|set\s+password|update\s+password|recover\s+password|password[\s\-]?reset|iniciar\s+sesi[oó]n|connexion|se\s+connecter|welcome|inicio\s+de\s+sesi[oó]n|acceso|acceder|ingresar|entrar|identif[ií]cate|identificaci[oó]n)\b/i;
+const TITLE_SEPARATORS = /\s+[|\u2013\u2014\-\xb7:]\s+|\s+[|\u2013\u2014\-\xb7:]\s*$/;
+// Parts that look like navigation / workflow steps rather than a brand name.
+const STEP_PART_RE = /^(step\s*\d+|part\s*\d+|page\s*\d+|\d+\s*of\s*\d+|\d+)$/i;
+function suggestLoginName(pageTitle, host) {
+  const fromHost = () => (host || '').replace(/^www\./, '') || '';
+  if (!pageTitle || typeof pageTitle !== 'string') return fromHost();
+  const title = pageTitle.trim();
+  if (!title) return fromHost();
+  // Split on common separators; keep the first non-generic, non-step, non-empty part.
+  const parts = title.split(TITLE_SEPARATORS).map(p => p.trim()).filter(Boolean);
+  for (const part of parts) {
+    if (!GENERIC_TITLE_RE.test(part) && !STEP_PART_RE.test(part)) {
+      return part.length <= 40 ? part : fromHost();
+    }
+  }
+  return fromHost();
+}
+
 const NEVER_SAVE = 'loginNeverSave';
 const pendingLoginKey = tabId => `pendingLogin:${tabId}`;
 
@@ -867,11 +895,14 @@ async function storeCapture(sender, msg) {
   // Security questions (a form that sets the password): never the password
   // or the username as an answer.
   const questions = cleanQuestions(msg.questions, password, ...(username ? [username] : []));
+  // The page title / og:site_name is used to suggest a name for the new login.
+  const pageTitle = typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '';
   const id = crypto.randomUUID(); // offers and choices name the capture they're about
   await chrome.storage.session.set({ [pendingLoginKey(sender.tab.id)]: {
     id, host, username, password, at: Date.now(), ...(ctx.frame ? { top: ctx.top, frameId: sender.frameId } : {}),
     ...(url ? { url } : {}), ...(step ? { step } : {}), ...(extras.length ? { extras } : {}),
     ...(questions.length ? { questions } : {}), ...(hideUsername ? { hideUsername } : {}),
+    ...(pageTitle ? { pageTitle } : {}),
   } });
   // The page watches for the frame going away (an app that removes it once
   // signed in): its next DOM change asks for the offer.
@@ -1046,8 +1077,12 @@ async function pendingLoginOffer(sender) {
   const applied = plan.kind === 'update' ? applyCaptured(plan.item, pending) : null;
   const extras = applied ? applied.extras : changedExtras(pending.extras || []).map(e => e.label);
   const questions = applied ? applied.questions.length : (pending.questions || []).length;
+  // Suggest a name from the page title: used for new logins (kind='new') and
+  // for 'Save as new' from an update offer.
+  const suggestedName = suggestLoginName(pending.pageTitle, pending.top || pending.host);
   return {
     ...offer, kind: plan.kind, name: plan.item?.title || '',
+    suggestedName,
     extras, ...(questions ? { questions } : {}), ...(plan.extrasOnly ? { extrasOnly: true } : {}),
     // Only adds the page's site to the login (a same-site frame's sign-in).
     ...(plan.addsSite ? { addsSite: true } : {}),
@@ -1066,7 +1101,7 @@ async function pendingLoginOffer(sender) {
 // The re-plan and the write happen under the lock that serializes
 // user-initiated adds, so two tabs saving at once can't both write the same
 // login or overwrite each other's password.
-async function resolvePendingLogin(sender, id, choice, target) {
+async function resolvePendingLogin(sender, id, choice, target, loginName) {
   const found = await readPendingLogin(sender);
   if (!found || typeof id !== 'string' || found.pending.id !== id) return { ok: false };
   const { key, pending } = found;
@@ -1097,8 +1132,10 @@ async function resolvePendingLogin(sender, id, choice, target) {
         ...changedExtras(pending.extras || []).map(({ label, value, kind, fill }) => ({ label, value, kind, fill })),
         ...applyQuestions([], pending.questions || []).customFields,
       ];
+      // The name typed in the offer (loginName), or the suggested name, or host-derived.
+      const newName = loginName || suggestLoginName(pending.pageTitle, pending.top || pending.host);
       await VaultAccounts.add({
-        name: (pending.top || pending.host).replace(/^www\./, ''), email: pending.username, secret: '',
+        name: newName, email: pending.username, secret: '',
         urls: urls.join('\n'), password: pending.password,
         ...(customFields.length ? { customFields } : {}),
       }, vk);
@@ -1682,7 +1719,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'vaultResolvePendingLogin') {
-    resolvePendingLogin(_sender, msg.id, msg.choice, typeof msg.target === 'string' ? msg.target : undefined).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    resolvePendingLogin(_sender, msg.id, msg.choice, typeof msg.target === 'string' ? msg.target : undefined, typeof msg.name === 'string' ? msg.name.trim().slice(0, 60) || undefined : undefined).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 

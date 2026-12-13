@@ -450,7 +450,12 @@ test('an update offer can save a new login instead', async ({ context, extension
   await signIn(site, 'me@example.com', 'other-account-pass');
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update the password for Work?');
+  // First click reveals the name input (new behaviour: editable name before saving).
   await offer.locator('.otpilot-save-new').click();
+  const nameInput = offer.locator('.otpilot-save-name');
+  await expect(nameInput).toBeVisible();
+  // Second click (now primary Save button) saves the new login.
+  await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.username, l.password]).sort())
     .toEqual([['Work', 'me@example.com', 'old'], ['localhost', 'me@example.com', 'other-account-pass']]);
 });
