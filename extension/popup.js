@@ -4964,9 +4964,12 @@ async function renderSyncPanel() {
   if (!session) {
     syncShowView('sv-signin');
     await showEmailSignInStep();
-    CloudSync.trialOffered().then(on => { document.getElementById('signin-trial-hint').hidden = !on; });
+    await renderSignedOutContext();
     return;
   }
+
+  // Clear the sign-out reason now that the user is signed in again.
+  chrome.storage.local.remove('signOutReason').catch(() => {});
 
   let plan;
   try {
@@ -5218,6 +5221,57 @@ const bgAsk = msg => new Promise((resolve, reject) => {
     else reject(new Error(res?.error ?? 'Something went wrong. Try again.'));
   });
 });
+
+// Personalises the signed-out view when we recognise a returning user:
+// we know their email from the last session and/or they already have items.
+async function renderSignedOutContext() {
+  const stored = await chrome.storage.local.get(['lastSignedInEmail', 'trialUsedHere', 'signOutReason']);
+  const email = stored.lastSignedInEmail ?? null;
+
+  // Count items from the plaintext index (locked vault, no key needed).
+  const index = await VaultAccounts.readIndex().catch(() => []);
+  // Count non-login items too (vaultIndex only covers logins, but we can at
+  // least count tombstones for deleted ones; use the login count as the signal).
+  const itemCount = index.length;
+
+  const returning = email || itemCount > 0;
+  document.getElementById('signin-returning').hidden = !returning;
+  document.getElementById('signin-new').hidden = returning;
+
+  if (returning) {
+    // Reason-aware heading
+    const reason = stored.signOutReason;
+    const heading = reason === 'expired'
+      ? 'Your session expired'
+      : reason === 'signed-out'
+        ? 'You signed out'
+        : 'You\'re signed out';
+    document.getElementById('signin-returning-heading').textContent = heading;
+
+    // Build a contextual description
+    let desc = '';
+    if (itemCount > 0 && email) {
+      desc = `Your ${itemCount} item${itemCount !== 1 ? 's' : ''} are still on this browser. Sign in as ${email} to sync again.`;
+    } else if (itemCount > 0) {
+      desc = `Your ${itemCount} item${itemCount !== 1 ? 's' : ''} are still on this browser. Sign in to sync again.`;
+    } else if (email) {
+      desc = `Sign in as ${email} to sync your accounts.`;
+    }
+    document.getElementById('signin-returning-desc').textContent = desc;
+
+    // Pre-fill the email field if no code is pending (don’t overwrite a typed address)
+    const emailInput = document.getElementById('signin-email');
+    if (email && !emailInput.value) emailInput.value = email;
+  }
+
+  // Show the trial hint only to users who never had a trial and when it’s available.
+  const trialUsed = !!stored.trialUsedHere;
+  if (!trialUsed) {
+    CloudSync.trialOffered().then(on => { document.getElementById('signin-trial-hint').hidden = !on; });
+  } else {
+    document.getElementById('signin-trial-hint').hidden = true;
+  }
+}
 
 async function pendingEmailSignIn() {
   const { emailSignIn } = await chrome.storage.session.get('emailSignIn');

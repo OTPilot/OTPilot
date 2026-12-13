@@ -57,7 +57,7 @@ export default function Privacy() {
                     <td className="py-2.5 text-zinc-500">No — E2E encrypted</td>
                   </tr>
                   <tr>
-                    <td className="py-2.5 pr-4">Per item: id, revision, last change, whether it counts toward the free limit</td>
+                    <td className="py-2.5 pr-4">Per item: id, revision, last change</td>
                     <td className="py-2.5 pr-4">Sync, plan limits</td>
                     <td className="py-2.5 text-teal-400">Yes (no content)</td>
                   </tr>

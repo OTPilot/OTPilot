@@ -41,17 +41,26 @@ const SupabaseAuth = (() => {
 
   // ── Token refresh ──────────────────────────────────────────────────────────
 
-  async function refreshToken(refreshToken) {
+  // Serialises concurrent refresh attempts in the background SW: Supabase's
+  // refresh-token-reuse detection revokes the whole session when two callers
+  // consume the same refresh token.  A single in-flight promise is shared so
+  // only one HTTP call runs at a time.
+  let _refreshInFlight = null;
+
+  async function refreshToken(currentRefreshToken) {
     const res = await fetch(`${URL_BASE}/auth/v1/token?grant_type=refresh_token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: ANON_KEY },
-      body: JSON.stringify({ refresh_token: refreshToken }),
+      body: JSON.stringify({ refresh_token: currentRefreshToken }),
     });
     if (!res.ok) {
       // Permanent auth failure (expired/revoked token) — clear dead session so
       // getSession() returns null and the UI shows the sign-in screen.
       // On transient errors (5xx, network) we leave the session intact to retry.
-      if (res.status === 400 || res.status === 401) await clearSession();
+      if (res.status === 400 || res.status === 401) {
+        await clearSession();
+        await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+      }
       return null;
     }
     const d = await res.json();
@@ -62,6 +71,11 @@ const SupabaseAuth = (() => {
       user: { id: d.user.id, email: d.user.email },
     };
     await saveSession(s);
+    // Persist the email so the sign-in screen can greet the user by name even
+    // after they sign out (not a secret; it's what they typed / chose).
+    if (s.user?.email) {
+      await chrome.storage.local.set({ lastSignedInEmail: s.user.email }).catch(() => {});
+    }
     return s;
   }
 
@@ -85,10 +99,17 @@ const SupabaseAuth = (() => {
       });
     }
     // Background SW path: perform the refresh directly.
+    // We also serialise here: multiple concurrent callers (alarm handlers,
+    // refreshNotices, resolveIconUrls…) can all see an expired token and race
+    // to call refreshToken().  A shared promise ensures only one HTTP call runs.
     const s = await loadSession();
     if (!s) return null;
     if (Date.now() > s.expires_at - 60000) {
-      const refreshed = await refreshToken(s.refresh_token);
+      if (!_refreshInFlight) {
+        _refreshInFlight = refreshToken(s.refresh_token)
+          .finally(() => { _refreshInFlight = null; });
+      }
+      const refreshed = await _refreshInFlight;
       return refreshed?.access_token ?? null;
     }
     return s.access_token;
@@ -182,6 +203,7 @@ const SupabaseAuth = (() => {
       }).catch(() => {});
     }
     await clearSession();
+    await chrome.storage.local.set({ signOutReason: 'signed-out' }).catch(() => {});
     // What the account could open as a team member — items shared with it,
     // collection and share keys — goes with it: another account signing in
     // here must not get it (autofill included).

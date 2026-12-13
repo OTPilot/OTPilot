@@ -3,6 +3,14 @@
 
 ## Unreleased
 
+- **Signed-out messaging**: when the user is signed out and has items saved on the browser (or was previously signed in), the Sync tab shows a contextual message instead of the generic "Cloud Sync" prompt. The heading reflects the reason: "Your session expired", "You signed out", or "You're signed out". The message names the item count and last email, and pre-fills the email field. The trial hint is hidden for accounts that already used a trial.
+
+- **Refresh-token race fix**: concurrent background callers (alarm handlers, `refreshNotices`, `resolveIconUrls`…) that all see an expired token now share a single in-flight promise, preventing the double-refresh that triggers Supabase's token-reuse revocation and causes unexpected sign-outs.
+
+- **Sign-out reason**: `supabase.js` writes `signOutReason` (`'expired'` or `'signed-out'`) to `chrome.storage.local` so the popup can tell the user why they were signed out. Cleared on the next successful sign-in.
+
+- **Item limit copy removed**: stale mentions of a "Free limit" on items have been removed from `SecuritySection.tsx`, `Privacy.tsx`, and a comment in `teamVault.ts`. The Free plan has had no item limit since extension 2.1.11.
+
 - **Recovery codes in agent grants**: recovery codes (`format: 'recovery-code'`) are now included in agent copies. The "Everything to sign in" scope (scope `login`) includes them alongside username, password and 2FA; `scopeSummary` names them when the account has any (e.g. "Username, password, 2FA & recovery codes"). In "Choose fields", all of an account's recovery codes appear as a single "Recovery codes" checkbox. Agents with an existing `login` grant will receive the codes on the next `syncCopies` run. Wallet secrets and security question answers remain excluded. The npm `request_npm_recovery` flow is unaffected.
 
 - **Agent permissions**: add multiple accounts at once, review permissions per account, and see the Google and GitHub sign-in toggles without expanding advanced settings. `browser_login` tells you where to save an npm recovery code or authenticator secret, and distinguishes those from a code sent by email or SMS.
