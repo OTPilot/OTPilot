@@ -160,3 +160,69 @@ test('"Save as new" reveals a name input pre-filled with the suggested name', as
   const saved = await logins(popup);
   expect(saved.some(l => l.title === 'Acme Corp' && l.username === 'me@example.com')).toBeTruthy();
 });
+
+// ── Regression: synthetic events must not trigger save ────────────────────
+
+test('a synthetic Enter event from the page does not confirm the save', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  await signIn(site, 'd@example.com', 'pass4', 'login-title-brand.html');
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toBeVisible();
+  const nameInput = offer.locator('.otpilot-save-name');
+  await expect(nameInput).toBeVisible();
+  // Dispatch a synthetic (untrusted) Enter — the page could do this.
+  await site.evaluate(() => {
+    const inp = document.querySelector('.otpilot-save-name');
+    if (inp) inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+  // The overlay must still be visible — untrusted Enter must not save.
+  await site.waitForTimeout(400);
+  await expect(offer).toBeVisible();
+  await expect.poll(() => logins(popup)).toHaveLength(0);
+});
+
+test('a synthetic Escape from the page does not dismiss the save offer', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  await signIn(site, 'e@example.com', 'pass5', 'login-title-brand.html');
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toBeVisible();
+  // Dispatch a synthetic (untrusted) Escape.
+  await site.evaluate(() => {
+    const inp = document.querySelector('.otpilot-save-name');
+    if (inp) inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  await site.waitForTimeout(400);
+  // The overlay must still be visible — untrusted Escape must not dismiss.
+  await expect(offer).toBeVisible();
+});
+
+// ── Regression: frame title does not leak to the suggested name ───────────
+
+test('frame title is not used as suggested name (cross-origin safety)', async ({ context, extensionId }) => {
+  // The page title is "Sign in" (generic) → host fallback "localhost".
+  // The frame title is "Sign in widget" (also generic) → should not matter.
+  // forms.js skips IN_FRAME, so the capture sees no pageTitle from the frame.
+  const popup = await vaultWith(context, extensionId);
+  const site = await context.newPage();
+  // Navigate to the frame host page, then fill the frame's login form.
+  const frameUrl = `http://localhost:8765/test/frame-login.html`;
+  await site.goto(`http://localhost:8765/test/login-title-frame.html?frame=${encodeURIComponent(frameUrl)}`);
+  const frame = site.frameLocator('#frm');
+  await frame.locator('input[name="email"]').fill('frame@example.com');
+  await frame.locator('input[name="password"]').fill('frame-pass');
+  await frame.getByRole('button', { name: 'Sign in' }).click();
+  // The offer appears on the top page.
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toBeVisible({ timeout: 8000 });
+  const nameInput = offer.locator('.otpilot-save-name');
+  if (await nameInput.count() > 0) {
+    // The suggested name must come from the page (generic "Sign in" → host)
+    // not from the frame's title ("Sign in widget" → also generic → host).
+    // Either way, no frame-specific text should appear.
+    const val = await nameInput.inputValue();
+    expect(val).not.toContain('widget');
+    expect(val).not.toContain('frame');
+  }
+});

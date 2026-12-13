@@ -31,6 +31,7 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 - Secure notes, servers and API credentials, with custom fields and related items
 - Security questions kept with a login (the answer hidden), added by hand or saved from the form that sets them, and filled with a click when the site asks one; never given to AI agents
 - Offers to save a newly created API key straight from the page that shows it, without the clipboard, and links it to the site's login
+- When saving a new login, suggests the site's brand name (from og:site_name, the page title or the host), shown in an editable field in the save overlay so the user can adjust it before saving
 - Secure files and SSH keys: generate or import SSH keys (public key and fingerprint shown), keep .p8 / .p12 / service-account / .env files in any item; a dropped file is recognized and filled in
 - Crypto wallets: keep a wallet's recovery phrase (checked against the BIP39 word list and checksum), passphrase, unlock password, private keys and addresses (network detected, QR code to receive); the phrase and keys show only after the master password and are never given to AI agents
 - Recovery phrase phishing warning: when a recovery phrase is typed or pasted into a website (one field or a grid of word boxes), OTPilot warns that no real site asks for it — checked on the device, nothing is sent

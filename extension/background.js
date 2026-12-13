@@ -790,27 +790,43 @@ const PENDING_LOGIN_TTL = 3 * 60 * 1000;
 //
 // Priority: og:site_name / application-name (sent as pageTitle by forms.js,
 // already the best of those two) > cleaned document.title > host.
-// Cleaning removes generic sign-in phrases and separators, keeping the first
-// (or only) part that names the site/brand.
+// Cleaning removes generic sign-in phrases and separators, keeping the best
+// non-generic part that names the site/brand.
 // Falls back to the host-derived name when nothing useful remains or the
 // cleaned result exceeds 40 characters.
-const GENERIC_TITLE_RE = /\b(sign[\s\-]?in|log[\s\-]?in|login|log[\s\-]?out|logout|sign[\s\-]?up|register|create\s+account|activate?\s+account|activate?|forgot\s+password|reset\s+password|change\s+password|set\s+password|update\s+password|recover\s+password|password[\s\-]?reset|iniciar\s+sesi[oó]n|connexion|se\s+connecter|welcome|inicio\s+de\s+sesi[oó]n|acceso|acceder|ingresar|entrar|identif[ií]cate|identificaci[oó]n)\b/i;
-const TITLE_SEPARATORS = /\s+[|\u2013\u2014\-\xb7:]\s+|\s+[|\u2013\u2014\-\xb7:]\s*$/;
+//
+// sanitizeTitle: strip C0/C1 control chars and problematic bidi marks from
+// any user-visible string before storing or displaying it.
+const CTRL_BIDI_RE = /[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
+function sanitizeTitle(s) {
+  return (typeof s === 'string' ? s : '').replace(CTRL_BIDI_RE, '').replace(/\s+/g, ' ').trim();
+}
+
+const GENERIC_TITLE_RE = /\b(sign[\s\-]?in|log[\s\-]?in|login|log[\s\-]?out|logout|sign[\s\-]?up|register|create\s+account|activate?\s+account|activate?|forgot\s+password|reset\s+password|change\s+password|set\s+password|update\s+password|recover\s+password|password[\s\-]?reset|iniciar\s+sesi[oó]n|connexion|se\s+connecter|welcome|inicio\s+de\s+sesi[oó]n|acceso|acceder|ingresar|entrar|identif[ií]cate|identificaci[oó]n|acc[eè]s\b|connexion)\b/i;
 // Parts that look like navigation / workflow steps rather than a brand name.
 const STEP_PART_RE = /^(step\s*\d+|part\s*\d+|page\s*\d+|\d+\s*of\s*\d+|\d+)$/i;
+// Separators with or without spaces — covers "Sign in | Acme", "Sign In|Acme",
+// "Acceso: BBVA", "Accès à mes comptes | BNP Paribas", "Sign in - Google".
+const TITLE_SEPARATORS = /\s*[|\u2013\u2014\u00b7:]\s*|\s+-\s+/;
 function suggestLoginName(pageTitle, host) {
   const fromHost = () => (host || '').replace(/^www\./, '') || '';
   if (!pageTitle || typeof pageTitle !== 'string') return fromHost();
-  const title = pageTitle.trim();
+  const title = sanitizeTitle(pageTitle);
   if (!title) return fromHost();
-  // Split on common separators; keep the first non-generic, non-step, non-empty part.
+  // Split on common separators; collect non-generic, non-step parts <= 40 chars.
   const parts = title.split(TITLE_SEPARATORS).map(p => p.trim()).filter(Boolean);
-  for (const part of parts) {
-    if (!GENERIC_TITLE_RE.test(part) && !STEP_PART_RE.test(part)) {
-      return part.length <= 40 ? part : fromHost();
-    }
+  const candidates = parts.filter(p => !GENERIC_TITLE_RE.test(p) && !STEP_PART_RE.test(p) && p.length <= 40);
+  if (!candidates.length) return fromHost();
+  // Prefer the part that best matches the host (looks like a brand name for
+  // this site) — e.g. "BNP Paribas" over "Accès à mes comptes".
+  const bareHost = fromHost().toLowerCase().split('.')[0];
+  if (bareHost) {
+    const hostMatch = candidates.find(p => p.toLowerCase().includes(bareHost) || bareHost.includes(p.toLowerCase()));
+    if (hostMatch) return hostMatch;
   }
-  return fromHost();
+  // Otherwise prefer the last candidate (brands tend to come last:
+  // "Sign in | Acme" → "Acme"; "Sign In|Acme" → "Acme").
+  return candidates[candidates.length - 1];
 }
 
 const NEVER_SAVE = 'loginNeverSave';
@@ -896,7 +912,11 @@ async function storeCapture(sender, msg) {
   // or the username as an answer.
   const questions = cleanQuestions(msg.questions, password, ...(username ? [username] : []));
   // The page title / og:site_name is used to suggest a name for the new login.
-  const pageTitle = typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '';
+  // Fix: never use a frame's title (same-site != same-origin).
+  // Fix: prefer step-1's pageTitle (from pendingUsername) over step-2's so the
+  //      brand name from the sign-in start page survives a generic step-2 title.
+  const rawPageTitle = !ctx.frame ? sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '') : '';
+  const pageTitle = (pending && pending.pageTitle) || rawPageTitle;
   const id = crypto.randomUUID(); // offers and choices name the capture they're about
   await chrome.storage.session.set({ [pendingLoginKey(sender.tab.id)]: {
     id, host, username, password, at: Date.now(), ...(ctx.frame ? { top: ctx.top, frameId: sender.frameId } : {}),
@@ -921,9 +941,14 @@ async function captureUsername(sender, msg) {
   if (!host || !username || sender.tab?.id === undefined) return;
   const url = signInUrlOf(ctx.frame ? sender.tab.url : sender.url);
   const extras = cleanExtras(msg.extras, username);
+  // Carry the step-1 page title so suggestLoginName uses the brand name from the
+  // sign-in start page. Skip frames: same-site != same-origin, a frame's title
+  // must not propagate to another origin.
+  const pageTitle = !ctx.frame ? sanitizeTitle(typeof msg.pageTitle === 'string' ? msg.pageTitle.slice(0, 200) : '') : '';
   await chrome.storage.session.set({ [pendingUsernameKey(sender.tab.id)]: {
     id: crypto.randomUUID(), host, username, at: Date.now(), ...(url ? { url } : {}), ...(extras.length ? { extras } : {}),
     ...(ctx.frame ? { frameId: sender.frameId } : {}),
+    ...(pageTitle ? { pageTitle } : {}),
   } });
 }
 
@@ -1719,7 +1744,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'vaultResolvePendingLogin') {
-    resolvePendingLogin(_sender, msg.id, msg.choice, typeof msg.target === 'string' ? msg.target : undefined, typeof msg.name === 'string' ? msg.name.trim().slice(0, 60) || undefined : undefined).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    resolvePendingLogin(_sender, msg.id, msg.choice, typeof msg.target === 'string' ? msg.target : undefined, typeof msg.name === 'string' ? sanitizeTitle(msg.name).slice(0, 60) || undefined : undefined).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 

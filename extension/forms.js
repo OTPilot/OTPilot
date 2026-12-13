@@ -992,9 +992,10 @@
     _lastCapture = { sig, at: Date.now() };
     _capturedAt = Date.now();
     // og:site_name > application-name > document.title: best signal for naming the login.
-    const ogSite = document.querySelector('meta[property="og:site_name"]')?.content?.trim();
-    const appName = document.querySelector('meta[name="application-name"]')?.content?.trim();
-    const pageTitle = ogSite || appName || document.title || '';
+    // Only from the top frame — a frame's title must not cross origins.
+    const ogSite = !IN_FRAME ? document.querySelector('meta[property="og:site_name"]')?.content?.trim() : '';
+    const appName = !IN_FRAME ? document.querySelector('meta[name="application-name"]')?.content?.trim() : '';
+    const pageTitle = (ogSite || appName || (!IN_FRAME ? document.title : '') || '').slice(0, 200);
     chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields, ...(pageTitle ? { pageTitle } : {}) }).catch(() => {});
     // A single-page app may never navigate: ask again once it settles.
     setTimeout(offerSave, 2000);
@@ -1034,7 +1035,11 @@
     if (!chrome.runtime?.id) return;
     const step = findUsernameStep(root);
     if (!step) return;
-    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username: step.username, ...(step.extras.length ? { extras: step.extras } : {}) }).catch(() => {});
+    // Send page title for step-1 so the background can prefer it over step-2's.
+    const ogSiteU = !IN_FRAME ? document.querySelector('meta[property="og:site_name"]')?.content?.trim() : '';
+    const appNameU = !IN_FRAME ? document.querySelector('meta[name="application-name"]')?.content?.trim() : '';
+    const pageTitleU = (ogSiteU || appNameU || (!IN_FRAME ? document.title : '') || '').slice(0, 200);
+    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username: step.username, ...(step.extras.length ? { extras: step.extras } : {}), ...(pageTitleU ? { pageTitle: pageTitleU } : {}) }).catch(() => {});
   }
 
   // A click counts as submitting a sign-in only on a submit button (a
@@ -1157,23 +1162,35 @@
       // Prevent the page's outside-click / focus-trap handlers from stealing focus.
       nameInput.addEventListener('focusin', e => e.stopPropagation());
       nameInput.addEventListener('focusout', e => e.stopPropagation());
-      for (const ev of ['keydown', 'keyup', 'keypress']) nameInput.addEventListener(ev, e => { e.stopPropagation(); if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); } });
-      // Enter saves: _saveByEnter is set once done is defined (closure forward ref).
-      nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); _saveByEnter?.(); } }, true);
-      // Hide focus moves in/out of the input from the page's focus-trap handlers
-      // (Radix, react-focus-lock, etc.): they listen at window capture, so we
-      // must run before them (stopImmediatePropagation at window capture).
+      for (const ev of ['keydown', 'keyup', 'keypress']) nameInput.addEventListener(ev, e => { e.stopPropagation(); });
+      // Escape dismisses; Enter saves — both require isTrusted and no IME composition.
+      nameInput.addEventListener('keydown', e => {
+        if (!e.isTrusted) return;
+        if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); return; }
+        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); _saveByEnter?.(); }
+      });
+      // Hide focus moves into/out of the input from the page's focus-trap handlers
+      // (Radix, react-focus-lock, etc.). Register at window capture so we run first;
+      // retire each listener when the overlay closes (avoids leaking handlers).
       const overlayEl = el;
+      const _focusGuards = [];
       for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
-        window.addEventListener(type, evt => {
-          if (!document.getElementById(SAVE_ID)) return;
+        const h = evt => {
+          if (!document.getElementById(SAVE_ID)) { for (const [t, fn] of _focusGuards) window.removeEventListener(t, fn, true); _focusGuards.length = 0; return; }
           const out = type === 'focusout' || type === 'blur';
           if (evt.target === overlayEl || (out && evt.relatedTarget === overlayEl)
               || evt.target === nameInput || (out && evt.relatedTarget === nameInput)) {
             evt.stopImmediatePropagation();
           }
-        }, true);
+        };
+        _focusGuards.push([type, h]);
+        window.addEventListener(type, h, true);
       }
+      // Visible label so the user knows what the field is.
+      const nameLabel = document.createElement('label');
+      nameLabel.textContent = 'Login name:';
+      Object.assign(nameLabel.style, { display: 'block', color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '3px' });
+      body.appendChild(nameLabel);
       body.appendChild(nameInput);
       // Select all so the user can type a new name immediately.
       setTimeout(() => { if (document.getElementById(SAVE_ID)) { nameInput.select(); nameInput.focus(); } }, 0);
@@ -1211,7 +1228,10 @@
     }
     const chosen = () => candidates.find(c => c.id === picker?.value) || candidates[0];
 
+    let _saving = false; // prevent double-fire (Enter + click, two Enter events)
     const done = async (choice, target) => {
+      if (_saving) return;
+      _saving = true;
       // For a new login (kind === 'new' or save-as-new), pass the edited name.
       const name = (isNew || choice === 'new') ? (nameInput?.value?.trim() || undefined) : undefined;
       const res = await resolve(offer, choice, target, name);
@@ -1250,16 +1270,31 @@
           });
           nameInput.addEventListener('focusin', e => e.stopPropagation());
           nameInput.addEventListener('focusout', e => e.stopPropagation());
-          for (const ev of ['keydown', 'keyup', 'keypress']) nameInput.addEventListener(ev, e => { e.stopPropagation(); if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); } });
-          nameInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); done('new'); } }, true);
+          for (const ev of ['keydown', 'keyup', 'keypress']) nameInput.addEventListener(ev, e => { e.stopPropagation(); });
+          // Escape dismisses the whole offer; Enter confirms — both require isTrusted.
+          nameInput.addEventListener('keydown', e => {
+            if (!e.isTrusted) return;
+            if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); return; }
+            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); done('new'); }
+          });
+          const _asnFocusGuards = [];
           for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
-            window.addEventListener(type, evt => {
-              if (!document.getElementById(SAVE_ID)) return;
+            const h = evt => {
+              if (!document.getElementById(SAVE_ID)) { for (const [t, fn] of _asnFocusGuards) window.removeEventListener(t, fn, true); _asnFocusGuards.length = 0; return; }
               const out = type === 'focusout' || type === 'blur';
               if (evt.target === nameInput || (out && evt.relatedTarget === nameInput)) evt.stopImmediatePropagation();
-            }, true);
+            };
+            _asnFocusGuards.push([type, h]);
+            window.addEventListener(type, h, true);
           }
+          // Add a visible label for the name field.
+          const nameLabel = document.createElement('div');
+          nameLabel.textContent = 'Save as new login:';
+          Object.assign(nameLabel.style, { color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '4px' });
+          body.insertBefore(nameLabel, row);
           body.insertBefore(nameInput, row);
+          // Hide picker (candidate select) if present — it no longer applies.
+          if (picker) picker.style.display = 'none';
           nameInput.select();
           nameInput.focus();
           // Hide the original Update button; "Save as new" becomes the primary Save.
