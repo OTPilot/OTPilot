@@ -804,3 +804,81 @@ test('a version from another device linking an id this device moved links the ne
   expect(r.links).toEqual([ids.fresh]);
   expect(r.server).toEqual([ids.fresh]);
 });
+
+// ── doSync sign-out regression tests ─────────────────────────────────────────
+// These tests verify that only a permanent 401 clears the session, while a
+// network failure or a 5xx leaves the session and cloudSession intact.
+
+async function syncPageWithSession(context, extensionId) {
+  const page = await setup(context, extensionId);
+  // Inject a fake cloudSession so the popup treats itself as signed in.
+  await page.evaluate(() =>
+    chrome.storage.local.set({
+      cloudSession: { access_token: 'tok', refresh_token: 'ref', expires_at: Date.now() + 3600_000, user: { id: 'u1', email: 'test@example.com' } },
+      syncEnabled: true,
+    })
+  );
+  return page;
+}
+
+test('doSync: network failure leaves session intact and shows error', async ({ context, extensionId }) => {
+  const page = await syncPageWithSession(context, extensionId);
+  const result = await page.evaluate(async () => {
+    // Make getAccessToken return a live token (no refresh needed).
+    SupabaseAuth.getAccessToken = async () => 'tok';
+    // Make the API throw a network-style error.
+    CloudSync.api = async () => { throw new Error('Failed to fetch'); };
+    CloudSync.getServerMeta = async () => { throw new Error('Failed to fetch'); };
+    CloudSync.push = async () => { throw new Error('Failed to fetch'); };
+    // Capture the sync status written by doSync.
+    let statusText = '';
+    const orig = window.syncSetStatus;
+    window.syncSetStatus = (kind, msg) => { statusText = `${kind}:${msg}`; if (orig) orig(kind, msg); };
+    try { await doSync(); } catch { /* swallowed */ }
+    const { cloudSession, signOutReason } = await chrome.storage.local.get(['cloudSession', 'signOutReason']);
+    return { sessionStillExists: !!cloudSession, signOutReason: signOutReason ?? null, statusText };
+  });
+  expect(result.sessionStillExists).toBe(true);
+  expect(result.signOutReason).toBeNull();
+  // The status should reflect a retryable error, not a sign-out.
+  expect(result.statusText).toMatch(/error:/);
+});
+
+test('doSync: 503 from the API leaves session intact and shows error', async ({ context, extensionId }) => {
+  const page = await syncPageWithSession(context, extensionId);
+  const result = await page.evaluate(async () => {
+    SupabaseAuth.getAccessToken = async () => 'tok';
+    // VaultSync.sync goes through CloudSync.api; stub it to return 503.
+    CloudSync.api = async () => ({ ok: false, status: 503, json: async () => ({}) });
+    CloudSync.getServerMeta = async () => { const r = await CloudSync.api('/accounts'); if (!r.ok) throw new Error(`getServerMeta ${r.status}`); };
+    let statusText = '';
+    const orig = window.syncSetStatus;
+    window.syncSetStatus = (kind, msg) => { statusText = `${kind}:${msg}`; if (orig) orig(kind, msg); };
+    try { await doSync(); } catch { /* swallowed */ }
+    const { cloudSession, signOutReason } = await chrome.storage.local.get(['cloudSession', 'signOutReason']);
+    return { sessionStillExists: !!cloudSession, signOutReason: signOutReason ?? null, statusText };
+  });
+  expect(result.sessionStillExists).toBe(true);
+  expect(result.signOutReason).toBeNull();
+  expect(result.statusText).toMatch(/error:/);
+});
+
+test('doSync: 401 from the API clears the session with reason "expired"', async ({ context, extensionId }) => {
+  const page = await syncPageWithSession(context, extensionId);
+  const result = await page.evaluate(async () => {
+    // getAccessToken returns a token (not null), so the 401 comes from the API.
+    SupabaseAuth.getAccessToken = async () => 'tok';
+    SupabaseAuth.clearExpiredSession = async () => {
+      await chrome.storage.local.remove('cloudSession');
+      const { signOutReason } = await chrome.storage.local.get('signOutReason');
+      if (!signOutReason) await chrome.storage.local.set({ signOutReason: 'expired' });
+    };
+    CloudSync.api = async () => ({ ok: false, status: 401, json: async () => ({}) });
+    CloudSync.getServerMeta = async () => { const r = await CloudSync.api('/accounts'); if (!r.ok) throw new Error(`getServerMeta ${r.status}`); };
+    try { await doSync(); } catch { /* swallowed */ }
+    const { cloudSession, signOutReason } = await chrome.storage.local.get(['cloudSession', 'signOutReason']);
+    return { sessionCleared: !cloudSession, signOutReason: signOutReason ?? null };
+  });
+  expect(result.sessionCleared).toBe(true);
+  expect(result.signOutReason).toBe('expired');
+});

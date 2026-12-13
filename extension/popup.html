@@ -2137,6 +2137,7 @@
 
   <!-- View B: signed in, no sync key yet → show recovery key to save -->
   <div id="sv-newkey" class="sync-view hidden">
+    <div class="sync-hint" id="newkey-disconnected-hint" hidden>Sync was turned off from another device. Here's a new recovery key to re-enable it.</div>
     <div class="sync-heading">Save your recovery key</div>
     <div class="sync-desc">This key encrypts your TOTP secrets before they leave your device. The server never sees them unencrypted. Save it somewhere safe (password manager, notes app). You'll need it to sync on a new device, and it <strong>cannot be recovered</strong> if lost.</div>
     <div class="sync-key-box" id="sync-key-display" style="letter-spacing:.15em"></div>

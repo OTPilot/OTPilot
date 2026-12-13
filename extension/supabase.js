@@ -88,9 +88,14 @@ const SupabaseAuth = (() => {
       // Permanent auth failure (expired/revoked token) — clear dead session so
       // getSession() returns null and the UI shows the sign-in screen.
       // On transient errors (5xx, network) we leave the session intact to retry.
+      // Check identity before clearing: if another context signed in with a new
+      // account while this call was in flight, don't clear the new session.
       if (res.status === 400 || res.status === 401) {
-        await clearSession();
-        await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+        const still = await loadSession();
+        if (still?.refresh_token === currentRefreshToken) {
+          await clearSession();
+          await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+        }
       }
       return null;
     }
@@ -101,11 +106,12 @@ const SupabaseAuth = (() => {
       expires_at:    Date.now() + d.expires_in * 1000,
       user: { id: d.user.id, email: d.user.email },
     };
-    // Before writing, check that the session hasn't been cleared (sign-out,
-    // remote erase) while the HTTP call was in flight.  If it was, discard the
-    // fresh tokens rather than re-writing a session the user just removed.
+    // Before writing, verify that the session in storage is still the one we
+    // refreshed (same refresh_token).  If it was cleared (sign-out, erase) or
+    // replaced by a new sign-in while the HTTP call was in flight, discard the
+    // result rather than overwriting the new state.
     const current = await loadSession();
-    if (!current) return null;
+    if (!current || current.refresh_token !== currentRefreshToken) return null;
     await saveSession(s); // also persists lastSignedInEmail and clears signOutReason
     return s;
   }
@@ -141,7 +147,14 @@ const SupabaseAuth = (() => {
           .finally(() => { _refreshInFlight = null; });
       }
       const refreshed = await _refreshInFlight;
-      return refreshed?.access_token ?? null;
+      if (refreshed) return refreshed.access_token;
+      // refreshed is null: either the session was cleared (400/401 → expired)
+      // or the refresh failed transiently (5xx/network, session intact).
+      // Check storage to tell them apart: if a session still exists the failure
+      // was transient and callers should retry, not sign the user out.
+      const still = await loadSession();
+      if (still) throw new Error('Could not reach the auth server. Try again.');
+      return null; // session gone — permanent failure already recorded
     }
     return s.access_token;
   }
@@ -225,13 +238,23 @@ const SupabaseAuth = (() => {
     } catch { return fallback; }
   }
 
-  // Called when the caller detects that the session is dead (401 from the API,
-  // "Not signed in" from getAccessToken) but we did NOT explicitly sign out —
-  // e.g. when doSync or silentPullSync gets a 401.  Clears the session and
-  // writes `'expired'` only if no reason is already set, so a previous
-  // `'expired'` from the refresh path is never overwritten.
+  // Shared teardown of team/shared-item data: called by both explicit sign-out
+  // and session expiry, without a remote logout request on the expiry path.
+  async function cleanupSharedData() {
+    try {
+      const all = await chrome.storage.local.get(null);
+      await chrome.storage.local.remove(Object.keys(all).filter(k => k.startsWith('sr:') || k === 'sharesWithMe' || k === 'sharesPublished'));
+      await chrome.storage.session.remove(['shareKeys', 'collectionKeys']);
+    } catch { /* storage unavailable */ }
+  }
+
+  // Called when the caller detects that the session is permanently dead (a 401
+  // from the API that couldn't be a transient failure) but the user did NOT
+  // explicitly sign out.  Clears the session and shared data, writes 'expired'
+  // only if no reason is already set so the refresh path's value is preserved.
   async function clearExpiredSession() {
     await clearSession();
+    await cleanupSharedData();
     const { signOutReason } = await chrome.storage.local.get('signOutReason').catch(() => ({}));
     if (!signOutReason) {
       await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
@@ -251,11 +274,7 @@ const SupabaseAuth = (() => {
     // What the account could open as a team member — items shared with it,
     // collection and share keys — goes with it: another account signing in
     // here must not get it (autofill included).
-    try {
-      const all = await chrome.storage.local.get(null);
-      await chrome.storage.local.remove(Object.keys(all).filter(k => k.startsWith('sr:') || k === 'sharesWithMe' || k === 'sharesPublished'));
-      await chrome.storage.session.remove(['shareKeys', 'collectionKeys']);
-    } catch { /* storage unavailable */ }
+    await cleanupSharedData();
   }
 
   return { getSession, getAccessToken, signInWithGoogle, sendEmailCode, verifyEmailCode, signOut, clearExpiredSession, cacheSession };

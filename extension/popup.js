@@ -3948,7 +3948,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const c = changes.cloudSession;
   if (area !== 'local' || !c || !!c.oldValue === !!c.newValue) return;
   _noticesSession++;
-  renderNotices(c.newValue ? undefined : { invites: [], notices: [] });
+  if (c.newValue) {
+    renderNotices();
+  } else {
+    // Session gone (sign-out or expiry): discard shared items in memory so the
+    // popup can't display team items for a session that no longer exists.
+    sharedItems = [];
+    collections = [];
+    _sharedKnown = false;
+    renderNotices({ invites: [], notices: [] });
+  }
 });
 
 // ── Crypto: Export / Import ───────────────────────────────────────────────────
@@ -5005,26 +5014,29 @@ async function renderSyncPanel() {
   const syncKey = await CloudSync.getSyncKey();
 
   if (!syncKey) {
-    // Show a hint when sync was turned off remotely (disconnect command).
     const { syncDisconnectedRemotely } = await chrome.storage.local.get('syncDisconnectedRemotely');
-    document.getElementById('restore-disconnected-hint').hidden = !syncDisconnectedRemotely;
-    // Clear it once shown so it doesn't reappear on the next popup open.
-    if (syncDisconnectedRemotely) chrome.storage.local.remove('syncDisconnectedRemotely').catch(() => {});
+    let targetView = 'sv-restore';
     try {
       const hasData = await CloudSync.serverHasData();
       if (hasData) {
-        syncShowView('sv-restore');
+        targetView = 'sv-restore';
       } else {
         const newKey = await CloudSync.generateSyncKey();
         setSyncKeyDisplay(newKey);
-        syncShowView('sv-newkey');
+        targetView = 'sv-newkey';
       }
     } catch {
       // Couldn't determine whether the server has data (offline/transient). Don't
       // silently mint a new key (that risks overwriting). Show restore — the user
       // can paste their key or explicitly "Start fresh".
-      syncShowView('sv-restore');
+      targetView = 'sv-restore';
     }
+    // Show the disconnect hint in whichever view we're about to open, then
+    // consume the flag so it doesn't reappear on the next popup open.
+    document.getElementById('restore-disconnected-hint').hidden = !(syncDisconnectedRemotely && targetView === 'sv-restore');
+    document.getElementById('newkey-disconnected-hint').hidden = !(syncDisconnectedRemotely && targetView === 'sv-newkey');
+    if (syncDisconnectedRemotely) chrome.storage.local.remove('syncDisconnectedRemotely').catch(() => {});
+    syncShowView(targetView);
     return;
   }
 
@@ -5074,12 +5086,18 @@ async function homeBanner() {
     if (ended > now || seen.endedDismissed || now - ended > TRIAL_ENDED_BANNER_DAYS * DAY_MS) return null;
     return { kind: 'ended' };
   }
+  // A user who previously had a session: show a reconnect CTA regardless of
+  // the trial conditions and without the minimum-codes gate.
+  const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
+  if (lastSignedInEmail && !d.cloudSession) {
+    // Still honour explicit dismissals ("Not now") so we don't re-pester.
+    if ((seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
+    const codes = accounts.filter(a => a.secret).length;
+    return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
+  }
   if (d.trialUsedHere || (seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
   const codes = accounts.filter(a => a.secret).length;
   if (codes < TRIAL_NUDGE_MIN_CODES) return null;
-  // A user who had a session before: show a reconnect CTA, not a "new accounts" pitch.
-  const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
-  if (lastSignedInEmail && !d.cloudSession) return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
   if (d.cloudSession) {
     if ((d.userPlan ?? 'free') !== 'free' || !trial?.available) return null;
   } else if (!(await CloudSync.trialOffered())) return null;
@@ -5487,10 +5505,18 @@ async function doSync() {
     syncSetStatus('ok', `Synced · ${new Date().toLocaleTimeString()}`);
   } catch (e) {
     const msg = e.message ?? 'Sync failed';
-    if (/401/.test(msg) || /not signed in/i.test(msg)) {
-      // Token revoked or session expired during sync — clear the dead session
-      // without calling signOut() (no Supabase logout request, reason = 'expired'
-      // not 'signed-out' so the UI doesn't blame the user).
+    // 'Not signed in': getAccessToken returned null (session already gone).
+    // A 401 from the API: the server rejected our token (revoked/expired).
+    // Both are permanent — clear the dead session and go back to sign-in.
+    // Transient failures (network, 5xx) throw 'Could not reach the auth server'
+    // and must NOT clear the session; show the error so the user can retry.
+    if (/not signed in/i.test(msg)) {
+      _syncInProgress = false;
+      await SupabaseAuth.clearExpiredSession();
+      await renderSyncPanel();
+      return;
+    }
+    if (/\b401\b/.test(msg)) {
       _syncInProgress = false;
       await SupabaseAuth.clearExpiredSession();
       await renderSyncPanel();
@@ -5741,11 +5767,11 @@ async function silentPullSync() {
     await doSync();
   } catch (e) {
     const msg = e?.message ?? '';
-    if (/401/.test(msg) || /not signed in/i.test(msg)) {
+    if (/not signed in/i.test(msg) || /\b401\b/.test(msg)) {
       await SupabaseAuth.clearExpiredSession();
       await renderSyncPanel();
     }
-    // other errors (offline, etc.) — ignore silently
+    // transient errors (offline, 5xx) — ignore silently, session stays intact
   }
 }
 
