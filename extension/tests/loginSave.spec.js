@@ -874,6 +874,20 @@ test('Enter in username field captures full credentials when button type=button 
 });
 
 // Cross-form isolation: Enter must not capture a password from a different form.
+test('Enter in email with no form, fields direct under body, captures full credentials', async ({ context, extensionId }) => {
+  // loginPasswordFor must accept <body> as the unambiguous container for a
+  // login whose controls are direct children of <body> (no wrapping div).
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-noform-body.html`);
+  await site.locator('#email').evaluate(el => { el.value = 'body-direct@example.com'; });
+  await site.locator('#password').evaluate(el => { el.value = 'body-direct-pass'; });
+  await site.locator('#email').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('body-direct@example.com');
+});
+
 test('Enter in email of form-A does not capture password belonging to form-B (separate forms)', async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, []);
   const site = await context.newPage();
@@ -905,34 +919,50 @@ test('Enter in email does not capture password with form="other" (attribute cros
 
 // Two-step flows: Enter from the username field must still produce a username step
 // when the password is hidden or visible-but-empty.
-test('Enter in email with hidden password step captures only the username (two-step, hidden pw)', async ({ context, extensionId }) => {
+test('Enter in email with hidden password step stores the username step and joins it on the next page', async ({ context, extensionId }) => {
+  // Two-step form: email step navigates to a password-only page.
+  // Enter from the email must save the username step so the second page can
+  // join it into the final capture.
   await vaultWith(context, extensionId, []);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-enter-username-hidden-pw.html`);
   await site.locator('#email').evaluate(el => { el.value = 'hidden-pw@example.com'; });
   await site.locator('#email').focus();
   await site.keyboard.press('Enter');
-  // Navigates to welcome.html. If the username was captured as a step, the
-  // background keeps it for the next password page. No save offer here
-  // (the password never arrived); no spurious capture of the hidden empty pw.
+  // The form navigates (GET) to welcome.html with only the email (password
+  // was hidden, so its empty value is submitted).  No offer here.
   await expect(site).toHaveURL(/welcome\.html/);
-  await site.waitForTimeout(1200);
-  // The offer must not appear: there is no password in the pending login.
+  await site.waitForTimeout(1000);
   await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+  // A subsequent password page on the same host completes the two-step flow.
+  await site.goto(`${SITE}/login-step2.html`);
+  await site.fill('input[type="password"]', 'hidden-step2-pass');
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome\.html/);
+  // The offer must name the email from the first step.
+  await expect(site.locator('#otpilot-login-save')).toContainText('hidden-pw@example.com');
 });
 
-test('Enter in email with visible-but-empty password captures only the username (two-step, empty pw)', async ({ context, extensionId }) => {
+test('Enter in email with visible-but-empty password stores the username step and joins it on the next page', async ({ context, extensionId }) => {
+  // Two-step form with password visible but empty at step 1.
+  // Enter from the email must save the username step (not silently lose it).
   await vaultWith(context, extensionId, []);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-enter-username-empty-pw.html`);
   await site.locator('#email').evaluate(el => { el.value = 'empty-pw@example.com'; });
-  // pw field left empty on purpose.
+  // Password left empty — simulates step 1 of a two-step flow.
   await site.locator('#email').focus();
   await site.keyboard.press('Enter');
   await expect(site).toHaveURL(/welcome\.html/);
-  await site.waitForTimeout(1200);
-  // No save offer: the password was empty, only a username step was captured.
+  await site.waitForTimeout(1000);
   await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
+  // Second step: password-only page on the same host.
+  await site.goto(`${SITE}/login-step2.html`);
+  await site.fill('input[type="password"]', 'empty-step2-pass');
+  await site.click('button');
+  await expect(site).toHaveURL(/welcome\.html/);
+  // The offer must name the email captured during step 1.
+  await expect(site.locator('#otpilot-login-save')).toContainText('empty-pw@example.com');
 });
 
 test('Enter in email captures full credentials when password value is deferred (autofill after gesture)', async ({ context, extensionId }) => {

@@ -1028,22 +1028,28 @@
   //     multiple independent groups we return null (ambiguous).
   // The returned password may still be empty (Chrome may expose the
   // autofilled value only after the first gesture); callers check .value.
+  // Returns { pw, scope } where pw is the sign-in password that belongs to
+  // the same login group as el, and scope is the tightest root to pass to
+  // capture/captureUsername so that cross-form reads are avoided.
+  // Returns null when the association is ambiguous or no password is found.
+  //   - With <form>: pw.form === el.form; scope = the form element.
+  //   - Without <form>: nearest ancestor holding exactly one form-less
+  //     visible sign-in password, including <body>; scope = that ancestor.
+  //     Multiple passwords at the same level = null (ambiguous).
   function loginPasswordFor(el) {
     const isSignInPw = p => p instanceof HTMLInputElement && p.type === 'password'
       && isPasswordShown(p) && !isAnswerControl(p) && !isMaskedUsername(p);
     if (el.form) {
-      // Form-owned: only passwords that legally belong to the same form.
       const pw = [...el.form.elements].find(isSignInPw);
-      return pw || null;
+      return pw ? { pw, scope: el.form } : null;
     }
-    // No form: walk up to find a container with exactly one visible sign-in
-    // password that also has no form association.
-    for (let node = el.parentElement; node && node !== document.body; node = node.parentElement) {
+    for (let node = el.parentElement; node; node = node.parentElement) {
       const pws = [...node.querySelectorAll('input[type="password"]')].filter(
         p => !p.form && isSignInPw(p),
       );
-      if (pws.length === 1) return pws[0];
-      if (pws.length > 1) return null; // ambiguous
+      if (pws.length === 1) return { pw: pws[0], scope: node };
+      if (pws.length > 1) return null;
+      if (node === document.body) break;
     }
     return null;
   }
@@ -1111,16 +1117,23 @@
     if (e.target.type === 'password') { capture(e.target.form || document); return; }
     if (!['text', 'email', 'tel'].includes(e.target.type)) return;
     // Find the sign-in password that belongs to the same login group as the
-    // field that received Enter (by real form ownership or nearest container).
-    // null means no matching password, or ambiguous group -> username-only step.
-    // The password may still be empty if Chrome has not yet exposed the
-    // autofilled value; a deferred capture handles that case.
-    const pw = loginPasswordFor(e.target);
-    if (pw) {
-      const captureScope = e.target.form || document;
-      capture(captureScope);
-      // Deferred: re-capture if Chrome exposes the autofilled value later.
-      if (!pw.value) setTimeout(() => { if (chrome.runtime?.id) capture(captureScope); }, 0);
+    // field that received Enter (real form ownership, or nearest unambiguous
+    // container).  null = no password in this group -> username-only step.
+    const found = loginPasswordFor(e.target);
+    if (found && found.pw.value) {
+      // Password has a value — capture the full credentials using the same
+      // scope that loginPasswordFor identified (never re-searches document).
+      capture(found.scope);
+    } else if (found) {
+      // Password is in this group but currently empty: Chrome may expose the
+      // autofilled value only after the first gesture.  Save the username as
+      // a step first (preserves two-step flows if the password never arrives),
+      // then re-check the same element one tick later and capture if it filled.
+      captureUsername(found.scope);
+      setTimeout(() => {
+        if (!chrome.runtime?.id || !found.pw.isConnected || !found.pw.value) return;
+        capture(found.scope);
+      }, 0);
     } else {
       captureUsername(e.target.form || document);
     }
