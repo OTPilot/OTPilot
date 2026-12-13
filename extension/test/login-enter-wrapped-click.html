@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (wrapped fields, button in sibling container)</title></head>
+<body>
+  <!-- Formless login with fields wrapped in label/div containers and the
+       submit button in its own sibling div. Covers SPAs and CSS frameworks
+       that nest each field in a wrapper. captureGroup must walk up past the
+       field wrappers to find the shared ancestor. -->
+  <div id="app">
+    <div class="field"><label>Email <input id="user" type="email" autocomplete="username"></label></div>
+    <div class="field"><label>Password <input id="pw" type="password" autocomplete="current-password"></label></div>
+    <div class="actions"><button type="button" id="go">Sign in</button></div>
+  </div>
+  <script>
+    document.getElementById('go').addEventListener('click', () => {
+      setTimeout(() => { document.getElementById('app').innerHTML = '<h1>Dashboard</h1>'; }, 150);
+    });
+  </script>
+</body></html>

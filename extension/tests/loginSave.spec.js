@@ -873,6 +873,53 @@ test('Enter in username field captures full credentials when button type=button 
   await expect(site.locator('#otpilot-login-save')).toContainText('enter-btn@example.com');
 });
 
+// Wrapped formless fields: captureGroup must walk up past field wrappers.
+// These tests fail with bca664b (captureGroup limited to direct siblings)
+// and pass after the ancestor-walk fix.
+test('click on button in sibling container captures wrapped formless credentials', async ({ context, extensionId }) => {
+  // Email and password each in their own div>label wrapper; the Sign in
+  // button is in a separate div.actions. No <form>. captureGroup must walk
+  // up to the shared ancestor (div#app) to find both fields.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-wrapped-click.html`);
+  await site.locator('#user').evaluate(el => { el.value = 'wrap-click@example.com'; });
+  await site.locator('#pw').evaluate(el => { el.value = 'wrap-click-pass'; });
+  await site.click('#go');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('wrap-click@example.com');
+});
+
+test('Enter in password with wrapped formless fields captures full credentials', async ({ context, extensionId }) => {
+  // Enter from the password field. captureGroup starts at the password's
+  // parent (label), finds only itself as the password, then climbs to
+  // div#app which also contains the username — and returns both.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-wrapped-pw.html`);
+  await site.locator('#user').evaluate(el => { el.value = 'wrap-pw@example.com'; });
+  await site.locator('#pw').evaluate(el => { el.value = 'wrap-pw-pass'; });
+  await site.locator('#pw').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('wrap-pw@example.com');
+});
+
+test('Enter in username with wrapped formless fields captures full credentials', async ({ context, extensionId }) => {
+  // Chrome autofills both fields; user is in the username field and presses
+  // Enter. captureGroup must walk up from the label containing the username
+  // to div#app which also contains the password.
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-wrapped-user.html`);
+  await site.locator('#user').evaluate(el => { el.value = 'wrap-user@example.com'; });
+  await site.locator('#pw').evaluate(el => { el.value = 'wrap-user-pass'; });
+  await site.locator('#user').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Dashboard');
+  await expect(site.locator('#otpilot-login-save')).toContainText('wrap-user@example.com');
+});
+
 // Cross-form isolation: Enter must not capture a password from a different form.
 test('Enter in email with no form, fields direct under body, captures full credentials', async ({ context, extensionId }) => {
   // loginPasswordFor must accept <body> as the unambiguous container for a

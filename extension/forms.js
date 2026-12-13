@@ -422,15 +422,57 @@
   const SAVE_ID = 'otpilot-login-save';
 
   // Use real form ownership, including controls outside the form's subtree.
-  // Without a form, require sibling controls in the same block. In particular,
-  // a shared <main> or <body> isn't evidence that separate panels sign in together.
+  // Without a form, walk up from the anchor to find the nearest ancestor that
+  // contains exactly one password input (without a form attribute). This covers
+  // wrapped fields (label/div, MUI, button in a sibling container) while
+  // preserving the exclusions: controls with a form= attribute are never
+  // included, and crossing into a sibling panel (section/aside, two distinct
+  // blocks each with their own controls) stops the search.
   const captureGroup = (anchor, form = anchor.form) => {
-    const block = form ? null : anchor.parentElement;
-    const owns = el => el.isConnected && (form ? el.form === form : !el.form && el.parentElement === block);
-    const controls = () => [...(form?.elements || block?.children || [])].filter(
-      el => el.matches('input, select') && owns(el),
-    );
-    return { form, owns, controls };
+    if (form) {
+      const owns = el => el.isConnected && el.form === form;
+      const controls = () => [...form.elements].filter(el => el.matches('input, select') && owns(el));
+      return { form, owns, controls };
+    }
+    // Without a form: climb from the anchor looking for the smallest ancestor
+    // with exactly one form-less password. If the anchor itself is the password
+    // and no user input is found yet, keep climbing to include one.
+    const MAX_LEVELS = 8;
+    const SECTION_TAGS = new Set(['section', 'aside', 'article', 'main', 'nav', 'header', 'footer', 'dialog']);
+    const noFormPws = node => [...node.querySelectorAll('input[type="password"]')].filter(el => !el.form);
+    // Reject this ancestor if the anchor and the password live in separate
+    // panel subtrees (different direct-child branches that are sectioning
+    // elements, or each have multiple controls of their own).
+    const panelOk = (node, pw) => {
+      const aB = [...node.children].find(c => c === anchor || c.contains(anchor));
+      const pB = [...node.children].find(c => c === pw || c.contains(pw));
+      if (!aB || !pB || aB === pB) return true;
+      if (SECTION_TAGS.has(aB.localName) || SECTION_TAGS.has(pB.localName)) return false;
+      const multi = el => [...el.querySelectorAll('input, select')].filter(e => !e.form).length > 1;
+      return !(multi(aB) && multi(pB));
+    };
+    let block = null;
+    for (let node = anchor.parentElement, i = 0; node && i < MAX_LEVELS; i++, node = node.parentElement) {
+      const pws = noFormPws(node);
+      if (pws.length > 1) break; // ambiguous: multiple passwords at this level
+      if (pws.length === 1) {
+        if (!panelOk(node, pws[0])) break; // would cross a panel boundary
+        block = node;
+        // If the anchor is the password itself and there is no user input yet,
+        // keep climbing to include the username field.
+        const hasUser = [...node.querySelectorAll('input')].some(
+          el => !el.form && ['text', 'email', 'tel'].includes(el.type));
+        if (hasUser || pws[0] !== anchor) break;
+      }
+    }
+    // If no suitable ancestor was found (all passwords have form= attrs, or the
+    // panel check rejected every candidate), fall back to the anchor's immediate
+    // parent.  This keeps captureUsername working for pure username-step pages
+    // and restores the previous floor behaviour for ambiguous layouts.
+    if (!block) block = anchor.parentElement;
+    const owns = el => el.isConnected && !el.form && !!block?.contains(el);
+    const controls = () => block ? [...block.querySelectorAll('input, select')].filter(el => owns(el)) : [];
+    return { form: null, owns, controls };
   };
   const capturePassword = (el, controls) => el instanceof HTMLInputElement && el.type === 'password'
     && isPasswordShown(el) && !isAnswerControl(el) && !isMaskedUsername(el, controls);
