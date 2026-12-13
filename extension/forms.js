@@ -800,7 +800,7 @@
     const all = [...root.querySelectorAll('input[type="password"]')].filter(el => el.value && isPasswordShown(el) && !isAnswerControl(el));
     const filled = all.filter(el => !isMaskedUsername(el));
     if (!filled.length) return null;
-    const password = filled.find(isNewPassword) || filled[0];
+    const password = filled.find(el => isNewPassword(el)) || filled[0];
     const scope = password.form || document;
     const questions = securityQuestions(password);
     const taken = el => questions.controls.has(el) || isQuestionOrAnswer(el) || followsQuestion(el);
@@ -1182,11 +1182,17 @@
   // submit: use captureGroup(form, form) for real form submits so that
   // controls with a cross-form= attribute are excluded by legal ownership.
   // For formless submits fall back to the full document scope (main behaviour).
+  // Group has a visible password field (even if empty): mirrors
+  // findUsernameStep's hasVisiblePassword(root) cut from main.
+  const groupHasVisiblePw = group => group.controls().some(
+    el => el instanceof HTMLInputElement && el.type === 'password' && isPasswordShown(el));
+
   document.addEventListener('submit', e => {
     if (e.target instanceof HTMLFormElement) {
       const group = captureGroup(e.target, e.target);
       const login = submittedLogin(group);
-      if (login?.password.value) captureGroupLogin(group, login); else captureGroupUsername(group);
+      if (login?.password.value) captureGroupLogin(group, login);
+      else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
     } else {
       if (hasVisiblePassword(document)) captureMain(document); else captureUsernameMain(document);
     }
@@ -1203,7 +1209,8 @@
     if (form) {
       const group = captureGroup(btn, form);
       const login = submittedLogin(group);
-      if (login?.password.value) captureGroupLogin(group, login); else captureGroupUsername(group);
+      if (login?.password.value) captureGroupLogin(group, login);
+      else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
     } else {
       const scope = btn.closest('form') || document;
       if (hasVisiblePassword(scope)) captureMain(scope); else captureUsernameMain(scope);

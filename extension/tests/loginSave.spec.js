@@ -803,6 +803,49 @@ test('a form pre-filled in HTML before the content script loads is captured on s
 
 
 
+// ── Change-password capture with three filled fields ───────────────────────
+// findSubmittedFields must call isNewPassword(el) via an arrow function, not
+// pass it as a bare reference.  Array.prototype.find passes (el, index) and
+// the index leaks into the optional `controls` parameter, corrupting it and
+// throwing a TypeError when there are two or more password inputs.
+test('click without form captures the new password from a 3-field change-password page', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/change-password-noform.html`);
+  await site.locator('#current').evaluate(el => { el.value = 'old-pass'; });
+  await site.locator('#next').evaluate(el => { el.value = 'new-pass'; });
+  await site.locator('#confirm').evaluate(el => { el.value = 'new-pass'; });
+  await site.click('#go');
+  await expect(site.locator('h1')).toHaveText('Password changed');
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({ password: 'new-pass' });
+});
+
+test('Enter in password field (with form) captures the new password from a 3-field change-password page', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/change-password-three.html`);
+  await site.locator('input[name="current"]').evaluate(el => { el.value = 'old-pass'; });
+  await site.locator('input[name="next"]').evaluate(el => { el.value = 'new-pass'; });
+  await site.locator('input[name="confirm"]').evaluate(el => { el.value = 'new-pass'; });
+  await site.locator('input[name="confirm"]').focus();
+  await site.keyboard.press('Enter');
+  await expect(site).toHaveURL(/welcome\.html/);
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({ password: 'new-pass' });
+});
+
+test('Enter in password field (no form) captures the new password from a 3-field change-password page', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/change-password-noform.html`);
+  await site.locator('#current').evaluate(el => { el.value = 'old-pass'; });
+  await site.locator('#next').evaluate(el => { el.value = 'new-pass'; });
+  await site.locator('#confirm').evaluate(el => { el.value = 'new-pass'; });
+  await site.locator('#confirm').focus();
+  await site.keyboard.press('Enter');
+  await expect(site.locator('h1')).toHaveText('Password changed');
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({ password: 'new-pass' });
+});
+
 // ── Enter from the username field (Chrome autofill) ──────────────────────────
 // Chrome fills both fields at page load; the user presses Enter while focus
 // is on the username/email field.  That is NOT a username-only step: the
