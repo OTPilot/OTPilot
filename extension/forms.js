@@ -421,13 +421,12 @@
   // still showing: that's usually a rejected password or another step.
   const SAVE_ID = 'otpilot-login-save';
 
-  // Use real form ownership, including controls outside the form's subtree.
-  // Without a form, walk up from the anchor to find the nearest ancestor that
-  // contains exactly one password input (without a form attribute). This covers
-  // wrapped fields (label/div, MUI, button in a sibling container) while
-  // preserving the exclusions: controls with a form= attribute are never
-  // included, and crossing into a sibling panel (section/aside, two distinct
-  // blocks each with their own controls) stops the search.
+  // For the Enter-from-text path: use real form ownership (forms branch),
+  // or walk up from the anchor to the nearest ancestor with exactly one
+  // form-less password (formless branch).  This covers wrapped fields and
+  // SPA layouts while rejecting cross-panel captures.
+  // submit / click / Enter-from-password use the document-scoped path instead
+  // (captureMain / captureUsernameMain), identical to main.
   const captureGroup = (anchor, form = anchor.form) => {
     if (form) {
       const owns = el => el.isConnected && el.form === form;
@@ -441,15 +440,21 @@
     const SECTION_TAGS = new Set(['section', 'aside', 'article', 'main', 'nav', 'header', 'footer', 'dialog']);
     const noFormPws = node => [...node.querySelectorAll('input[type="password"]')].filter(el => !el.form);
     // Reject this ancestor if the anchor and the password live in separate
-    // panel subtrees (different direct-child branches that are sectioning
-    // elements, or each have multiple controls of their own).
+    // panel subtrees. For Enter-from-text, two branches are only the same
+    // group when:
+    //   1. a sectioning element is not involved (section/aside/article/…)
+    //   2. the ancestor has a shared submit-like button outside both branches.
+    // This rejects «search-step div + unlock div» (no common button) while
+    // accepting wrapped fields where the button lives in a sibling div.actions.
     const panelOk = (node, pw) => {
       const aB = [...node.children].find(c => c === anchor || c.contains(anchor));
       const pB = [...node.children].find(c => c === pw || c.contains(pw));
       if (!aB || !pB || aB === pB) return true;
       if (SECTION_TAGS.has(aB.localName) || SECTION_TAGS.has(pB.localName)) return false;
-      const multi = el => [...el.querySelectorAll('input, select')].filter(e => !e.form).length > 1;
-      return !(multi(aB) && multi(pB));
+      // Different non-sectioning branches: require a shared submit control
+      // in the ancestor that is not inside either branch.
+      return [...node.querySelectorAll('button, input[type="submit"], input[type="button"]')]
+        .some(el => isSubmitControl(el) && !aB.contains(el) && !pB.contains(el));
     };
     let block = null;
     for (let node = anchor.parentElement, i = 0; node && i < MAX_LEVELS; i++, node = node.parentElement) {
@@ -732,14 +737,35 @@
   const answerValue = el => el.value.trim();
   const usable = s => !!s && s.length <= 256 && !/[\r\n]/.test(s);
 
+  // The scope for security questions around a password: the form it's in,
+  // or the nearest ancestor that has a question control, up to 6 levels.
+  function questionsScope(password) {
+    if (password.form) return password.form;
+    for (let node = password.parentElement, i = 0; node && i < 6; i++, node = node.parentElement) {
+      if ([...node.querySelectorAll('input, select')].some(isQuestionControl)) return node;
+    }
+    return null;
+  }
+
   // → { list: [{ question, answer }] (≤ 5), controls: Set of the elements
   // they were read from }: a question control (a select's picked option, or
   // a typed question) followed right away by its answer (the next control,
   // a text or password field — never another question, a select or one
   // already taken), or an answer field labelled by its fixed question.
-  function securityQuestions(password, groupControls) {
-    const controls = groupControls.filter(el =>
-      (el instanceof HTMLSelectElement ? !el.multiple : ['text', 'password'].includes(el.type)) && isShown(el));
+  // groupControls: when provided (Enter-from-text path), use that list.
+  // When null (submit/click/Enter-from-password path), use questionsScope.
+  function securityQuestions(password, groupControls = null) {
+    let controls;
+    if (groupControls) {
+      controls = groupControls.filter(el =>
+        (el instanceof HTMLSelectElement ? !el.multiple : ['text', 'password'].includes(el.type)) && isShown(el));
+    } else {
+      const scope = questionsScope(password);
+      if (!scope) return { list: [], controls: new Set() };
+      controls = [...scope.querySelectorAll('input, select')].filter(el =>
+        (el instanceof HTMLSelectElement ? !el.multiple : ['text', 'password'].includes(el.type)) && isShown(el)
+        && (!password.form || el.form === password.form));
+    }
     const out = [], used = new Set();
     for (let i = 0; i < controls.length && out.length < MAX_QUESTIONS; i++) {
       const el = controls[i];
@@ -765,6 +791,36 @@
   }
   // A control the security questions own: never an extra sign-in field.
   const isQuestionOrAnswer = el => isQuestionControl(el) || isAnswerControl(el);
+
+  // ── submit / click / Enter-from-password path (same scope as main) ──────────
+  // The filled password field (and its username, extras, security questions) for
+  // the submit / click / Enter-from-password capture paths.  Identical to main's
+  // findSubmittedFields: the scope is the form (when present) or the full document.
+  function findSubmittedFields(root = document) {
+    const all = [...root.querySelectorAll('input[type="password"]')].filter(el => el.value && isPasswordShown(el) && !isAnswerControl(el));
+    const filled = all.filter(el => !isMaskedUsername(el));
+    if (!filled.length) return null;
+    const password = filled.find(isNewPassword) || filled[0];
+    const scope = password.form || document;
+    const questions = securityQuestions(password);
+    const taken = el => questions.controls.has(el) || isQuestionOrAnswer(el) || followsQuestion(el);
+    const precedes = el => el.compareDocumentPosition(filled[0]) & Node.DOCUMENT_POSITION_FOLLOWING;
+    const before = [...scope.querySelectorAll('input')].filter(el =>
+      ['text', 'email', 'tel'].includes(el.type) && el.value
+      && !autocompleteOf(el).includes('one-time-code')
+      && precedes(el)
+      && !taken(el));
+    const masked = all.filter(el => isMaskedUsername(el) && precedes(el));
+    const usernameEl = before.find(el => /\b(username|email)\b/.test(autocompleteOf(el)))
+      || masked[masked.length - 1] || before[before.length - 1];
+    const fields = { username: usernameEl?.value || '', password: password.value };
+    if (!isNewPassword(password)) {
+      const extras = extraFields(password, usernameEl, { filled: true, skip: questions.controls }).map(extraOf);
+      if (extras.length) fields.extras = extras;
+    }
+    if (questions.list.length) fields.questions = questions.list;
+    return fields;
+  }
 
   // ── Answering one (a site asking a saved question) ──
   // An answer field: named / labelled like one (isAnswerControl), or a text
@@ -1021,7 +1077,58 @@
   // collapsed: the same credentials submitted again later are a new attempt.
   let _lastCapture = { sig: '', at: 0 };
   let _capturedAt = 0; // while a capture may be pending, DOM changes re-check the offer
-  function capture(group, login) {
+
+  // submit / click / Enter-from-password: document-scoped capture (same as main).
+  function captureMain(root) {
+    if (!chrome.runtime?.id) return;
+    const fields = findSubmittedFields(root);
+    if (!fields) return;
+    const sig = `${fields.username}\u0000${fields.password}`;
+    if (sig === _lastCapture.sig && Date.now() - _lastCapture.at < 1500) return;
+    _lastCapture = { sig, at: Date.now() };
+    _capturedAt = Date.now();
+    chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields }).catch(() => {});
+    setTimeout(offerSave, 2000);
+  }
+
+  // Two-step sign-ins ask for the username on one page and the password on
+  // the next. A submitted username-only step is kept by the background for
+  // this tab, so the password step's capture gets its username.
+  const USERNAME_HINT = /user|e-?mail|login|identifier|account|usuario|correo/i;
+  // A visible password field: the form is past (or on) its password step.
+  // A hidden one is a later step of the same form, still to come.
+  // (A read-only sign-in password or a masked username counts.)
+  const hasVisiblePassword = root => [...root.querySelectorAll('input[type="password"]')].some(isPasswordShown);
+
+  // submit / click / Enter-from-password: document-scoped username step (same as main).
+  function findUsernameStep(root = document) {
+    if (hasVisiblePassword(root)) return null;
+    const filled = [...root.querySelectorAll('input')].filter(el =>
+      ['text', 'email', 'tel'].includes(el.type) && el.value.trim() && isVisible(el)
+      && !autocompleteOf(el).includes('one-time-code'));
+    const looksLikeUsername = el => /\b(username|email)\b/.test(autocompleteOf(el)) || el.type === 'email'
+      || USERNAME_HINT.test(`${el.name} ${el.id}`);
+    if (filled.length === 1) {
+      if (!looksLikeUsername(filled[0])) return null;
+    } else if (filled.filter(looksLikeUsername).length !== 1) return null;
+    const el = filled.length === 1 ? filled[0] : filled.find(looksLikeUsername);
+    const extras = extraFields(el, el, { filled: true });
+    if (filled.some(f => f !== el && !extras.some(x => x.el === f))) return null;
+    return { username: el.value.trim(), extras: extras.map(extraOf) };
+  }
+
+  function captureUsernameMain(root) {
+    if (!chrome.runtime?.id) return;
+    const step = findUsernameStep(root);
+    if (!step) return;
+    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username: step.username,
+      ...(step.extras.length ? { extras: step.extras } : {}),
+    }).catch(() => {});
+  }
+
+  // Enter-from-text path: group-scoped capture (the new logic).
+  // A filled password blocks the username step only if it belongs to this group.
+  function captureGroupLogin(group, login) {
     const { password, username } = login;
     if (!chrome.runtime?.id || !group.owns(password) || !password.value || (username && !group.owns(username))) return;
     const controls = login.controls.filter(group.owns);
@@ -1038,22 +1145,10 @@
     _lastCapture = { sig, at: Date.now() };
     _capturedAt = Date.now();
     chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields }).catch(() => {});
-    // A single-page app may never navigate: ask again once it settles.
     setTimeout(offerSave, 2000);
   }
 
-  // Two-step sign-ins ask for the username on one page and the password on
-  // the next. A submitted username-only step is kept by the background for
-  // this tab, so the password step's capture gets its username.
-  const USERNAME_HINT = /user|e-?mail|login|identifier|account|usuario|correo/i;
-  // A visible password field: the form is past (or on) its password step.
-  // A hidden one is a later step of the same form, still to come.
-  // (A read-only sign-in password or a masked username counts.)
-  const hasVisiblePassword = root => [...root.querySelectorAll('input[type="password"]')].some(isPasswordShown);
-
-  // A filled password blocks the username step only if it belongs to this
-  // group. Other filled text controls must either be the user or valid extras.
-  function captureUsername(group, anchor) {
+  function captureGroupUsername(group, anchor) {
     if (!chrome.runtime?.id) return;
     const controls = group.controls();
     if (controls.some(el => el.value && capturePassword(el, controls))) return;
@@ -1067,12 +1162,6 @@
     chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username: username.value.trim(),
       ...(extras.length ? { extras: extras.map(extraOf) } : {}),
     }).catch(() => {});
-  }
-
-  function captureSubmission(group) {
-    const login = submittedLogin(group);
-    if (login?.password.value) capture(group, login);
-    else captureUsername(group);
   }
 
   // A click counts as submitting a sign-in only on a submit button (a
@@ -1090,32 +1179,60 @@
     return LOOKS_SUBMIT.test(text);
   }
 
+  // submit: use captureGroup(form, form) for real form submits so that
+  // controls with a cross-form= attribute are excluded by legal ownership.
+  // For formless submits fall back to the full document scope (main behaviour).
   document.addEventListener('submit', e => {
-    if (e.target instanceof HTMLFormElement) captureSubmission(captureGroup(e.target, e.target));
+    if (e.target instanceof HTMLFormElement) {
+      const group = captureGroup(e.target, e.target);
+      const login = submittedLogin(group);
+      if (login?.password.value) captureGroupLogin(group, login); else captureGroupUsername(group);
+    } else {
+      if (hasVisiblePassword(document)) captureMain(document); else captureUsernameMain(document);
+    }
   }, true);
+  // click: use form ownership when the button belongs to a form (respects
+  // cross-form= attributes); fall back to document scope (main behaviour)
+  // when there is no associated form, so wrapped fields and username steps
+  // in formless SPAs work exactly as in main.
   document.addEventListener('click', e => {
     if (e.target.closest?.(`#${OVERLAY_ID}, #${SAVE_ID}, #${DROP_ID}, #otpilot-password-suggest, .${BADGE_CLASS}`)) return; // our own UI
     const btn = e.target.closest?.('button, input[type="submit"], input[type="button"], [role="button"], [type="submit"]');
     if (!btn || !isSubmitControl(btn)) return;
     const form = 'form' in btn ? btn.form : btn.closest('form');
-    captureSubmission(captureGroup(btn, form));
+    if (form) {
+      const group = captureGroup(btn, form);
+      const login = submittedLogin(group);
+      if (login?.password.value) captureGroupLogin(group, login); else captureGroupUsername(group);
+    } else {
+      const scope = btn.closest('form') || document;
+      if (hasVisiblePassword(scope)) captureMain(scope); else captureUsernameMain(scope);
+    }
   }, true);
   document.addEventListener('keydown', e => {
     const anchor = e.target;
-    if (e.key !== 'Enter' || !(anchor instanceof HTMLInputElement)
-      || (!userInput(anchor) && anchor.type !== 'password')) return;
+    if (e.key !== 'Enter' || !(anchor instanceof HTMLInputElement)) return;
+    if (anchor.type === 'password') {
+      // Enter from the password field: exact main behaviour.
+      captureMain(anchor.form || document);
+      return;
+    }
+    if (!userInput(anchor)) return;
+    // Enter from a text / email / tel field: group-scoped capture so that
+    // Chrome-autofilled credentials are captured even when the fields are
+    // wrapped in containers and no submit event fires.
     const group = captureGroup(anchor);
     const login = submittedLogin(group, anchor);
     if (login?.password.value) {
-      capture(group, login);
+      captureGroupLogin(group, login);
       return;
     }
-    captureUsername(group, anchor);
+    captureGroupUsername(group, anchor);
     if (!login) return;
     // Chrome may expose the autofilled value after the gesture. Re-read the
     // same controls only; a node can stay connected while changing owners.
     setTimeout(() => {
-      if (group.owns(anchor)) capture(group, login);
+      if (group.owns(anchor)) captureGroupLogin(group, login);
     }, 0);
   }, true);
 

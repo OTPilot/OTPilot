@@ -1101,6 +1101,25 @@ for (const [label, markup] of [
   });
 }
 
+test('Enter in username with sibling div panels (no shared button) stores only the username step', async ({ context, extensionId }) => {
+  // Two <div> panels without a <form> or a common submit button: the email
+  // field is in div.step1 and the password in div.step2.  Enter from the
+  // email must NOT capture the password from the other panel (no shared
+  // button proves they sign in together).  Expects pendingUsername with no
+  // pendingLogin.  Fails with the old code that only checked for
+  // section/aside tags but not for the absence of a shared button.
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-enter-sibling-divs.html`);
+  await site.locator('#user').evaluate(el => { el.value = 'sibdiv@example.com'; });
+  await site.locator('#pw').evaluate(el => { el.value = 'sibdiv-pass'; });
+  await site.locator('#user').focus();
+  await site.keyboard.press('Enter');
+  await site.waitForTimeout(800);
+  await expect.poll(() => pendingCapture(popup, 'pendingUsername')).toMatchObject({ username: 'sibdiv@example.com' });
+  expect(await pendingCapture(popup, 'pendingLogin')).toBeNull();
+});
+
 for (const moved of ['pw', 'user']) {
   test(`deferred Enter does not capture when the ${moved} changes form owner`, async ({ context, extensionId }) => {
     const popup = await vaultWith(context, extensionId, []);
