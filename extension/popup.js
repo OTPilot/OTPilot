@@ -4968,9 +4968,6 @@ async function renderSyncPanel() {
     return;
   }
 
-  // Clear the sign-out reason now that the user is signed in again.
-  chrome.storage.local.remove('signOutReason').catch(() => {});
-
   let plan;
   try {
     const data = await CloudSync.syncUser();
@@ -5008,6 +5005,11 @@ async function renderSyncPanel() {
   const syncKey = await CloudSync.getSyncKey();
 
   if (!syncKey) {
+    // Show a hint when sync was turned off remotely (disconnect command).
+    const { syncDisconnectedRemotely } = await chrome.storage.local.get('syncDisconnectedRemotely');
+    document.getElementById('restore-disconnected-hint').hidden = !syncDisconnectedRemotely;
+    // Clear it once shown so it doesn't reappear on the next popup open.
+    if (syncDisconnectedRemotely) chrome.storage.local.remove('syncDisconnectedRemotely').catch(() => {});
     try {
       const hasData = await CloudSync.serverHasData();
       if (hasData) {
@@ -5075,10 +5077,13 @@ async function homeBanner() {
   if (d.trialUsedHere || (seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
   const codes = accounts.filter(a => a.secret).length;
   if (codes < TRIAL_NUDGE_MIN_CODES) return null;
+  // A user who had a session before: show a reconnect CTA, not a "new accounts" pitch.
+  const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
+  if (lastSignedInEmail && !d.cloudSession) return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
   if (d.cloudSession) {
     if ((d.userPlan ?? 'free') !== 'free' || !trial?.available) return null;
   } else if (!(await CloudSync.trialOffered())) return null;
-  return { kind: 'nudge', codes, signedIn: !!d.cloudSession };
+  return { kind: 'nudge', codes, signedIn: !!d.cloudSession, returning: false };
 }
 
 async function setTrialBanner(patch) {
@@ -5104,11 +5109,17 @@ async function renderHomeBanner() {
 
   const items = accounts.length + otherItems.length;
   const copy = {
-    nudge: {
-      tone: '', title: `Your ${b.codes} codes live only in this browser`,
-      sub: 'Lose it and you lose them. Sync free for 30 days, no card.',
-      go: 'Try sync free', x: 'Not now',
-    },
+    nudge: b.returning
+      ? {
+          tone: '', title: 'Sign back in to sync',
+          sub: `Your ${b.codes} codes are saved here. Sign in as ${b.email} to sync them again.`,
+          go: 'Sign in', x: 'Not now',
+        }
+      : {
+          tone: '', title: `Your ${b.codes} codes live only in this browser`,
+          sub: 'Lose it and you lose them. Sync free for 30 days, no card.',
+          go: 'Try sync free', x: 'Not now',
+        },
     ending: {
       tone: 'warn',
       title: b.left <= 1 ? 'Your trial ends within a day' : `Your trial ends in ${b.left} days`,
@@ -5137,9 +5148,13 @@ async function renderHomeBanner() {
 
   go.onclick = async () => {
     if (b.kind !== 'nudge') { chrome.tabs.create({ url: billingUrl() }); return; }
-    // Signed in: start it here. Otherwise the Sign in view (it says new
-    // accounts get the trial). Either way, not again today.
     await setTrialBanner({ nudgeUntil: Date.now() + DAY_MS });
+    if (b.returning) {
+      // Reconnect: just go to the Sync tab, don't offer the trial pitch.
+      showView('sync');
+      return;
+    }
+    // Signed in: start trial here. Otherwise the Sign in view.
     if (b.signedIn) {
       go.disabled = true;
       try { await CloudSync.startTrial(); } catch (e) { setStatus(e.message, false); }
@@ -5228,11 +5243,14 @@ async function renderSignedOutContext() {
   const stored = await chrome.storage.local.get(['lastSignedInEmail', 'trialUsedHere', 'signOutReason']);
   const email = stored.lastSignedInEmail ?? null;
 
-  // Count items from the plaintext index (locked vault, no key needed).
-  const index = await VaultAccounts.readIndex().catch(() => []);
-  // Count non-login items too (vaultIndex only covers logins, but we can at
-  // least count tombstones for deleted ones; use the login count as the signal).
-  const itemCount = index.length;
+  // Count personal vault items without decrypting: every `vi:` key in
+  // chrome.storage.local is an encrypted record (tombstones are `vt:`).
+  // This counts all item types, not just logins, and requires no vault key.
+  let itemCount = 0;
+  try {
+    const all = await chrome.storage.local.get(null);
+    itemCount = Object.keys(all).filter(k => k.startsWith('vi:')).length;
+  } catch { /* storage unavailable: leave at 0 */ }
 
   const returning = email || itemCount > 0;
   document.getElementById('signin-returning').hidden = !returning;
@@ -5264,9 +5282,10 @@ async function renderSignedOutContext() {
     if (email && !emailInput.value) emailInput.value = email;
   }
 
-  // Show the trial hint only to users who never had a trial and when it’s available.
+  // Show the trial hint only to new users (no previous session, no trial used)
+  // and only when the server is running a trial offer.
   const trialUsed = !!stored.trialUsedHere;
-  if (!trialUsed) {
+  if (!trialUsed && !email) {
     CloudSync.trialOffered().then(on => { document.getElementById('signin-trial-hint').hidden = !on; });
   } else {
     document.getElementById('signin-trial-hint').hidden = true;
@@ -5469,9 +5488,11 @@ async function doSync() {
   } catch (e) {
     const msg = e.message ?? 'Sync failed';
     if (/401/.test(msg) || /not signed in/i.test(msg)) {
-      // Token revoked, session expired, or dead session — clear and re-show sign-in.
+      // Token revoked or session expired during sync — clear the dead session
+      // without calling signOut() (no Supabase logout request, reason = 'expired'
+      // not 'signed-out' so the UI doesn't blame the user).
       _syncInProgress = false;
-      await SupabaseAuth.signOut();
+      await SupabaseAuth.clearExpiredSession();
       await renderSyncPanel();
       return;
     }
@@ -5721,7 +5742,7 @@ async function silentPullSync() {
   } catch (e) {
     const msg = e?.message ?? '';
     if (/401/.test(msg) || /not signed in/i.test(msg)) {
-      await SupabaseAuth.signOut();
+      await SupabaseAuth.clearExpiredSession();
       await renderSyncPanel();
     }
     // other errors (offline, etc.) — ignore silently

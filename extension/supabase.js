@@ -26,11 +26,42 @@ const SupabaseAuth = (() => {
   }
   function saveSession(s) {
     _memSession = s;
-    return new Promise(r => chrome.storage.local.set({ [STORE_KEY]: s }, r));
+    // Persist email and clear any stale sign-out reason when a new session is
+    // established (sign-in or token refresh).  Done here so it fires on every
+    // path: Google, email code, and token refresh.
+    const extras = {};
+    if (s.user?.email) extras.lastSignedInEmail = s.user.email;
+    extras.signOutReason = null; // cleared on new session; null = remove below
+    return new Promise(r =>
+      chrome.storage.local.set({ [STORE_KEY]: s }, () =>
+        chrome.storage.local.remove(
+          Object.keys(extras).filter(k => extras[k] === null),
+          () => {
+            const toSet = Object.fromEntries(Object.entries(extras).filter(([, v]) => v !== null));
+            if (Object.keys(toSet).length) chrome.storage.local.set(toSet, r);
+            else r();
+          }
+        )
+      )
+    );
   }
   function clearSession() {
     _memSession = null;
     return new Promise(r => chrome.storage.local.remove([STORE_KEY], r));
+  }
+
+  // Invalidate the in-memory cache when another context (popup, background)
+  // signs out or the session is cleared externally (e.g. remote erase).  This
+  // prevents a background context from handing out a stale token after a
+  // sign-out performed in the popup has already removed cloudSession from
+  // storage, and prevents a stale refresh from re-writing a cleared session.
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes[STORE_KEY]) return;
+      // Another context removed the session: invalidate our cache so the next
+      // getAccessToken() reads from storage and finds nothing.
+      if (!changes[STORE_KEY].newValue) _memSession = null;
+    });
   }
 
   // Called by the popup right after receiving a session from the background,
@@ -70,12 +101,12 @@ const SupabaseAuth = (() => {
       expires_at:    Date.now() + d.expires_in * 1000,
       user: { id: d.user.id, email: d.user.email },
     };
-    await saveSession(s);
-    // Persist the email so the sign-in screen can greet the user by name even
-    // after they sign out (not a secret; it's what they typed / chose).
-    if (s.user?.email) {
-      await chrome.storage.local.set({ lastSignedInEmail: s.user.email }).catch(() => {});
-    }
+    // Before writing, check that the session hasn't been cleared (sign-out,
+    // remote erase) while the HTTP call was in flight.  If it was, discard the
+    // fresh tokens rather than re-writing a session the user just removed.
+    const current = await loadSession();
+    if (!current) return null;
+    await saveSession(s); // also persists lastSignedInEmail and clears signOutReason
     return s;
   }
 
@@ -194,6 +225,19 @@ const SupabaseAuth = (() => {
     } catch { return fallback; }
   }
 
+  // Called when the caller detects that the session is dead (401 from the API,
+  // "Not signed in" from getAccessToken) but we did NOT explicitly sign out —
+  // e.g. when doSync or silentPullSync gets a 401.  Clears the session and
+  // writes `'expired'` only if no reason is already set, so a previous
+  // `'expired'` from the refresh path is never overwritten.
+  async function clearExpiredSession() {
+    await clearSession();
+    const { signOutReason } = await chrome.storage.local.get('signOutReason').catch(() => ({}));
+    if (!signOutReason) {
+      await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+    }
+  }
+
   async function signOut() {
     const token = await getAccessToken();
     if (token) {
@@ -214,5 +258,5 @@ const SupabaseAuth = (() => {
     } catch { /* storage unavailable */ }
   }
 
-  return { getSession, getAccessToken, signInWithGoogle, sendEmailCode, verifyEmailCode, signOut, cacheSession };
+  return { getSession, getAccessToken, signInWithGoogle, sendEmailCode, verifyEmailCode, signOut, clearExpiredSession, cacheSession };
 })();
