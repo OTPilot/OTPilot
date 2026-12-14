@@ -1378,6 +1378,10 @@ function sharedEntryOf({ collection, share, item, revision }) {
 // Items shared with me, as sharedItems rows (only those this device can open).
 async function sharedWithMe(fresh) {
   if (!_teamPlan) return [];
+  // Never serve shared items without a live session: the keys that decrypt them
+  // are tied to the account that received them.
+  const session = await SupabaseAuth.getSession();
+  if (!session) return [];
   let rows = [];
   try {
     rows = fresh ? await VaultShares.refresh()
@@ -3948,7 +3952,16 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const c = changes.cloudSession;
   if (area !== 'local' || !c || !!c.oldValue === !!c.newValue) return;
   _noticesSession++;
-  renderNotices(c.newValue ? undefined : { invites: [], notices: [] });
+  if (c.newValue) {
+    renderNotices();
+  } else {
+    // Session gone (sign-out or expiry): discard shared items in memory so the
+    // popup can't display team items for a session that no longer exists.
+    sharedItems = [];
+    collections = [];
+    _sharedKnown = false;
+    renderNotices({ invites: [], notices: [] });
+  }
 });
 
 // ── Crypto: Export / Import ───────────────────────────────────────────────────
@@ -4964,7 +4977,7 @@ async function renderSyncPanel() {
   if (!session) {
     syncShowView('sv-signin');
     await showEmailSignInStep();
-    CloudSync.trialOffered().then(on => { document.getElementById('signin-trial-hint').hidden = !on; });
+    await renderSignedOutContext();
     return;
   }
 
@@ -5005,21 +5018,29 @@ async function renderSyncPanel() {
   const syncKey = await CloudSync.getSyncKey();
 
   if (!syncKey) {
+    const { syncDisconnectedRemotely } = await chrome.storage.local.get('syncDisconnectedRemotely');
+    let targetView = 'sv-restore';
     try {
       const hasData = await CloudSync.serverHasData();
       if (hasData) {
-        syncShowView('sv-restore');
+        targetView = 'sv-restore';
       } else {
         const newKey = await CloudSync.generateSyncKey();
         setSyncKeyDisplay(newKey);
-        syncShowView('sv-newkey');
+        targetView = 'sv-newkey';
       }
     } catch {
       // Couldn't determine whether the server has data (offline/transient). Don't
       // silently mint a new key (that risks overwriting). Show restore — the user
       // can paste their key or explicitly "Start fresh".
-      syncShowView('sv-restore');
+      targetView = 'sv-restore';
     }
+    // Show the disconnect hint in whichever view we're about to open, then
+    // consume the flag so it doesn't reappear on the next popup open.
+    document.getElementById('restore-disconnected-hint').hidden = !(syncDisconnectedRemotely && targetView === 'sv-restore');
+    document.getElementById('newkey-disconnected-hint').hidden = !(syncDisconnectedRemotely && targetView === 'sv-newkey');
+    if (syncDisconnectedRemotely) chrome.storage.local.remove('syncDisconnectedRemotely').catch(() => {});
+    syncShowView(targetView);
     return;
   }
 
@@ -5049,33 +5070,49 @@ const trialDaysLeft = endsAt => Math.min(TRIAL_DAYS, Math.max(0, Math.ceil((Date
 const trialDate = endsAt => new Date(endsAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 const billingUrl = () => CONFIG.DASHBOARD_URL + '/dashboard/billing';
 
-// Which banner Home shows, if any: the trial ending, the trial over, or
-// (never had one) the nudge to try sync.
+// Which banner Home shows, if any: reconnect (returning signed-out user),
+// the trial ending, the trial over, or (never had one) the nudge to try sync.
 async function homeBanner() {
   const d = await chrome.storage.local.get(['cloudSession', 'userPlan', 'userTrial', 'trialBanner', 'trialUsedHere']);
-  const trial = d.userTrial, seen = d.trialBanner ?? {}, now = Date.now();
-  // The trial notices are about the signed-in account (a session that ended
-  // on its own leaves `userTrial` behind).
-  if (trial?.endsAt && !d.cloudSession) return null;
-  if (trial?.active && trial.endsAt) {
-    const left = trialDaysLeft(trial.endsAt);
-    if (left > TRIAL_ENDING_DAYS) return null;
-    // Hideable for a day, except on the last one.
-    if (left > 1 && seen.endingUntil > now) return null;
-    return { kind: 'ending', left, endsAt: trial.endsAt };
+  const seen = d.trialBanner ?? {}, trial = d.userTrial, now = Date.now();
+
+  // ── Signed-out state: decide first, before any trial logic ────────────────
+  if (!d.cloudSession) {
+    const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
+    if (lastSignedInEmail) {
+      // Honour explicit dismissals so we don't re-pester.
+      if ((seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
+      const codes = accounts.filter(a => a.secret).length;
+      // Use a count-agnostic subtitle when there are no codes (notes-only vault).
+      return { kind: 'nudge', codes, signedIn: false, returning: true, email: lastSignedInEmail };
+    }
+    // Older installs can have trial history without a remembered email.
+    if (trial?.endsAt) return null;
   }
-  if (trial?.endsAt && (d.userPlan ?? 'free') === 'free') {
-    const ended = Date.parse(trial.endsAt);
-    if (ended > now || seen.endedDismissed || now - ended > TRIAL_ENDED_BANNER_DAYS * DAY_MS) return null;
-    return { kind: 'ended' };
+
+  // ── Trial banners: only shown while signed in ─────────────────────────────
+  if (d.cloudSession) {
+    if (trial?.active && trial.endsAt) {
+      const left = trialDaysLeft(trial.endsAt);
+      if (left > TRIAL_ENDING_DAYS) return null;
+      // Hideable for a day, except on the last one.
+      if (left > 1 && seen.endingUntil > now) return null;
+      return { kind: 'ending', left, endsAt: trial.endsAt };
+    }
+    if (trial?.endsAt && (d.userPlan ?? 'free') === 'free') {
+      const ended = Date.parse(trial.endsAt);
+      if (ended > now || seen.endedDismissed || now - ended > TRIAL_ENDED_BANNER_DAYS * DAY_MS) return null;
+      return { kind: 'ended' };
+    }
   }
+
   if (d.trialUsedHere || (seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
   const codes = accounts.filter(a => a.secret).length;
   if (codes < TRIAL_NUDGE_MIN_CODES) return null;
   if (d.cloudSession) {
     if ((d.userPlan ?? 'free') !== 'free' || !trial?.available) return null;
   } else if (!(await CloudSync.trialOffered())) return null;
-  return { kind: 'nudge', codes, signedIn: !!d.cloudSession };
+  return { kind: 'nudge', codes, signedIn: !!d.cloudSession, returning: false };
 }
 
 async function setTrialBanner(patch) {
@@ -5101,11 +5138,19 @@ async function renderHomeBanner() {
 
   const items = accounts.length + otherItems.length;
   const copy = {
-    nudge: {
-      tone: '', title: `Your ${b.codes} codes live only in this browser`,
-      sub: 'Lose it and you lose them. Sync free for 30 days, no card.',
-      go: 'Try sync free', x: 'Not now',
-    },
+    nudge: b.returning
+      ? {
+          tone: '', title: 'Sign back in to sync',
+          sub: b.codes > 0
+            ? `Your ${b.codes} code${b.codes !== 1 ? 's are' : ' is'} saved here. Sign in as ${b.email} to sync again.`
+            : `Your items are saved here. Sign in as ${b.email} to sync again.`,
+          go: 'Sign in', x: 'Not now',
+        }
+      : {
+          tone: '', title: `Your ${b.codes} codes live only in this browser`,
+          sub: 'Lose it and you lose them. Sync free for 30 days, no card.',
+          go: 'Try sync free', x: 'Not now',
+        },
     ending: {
       tone: 'warn',
       title: b.left <= 1 ? 'Your trial ends within a day' : `Your trial ends in ${b.left} days`,
@@ -5134,9 +5179,13 @@ async function renderHomeBanner() {
 
   go.onclick = async () => {
     if (b.kind !== 'nudge') { chrome.tabs.create({ url: billingUrl() }); return; }
-    // Signed in: start it here. Otherwise the Sign in view (it says new
-    // accounts get the trial). Either way, not again today.
     await setTrialBanner({ nudgeUntil: Date.now() + DAY_MS });
+    if (b.returning) {
+      // Reconnect: just go to the Sync tab, don't offer the trial pitch.
+      showView('sync');
+      return;
+    }
+    // Signed in: start trial here. Otherwise the Sign in view.
     if (b.signedIn) {
       go.disabled = true;
       try { await CloudSync.startTrial(); } catch (e) { setStatus(e.message, false); }
@@ -5218,6 +5267,61 @@ const bgAsk = msg => new Promise((resolve, reject) => {
     else reject(new Error(res?.error ?? 'Something went wrong. Try again.'));
   });
 });
+
+// Personalises the signed-out view when we recognise a returning user:
+// we know their email from the last session and/or they already have items.
+async function renderSignedOutContext() {
+  const stored = await chrome.storage.local.get(['lastSignedInEmail', 'trialUsedHere', 'signOutReason']);
+  const email = stored.lastSignedInEmail ?? null;
+
+  // Count personal vault items without decrypting: every `vi:` key in
+  // chrome.storage.local is an encrypted record (tombstones are `vt:`).
+  // This counts all item types, not just logins, and requires no vault key.
+  let itemCount = 0;
+  try {
+    const all = await chrome.storage.local.get(null);
+    itemCount = Object.keys(all).filter(k => k.startsWith('vi:')).length;
+  } catch { /* storage unavailable: leave at 0 */ }
+
+  const returning = email || itemCount > 0;
+  document.getElementById('signin-returning').hidden = !returning;
+  document.getElementById('signin-new').hidden = returning;
+
+  if (returning) {
+    // Reason-aware heading
+    const reason = stored.signOutReason;
+    const heading = reason === 'expired'
+      ? 'Your session expired'
+      : reason === 'signed-out'
+        ? 'You signed out'
+        : 'You\'re signed out';
+    document.getElementById('signin-returning-heading').textContent = heading;
+
+    // Build a contextual description
+    let desc = '';
+    if (itemCount > 0 && email) {
+      desc = `Your ${itemCount} item${itemCount !== 1 ? 's' : ''} are still on this browser. Sign in as ${email} to sync again.`;
+    } else if (itemCount > 0) {
+      desc = `Your ${itemCount} item${itemCount !== 1 ? 's' : ''} are still on this browser. Sign in to sync again.`;
+    } else if (email) {
+      desc = `Sign in as ${email} to sync your accounts.`;
+    }
+    document.getElementById('signin-returning-desc').textContent = desc;
+
+    // Pre-fill the email field if no code is pending (don’t overwrite a typed address)
+    const emailInput = document.getElementById('signin-email');
+    if (email && !emailInput.value) emailInput.value = email;
+  }
+
+  // Show the trial hint only to new users (no previous session, no trial used)
+  // and only when the server is running a trial offer.
+  const trialUsed = !!stored.trialUsedHere;
+  if (!trialUsed && !email) {
+    CloudSync.trialOffered().then(on => { document.getElementById('signin-trial-hint').hidden = !on; });
+  } else {
+    document.getElementById('signin-trial-hint').hidden = true;
+  }
+}
 
 async function pendingEmailSignIn() {
   const { emailSignIn } = await chrome.storage.session.get('emailSignIn');
@@ -5414,10 +5518,20 @@ async function doSync() {
     syncSetStatus('ok', `Synced · ${new Date().toLocaleTimeString()}`);
   } catch (e) {
     const msg = e.message ?? 'Sync failed';
-    if (/401/.test(msg) || /not signed in/i.test(msg)) {
-      // Token revoked, session expired, or dead session — clear and re-show sign-in.
+    // 'Not signed in': getAccessToken returned null (session already gone).
+    // A 401 from the API: the server rejected our token (revoked/expired).
+    // Both are permanent — clear the dead session and go back to sign-in.
+    // Transient failures (network, 5xx) throw 'Could not reach the auth server'
+    // and must NOT clear the session; show the error so the user can retry.
+    if (/not signed in/i.test(msg)) {
       _syncInProgress = false;
-      await SupabaseAuth.signOut();
+      await SupabaseAuth.clearExpiredSession();
+      await renderSyncPanel();
+      return;
+    }
+    if (/\b401\b/.test(msg)) {
+      _syncInProgress = false;
+      await SupabaseAuth.clearExpiredSession();
       await renderSyncPanel();
       return;
     }
@@ -5666,11 +5780,11 @@ async function silentPullSync() {
     await doSync();
   } catch (e) {
     const msg = e?.message ?? '';
-    if (/401/.test(msg) || /not signed in/i.test(msg)) {
-      await SupabaseAuth.signOut();
+    if (/not signed in/i.test(msg) || /\b401\b/.test(msg)) {
+      await SupabaseAuth.clearExpiredSession();
       await renderSyncPanel();
     }
-    // other errors (offline, etc.) — ignore silently
+    // transient errors (offline, 5xx) — ignore silently, session stays intact
   }
 }
 

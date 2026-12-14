@@ -11,7 +11,7 @@ const ON_DEVICE = [
 const ON_SERVER = [
   'Your email, plan and Stripe customer id',
   'Your devices (name, OS, browser) and their sync logs',
-  'Per encrypted item: id, revision, timestamps, whether it counts toward the Free limit, size',
+  'Per encrypted item: id, revision, timestamps, size',
   'Team name, members and roles, invites and share grants',
   "A shared 2FA code's account name and email",
   'The team activity log (who viewed or copied a team code, invites, removals)',

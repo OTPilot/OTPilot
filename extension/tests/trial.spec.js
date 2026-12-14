@@ -88,11 +88,12 @@ test('the last days of the trial show a reminder, hideable until the last day', 
   await expect(early.locator('#home-banner')).toBeHidden();
 });
 
-test('no trial notice once the account is signed out', async ({ context, extensionId }) => {
+test('Home does not pitch a new trial when signed out with trial history but no remembered email', async ({ context, extensionId }) => {
   const page = await homeWith(context, extensionId, {
     accounts: codes(4),
     local: { ...offered, userPlan: 'personal', userTrial: { endsAt: new Date(Date.now() + DAY).toISOString(), active: true, available: false } },
   });
+  expect(await page.evaluate(() => chrome.storage.local.get(['cloudSession', 'lastSignedInEmail', 'trialUsedHere']))).toEqual({});
   await page.evaluate(() => renderHomeBanner());
   await expect(page.locator('#home-banner')).toBeHidden();
 });
