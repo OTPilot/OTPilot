@@ -64,7 +64,7 @@ test('BBVA: a sign-in is offered with its document fields, saved as custom field
   await offer.locator('.otpilot-save-confirm').click();
 
   await expect.poll(() => logins(popup)).toEqual([{
-    title: 'localhost', urls: ['localhost:8765'], username: 'user-77', password: 'clave-1',
+    title: 'bank with web components', urls: ['localhost:8765'], username: 'user-77', password: 'clave-1',
     fields: [
       { label: 'Tipo de documento', value: 'LE', kind: 'text', fill: SELECT_FILL },
       { label: 'Número de documento', value: '12345678', kind: 'hidden', fill: NUMBER_FILL },

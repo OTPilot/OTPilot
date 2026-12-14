@@ -450,7 +450,12 @@ test('an update offer can save a new login instead', async ({ context, extension
   await signIn(site, 'me@example.com', 'other-account-pass');
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update the password for Work?');
+  // First click reveals the name input (new behaviour: editable name before saving).
   await offer.locator('.otpilot-save-new').click();
+  const nameInput = offer.locator('.otpilot-save-name');
+  await expect(nameInput).toBeVisible();
+  // Second click (now primary Save button) saves the new login.
+  await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.username, l.password]).sort())
     .toEqual([['Work', 'me@example.com', 'old'], ['localhost', 'me@example.com', 'other-account-pass']]);
 });
@@ -886,12 +891,15 @@ test('Enter in username field captures full credentials when password is also fi
   await vaultWith(context, extensionId, []);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-enter-username-spa.html`);
+  await site.evaluate(() => { document.title = 'Sign in | Sample Workspace'; });
   await site.locator('input[name="email"]').evaluate(el => { el.value = 'enter-spa@example.com'; });
   await site.locator('input[name="password"]').evaluate(el => { el.value = 'enter-spa-pass'; });
   await site.locator('input[name="email"]').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('enter-spa@example.com');
+  const offer = site.locator('#otpilot-login-save');
+  await expect(offer).toContainText('enter-spa@example.com');
+  await expect(offer.locator('.otpilot-save-name')).toHaveValue('Sample Workspace');
 });
 
 test('Enter in username field captures full credentials when password is also filled (no form element)', async ({ context, extensionId }) => {

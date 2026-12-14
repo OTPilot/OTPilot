@@ -60,7 +60,7 @@ test('a PIN typed on the keypad and submitted with Access is offered for saving'
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('87654321X');
   await offer.locator('.otpilot-save-confirm').click();
-  await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', username: '87654321X', password: '246135' }]);
+  await expect.poll(() => logins(popup)).toEqual([{ title: 'read-only PIN', username: '87654321X', password: '246135' }]);
 });
 
 test('a read-only "••••" shown as information: no badge, no offer, nothing saved', async ({ context, extensionId }) => {
