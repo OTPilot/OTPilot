@@ -26,11 +26,42 @@ const SupabaseAuth = (() => {
   }
   function saveSession(s) {
     _memSession = s;
-    return new Promise(r => chrome.storage.local.set({ [STORE_KEY]: s }, r));
+    // Persist email and clear any stale sign-out reason when a new session is
+    // established (sign-in or token refresh).  Done here so it fires on every
+    // path: Google, email code, and token refresh.
+    const extras = {};
+    if (s.user?.email) extras.lastSignedInEmail = s.user.email;
+    extras.signOutReason = null; // cleared on new session; null = remove below
+    return new Promise(r =>
+      chrome.storage.local.set({ [STORE_KEY]: s }, () =>
+        chrome.storage.local.remove(
+          Object.keys(extras).filter(k => extras[k] === null),
+          () => {
+            const toSet = Object.fromEntries(Object.entries(extras).filter(([, v]) => v !== null));
+            if (Object.keys(toSet).length) chrome.storage.local.set(toSet, r);
+            else r();
+          }
+        )
+      )
+    );
   }
   function clearSession() {
     _memSession = null;
     return new Promise(r => chrome.storage.local.remove([STORE_KEY], r));
+  }
+
+  // Invalidate the in-memory cache when another context (popup, background)
+  // signs out or the session is cleared externally (e.g. remote erase).  This
+  // prevents a background context from handing out a stale token after a
+  // sign-out performed in the popup has already removed cloudSession from
+  // storage, and prevents a stale refresh from re-writing a cleared session.
+  if (typeof chrome !== 'undefined' && chrome.storage?.onChanged) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local' || !changes[STORE_KEY]) return;
+      // Another context removed the session: invalidate our cache so the next
+      // getAccessToken() reads from storage and finds nothing.
+      if (!changes[STORE_KEY].newValue) _memSession = null;
+    });
   }
 
   // Called by the popup right after receiving a session from the background,
@@ -41,17 +72,31 @@ const SupabaseAuth = (() => {
 
   // ── Token refresh ──────────────────────────────────────────────────────────
 
-  async function refreshToken(refreshToken) {
+  // Serialises concurrent refresh attempts in the background SW: Supabase's
+  // refresh-token-reuse detection revokes the whole session when two callers
+  // consume the same refresh token.  A single in-flight promise is shared so
+  // only one HTTP call runs at a time.
+  let _refreshInFlight = null;
+
+  async function refreshToken(currentRefreshToken) {
     const res = await fetch(`${URL_BASE}/auth/v1/token?grant_type=refresh_token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: ANON_KEY },
-      body: JSON.stringify({ refresh_token: refreshToken }),
+      body: JSON.stringify({ refresh_token: currentRefreshToken }),
     });
     if (!res.ok) {
-      // Permanent auth failure (expired/revoked token) — clear dead session so
-      // getSession() returns null and the UI shows the sign-in screen.
-      // On transient errors (5xx, network) we leave the session intact to retry.
-      if (res.status === 400 || res.status === 401) await clearSession();
+      // Rejections (including transport errors) are retryable. Only a
+      // rejected refresh token can expire the session.
+      if (res.status !== 400 && res.status !== 401) {
+        throw new Error('Could not reach the auth server. Try again.');
+      }
+      const still = await loadSession();
+      if (still?.refresh_token === currentRefreshToken) {
+        await clearSession();
+        await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+        // Clean up shared items even when expiry was detected outside doSync().
+        await cleanupSharedData();
+      }
       return null;
     }
     const d = await res.json();
@@ -61,7 +106,13 @@ const SupabaseAuth = (() => {
       expires_at:    Date.now() + d.expires_in * 1000,
       user: { id: d.user.id, email: d.user.email },
     };
-    await saveSession(s);
+    // Before writing, verify that the session in storage is still the one we
+    // refreshed (same refresh_token).  If it was cleared (sign-out, erase) or
+    // replaced by a new sign-in while the HTTP call was in flight, discard the
+    // result rather than overwriting the new state.
+    const current = await loadSession();
+    if (!current || current.refresh_token !== currentRefreshToken) return null;
+    await saveSession(s); // also persists lastSignedInEmail and clears signOutReason
     return s;
   }
 
@@ -77,19 +128,35 @@ const SupabaseAuth = (() => {
     // at a time, preventing concurrent refresh races that trigger Supabase's
     // token-reuse detection and revoke the entire session.
     if (typeof window !== 'undefined') {
-      return new Promise(resolve => {
+      return new Promise((resolve, reject) => {
         chrome.runtime.sendMessage({ action: 'getAccessToken' }, resp => {
-          if (chrome.runtime.lastError) { resolve(null); return; }
+          if (chrome.runtime.lastError || !resp || resp.retryable) {
+            // A missing reply or a failed refresh cannot confirm expiry.
+            reject(new Error('Could not reach the auth server. Try again.'));
+            return;
+          }
           resolve(resp?.token ?? null);
         });
       });
     }
     // Background SW path: perform the refresh directly.
+    // We also serialise here: multiple concurrent callers (alarm handlers,
+    // refreshNotices, resolveIconUrls…) can all see an expired token and race
+    // to call refreshToken().  A shared promise ensures only one HTTP call runs.
     const s = await loadSession();
     if (!s) return null;
     if (Date.now() > s.expires_at - 60000) {
-      const refreshed = await refreshToken(s.refresh_token);
-      return refreshed?.access_token ?? null;
+      if (!_refreshInFlight) {
+        _refreshInFlight = refreshToken(s.refresh_token)
+          .finally(() => { _refreshInFlight = null; });
+      }
+      const refreshed = await _refreshInFlight;
+      if (refreshed) return refreshed.access_token;
+      // Null means the worker expired the session or discarded a stale
+      // result. If another session exists, ask callers to retry.
+      const still = await loadSession();
+      if (still) throw new Error('Could not reach the auth server. Try again.');
+      return null; // session gone — permanent failure already recorded
     }
     return s.access_token;
   }
@@ -173,18 +240,9 @@ const SupabaseAuth = (() => {
     } catch { return fallback; }
   }
 
-  async function signOut() {
-    const token = await getAccessToken();
-    if (token) {
-      await fetch(`${URL_BASE}/auth/v1/logout`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, apikey: ANON_KEY },
-      }).catch(() => {});
-    }
-    await clearSession();
-    // What the account could open as a team member — items shared with it,
-    // collection and share keys — goes with it: another account signing in
-    // here must not get it (autofill included).
+  // Shared teardown of team/shared-item data: called by both explicit sign-out
+  // and session expiry, without a remote logout request on the expiry path.
+  async function cleanupSharedData() {
     try {
       const all = await chrome.storage.local.get(null);
       await chrome.storage.local.remove(Object.keys(all).filter(k => k.startsWith('sr:') || k === 'sharesWithMe' || k === 'sharesPublished'));
@@ -192,5 +250,38 @@ const SupabaseAuth = (() => {
     } catch { /* storage unavailable */ }
   }
 
-  return { getSession, getAccessToken, signInWithGoogle, sendEmailCode, verifyEmailCode, signOut, cacheSession };
+  // Called when the caller detects that the session is permanently dead (a 401
+  // from the API that couldn't be a transient failure) but the user did NOT
+  // explicitly sign out.  Clears the session and shared data, writes 'expired'
+  // only if no reason is already set so the refresh path's value is preserved.
+  async function clearExpiredSession() {
+    await clearSession();
+    await cleanupSharedData();
+    const { signOutReason } = await chrome.storage.local.get('signOutReason').catch(() => ({}));
+    if (!signOutReason) {
+      await chrome.storage.local.set({ signOutReason: 'expired' }).catch(() => {});
+    }
+  }
+
+  async function signOut() {
+    // Remote logout is best effort, including obtaining a token. Signing out
+    // on this browser must still work when the auth server is unreachable.
+    try {
+      const token = await getAccessToken();
+      if (token) {
+        await fetch(`${URL_BASE}/auth/v1/logout`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, apikey: ANON_KEY },
+        });
+      }
+    } catch { /* continue with local sign-out */ }
+    await clearSession();
+    await chrome.storage.local.set({ signOutReason: 'signed-out' }).catch(() => {});
+    // What the account could open as a team member — items shared with it,
+    // collection and share keys — goes with it: another account signing in
+    // here must not get it (autofill included).
+    await cleanupSharedData();
+  }
+
+  return { getSession, getAccessToken, signInWithGoogle, sendEmailCode, verifyEmailCode, signOut, clearExpiredSession, cacheSession };
 })();

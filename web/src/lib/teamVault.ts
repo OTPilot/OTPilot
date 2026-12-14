@@ -187,7 +187,7 @@ export async function myItems(u: Unlocked): Promise<StoredItem[]> {
 }
 
 // Vault.countsForLimit (vault.js): a login holding only a 2FA code (and a
-// username) doesn't count toward the Free limit.
+// username) — legacy wire field, no limit enforced server-side any more.
 function countsForLimit(item: VaultItem): boolean {
   if (item.type !== 'login' || !item.totp?.secret) return true
   if (String(item.notes ?? '').trim() !== '') return true

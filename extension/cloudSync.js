@@ -272,6 +272,8 @@ const CloudSync = (() => {
       await chrome.storage.session.clear(); // an unlocked vault key lives here
     } else if (action === 'disconnect') {
       await deleteSyncKey();
+      // Record a non-identifying reason so the UI can explain what happened.
+      await chrome.storage.local.set({ syncDisconnectedRemotely: true }).catch(() => {});
     }
   }
 
