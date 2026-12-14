@@ -3,7 +3,7 @@
   "private": true,
   "license": "MIT",
   "version": "1.0.0",
-  "description": "Landing page and dashboard for OTPilot \u2014 TOTP authenticator with cloud sync.",
+  "description": "Landing page and dashboard for OTPilot — TOTP authenticator with cloud sync.",
   "homepage": "https://otpilot.app",
   "type": "module",
   "scripts": {

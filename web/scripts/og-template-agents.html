@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    width: 1200px;
+    height: 630px;
+    overflow: hidden;
+    background: #0a0a10;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+    color: white;
+  }
+
+  .bg {
+    position: absolute;
+    inset: 0;
+    background: radial-gradient(ellipse 600px 450px at 20% 50%, rgba(139,92,246,0.14) 0%, transparent 65%),
+                radial-gradient(ellipse 500px 400px at 75% 60%, rgba(45,212,191,0.10) 0%, transparent 60%),
+                radial-gradient(ellipse 350px 300px at 60% 15%, rgba(16,185,129,0.07) 0%, transparent 55%),
+                #0a0a10;
+  }
+
+  .bg::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(circle, rgba(255,255,255,0.055) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+
+  .content {
+    position: relative;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    height: 100%;
+    padding: 0 72px;
+    gap: 56px;
+  }
+
+  .left {
+    flex: 0 0 auto;
+    max-width: 490px;
+  }
+
+  .logo-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 22px;
+  }
+
+  .logo-img {
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+  }
+
+  .logo-text {
+    font-size: 19px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.88);
+    letter-spacing: -0.02em;
+  }
+
+  .headline {
+    font-size: 50px;
+    font-weight: 800;
+    line-height: 1.08;
+    letter-spacing: -0.03em;
+    color: white;
+    margin-bottom: 18px;
+  }
+
+  .gradient-violet {
+    background: linear-gradient(90deg, #c4b5fd, #2dd4bf);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  .sub {
+    font-size: 18px;
+    color: rgba(255,255,255,0.45);
+    line-height: 1.45;
+    margin-bottom: 28px;
+  }
+
+  .pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 9px;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: 100px;
+    border: 1px solid rgba(167,139,250,0.2);
+    background: rgba(139,92,246,0.08);
+    font-size: 12.5px;
+    color: rgba(196,181,253,0.85);
+    font-weight: 500;
+  }
+
+  .pill-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #a78bfa;
+    flex-shrink: 0;
+  }
+
+  /* Right side */
+  .right {
+    flex: 1;
+    position: relative;
+    height: 490px;
+  }
+
+  /* Terminal window */
+  .terminal {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 400px;
+    background: #111117;
+    border-radius: 14px;
+    border: 1px solid rgba(255,255,255,0.08);
+    box-shadow: 0 28px 70px rgba(0,0,0,0.65);
+    overflow: hidden;
+  }
+
+  .terminal-titlebar {
+    display: flex;
+    align-items: center;
+    padding: 10px 14px;
+    background: rgba(255,255,255,0.03);
+    border-bottom: 1px solid rgba(255,255,255,0.05);
+    gap: 6px;
+  }
+
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .dot-red { background: #ff5f57; }
+  .dot-yellow { background: #ffbd2e; }
+  .dot-green { background: #28c840; }
+
+  .terminal-label {
+    font-size: 12px;
+    color: rgba(255,255,255,0.3);
+    margin-left: 6px;
+    font-family: 'SF Mono', 'Fira Code', monospace;
+  }
+
+  .terminal-body {
+    padding: 16px 18px;
+    font-family: 'SF Mono', 'Fira Code', 'Cascadia Code', monospace;
+    font-size: 12.5px;
+    line-height: 1.65;
+  }
+
+  .t-prompt { color: rgba(255,255,255,0.3); }
+  .t-cmd { color: rgba(255,255,255,0.85); }
+  .t-comment { color: rgba(255,255,255,0.3); font-style: italic; }
+  .t-fn { color: #c4b5fd; }
+  .t-str { color: #86efac; }
+  .t-key { color: #93c5fd; }
+  .t-val { color: #fca5a5; }
+  .t-ok { color: #34d399; }
+  .t-muted { color: rgba(255,255,255,0.3); }
+  .t-line { margin: 0; }
+  .t-indent { padding-left: 18px; }
+  .t-indent2 { padding-left: 36px; }
+  .t-spacer { height: 8px; }
+
+  /* Approval card */
+  .approval {
+    position: absolute;
+    bottom: 20px;
+    right: 0;
+    width: 330px;
+    background: #1a1a24;
+    border-radius: 14px;
+    border: 1px solid rgba(167,139,250,0.2);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5), 0 0 0 1px rgba(139,92,246,0.08);
+    padding: 16px;
+  }
+
+  .approval-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+
+  .approval-logo {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+  }
+
+  .approval-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: rgba(255,255,255,0.9);
+  }
+
+  .approval-body {
+    background: rgba(255,255,255,0.03);
+    border-radius: 8px;
+    padding: 12px;
+    margin-bottom: 12px;
+  }
+
+  .approval-agent {
+    font-size: 13px;
+    font-weight: 600;
+    color: white;
+    margin-bottom: 2px;
+  }
+
+  .approval-sub {
+    font-size: 11px;
+    color: rgba(255,255,255,0.4);
+    margin-bottom: 10px;
+  }
+
+  .scope-tags {
+    display: flex;
+    gap: 6px;
+  }
+
+  .scope-tag {
+    padding: 3px 9px;
+    border-radius: 100px;
+    font-size: 11px;
+    font-weight: 500;
+    background: rgba(45,212,191,0.12);
+    border: 1px solid rgba(45,212,191,0.2);
+    color: #2dd4bf;
+  }
+
+  .scope-tag-pass {
+    background: rgba(167,139,250,0.12);
+    border-color: rgba(167,139,250,0.2);
+    color: #c4b5fd;
+  }
+
+  .btn-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .btn-deny {
+    flex: 1;
+    padding: 9px 0;
+    border-radius: 8px;
+    border: 1px solid rgba(239,68,68,0.3);
+    background: transparent;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: #fca5a5;
+    text-align: center;
+  }
+
+  .btn-allow {
+    flex: 2;
+    padding: 9px 0;
+    border-radius: 8px;
+    background: linear-gradient(90deg, #7c3aed, #2dd4bf);
+    font-size: 12.5px;
+    font-weight: 600;
+    color: white;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="bg"></div>
+<div class="content">
+  <div class="left">
+    <div class="logo-row">
+      <img class="logo-img" src="LOGO_DATA_URL" alt="OTPilot">
+      <span class="logo-text">OTPilot</span>
+    </div>
+    <h1 class="headline">
+      Your AI agent<br>
+      can sign in.<br>
+      <span class="gradient-violet">It never sees<br>the password.</span>
+    </h1>
+    <p class="sub">Claude Code, Codex, Cursor or any MCP agent.<br>Approved per account. Revocable anytime.</p>
+    <div class="pills">
+      <span class="pill"><span class="pill-dot"></span>No secret returned to the model</span>
+      <span class="pill"><span class="pill-dot"></span>Per-account grants</span>
+      <span class="pill"><span class="pill-dot"></span>Free to start</span>
+    </div>
+  </div>
+
+  <div class="right">
+    <!-- Terminal -->
+    <div class="terminal">
+      <div class="terminal-titlebar">
+        <div class="dot dot-red"></div>
+        <div class="dot dot-yellow"></div>
+        <div class="dot dot-green"></div>
+        <span class="terminal-label">claude — ~/code/acme</span>
+      </div>
+      <div class="terminal-body">
+        <p class="t-line"><span class="t-prompt">&gt;</span> <span class="t-cmd">Test the staging deployment</span></p>
+        <div class="t-spacer"></div>
+        <p class="t-line"><span class="t-muted">●</span> <span class="t-fn">otpilot.browser_login</span>(<span class="t-str">"AWS staging"</span>)</p>
+        <p class="t-line t-indent"><span class="t-muted">└</span> <span class="t-ok">signed_in</span></p>
+        <div class="t-spacer"></div>
+        <p class="t-line"><span class="t-muted">●</span> <span class="t-fn">otpilot.run</span>(<span class="t-str">"psql …"</span>,</p>
+        <p class="t-line t-indent2"><span class="t-key">env</span>: { <span class="t-key">PGPASSWORD</span>: <span class="t-val">"acme-db/password"</span> })</p>
+        <p class="t-line t-indent"><span class="t-muted">└</span> count: 14 <span class="t-muted">(secrets redacted)</span></p>
+        <div class="t-spacer"></div>
+        <p class="t-line t-comment">Done. I never saw the password or the 2FA code.</p>
+      </div>
+    </div>
+
+    <!-- Approval notification -->
+    <div class="approval">
+      <div class="approval-header">
+        <img class="approval-logo" src="LOGO_DATA_URL" alt="">
+        <span class="approval-title">OTPilot</span>
+      </div>
+      <div class="approval-body">
+        <div class="approval-agent">Claude Code asks for AWS staging</div>
+        <div class="approval-sub">to sign in · just now</div>
+        <div class="scope-tags">
+          <span class="scope-tag">2FA code</span>
+          <span class="scope-tag scope-tag-pass">Password</span>
+        </div>
+      </div>
+      <div class="btn-row">
+        <div class="btn-deny">Deny</div>
+        <div class="btn-allow">Allow for Claude Code</div>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>
