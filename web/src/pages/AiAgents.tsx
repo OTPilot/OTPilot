@@ -136,8 +136,8 @@ export default function AiAgents() {
         title="OTPilot for AI agents — agentic sign-in without seeing your passwords"
         description="Let Claude Code, Codex, Cursor or any MCP agent sign in with your passwords and 2FA codes without ever seeing them. Approve each agent and each account. Free to start."
         path="/ai-agents"
-        image="https://otpilot.app/og-agents.png"
-        imageAlt="OTPilot 2.1 for AI agents: a coding agent signs in through OTPilot while the extension asks to allow it, without the agent seeing the password"
+        image="https://otpilot.app/og-agents-v2.png"
+        imageAlt="OTPilot for AI agents: an AI agent signs in through OTPilot while the extension asks to allow it, without the agent seeing the password"
       />
       <Head>
         <script type="application/ld+json">{JSON.stringify({
