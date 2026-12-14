@@ -56,7 +56,7 @@ test('the masked username is saved as the username, the other field as the passw
   await expect(offer).toContainText('user-99');
   await expect(offer.locator('.otpilot-save-extras')).toHaveCount(0);
   await offer.locator('.otpilot-save-confirm').click();
-  await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', username: 'user-99', password: 'clave-9', fields: 0 }]);
+  await expect.poll(() => logins(popup)).toEqual([{ title: 'bank with web components', username: 'user-99', password: 'clave-9', fields: 0 }]);
 });
 
 // Never a masked username: a password field named after the account / login
