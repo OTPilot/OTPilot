@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (autofilled)</title></head>
+<body>
+  <!-- Simulates a form pre-filled by another password manager or Chrome autofill.
+       Values are set directly on .value without firing input/change events,
+       and the form submits via navigation (GET to welcome.html). -->
+  <form id="f" action="welcome.html" method="get">
+    <input type="email" name="email" autocomplete="username">
+    <input type="password" name="password" autocomplete="current-password">
+    <button>Sign in</button>
+  </form>
+  <script>
+    // Simulate another password manager filling fields with .value = "..."
+    // (no input/change events, like Chrome's native autofill or 1Password).
+    // window.autofillFields(email, password) is called by the test.
+    window.autofillFields = (email, password) => {
+      document.querySelector('input[name="email"]').value = email;
+      document.querySelector('input[name="password"]').value = password;
+    };
+  </script>
+</body></html>

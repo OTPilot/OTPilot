@@ -1,0 +1,27 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (no form, fields direct under body)</title></head>
+<body>
+  <!-- Minimal SPA login: no <form>, no wrapper div — email and password are
+       direct children of <body>.  Chrome autofills both; user presses Enter.
+       loginPasswordFor must accept <body> as the unambiguous container. -->
+  <input type="email" id="email" autocomplete="username" autofocus>
+  <input type="password" id="password" autocomplete="current-password">
+  <button id="go">Sign in</button>
+  <div id="result"></div>
+  <script>
+    const doSignIn = () => {
+      setTimeout(() => {
+        // Replace all login fields with the dashboard view so passwordFormShowing
+        // returns false and the save offer can appear.
+        document.body.innerHTML = '<h1>Dashboard</h1>';
+      }, 150);
+    };
+    document.getElementById('go').addEventListener('click', doSignIn);
+    document.getElementById('email').addEventListener('keydown', e => {
+      if (e.key === 'Enter') doSignIn();
+    });
+    document.getElementById('password').addEventListener('keydown', e => {
+      if (e.key === 'Enter') doSignIn();
+    });
+  </script>
+</body></html>

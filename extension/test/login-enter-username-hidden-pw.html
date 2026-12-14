@@ -1,0 +1,12 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (two steps, hidden password)</title></head>
+<body>
+  <!-- Two-step form: step 1 shows email only; password is in the same form
+       but hidden (display:none), to be revealed on the next step.
+       Enter from the email must capture only the username step. -->
+  <form id="f" action="welcome.html" method="get">
+    <input type="email" name="email" autocomplete="username" id="email">
+    <input type="password" name="password" autocomplete="current-password" id="pw" style="display:none">
+    <button>Next</button>
+  </form>
+</body></html>
