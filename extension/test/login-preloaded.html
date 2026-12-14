@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (preloaded)</title></head>
+<body>
+  <!-- Both fields are pre-filled in the HTML (simulating Chrome autofill that
+       sets values before the content script loads, as in the :-webkit-autofill
+       scenario where the HTML value attribute is set). The password field here
+       uses a script to set .value directly (the HTML value attribute doesn't
+       apply to password inputs for security reasons). -->
+  <form id="f" action="welcome.html" method="get">
+    <input type="email" name="email" autocomplete="username">
+    <input type="password" name="password" autocomplete="current-password">
+    <button>Sign in</button>
+  </form>
+  <script>
+    // Set values directly on DOM properties (no input/change events),
+    // simulating browser autofill that sets values before or synchronously
+    // with page load — before the extension's content script can listen.
+    document.querySelector('input[name="email"]').value = 'preloaded@example.com';
+    document.querySelector('input[name="password"]').value = 'preloaded-pass';
+  </script>
+</body></html>

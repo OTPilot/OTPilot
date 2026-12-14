@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (sibling div panels, no shared button)</title></head>
+<body>
+  <!-- Two independent div panels without a form and without a common submit
+       button: the email step and an unlock/password step side by side. Each
+       has its own controls, neither is a sectioning element (section/aside).
+       Pressing Enter in the email must NOT capture the password from the
+       other div; it should produce only a username step (pendingUsername). -->
+  <div class="step1">
+    <input type="email" id="user" autocomplete="username">
+  </div>
+  <div class="step2">
+    <input type="password" id="pw" autocomplete="current-password">
+  </div>
+  <script>
+    document.getElementById('user').addEventListener('keydown', e => {
+      if (e.key === 'Enter') e.preventDefault();
+    });
+  </script>
+</body></html>

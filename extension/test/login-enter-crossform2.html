@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (cross-form Enter test 2)</title></head>
+<body>
+  <!-- The email is in a <form>; the password has form="form-b" pointing to
+       another form element -- it appears visually inside form-a but legally
+       belongs to form-b.  Enter from the email must NOT capture that password. -->
+  <form id="form-a" action="welcome.html" method="get">
+    <input type="email" name="email" autocomplete="username" id="email-a">
+    <input type="password" name="password" autocomplete="current-password" form="form-b">
+    <button>Next (form-a)</button>
+  </form>
+  <form id="form-b">
+    <button>Sign in (form-b)</button>
+  </form>
+</body></html>

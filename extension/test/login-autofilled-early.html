@@ -1,0 +1,20 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in (early autofill)</title></head>
+<body>
+  <!-- Form where the password is set via inline script that runs at parse time,
+       BEFORE document_idle — simulating a password manager that injects early.
+       This tests whether OTPilot captures values set before its content script loads. -->
+  <form id="f" action="welcome.html" method="get">
+    <input type="email" name="email" id="email" autocomplete="username">
+    <input type="password" name="password" id="password" autocomplete="current-password">
+    <button>Sign in</button>
+  </form>
+  <script>
+    // Autofill happens synchronously during HTML parsing, before DOMContentLoaded
+    // and before the extension's content scripts load (run_at: document_idle).
+    document.getElementById('email').value = 'early@example.com';
+    document.getElementById('password').value = 'early-pass';
+    // Also add the :-webkit-autofill pseudo-class simulation via inline style
+    // (we can't actually set the pseudo-class, but the .value is set).
+  </script>
+</body></html>

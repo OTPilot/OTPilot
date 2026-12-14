@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Sign in SPA (Enter from username)</title></head>
+<body>
+  <!-- SPA form: submit via fetch (preventDefault), form stays in DOM briefly
+       then disappears.  Chrome autofills both fields; user is in username
+       field and presses Enter. -->
+  <div id="app">
+    <form id="f">
+      <input type="email" name="email" autocomplete="username" autofocus>
+      <input type="password" name="password" autocomplete="current-password">
+      <button type="submit" id="go">Sign in</button>
+    </form>
+  </div>
+  <script>
+    document.getElementById('f').addEventListener('submit', e => {
+      e.preventDefault();
+      // Simulate fetch-based sign-in: remove form after short delay.
+      setTimeout(() => { document.getElementById('app').innerHTML = '<h1>Dashboard</h1>'; }, 150);
+    });
+  </script>
+</body></html>
