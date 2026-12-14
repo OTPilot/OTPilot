@@ -833,6 +833,22 @@ test('Enter in password field (with form) captures the new password from a 3-fie
   await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({ password: 'new-pass' });
 });
 
+// No autocomplete attributes: isMaskedUsername / isNewPassword fall through to
+// the heuristics that read their optional second parameter, which is where a
+// bare `filled.find(isNewPassword)` leaked the array index and threw.
+test('Enter in password field captures the new password from a 3-field change-password form with bare fields', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/change-password-three-noac.html`);
+  await site.locator('#p1').evaluate(el => { el.value = 'old-pass'; });
+  await site.locator('#p2').evaluate(el => { el.value = 'new-pass'; });
+  await site.locator('#p3').evaluate(el => { el.value = 'new-pass'; });
+  // No submit button: a form with several fields doesn't submit on Enter, but
+  // the capture runs on the keydown itself.
+  await site.locator('#p3').press('Enter');
+  await expect.poll(() => pendingCapture(popup, 'pendingLogin')).toMatchObject({ password: 'new-pass' });
+});
+
 test('Enter in password field (no form) captures the new password from a 3-field change-password page', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   const site = await context.newPage();

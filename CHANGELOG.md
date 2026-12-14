@@ -24,7 +24,7 @@
 
 ### Extension
 
-- **Save offer after Chrome autofill + Enter**: pressing Enter from the username field now captures the login even on pages that don't fire a native form submit. OTPilot reads the controls owned by that form, or unambiguous sibling controls on pages without a form. If the browser exposes the password a tick later, OTPilot re-reads the same controls only if they still belong to that group. A password in another form or panel no longer blocks saving the username for a two-step login; a rejected password still isn't offered for saving while its form remains visible, even off-screen.
+- **Save offer after Chrome autofill + Enter**: pressing Enter from the username field now captures the login even on pages that don't fire a native form submit (a `type="button"` sign-in, or no `<form>`). Only that path is new: in a form OTPilot reads the controls the form owns (`form.elements`); without a form it walks up from the field to the nearest container holding exactly one password, sharing a submit control, and treats anything ambiguous (another form, a sibling panel) as a username step. Clicks, submits and Enter in a password field capture as before. A rejected password still isn't offered for saving while its form remains visible, even off-screen.
 
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
 
