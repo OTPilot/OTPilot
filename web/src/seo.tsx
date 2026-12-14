@@ -1,8 +1,8 @@
 import { Head } from 'vite-react-ssg'
 
 export const SITE = 'https://otpilot.app'
-const DEFAULT_IMG = `${SITE}/og.png`
-const DEFAULT_IMG_ALT = 'OTPilot — Password manager with built-in 2FA, next to the extension showing a 2FA code'
+const DEFAULT_IMG = `${SITE}/og-v2.png`
+const DEFAULT_IMG_ALT = 'OTPilot — Password manager with built-in 2FA and AI-agent sign-in, showing the extension with a 2FA code and the sign-in detail panel'
 
 /** Per-page head: title, description, canonical, Open Graph and Twitter. Rendered
  * into the static HTML at build (vite-react-ssg) and updated on the client. Every

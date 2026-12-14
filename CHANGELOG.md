@@ -13,6 +13,8 @@
 
 - **Item limit copy removed**: stale mentions of a "Free limit" on items have been removed from `SecuritySection.tsx`, `Privacy.tsx`, and a comment in `teamVault.ts`. The Free plan has had no item limit since extension 2.1.11.
 
+- **Social preview**: new OG images (`og-2025.png`, `og-agents-2025.png`) with updated copy and UI reflecting the 2.x product (passwords + 2FA + AI agents); generated from HTML templates via `web/scripts/gen-og.mjs`. Pages using them updated in `seo.tsx`; old `og.png` / `og-agents.png` kept for cache-buster safety.
+
 - **Recovery codes in agent grants**: recovery codes (`format: 'recovery-code'`) are now included in agent copies. The "Everything to sign in" scope (scope `login`) includes them alongside username, password and 2FA; `scopeSummary` names them when the account has any (e.g. "Username, password, 2FA & recovery codes"). In "Choose fields", all of an account's recovery codes appear as a single "Recovery codes" checkbox. Agents with an existing `login` grant will receive the codes on the next `syncCopies` run. Wallet secrets and security question answers remain excluded. The npm `request_npm_recovery` flow is unaffected.
 
 - **Agent permissions**: add multiple accounts at once, review permissions per account, and see the Google and GitHub sign-in toggles without expanding advanced settings. `browser_login` tells you where to save an npm recovery code or authenticator secret, and distinguishes those from a code sent by email or SMS.
@@ -33,6 +35,8 @@
 - **Audit log retention**: a daily job (`retention.rs`) keeps agent activity 7 days on Free, 30 on Personal (and the trial) and 90 on Team, by the user's current plan; team activity 90 days; daily agent usage counts (no sites or commands) 12 months; agent error reports for support 30 days. `GET /agents` returns `activity_days`.
 
 ### Extension
+
+- **Save offer after Chrome autofill + Enter**: pressing Enter from the username field now captures the login even on pages that don't fire a native form submit (a `type="button"` sign-in, or no `<form>`). Only that path is new: in a form OTPilot reads the controls the form owns (`form.elements`); without a form it walks up from the field to the nearest container holding exactly one password, sharing a submit control, and treats anything ambiguous (another form, a sibling panel) as a username step. Clicks, submits and Enter in a password field capture as before. A rejected password still isn't offered for saving while its form remains visible, even off-screen.
 
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
 
