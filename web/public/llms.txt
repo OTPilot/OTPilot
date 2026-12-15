@@ -6,6 +6,8 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
+- 2.1.20 (development): OTPilot suggests an editable name when saving a new login, captures Chrome-autofilled logins submitted with Enter, and fixes a session refresh race that could cause unexpected sign-outs.
+
 - Unreleased agent UX: add several accounts and review their permissions individually. Google and GitHub sign-in toggles are visible in the sign-in scope. The MCP explains how to set up a missing authenticator secret or npm recovery code; email/SMS codes stay manual.
 
 - Unreleased: save individual recovery codes as hidden fields on a login. They're excluded from standard agent grants and `run`. For `www.npmjs.com` only, `browser_login` can request a specific one-time approval (`request_npm_recovery: true`) on an explicit recovery prompt. Approval reserves the code even if the outcome is uncertain; OTPilot never retries it automatically.
