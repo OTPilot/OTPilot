@@ -418,21 +418,77 @@ test('free plan: the second-agent error and a fourth grant', async ({ context, e
   await expect.poll(() => page.evaluate(() => [...fakeAgents.agents.values()][0].grants.size)).toBe(4);
 });
 
-test('the editor lists the agents that can use a login and allows one', async ({ context, extensionId }) => {
-  const page = await setup(context, extensionId);
-  await page.evaluate(async () => {
-    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
-    await Agents.pin(a);
-  });
+async function openGitHubAgentSection(page) {
   await page.click('#nav-settings');
   await page.locator('#accounts-list .acc-row, #accounts-list .lc-row', { hasText: 'GitHub' }).first().click();
-  const section = page.locator('#acc-detail .ag-editor');
-  await expect(section).toContainText('No agent can use this account');
-  await section.getByRole('button', { name: 'Allow (Username, password & 2FA)' }).click();
-  await expect(section.locator('.ag-card-row')).toContainText('Claude Code');
-  await expect(section.locator('.ag-card-row')).toContainText('Username, password & 2FA');
+  return page.locator('#acc-detail .ag-editor');
+}
+
+const editorGrantWrites = page => page.evaluate(() => fakeAgents.calls.filter(call => call.startsWith('PUT /agents/') && call.includes('/grants/')));
+
+test('the editor only grants after selection and confirmation, and returns to empty after revoking', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const codex = await page.evaluate(async () => {
+    await Agents.pin(await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' }));
+    const a = await fakeAgents.addAgent({ name: 'Codex', status: 'active' });
+    await Agents.pin(a);
+    return a.id;
+  });
+  const section = await openGitHubAgentSection(page);
+  const add = section.getByRole('button', { name: 'Add agent access' });
+  const sheet = page.getByRole('dialog', { name: 'Add agent access' });
+  const choice = sheet.getByRole('combobox', { name: 'Agent' });
+  const allow = sheet.getByRole('button', { name: 'Allow access' });
+  await expect(section).toHaveText('AI agents No agents');
+  await expect(section.getByRole('button')).toHaveCount(1);
+  await expect(section.getByRole('combobox')).toHaveCount(0);
+  await add.focus();
+  await add.press('Enter');
+  await expect(choice).toBeFocused();
+  await expect(choice).toHaveValue('');
+  await expect(allow).toBeDisabled();
+  expect(await editorGrantWrites(page)).toEqual([]);
+  await choice.selectOption({ label: 'Codex' });
+  await expect(allow).toBeEnabled();
+  await sheet.getByRole('radio', { name: /2FA code only/ }).check();
+  await sheet.getByRole('button', { name: 'Cancel' }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(add).toBeFocused();
+  await expect(section).toHaveText('AI agents No agents');
+  expect(await editorGrantWrites(page)).toEqual([]);
+
+  await add.click();
+  await expect(choice).toHaveValue('');
+  await choice.selectOption({ label: 'Codex' });
+  await sheet.getByRole('radio', { name: /2FA code only/ }).check();
+  await allow.click();
+  await expect(sheet).toHaveCount(0);
+  await expect(section.locator('.ag-card-row')).toContainText('Codex');
+  await expect(section.locator('.ag-card-row')).toContainText('2FA code only');
+  await expect(section.getByRole('button', { name: 'Manage in Agents' })).toBeVisible();
+  expect(await editorGrantWrites(page)).toEqual([`PUT /agents/${codex}/grants/${await itemId(page, 'GitHub')}`]);
   await section.locator('.ag-x').click();
-  await expect(section).toContainText('No agent can use this account');
+  await expect(section).toHaveText('AI agents No agents');
+  await expect(add).toBeVisible();
+  expect(await page.evaluate(() => [...fakeAgents.agents.values()].map(a => a.grants.size))).toEqual([0, 0]);
+});
+
+test('the editor guides users to connect an agent only after pressing plus', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const section = await openGitHubAgentSection(page);
+  const add = section.getByRole('button', { name: 'Add agent access' });
+  const sheet = page.getByRole('dialog', { name: 'Add agent access' });
+  await expect(section).toHaveText('AI agents No agents');
+  await expect(sheet).toHaveCount(0);
+  await add.click();
+  await expect(sheet.getByRole('combobox')).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Cancel' }).click();
+  await expect(section).toHaveText('AI agents No agents');
+  await add.click();
+  await sheet.getByRole('button', { name: 'Connect an agent' }).click();
+  await expect(page.locator('#agents-detail')).toContainText('Run this in your terminal');
+  await expect(sheet).toHaveCount(0);
+  expect(await editorGrantWrites(page)).toEqual([]);
 });
 
 test("the editor's Edit opens that account's permissions in the Agents view", async ({ context, extensionId }) => {
