@@ -257,7 +257,7 @@ test('Vault: shared items are listed with their collection and saved straight to
   await page.locator('.acc-head', { hasText: 'AWS root' }).click();
   await expect(page.locator('#acc-detail .item-urls')).toHaveValue('aws.amazon.com');
   await page.fill('#acc-detail .item-field[data-id="password"]', 'rotated');
-  await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Sign in automatically' }).click();
+  await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Submit after filling' }).click();
   await expect(page.locator('#btn-save-all')).toHaveText('Save to Infra');
   await expect(page.locator('#settings-panel .add-wrap')).toBeHidden();
   await page.click('#btn-save-all');

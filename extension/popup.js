@@ -1599,16 +1599,18 @@ function advancedSettingsHTML(autofill, autoLogin, readOnly = false) {
   const off = readOnly ? ' disabled' : '';
   return `<div class="acc-field acc-advanced">
       <label>Advanced settings</label>
-      <label class="toggle" title="Off: no offer when a sign-in form shows and no automatic 2FA code; fill it from the OTPilot icon in the field or the popup">
+      <label class="toggle" title="Offers this login and allows automatic filling on eligible sites. Off: choose it from the field icon or popup.">
         <input type="checkbox" class="acc-autofill" ${autofill !== false ? 'checked' : ''}${off}>
         <span class="toggle-track"></span>
-        <span class="toggle-label">Auto-fill: offer this login on sign-in forms and fill its 2FA code</span>
+        <span class="toggle-label">Auto-fill</span>
       </label>
       <label class="toggle" title="Off: the login and its 2FA code are filled, and you press Sign in yourself">
         <input type="checkbox" class="acc-autologin" ${autoLogin !== false ? 'checked' : ''}${off}>
         <span class="toggle-track"></span>
-        <span class="toggle-label">Sign in automatically after filling</span>
+        <span class="toggle-label">Submit after filling</span>
       </label>
+      <p class="auto-pref-note acc-auto-status" hidden></p>
+      <button type="button" class="acc-auto-link">Auto-fill &amp; sign-in settings</button>
     </div>`;
 }
 
@@ -1617,7 +1619,33 @@ function advancedSettingsHTML(autofill, autoLogin, readOnly = false) {
 // in one shared container instead of nested under each row.
 function renderAccDetail() {
   renderAccDetailBody();
+  mountLoginAutoSettings();
   syncVaultFooter();
+}
+
+async function updateLoginAutoStatus(advanced) {
+  const prefs = await chrome.storage.local.get(['autoSignInOnLoad', 'autoSubmit']);
+  const status = advanced.querySelector('.acc-auto-status');
+  const needed = [];
+  if (advanced.querySelector('.acc-autofill').checked && prefs.autoSignInOnLoad !== true) {
+    needed.push('To fill when the page loads, turn on “Sign in when a sign-in page loads” in Settings.');
+  }
+  if (advanced.querySelector('.acc-autologin').checked && prefs.autoSubmit === false) {
+    needed.push('To submit automatically, turn on “Submit after filling” in Settings.');
+  }
+  status.textContent = needed.join(' ');
+  status.hidden = !needed.length;
+}
+
+function mountLoginAutoSettings() {
+  const advanced = document.querySelector('#acc-detail .acc-advanced');
+  if (!advanced) return;
+  updateLoginAutoStatus(advanced);
+  advanced.addEventListener('change', () => updateLoginAutoStatus(advanced));
+  advanced.querySelector('.acc-auto-link').addEventListener('click', () => {
+    syncOpenAccToDraft();
+    showView('settings', { fromLogin: true });
+  });
 }
 
 // The footer follows the open item: no "+ Add" while one is being edited,
@@ -3534,9 +3562,17 @@ function showView(view, opts = {}) {
   document.getElementById('nav-sync').classList.toggle('active',     view === 'sync');
   document.getElementById('nav-team').classList.toggle('active',     view === 'team');
   if (view === 'accounts') {
-    renderAccountsList(opts.openAccountIdx ?? -1, { preserveSearch: opts.preserveSearch, openItemId: opts.openItemId });
-    // From Home's Sharing section: straight to the item's Share panel.
-    if (opts.openShare && draft[openAccIdx]?._id === opts.openItemId) openShareSheet(draft[openAccIdx]);
+    if (opts.resumeLogin) {
+      const advanced = document.querySelector('#acc-detail .acc-advanced');
+      if (advanced) {
+        updateLoginAutoStatus(advanced);
+        advanced.querySelector('.acc-auto-link').focus();
+      }
+    } else {
+      renderAccountsList(opts.openAccountIdx ?? -1, { preserveSearch: opts.preserveSearch, openItemId: opts.openItemId });
+      // From Home's Sharing section: straight to the item's Share panel.
+      if (opts.openShare && draft[openAccIdx]?._id === opts.openItemId) openShareSheet(draft[openAccIdx]);
+    }
   }
   if (view === 'sync') renderSyncPanel();
   if (view === 'team') renderTeamPanel();
@@ -3544,13 +3580,14 @@ function showView(view, opts = {}) {
   if (view === 'generate') renderGenerator();
   if (view === 'settings') {
     renderAutoPrefs();
-    showSettingsSubview('settings-list');
+    document.getElementById('back-to-login').hidden = !opts.fromLogin;
+    showSettingsSubview(opts.fromLogin ? 'settings-autofill-view' : 'settings-list');
   }
 }
 
 // Settings → Auto-fill & sign-in: what OTPilot does on its own, in one place
 // (content.js autoPrefs, background.js autoSignIn). Each login can still
-// opt out (Advanced settings: Auto-fill, Sign in automatically).
+// opt out (Advanced settings: Auto-fill, Submit after filling).
 const AUTO_PREFS = [
   // [toggle id, storage key, default, summary word]
   ['toggle-auto-signin', 'autoSignInOnLoad', false, 'sign-in on load'],
@@ -3606,6 +3643,7 @@ document.getElementById('back-settings-backup').addEventListener('click', () => 
 document.getElementById('back-settings-google-import').addEventListener('click', () => showSettingsSubview('settings-list'));
 document.getElementById('row-settings-autofill').addEventListener('click', () => showSettingsSubview('settings-autofill-view'));
 document.getElementById('back-settings-autofill').addEventListener('click', () => showSettingsSubview('settings-list'));
+document.getElementById('back-to-login').addEventListener('click', () => showView('accounts', { resumeLogin: true }));
 
 document.getElementById('row-settings-password').addEventListener('click', async () => {
   ['change-pw-current', 'change-pw-new', 'change-pw-confirm', 'reveal-key-password'].forEach(id => document.getElementById(id).value = '');

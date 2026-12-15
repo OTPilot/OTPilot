@@ -21,7 +21,7 @@ async function popupWith(context, extensionId, accounts, prefs = {}) {
 const nav = { name: 'Nav site', email: 'me@example.com', secret: '', urls: `${SITE}/login-nav.html`, password: 'pw-123' };
 
 test('on: a sign-in page with one saved login is filled and signed in on load, once per tab and site', async ({ context, extensionId }) => {
-  await popupWith(context, extensionId, [nav], { autoSignInOnLoad: true });
+  await popupWith(context, extensionId, [{ ...nav, autofill: true, autoLogin: true }], { autoSignInOnLoad: true, autoSubmit: true });
   const site = await context.newPage();
   await site.goto(`http://${SITE}/login-nav.html`);
   await expect(site).toHaveURL(/welcome\.html\?email=me%40example\.com&password=pw-123/);
@@ -31,6 +31,41 @@ test('on: a sign-in page with one saved login is filled and signed in on load, o
   await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText('Nav site');
   await expect(site.locator('input[name="password"]')).toHaveValue('');
   await expect(site).toHaveURL(/login-nav\.html/);
+});
+
+test('on: a sign-in button that appears after the fields still triggers one fill and submit', async ({ context, extensionId }) => {
+  const html = `<!doctype html><body>
+    <form><input type="email" name="email" autocomplete="username">
+    <input type="password" name="password" autocomplete="current-password"></form>
+    <output id="result"></output><script>
+    const form = document.querySelector('form');
+    let submits = 0;
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      document.querySelector('#result').textContent = [++submits, data.get('email'), data.get('password')].join(':');
+      form.reset();
+    });
+    </script>`;
+  await context.route('https://late.example/**', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await popupWith(context, extensionId, [{ ...nav, urls: 'late.example', autofill: true, autoLogin: true }],
+    { autoSignInOnLoad: true, autoSubmit: true });
+  const site = await context.newPage();
+  await site.goto('https://late.example/login');
+  await expect(site.locator('#otpilot-login-fill')).toBeVisible();
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
+  // The page finishes loading its sign-in UI without replacing the input nodes.
+  await site.locator('form').evaluate(form => form.insertAdjacentHTML('beforeend', '<button type="submit" hidden disabled>Sign in</button>'));
+  const submit = site.locator('form button');
+  await submit.evaluate(button => { button.hidden = false; });
+  await site.waitForTimeout(600);
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
+  await submit.evaluate(button => { button.disabled = false; });
+  await expect(site.locator('#result')).toHaveText('1:me@example.com:pw-123');
+  await expect(site.locator('#otpilot-login-fill')).toBeHidden();
+  await site.waitForTimeout(800);
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
+  await expect(site.locator('#result')).toHaveText('1:me@example.com:pw-123');
 });
 
 test('on: a two-step sign-in gets both steps', async ({ context, extensionId }) => {
@@ -175,6 +210,47 @@ test('on: a login with Auto-fill off is never signed in on load; one with "Sign 
   await expect(other.locator('input[name="password"]')).toHaveValue('pw-123');
   await other.waitForTimeout(1500);
   await expect(other).toHaveURL(/login-nav\.html/);
+});
+
+test('global settings distinguish offer only, fill on load, and submit', async ({ context, extensionId }) => {
+  const popup = await popupWith(context, extensionId, [{ ...nav, autofill: true, autoLogin: true }]);
+  for (const [autoSignInOnLoad, autoSubmit] of [[false, true], [false, false], [true, false]]) {
+    await popup.evaluate(prefs => chrome.storage.local.set(prefs), { autoSignInOnLoad, autoSubmit });
+    const site = await context.newPage();
+    await site.goto(`http://${SITE}/login-nav.html`);
+    if (!autoSignInOnLoad) await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText(nav.name);
+    else await expect(site.locator('input[name="password"]')).toHaveValue(nav.password);
+    await site.waitForTimeout(800);
+    await expect(site.locator('input[name="email"]')).toHaveValue(autoSignInOnLoad ? nav.email : '');
+    await expect(site.locator('input[name="password"]')).toHaveValue(autoSignInOnLoad ? nav.password : '');
+    await expect(site).toHaveURL(/login-nav\.html$/);
+    await site.close();
+  }
+});
+
+test('login editor points to the disabled global switches without opting in or losing edits', async ({ context, extensionId }) => {
+  const popup = await popupWith(context, extensionId, [nav], { autoSubmit: false });
+  await popup.reload(); // load the login written directly into the fixture's vault
+  await waitForVault(popup);
+  await popup.click('#nav-settings');
+  await popup.locator('.acc-head', { hasText: nav.name }).click();
+  const status = popup.locator('#acc-detail .acc-auto-status');
+  await expect(status).toContainText('“Sign in when a sign-in page loads”');
+  await expect(status).toContainText('“Submit after filling”');
+  await popup.locator('#acc-detail .acc-name').fill('Edited login');
+  await popup.getByRole('button', { name: 'Auto-fill & sign-in settings' }).click();
+  await expect(popup.locator('#settings-autofill-view')).toBeVisible();
+  await expect(popup.locator('#toggle-auto-signin')).not.toBeChecked();
+  await expect(popup.locator('#toggle-auto-submit')).not.toBeChecked();
+  await popup.locator('label.toggle', { has: popup.locator('#toggle-auto-signin') }).click();
+  await popup.getByRole('button', { name: 'Back to login' }).click();
+  await expect(popup.locator('#acc-detail .acc-name')).toHaveValue('Edited login');
+  await expect(status).toContainText('“Submit after filling”');
+  await expect(status).not.toContainText('“Sign in when a sign-in page loads”');
+  await popup.getByRole('button', { name: 'Auto-fill & sign-in settings' }).click();
+  await popup.locator('label.toggle', { has: popup.locator('#toggle-auto-submit') }).click();
+  await popup.getByRole('button', { name: 'Back to login' }).click();
+  await expect(status).toBeHidden();
 });
 
 test('"Submit after filling" off: a picked login is filled, the user signs in', async ({ context, extensionId }) => {

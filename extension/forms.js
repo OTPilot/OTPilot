@@ -26,7 +26,8 @@
   // acts on a real user event.
   const trusted = fn => e => { if (e.isTrusted) fn(e); };
   let _dismissed = false;   // closed by the user: not again on this page
-  let _checkedFor = null;   // the last password field asked about (one ask per field)
+  let _checkedFor = null;   // the last field queried for login offers
+  let _autoAskedFor = null; // the field already considered for auto sign-in
   let _checking = false;
 
   // On screen: connected, enabled, with a size, not hidden.
@@ -287,6 +288,8 @@
   // background answers the values of the login's fields matching them.
   async function fill({ id, autoLogin }) {
     const fields = findFillFields();
+    // A login picked from the offer wins over later sign-in evidence.
+    if (fields) _autoAskedFor = fields.password || fields.username;
     // A username step gets the username only: the password waits for its page.
     const usernameOnly = !!fields && !fields.password;
     const targets = fields ? extraFields(fields.password || fields.username, fields.username, { filled: false }) : [];
@@ -390,17 +393,28 @@
   async function check() {
     if (_dismissed || _checking || !chrome.runtime?.id) return;
     const fields = findFillFields();
-    if (!fields) { _checkedFor = null; _pageLogins = null; closeOverlay(); syncBadges(); return; }
+    if (!fields) { _checkedFor = _autoAskedFor = null; _pageLogins = null; closeOverlay(); syncBadges(); return; }
     const asked = fields.password || fields.username;
-    if (asked === _checkedFor) { syncBadges(); return; }
+    const newOffer = asked !== _checkedFor;
     _checking = true;
     _checkedFor = asked;
     try {
-      const res = await loginsForPage();
-      _pageLogins = res.state === 'setup' ? null : res;
+      const res = newOffer ? await loginsForPage() : _pageLogins;
+      _pageLogins = res && res.state !== 'setup' ? res : null;
       syncBadges();
+      if (!res || _dismissed) return;
       const offered = forFields(autoOffered(res), fields);
-      if (res.state === 'unlocked' && offered.logins.length && await autoSignIn(fields)) return;
+      // The offer can be ready before the page reveals its sign-in button.
+      // Recheck the live form even with cached logins, but ask the background
+      // only once per field once we actually have sign-in evidence.
+      if (res.state === 'unlocked' && offered.logins.length && asked !== _autoAskedFor && !IN_FRAME && _launch !== true) {
+        const live = newOffer ? findFillFields() : fields;
+        if (live && (live.password || live.username) === asked && signInEvidence(live)) {
+          _autoAskedFor = asked;
+          if (await autoSignIn()) { closeOverlay(); return; }
+        }
+      }
+      if (!newOffer) return;
       // The corner offer opens on its own only for a login with a password
       // (a 2FA-only login is in the field's dropdown, not on every page).
       if (_dismissed || res.state === 'setup' || !offered.logins.some(l => l.hasPassword !== false)) return;
@@ -2200,7 +2214,12 @@
 
   async function continueLaunch() {
     if (_launch === false || !chrome.runtime?.id) return;
-    if (_launch === null) _launch = !!(await launchFill('probe'))?.ok;
+    if (_launch === null) {
+      const res = await launchFill('probe');
+      // A stale startup probe must not overwrite an auto launch authorized
+      // while it was waiting for the background.
+      if (_launch === null) _launch = !!res?.ok;
+    }
     if (!_launch) return;
     const login = findLoginFields();
     if (login && _launchStep !== 'password') {
@@ -2260,14 +2279,13 @@
     return fields.username ? readsSignIn(b) : SIGNS_IN_OUTRIGHT.test(label);
   }
 
-  async function autoSignIn(fields) {
-    if (IN_FRAME || _launch === true || !signInEvidence(fields)) return false;
+  async function autoSignIn() {
     let res;
     try { res = await chrome.runtime.sendMessage({ action: 'vaultAutoSignIn' }); } catch { return false; }
     if (!res?.ok) return false;
     // A new launch: its steps start over (an SPA showing its sign-in again
     // after an earlier one filled the password on this document).
-    _launch = null;
+    _launch = true;
     _launchStep = '';
     await continueLaunch();
     return true;
@@ -2295,7 +2313,10 @@
       if (_capturedAt && Date.now() - _capturedAt < 3 * 60 * 1000) offerSave();
     }, 400);
   });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  observer.observe(document.documentElement, {
+    childList: true, subtree: true, attributes: true,
+    attributeFilter: ['hidden', 'disabled', 'type', 'aria-label'],
+  });
   // A sign-in typed in a same-site frame of this page, now over.
   // `otpilotFrameCapture`: one was just typed there; this page's changes (the
   // frame removed) ask for the offer from now on, as after its own capture.
