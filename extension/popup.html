@@ -775,7 +775,8 @@
     /* A security question: the question on its own line, the answer under it. */
     .cf-row.cf-question { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0; }
     .cf-row.cf-question .cf-label { grid-column: 1 / -1; color: var(--ink-2) !important; }
-    .cf-add-kind, .cf-add-question { height: 22px; padding: 0 7px; border-radius: 12px; border: 1px dashed var(--border); background: none; color: var(--ink-2); font: inherit; font-size: 11px; cursor: pointer; }
+    .cf-add-kind, .cf-add-bar > button { height: 22px; padding: 0 7px; border-radius: 12px; border: 1px dashed var(--border); background: none; color: var(--ink-2); font: inherit; font-size: 11px; cursor: pointer; }
+    .cf-add-bar > button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 1px; }
     /* Files (a file field: the type's or a custom one) */
     .file-field { border-radius: 6px; }
 
@@ -850,7 +851,7 @@
     .rel-option:last-child { border-bottom: 0; }
     .rel-option:hover, .rel-option:focus { background: var(--surface-2); outline: none; }
     .rel-results .rel-hint { padding: 6px 8px; }
-    .cf-add-kind:hover { border-color: var(--accent-2); color: var(--accent-2); }
+    .cf-add-kind:hover, .cf-add-bar > button:hover { border-color: var(--accent-2); color: var(--accent-2); }
     .cf-add-kind.cf-add { border-color: var(--accent-2); color: var(--accent-2); }
     /* Header bell: team invitations and "added to a collection / shared with you". */
     #btn-notices { position: relative; color: var(--accent-2); }
