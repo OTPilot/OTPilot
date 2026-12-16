@@ -3,12 +3,12 @@ import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } 
 // The Vault view with every item type: secure notes, servers, API credentials
 // next to logins, multiple tags, and the type filter.
 
-async function vault(context, extensionId, { accounts = [], items = [], plan } = {}) {
+async function vault(context, extensionId, { accounts = [], items = [], plan, theme } = {}) {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   await page.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
-  await seedUnlocked(page, { accounts: [], ...(plan ? { userPlan: plan } : {}) });
+  await seedUnlocked(page, { accounts: [], ...(plan ? { userPlan: plan } : {}), ...(theme ? { theme } : {}) });
   await page.reload();
   await waitForVault(page);
   if (accounts.length) await writeAccounts(page, accounts);
@@ -410,6 +410,56 @@ test('a login gets notes and custom fields (hidden ones masked), saved on the it
   await expect.poll(async () => (await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items))[0]
     .fields.filter(f => f.custom).map(f => f.label)).toEqual(['API token']);
 });
+
+for (const theme of ['daylight', 'original']) {
+  test(`the recovery code chip matches its neighbors and adds a hidden field (${theme})`, async ({ context, extensionId }) => {
+    const page = await vault(context, extensionId, { theme, accounts: [{ name: 'Bank', password: 'pw' }] });
+    await page.setViewportSize({ width: 600, height: 560 });
+    await expect(page.locator('body')).toHaveAttribute('data-theme', theme);
+    await page.locator('.acc-head', { hasText: 'Bank' }).click();
+    const fields = page.locator('#acc-detail .cf-fields');
+    const recovery = fields.getByRole('button', { name: '+ Recovery code' });
+    const question = fields.getByRole('button', { name: '+ Security question' });
+    const style = button => button.evaluate(el => {
+      const s = getComputedStyle(el);
+      return [s.fontFamily, s.fontSize, s.height, s.padding, s.borderStyle, s.borderRadius, s.borderColor, s.color, s.backgroundColor];
+    });
+    const regular = await style(recovery);
+    for (const name of ['+ Multi-line', '+ File', '+ Security question']) {
+      expect(regular).toEqual(await style(fields.getByRole('button', { name, exact: true })));
+    }
+
+    const bar = await fields.locator('.cf-add-bar').boundingBox();
+    const chip = await recovery.boundingBox();
+    const next = await fields.getByRole('button', { name: '+ New section' }).boundingBox();
+    expect(chip.x).toBeGreaterThanOrEqual(bar.x);
+    expect(chip.x + chip.width).toBeLessThanOrEqual(Math.min(bar.x + bar.width, 600));
+    expect(chip.y + chip.height).toBeLessThanOrEqual(next.y);
+
+    await recovery.hover();
+    const hovered = await style(recovery);
+    expect(hovered).not.toEqual(regular);
+    await question.hover();
+    expect(hovered).toEqual(await style(question));
+
+    await question.focus();
+    await page.keyboard.press('Tab');
+    await expect(recovery).toBeFocused();
+    await expect(recovery).toHaveCSS('outline-style', 'solid');
+    await expect(recovery).toHaveCSS('outline-width', '2px');
+    await page.keyboard.press('Enter');
+    const row = fields.locator('.cf-row');
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('.cf-label')).toHaveValue('Recovery code');
+    await expect(row.locator('.cf-value')).toHaveAttribute('type', 'password');
+    await row.locator('.cf-value').fill('mock-recovery-code');
+    await page.click('#btn-save-all');
+    await expect.poll(() => page.evaluate(async () => {
+      const { items } = await VaultStore.readAll(await VaultKeys.getKey());
+      return items[0].fields.filter(f => f.custom).map(({ format, kind, value }) => ({ format, kind, value }));
+    })).toEqual([{ format: 'recovery-code', kind: 'hidden', value: 'mock-recovery-code' }]);
+  });
+}
 
 test('custom fields go in named sections, added by kind, kept on save and reopen', async ({ context, extensionId }) => {
   const page = await vault(context, extensionId, { accounts: [{ name: 'Bank', email: 'me@example.com', secret: '', urls: 'bank.example', password: 'pw' }] });
