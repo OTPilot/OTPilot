@@ -958,12 +958,12 @@ test('merging two logins keeps both sides\' related items', async ({ context, ex
   }).toBe(true);
 });
 
-test('Advanced settings: Auto-fill and Sign in automatically are saved on the login', async ({ context, extensionId }) => {
+test('Advanced settings: Auto-fill and Submit after filling are saved on the login', async ({ context, extensionId }) => {
   const page = await vault(context, extensionId, { accounts: [{ name: 'Rippling', email: 'me@example.com', secret: TEST_SECRET, urls: 'app.rippling.com', password: 'pw' }] });
   await page.locator('.acc-head', { hasText: 'Rippling' }).click();
   await expect(page.locator('#acc-detail .acc-advanced')).toContainText('Advanced settings');
   await expect(page.locator('#acc-detail .acc-autologin')).toBeChecked();
-  await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Sign in automatically' }).click();
+  await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Submit after filling' }).click();
   await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Auto-fill' }).click();
   await page.click('#btn-save-all');
   const read = () => page.evaluate(async () => {
@@ -973,7 +973,7 @@ test('Advanced settings: Auto-fill and Sign in automatically are saved on the lo
   });
   await expect.poll(read).toEqual([false, false, false]);
   await page.locator('.acc-head', { hasText: 'Rippling' }).click();
-  await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Sign in automatically' }).click();
+  await page.locator('#acc-detail .acc-advanced .toggle', { hasText: 'Submit after filling' }).click();
   await page.click('#btn-save-all');
   await expect.poll(read).toEqual([false, undefined, true]);
 });

@@ -118,9 +118,9 @@ test('accounts without a website have no launch button; the Website row opens th
   await expect(site.locator('input[name="password"]')).toHaveValue('');
 });
 
-test('a username the site remembered is replaced by the launched login\'s', async ({ context, extensionId }) => {
+test('an explicit launch replaces a remembered username even with Auto-fill and sign-in on load off', async ({ context, extensionId }) => {
   const popup = await popupWith(context, extensionId, [
-    { name: 'Prefilled', email: 'me@example.com', secret: '', urls: `${SITE}/login-prefilled.html`, password: 'pw-9' },
+    { name: 'Prefilled', email: 'me@example.com', secret: '', urls: `${SITE}/login-prefilled.html`, password: 'pw-9', autofill: false },
   ]);
   const site = await launchFromRow(context, popup, 'Prefilled');
   await expect(site).toHaveURL(/welcome\.html\?email=me%40example\.com&password=pw-9/);

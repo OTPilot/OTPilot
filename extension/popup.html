@@ -933,6 +933,12 @@
       letter-spacing: normal; margin: 6px 0 0;
     }
 
+    .acc-auto-link, #back-to-login {
+      border: 0; background: none; padding: 0; margin-top: 6px;
+      font: inherit; font-size: 11px; color: var(--accent-2);
+      text-decoration: underline; cursor: pointer;
+    }
+
     .btn-backup {
       flex: 1; padding: 7px;
       background: transparent; border: 1px solid var(--border);
@@ -963,10 +969,14 @@
       display: block; font-size: 10px; color: var(--ink-4); margin-top: 1px;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    /* No drill-down anymore — the menu stays visible alongside the content, so
-       neither the "enter" chevron nor the "back" button serve a purpose. */
+    /* The menu stays alongside the content; show a back arrow only for a
+       contextual visit from the login editor. */
     .settings-row-chevron { display: none; }
     .settings-back { display: none; }
+    #back-settings-autofill:not([hidden]) {
+      display: inline-flex; border: 0; background: none; padding: 2px;
+      color: var(--ink-2); cursor: pointer;
+    }
     .settings-subview-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
     .settings-subview-title { font-size: 13px; font-weight: 700; color: var(--ink-0); }
 
@@ -1899,11 +1909,12 @@
     <!-- Sub-view: Auto-fill & sign-in (popup.js AUTO_PREFS) -->
     <div id="settings-autofill-view" class="settings-subview" style="display:none">
       <div class="settings-subview-header">
-        <button class="settings-back" id="back-settings-autofill">
+        <button class="settings-back" id="back-settings-autofill" type="button" aria-label="Return to login" hidden>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <span class="settings-subview-title">Auto-fill &amp; sign-in</span>
       </div>
+      <button type="button" id="back-to-login" hidden>Back to login</button>
 
       <div class="auto-pref">
         <label class="toggle">
@@ -1911,7 +1922,7 @@
           <span class="toggle-track"></span>
           <span class="toggle-label">Sign in when a sign-in page loads</span>
         </label>
-        <p class="auto-pref-note">When a page shows a sign-in form and exactly one saved login with Auto-fill on is for that site, OTPilot fills it and signs in, without a click. Once per tab and site: after a rejected password, or signing out, it waits for you. HTTPS only, and only while OTPilot is unlocked. Off: pick the login from the OTPilot offer.</p>
+        <p class="auto-pref-note">Fills the form without a click when exactly one eligible login has Auto-fill on. To sign in too, turn on Submit after filling here and on the login. After a rejected password or signing out, OTPilot waits for you to pick the login. Requires an unlocked vault and a secure page (plain HTTP is allowed on local sites only). Off: pick the login from the OTPilot offer.</p>
       </div>
 
       <div class="auto-pref">
@@ -1943,7 +1954,7 @@
         <p class="auto-pref-note">Presses Sign in (or Continue) for you after filling a login or a 2FA code. Off: OTPilot fills, you press it. Not on sites that reject it (OTPilot notices).</p>
       </div>
 
-      <p class="auto-pref-note">Each login can opt out in its editor's Advanced settings: Auto-fill (offers, 2FA codes and signing in on page load) and Sign in automatically.</p>
+      <p class="auto-pref-note">Each login can opt out in its editor’s Advanced settings: Auto-fill controls offers, automatic 2FA filling and filling on page load. Submit after filling controls whether OTPilot presses Sign in.</p>
     </div>
 
     <!-- Sub-view: Backup & Restore -->

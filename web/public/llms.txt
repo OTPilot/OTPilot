@@ -46,6 +46,11 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 - A security section on the homepage explains what is and isn't protected
 - Open source, no telemetry in the extension. Licences: extension GPL-3.0, API AGPL-3.0, MCP GPL-3.0, website MIT (https://github.com/OTPilot/OTPilot)
 
+## Auto-fill and sign-in
+
+- **Auto-fill** on a saved login lets OTPilot offer it. With **Sign in when a sign-in page loads** enabled globally (off by default), OTPilot can fill one eligible login without a click, even when the sign-in button appears after the fields. If you start entering your own credentials, OTPilot leaves them alone.
+- To also submit the form, turn on **Submit after filling** both globally and on the login. The login editor names any global switches that are off and links to them without losing unsaved edits on return.
+
 ## Compared to alternatives
 
 - Google Authenticator / Authy: require your phone every login. OTPilot fills automatically.
