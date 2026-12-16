@@ -409,7 +409,9 @@
       // The offer can be ready before the page reveals its sign-in button.
       // Recheck the live form even with cached logins, but ask the background
       // only once per field once we actually have sign-in evidence.
-      _waitingForEvidence = null;
+      // An active launch owns its wait, including on the password page of a
+      // two-step sign-in. An offer recheck must not discard that wait.
+      if (_launch !== 'auto') _waitingForEvidence = null;
       if (res.state === 'unlocked' && offered.logins.length && asked !== _autoAskedFor
           && !IN_FRAME && !_autoInterrupted && !_launch) {
         const live = newOffer ? findFillFields() : fields;
@@ -2289,7 +2291,13 @@
     const findButton = password ? passwordButtonFor : signInButtonFor;
     const auto = _launch === 'auto';
     const guard = auto ? autoFormGuard(fields) : null;
-    if (auto && !guard.unchanged()) return false;
+    if (auto) {
+      // A probe can resume an automatic launch before the next page's
+      // button is visible. Its CSS-only reveal must wake this step too.
+      const ready = signInEvidence(fields);
+      _waitingForEvidence = ready ? null : fields;
+      if (!ready || !guard.unchanged()) return false;
+    }
     _launchStep = step;
     const targets = extraFields(field, username, { filled: false });
     const res = await launchFill(step, targets);

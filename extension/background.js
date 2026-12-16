@@ -723,6 +723,7 @@ async function launchFill(sender, step, fields = undefined) {
   const auto = launch.auto === true;
   if (auto && (ctx.frame || (await chrome.storage.local.get('autoSignInOnLoad')).autoSignInOnLoad !== true)) return { ok: false };
   if (step === 'probe') return { ok: true, auto };
+  if (auto && step === 'username' && launch.usernameDelivered) return { ok: false };
   if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
   const item = (await VaultStore.get(launch.id, await VaultKeys.getKey()).catch(() => null)) || (await sharedLogin(launch.id));
   if (!item || item.type !== 'login' || !coversAll(item.urls, ctx) || (auto && item.autofill === false)) return { ok: false };
@@ -732,7 +733,13 @@ async function launchFill(sender, step, fields = undefined) {
   // A sign-in started on page load (autoSignIn) is submitted only with the
   // login's "Sign in automatically" on; "Open & sign in" is the user asking.
   const submit = auto ? { submit: item.autoLogin !== false } : {};
-  if (step === 'username') return username ? { ok: true, auto, username, ...withExtras, ...submit } : { ok: false };
+  if (step === 'username') {
+    if (!username) return { ok: false };
+    // Rejecting a username can reload the same step. Remember delivery
+    // across navigation without consuming the launch needed for the password.
+    if (auto) await chrome.storage.session.set({ [key]: { ...launch, usernameDelivered: true } });
+    return { ok: true, auto, username, ...withExtras, ...submit };
+  }
   const password = Vault.getValue(item, 'password');
   if (step !== 'password' || !password) return { ok: false };
   await chrome.storage.session.remove(key);

@@ -76,6 +76,7 @@ const hydrationForm = body => `<!doctype html><body>
   form.addEventListener('submit', event => {
     event.preventDefault();
     const count = document.querySelector('#count');
+    count.dataset.password = new FormData(form).get('password');
     count.textContent = Number(count.textContent) + 1;
     form.reset();
   });
@@ -162,6 +163,83 @@ test('on: a two-step sign-in gets both steps', async ({ context, extensionId }) 
   const site = await context.newPage();
   await site.goto(`http://${SITE}/login-step1.html`);
   await expect(site).toHaveURL(/welcome\.html\?password=tw0-step/);
+});
+
+const twoStepOrigin = 'https://two-step.example';
+const usernamePage = action => `<!doctype html><body><form action="${action}">
+  <input type="email" autocomplete="username" name="identifier"><button>Next</button>
+  </form><a href="/password">Use password</a></body>`;
+
+for (const order of ['probe first', 'offer first']) {
+  test(`on: two-step password button revealed by CSS submits once (${order})`, async ({ context, extensionId }) => {
+    await context.route(`${twoStepOrigin}/**`, route => route.fulfill({ contentType: 'text/html', body:
+      new URL(route.request().url()).pathname === '/password'
+        ? hydrationForm('<style>.waiting { display: none; }</style><div class="waiting"><button>Sign in</button></div>')
+        : usernamePage('/password'),
+    }));
+    await popupWith(context, extensionId, [{ ...nav, urls: 'two-step.example' }], { autoSignInOnLoad: true, autoSubmit: true });
+    const [worker] = context.serviceWorkers();
+    await worker.evaluate(which => {
+      const gate = new Promise(resolve => { globalThis.releasePasswordPage = resolve; });
+      const fill = launchFill;
+      launchFill = async (sender, step, fields) => {
+        const passwordProbe = step === 'probe' && new URL(sender.url).pathname === '/password';
+        if (passwordProbe && which === 'offer first') await gate;
+        const result = await fill(sender, step, fields);
+        if (passwordProbe) globalThis.passwordProbeReady = result.ok && result.auto;
+        return result;
+      };
+      const offer = loginsForPage;
+      loginsForPage = async sender => {
+        if (which === 'probe first' && new URL(sender.url).pathname === '/password') await gate;
+        return offer(sender);
+      };
+    }, order);
+    const site = await context.newPage();
+    await site.goto(`${twoStepOrigin}/username`);
+    await expect(site).toHaveURL(/\/password\?identifier=me%40example\.com/);
+    const offered = site.locator('#otpilot-login-fill');
+    const probeReady = () => expect.poll(() => worker.evaluate(() => globalThis.passwordProbeReady)).toBe(true);
+    if (order === 'probe first') await probeReady();
+    else await expect(offered).toBeVisible();
+    await worker.evaluate(() => globalThis.releasePasswordPage());
+    await probeReady();
+    await expect(offered).toBeVisible();
+    // The password form is already here, with normal DOM checks settled.
+    const button = site.locator('form button');
+    await button.evaluate(el => el.setAttribute('aria-label', 'Sign in'));
+    await site.waitForTimeout(650);
+    await expect(site.locator('input[name="password"]')).toHaveValue('');
+    await site.locator('form div').evaluate(el => el.classList.remove('waiting'));
+    const count = site.locator('#count');
+    await expect(count).toHaveText('1');
+    await expect(count).toHaveAttribute('data-password', nav.password);
+    await site.waitForTimeout(800);
+    await expect(count).toHaveText('1');
+  });
+}
+
+test('on: a rejected username is not resubmitted after navigation; the password step can still fill', async ({ context, extensionId }) => {
+  let attempts = 0;
+  await context.route(`${twoStepOrigin}/**`, route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/username' && url.searchParams.has('identifier')) attempts++;
+    return route.fulfill({ contentType: 'text/html', body: url.pathname === '/password'
+      ? hydrationForm('<button>Sign in</button>') : usernamePage('/username') });
+  });
+  await popupWith(context, extensionId, [{ ...nav, urls: 'two-step.example' }], { autoSignInOnLoad: true, autoSubmit: true });
+  const site = await context.newPage();
+  await site.goto(`${twoStepOrigin}/username`);
+  await expect(site).toHaveURL(/\/username\?identifier=me%40example\.com/);
+  await expect(site.locator('#otpilot-login-fill')).toBeVisible();
+  await site.waitForTimeout(850);
+  expect(attempts).toBe(1);
+  await expect(site.locator('input[name="identifier"]')).toHaveValue('');
+  await site.getByRole('link', { name: 'Use password' }).click();
+  const count = site.locator('#count');
+  await expect(count).toHaveText('1');
+  await expect(count).toHaveAttribute('data-password', nav.password);
+  expect(attempts).toBe(1);
 });
 
 test('on: editing the filled username step also cancels the launch on the next page', async ({ context, extensionId }) => {
