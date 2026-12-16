@@ -720,22 +720,31 @@ async function launchFill(sender, step, fields = undefined) {
   const launch = (await chrome.storage.session.get(key))[key];
   if (!launch) return { ok: false };
   if (Date.now() - launch.at > LAUNCH_TTL) { await chrome.storage.session.remove(key); return { ok: false }; }
-  if (step === 'probe') return { ok: true };
+  const auto = launch.auto === true;
+  if (auto && (ctx.frame || (await chrome.storage.local.get('autoSignInOnLoad')).autoSignInOnLoad !== true)) return { ok: false };
+  if (step === 'probe') return { ok: true, auto };
+  if (auto && step === 'username' && launch.usernameDelivered) return { ok: false };
   if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
   const item = (await VaultStore.get(launch.id, await VaultKeys.getKey()).catch(() => null)) || (await sharedLogin(launch.id));
-  if (!item || item.type !== 'login' || !coversAll(item.urls, ctx)) return { ok: false };
+  if (!item || item.type !== 'login' || !coversAll(item.urls, ctx) || (auto && item.autofill === false)) return { ok: false };
   const username = Vault.getValue(item, 'username');
   const extras = matchExtras(item, fields);
   const withExtras = extras.length ? { extras } : {};
   // A sign-in started on page load (autoSignIn) is submitted only with the
   // login's "Sign in automatically" on; "Open & sign in" is the user asking.
-  const submit = launch.auto ? { submit: item.autoLogin !== false } : {};
-  if (step === 'username') return username ? { ok: true, username, ...withExtras, ...submit } : { ok: false };
+  const submit = auto ? { submit: item.autoLogin !== false } : {};
+  if (step === 'username') {
+    if (!username) return { ok: false };
+    // Rejecting a username can reload the same step. Remember delivery
+    // across navigation without consuming the launch needed for the password.
+    if (auto) await chrome.storage.session.set({ [key]: { ...launch, usernameDelivered: true } });
+    return { ok: true, auto, username, ...withExtras, ...submit };
+  }
   const password = Vault.getValue(item, 'password');
   if (step !== 'password' || !password) return { ok: false };
   await chrome.storage.session.remove(key);
   await VaultLock.touch();
-  return { ok: true, username, password, ...withExtras, ...submit };
+  return { ok: true, auto, username, password, ...withExtras, ...submit };
 }
 
 // ── Sign in when a sign-in page loads (Settings → Auto-fill & sign-in) ──────
@@ -751,6 +760,18 @@ async function launchFill(sender, step, fields = undefined) {
 //     again after signing out, waits for the user's click instead of looping.
 const AUTO_SIGN_IN_PAUSE = 10 * 60 * 1000;
 const autoSignInKey = tabId => `autoSignIn:${tabId}`;
+// A cancellation sent during an automatic request runs after that request,
+// before a later step can claim it. It never removes an explicit launch.
+const withTabLaunch = (sender, fn) => Number.isInteger(sender.tab?.id)
+  ? navigator.locks.request(launchKey(sender.tab.id), fn) : Promise.resolve({ ok: false });
+async function cancelAutoSignIn(sender) {
+  const ctx = formSender(sender);
+  if (!ctx || ctx.frame || sender.frameId !== 0) return { ok: false };
+  const key = launchKey(sender.tab.id);
+  const launch = (await chrome.storage.session.get(key))[key];
+  if (launch?.auto) await chrome.storage.session.remove(key);
+  return { ok: true };
+}
 async function autoSignIn(sender) {
   const ctx = formSender(sender);
   if (!ctx || ctx.frame || sender.frameId !== 0) return { ok: false };
@@ -760,7 +781,7 @@ async function autoSignIn(sender) {
   // A launch already on for this tab (the popup's "Open & sign in"): the page continues it.
   const lk = launchKey(tabId);
   const launch = (await chrome.storage.session.get(lk))[lk];
-  if (launch && Date.now() - launch.at <= LAUNCH_TTL) return { ok: true };
+  if (launch && Date.now() - launch.at <= LAUNCH_TTL) return { ok: true, auto: launch.auto === true };
   if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
   // One pause per site in the tab ({ host: at }): signing in to another
   // site meanwhile doesn't lift this one's.
@@ -776,7 +797,7 @@ async function autoSignIn(sender) {
     [key]: { ...tried, [ctx.host]: now },
     [lk]: { id: usable[0].id, at: now, auto: true },
   });
-  return { ok: true };
+  return { ok: true, auto: true };
 }
 
 // ── Saving sign-ins ──────────────────────────────────────────────────────────
@@ -1761,12 +1782,17 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'vaultAutoSignIn') {
-    autoSignIn(_sender).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    withTabLaunch(_sender, () => autoSignIn(_sender)).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (msg.action === 'vaultCancelAutoSignIn') {
+    withTabLaunch(_sender, () => cancelAutoSignIn(_sender)).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
   if (msg.action === 'vaultLaunchFill') {
-    launchFill(_sender, msg.step, msg.fields).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    withTabLaunch(_sender, () => launchFill(_sender, msg.step, msg.fields)).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
