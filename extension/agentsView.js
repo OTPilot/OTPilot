@@ -1181,11 +1181,76 @@ setInterval(async () => {
 }, 10_000);
 
 // ── The editor's "AI agents" section (saved logins) ─────────────────────────
-// Which agents can use this item, and allowing a connected one (its default
-// scope; the Agents view sets the rest). Applies at once, not on Save.
+// Which agents can use this item. Adding one opens a permissions sheet;
+// confirming there applies at once, not on the editor's Save.
 
 function agentsSectionHTML(acc) {
   return acc?._id ? `<div class="acc-field ag-editor" data-id="${esc(acc._id)}" hidden></div>` : '';
+}
+
+function editorAgentIdentity(agent, active) {
+  const machineOf = a => a.machine?.trim() || 'Unknown computer';
+  const machine = machineOf(agent);
+  const comparable = s => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  // Use the entire ID, not a row number or a possibly colliding prefix.
+  // Compare across the active roster so the label survives granting/revoking.
+  const duplicate = active.some(a => a.id !== agent.id && comparable(a.name) === comparable(agent.name)
+    && comparable(machineOf(a)) === comparable(machine));
+  const id = duplicate ? `ID: ${agent.id}` : '';
+  return { machine, id, label: [agent.name, machine, id].filter(Boolean).join(' · ') };
+}
+
+function openEditorAgentSheet(item, active, available, onGrant) {
+  const sheet = openAgentsSheet('Add agent access', `
+    <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Add agent access</div>
+      <div class="ag-t2">${esc(item.title)}</div></div></div>
+    <div class="ag-sheet-b">
+      ${available.length ? `<label class="ag-lbl" for="editor-agent-choice">Agent</label>
+        <select id="editor-agent-choice" class="ag-search"><option value="">Choose an agent</option>
+          ${available.map(a => `<option value="${esc(a.id)}">${esc(editorAgentIdentity(a, active).label)}</option>`).join('')}</select>
+        <div class="ag-grant" hidden><p class="ag-note ag-wrap" data-agent-recipient></p>${agentGrantFormHTML(item, null)}</div>`
+        : `<div class="ag-note">${active.length ? 'Check an agent’s code on this device in Agents before giving it access.' : 'Connect an agent before giving it access to this login.'}</div>`}
+    </div>
+    <div class="ag-foot"><span class="ag-grow"></span><button type="button" class="ag-btn" data-act="cancel">Cancel</button>
+      ${available.length ? '<button type="button" class="ag-btn primary" data-act="allow" disabled>Allow access</button>'
+        : `<button type="button" class="ag-btn primary" data-act="setup">${active.length ? 'Manage in Agents' : 'Connect an agent'}</button>`}</div>`);
+  sheet.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
+  const choice = sheet.querySelector('select');
+  if (!choice) {
+    sheet.querySelector('[data-act=setup]').addEventListener('click', () => {
+      _agentsSel = active.length ? { kind: 'agents' } : { kind: 'connect' };
+      showView('agents');
+    });
+    focusAgentsOverlay(sheet);
+    return;
+  }
+  const allow = sheet.querySelector('[data-act=allow]');
+  const form = sheet.querySelector('.ag-grant');
+  mountGrantForm(form);
+  const recipient = form.querySelector('[data-agent-recipient]');
+  choice.addEventListener('change', () => {
+    form.hidden = allow.disabled = !choice.value;
+    recipient.textContent = choice.value ? `Grant access to ${choice.selectedOptions[0].textContent}` : '';
+  });
+  allow.addEventListener('click', async () => {
+    const agent = available.find(a => a.id === choice.value);
+    if (!agent) return;
+    const unlock = lockControls(sheet);
+    sheet.querySelector('.ag-err')?.remove();
+    sheet.dataset.agSaving = '';
+    try {
+      const opts = readGrantForm(form, null);
+      await Agents.grant(agent, item, { ...opts, createOnly: true });
+      delete sheet.dataset.agSaving;
+      closeAgentsOverlays();
+      onGrant(agent, opts);
+    } catch (e) {
+      delete sheet.dataset.agSaving;
+      unlock();
+      sheet.querySelector('.ag-sheet-b').insertAdjacentHTML('beforeend', `<div class="ag-err" role="alert">${esc(agentError(e))}</div>`);
+    }
+  });
+  focusAgentsOverlay(sheet, choice);
 }
 
 async function mountAgentsSection(body) {
@@ -1193,35 +1258,35 @@ async function mountAgentsSection(body) {
   if (!box) return;
   const itemId = box.dataset.id;
   if (!(await SupabaseAuth.getSession().catch(() => null))) return;
-  let data;
-  try { data = await Agents.list(); } catch { return; }
-  const active = data.agents.filter(a => a.status === 'active');
-  if (!active.length || !box.isConnected) return;
+  let active;
+  try { active = (await Agents.list()).agents.filter(a => a.status === 'active'); } catch { return; }
   const key = await VaultKeys.getKey();
   const item = key ? (await Agents.vaultItems(key)).find(i => i.id === itemId) : null;
-  if (!item) return; // not saved yet
+  if (!item || !box.isConnected) return; // not saved yet, or editor closed
   const draw = () => {
     const withIt = active.filter(a => a.grants.some(g => g.item_id === itemId));
     const without = active.filter(a => a.pinned && !withIt.includes(a));
     box.innerHTML = `<label>AI agents</label>
       ${withIt.length ? `<div class="ag-card">${withIt.map(a => {
         const g = a.grants.find(x => x.item_id === itemId);
-        return `<div class="ag-card-row" data-agent="${esc(a.id)}">${agentAv(false)}<div class="ag-grow"><div class="ag-t1">${esc(a.name)}</div>
+        const identity = editorAgentIdentity(a, active);
+        const edit = esc(`Edit access for ${identity.label}`), remove = esc(`Remove access for ${identity.label}`);
+        return `<div class="ag-card-row" data-agent="${esc(a.id)}">${agentAv(false)}<div class="ag-grow"><div class="ag-t1 ag-wrap">${esc(a.name)}</div>
+          <div class="ag-t2 ag-wrap">${esc(identity.machine)}</div>${identity.id ? `<div class="ag-t2 ag-wrap">${esc(identity.id)}</div>` : ''}
           <div class="ag-t2">${esc(Agents.scopeSummary(item, g.scope))}${g.ask_every_time ? ' · asks every time' : ''}</div></div>
-          <button type="button" class="ag-btn link sm" data-act="edit" title="Change what ${esc(a.name)} can use">Edit</button>
-          <button class="ag-x" title="Stop letting ${esc(a.name)} use this">✕</button></div>`;
-      }).join('')}</div>` : '<div class="ag-note">No agent can use this account.</div>'}
-      <div class="ag-btns" style="margin-top:6px">
-        ${without.length ? `<select class="ag-search" style="width:auto">${without.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select>
-          <button type="button" class="ag-btn sm" data-act="allow">Allow (${esc(Agents.scopeSummary(item, Agents.defaultScope(item)))})</button>` : ''}
-        <button type="button" class="ag-btn link sm" data-act="manage">Manage in Agents</button>
+          <button type="button" class="ag-btn link sm" data-act="edit" aria-label="${edit}" title="${edit}">Edit</button>
+          <button type="button" class="ag-x" aria-label="${remove}" title="${remove}">✕</button></div>`;
+      }).join('')}</div>` : ''}
+      <div class="ag-btns">
+        ${withIt.length ? '<button type="button" class="ag-btn link sm" data-act="manage">Manage in Agents</button>' : '<span class="ag-note">No agents</span>'}
+        ${!withIt.length || without.length ? `<button type="button" class="ag-icbtn" data-act="add" aria-label="Add agent access" aria-haspopup="dialog">${AG_I.plus}</button>` : ''}
       </div>
-      <div class="ag-note">Agents never see these values. Changes here apply now.</div>`;
+      ${withIt.length ? '<div class="ag-note">Agents never see these values. Changes here apply now.</div>' : ''}`;
     box.hidden = false;
     const act = async fn => {
       const unlock = lockControls(box, 'button, select');
       box.querySelector('.ag-err')?.remove();
-      try { await fn(); data = await Agents.list(); active.splice(0, active.length, ...data.agents.filter(a => a.status === 'active')); draw(); } catch (e) {
+      try { await fn(); active = (await Agents.list()).agents.filter(a => a.status === 'active'); draw(); } catch (e) {
         unlock();
         box.insertAdjacentHTML('beforeend', `<div class="ag-err">${esc(agentError(e))}</div>`);
       }
@@ -1235,13 +1300,16 @@ async function mountAgentsSection(body) {
         showView('agents');
       });
     });
-    box.querySelector('[data-act=allow]')?.addEventListener('click', () => {
-      const agent = active.find(a => a.id === box.querySelector('select').value);
-      act(() => Agents.grant(agent, item, { scope: Agents.defaultScope(item) }));
+    box.querySelector('[data-act=add]')?.addEventListener('click', () => {
+      openEditorAgentSheet(item, active, without, (agent, opts) => {
+        agent.grants.push({ item_id: itemId, scope: opts.scope, ask_every_time: opts.askEveryTime });
+        if (!box.isConnected) return;
+        draw();
+        [...box.querySelectorAll('.ag-card-row')].find(row => row.dataset.agent === agent.id)?.querySelector('[data-act=edit]').focus();
+      });
     });
-    box.querySelector('[data-act=manage]').addEventListener('click', () => {
-      const first = withIt[0] || active[0];
-      _agentsSel = first ? { kind: 'agent', id: first.id } : null;
+    box.querySelector('[data-act=manage]')?.addEventListener('click', () => {
+      _agentsSel = { kind: 'agent', id: withIt[0].id };
       showView('agents');
     });
   };
