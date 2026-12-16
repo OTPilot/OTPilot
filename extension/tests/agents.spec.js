@@ -448,7 +448,7 @@ test('the editor only grants after selection and confirmation, and returns to em
   await expect(choice).toHaveValue('');
   await expect(allow).toBeDisabled();
   expect(await editorGrantWrites(page)).toEqual([]);
-  await choice.selectOption({ label: 'Codex' });
+  await choice.selectOption({ label: 'Codex · mac' });
   await expect(allow).toBeEnabled();
   await sheet.getByRole('radio', { name: /2FA code only/ }).check();
   await sheet.getByRole('button', { name: 'Cancel' }).click();
@@ -459,7 +459,7 @@ test('the editor only grants after selection and confirmation, and returns to em
 
   await add.click();
   await expect(choice).toHaveValue('');
-  await choice.selectOption({ label: 'Codex' });
+  await choice.selectOption({ label: 'Codex · mac' });
   await sheet.getByRole('radio', { name: /2FA code only/ }).check();
   await allow.click();
   await expect(sheet).toHaveCount(0);
@@ -471,6 +471,68 @@ test('the editor only grants after selection and confirmation, and returns to em
   await expect(section).toHaveText('AI agents No agents');
   await expect(add).toBeVisible();
   expect(await page.evaluate(() => [...fakeAgents.agents.values()].map(a => a.grants.size))).toEqual([0, 0]);
+});
+
+test('the editor distinguishes same-name agents by machine and stable ID when granting and revoking', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const login = await itemId(page, 'GitHub');
+  const { first, second, otherMachine } = await page.evaluate(async () => {
+    const add = machine => fakeAgents.addAgent({ name: 'Codex', machine, status: 'active' });
+    const a = await add('Mac Studio'), b = await add('Mac Studio'), c = await add('Linux');
+    await add('Unverified device');
+    for (const agent of [a, b, c]) await Agents.pin(agent);
+    return { first: a.id, second: b.id, otherMachine: c.id };
+  });
+  const firstLabel = `Codex · Mac Studio · ID: ${first}`;
+  const secondLabel = `Codex · Mac Studio · ID: ${second}`;
+  const section = await openGitHubAgentSection(page);
+  const add = section.getByRole('button', { name: 'Add agent access' });
+  const sheet = page.getByRole('dialog', { name: 'Add agent access' });
+  const choice = sheet.getByRole('combobox', { name: 'Agent' });
+  const removeFirst = section.getByRole('button', { name: `Remove access for ${firstLabel}`, exact: true });
+  const removeSecond = section.getByRole('button', { name: `Remove access for ${secondLabel}`, exact: true });
+  await expect(section).toHaveText('AI agents No agents');
+  await add.click();
+  await expect(choice.getByRole('option')).toHaveText(['Choose an agent', firstLabel, secondLabel, 'Codex · Linux']);
+  await expect(choice.getByRole('option', { name: 'Codex · Linux', exact: true })).toHaveAttribute('value', otherMachine);
+  await choice.selectOption({ label: secondLabel });
+  await expect(sheet.getByText(`Grant access to ${secondLabel}`, { exact: true })).toBeVisible();
+  await sheet.getByRole('button', { name: 'Allow access' }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(removeSecond).toBeVisible();
+  expect(await editorGrantWrites(page)).toEqual([`PUT /agents/${second}/grants/${login}`]);
+
+  await add.click();
+  await expect(choice.getByRole('option')).toHaveText(['Choose an agent', firstLabel, 'Codex · Linux']);
+  await choice.selectOption({ label: firstLabel });
+  await sheet.getByRole('button', { name: 'Allow access' }).click();
+  await expect(sheet).toHaveCount(0);
+  const rows = section.locator('.ag-card-row');
+  await expect(rows.filter({ hasText: `ID: ${first}` })).toContainText('Mac Studio');
+  await expect(rows.filter({ hasText: `ID: ${second}` })).toContainText('Mac Studio');
+  await removeFirst.click();
+  await expect(removeFirst).toHaveCount(0);
+  await expect(removeSecond).toBeVisible();
+  expect(await page.evaluate(() => fakeAgents.calls.filter(call => call.startsWith('DELETE /agents/'))))
+    .toEqual([`DELETE /agents/${first}/grants/${login}`]);
+  expect(await page.evaluate(() => [...fakeAgents.agents.values()].map(a => a.grants.size))).toEqual([0, 1, 0, 0]);
+  await add.click();
+  await expect(choice.getByRole('option', { name: firstLabel, exact: true })).toHaveAttribute('value', first);
+});
+
+test('the editor sends users to verify an active agent without offering it as a grant recipient', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  await page.evaluate(() => fakeAgents.addAgent({ name: 'Codex', status: 'active' }));
+  const section = await openGitHubAgentSection(page);
+  await expect(section).toHaveText('AI agents No agents');
+  await section.getByRole('button', { name: 'Add agent access' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Add agent access' });
+  await expect(sheet).toContainText('Check an agent’s code on this device');
+  await expect(sheet.getByRole('combobox')).toHaveCount(0);
+  await expect(sheet.getByRole('button', { name: 'Allow access' })).toHaveCount(0);
+  await sheet.getByRole('button', { name: 'Manage in Agents' }).click();
+  await expect(page.locator('#agents-detail')).toContainText('Check its code');
+  expect(await editorGrantWrites(page)).toEqual([]);
 });
 
 test('the editor guides users to connect an agent only after pressing plus', async ({ context, extensionId }) => {

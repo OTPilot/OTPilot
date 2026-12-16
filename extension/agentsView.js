@@ -1188,6 +1188,18 @@ function agentsSectionHTML(acc) {
   return acc?._id ? `<div class="acc-field ag-editor" data-id="${esc(acc._id)}" hidden></div>` : '';
 }
 
+function editorAgentIdentity(agent, active) {
+  const machineOf = a => a.machine?.trim() || 'Unknown computer';
+  const machine = machineOf(agent);
+  const comparable = s => s.replace(/\s+/g, ' ').trim().toLowerCase();
+  // Use the entire ID, not a row number or a possibly colliding prefix.
+  // Compare across the active roster so the label survives granting/revoking.
+  const duplicate = active.some(a => a.id !== agent.id && comparable(a.name) === comparable(agent.name)
+    && comparable(machineOf(a)) === comparable(machine));
+  const id = duplicate ? `ID: ${agent.id}` : '';
+  return { machine, id, label: [agent.name, machine, id].filter(Boolean).join(' · ') };
+}
+
 function openEditorAgentSheet(item, active, available, onGrant) {
   const sheet = openAgentsSheet('Add agent access', `
     <div class="ag-sheet-h"><div class="ag-grow"><div class="ag-t1 ag-lg">Add agent access</div>
@@ -1195,8 +1207,8 @@ function openEditorAgentSheet(item, active, available, onGrant) {
     <div class="ag-sheet-b">
       ${available.length ? `<label class="ag-lbl" for="editor-agent-choice">Agent</label>
         <select id="editor-agent-choice" class="ag-search"><option value="">Choose an agent</option>
-          ${available.map(a => `<option value="${esc(a.id)}">${esc(a.name)}</option>`).join('')}</select>
-        <div class="ag-grant" hidden>${agentGrantFormHTML(item, null)}</div>`
+          ${available.map(a => `<option value="${esc(a.id)}">${esc(editorAgentIdentity(a, active).label)}</option>`).join('')}</select>
+        <div class="ag-grant" hidden><p class="ag-note ag-wrap" data-agent-recipient></p>${agentGrantFormHTML(item, null)}</div>`
         : `<div class="ag-note">${active.length ? 'Check an agent’s code on this device in Agents before giving it access.' : 'Connect an agent before giving it access to this login.'}</div>`}
     </div>
     <div class="ag-foot"><span class="ag-grow"></span><button type="button" class="ag-btn" data-act="cancel">Cancel</button>
@@ -1215,7 +1227,11 @@ function openEditorAgentSheet(item, active, available, onGrant) {
   const allow = sheet.querySelector('[data-act=allow]');
   const form = sheet.querySelector('.ag-grant');
   mountGrantForm(form);
-  choice.addEventListener('change', () => { form.hidden = allow.disabled = !choice.value; });
+  const recipient = form.querySelector('[data-agent-recipient]');
+  choice.addEventListener('change', () => {
+    form.hidden = allow.disabled = !choice.value;
+    recipient.textContent = choice.value ? `Grant access to ${choice.selectedOptions[0].textContent}` : '';
+  });
   allow.addEventListener('click', async () => {
     const agent = available.find(a => a.id === choice.value);
     if (!agent) return;
@@ -1253,10 +1269,13 @@ async function mountAgentsSection(body) {
     box.innerHTML = `<label>AI agents</label>
       ${withIt.length ? `<div class="ag-card">${withIt.map(a => {
         const g = a.grants.find(x => x.item_id === itemId);
-        return `<div class="ag-card-row" data-agent="${esc(a.id)}">${agentAv(false)}<div class="ag-grow"><div class="ag-t1">${esc(a.name)}</div>
+        const identity = editorAgentIdentity(a, active);
+        const edit = esc(`Edit access for ${identity.label}`), remove = esc(`Remove access for ${identity.label}`);
+        return `<div class="ag-card-row" data-agent="${esc(a.id)}">${agentAv(false)}<div class="ag-grow"><div class="ag-t1 ag-wrap">${esc(a.name)}</div>
+          <div class="ag-t2 ag-wrap">${esc(identity.machine)}</div>${identity.id ? `<div class="ag-t2 ag-wrap">${esc(identity.id)}</div>` : ''}
           <div class="ag-t2">${esc(Agents.scopeSummary(item, g.scope))}${g.ask_every_time ? ' · asks every time' : ''}</div></div>
-          <button type="button" class="ag-btn link sm" data-act="edit" title="Change what ${esc(a.name)} can use">Edit</button>
-          <button class="ag-x" title="Stop letting ${esc(a.name)} use this">✕</button></div>`;
+          <button type="button" class="ag-btn link sm" data-act="edit" aria-label="${edit}" title="${edit}">Edit</button>
+          <button type="button" class="ag-x" aria-label="${remove}" title="${remove}">✕</button></div>`;
       }).join('')}</div>` : ''}
       <div class="ag-btns">
         ${withIt.length ? '<button type="button" class="ag-btn link sm" data-act="manage">Manage in Agents</button>' : '<span class="ag-note">No agents</span>'}

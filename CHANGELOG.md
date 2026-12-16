@@ -3,8 +3,6 @@
 
 ## Unreleased
 
-- **AI agents in the login editor**: a login with no agent access shows “No agents” and a plus button. Choose an agent and confirm its permissions to grant access, or follow the setup instructions if none is connected. Removing the last grant restores the empty state.
-
 - **Login name from page title**: when saving a new login, OTPilot suggests the site's brand name from the page's `og:site_name`, `application-name` or `document.title` (top frame only; frames are skipped because same-site ≠ same-origin). The extractor splits on separators with or without spaces, strips generic auth/password-reset/step phrases, picks the best non-generic part (≤ 40 chars), preferring the one that matches the registrable domain’s brand label (not the public suffix), then falls back to the host. The title must stay on the exact origin across capture, offer and save; this also applies to the title from step 1 of a two-step sign-in. Frame captures use the top host. The save overlay shows the suggested name in an editable `.otpilot-save-name` input — Enter and Escape require `isTrusted` (synthetic page events are ignored), IME composition is guarded, a `_saving` flag prevents double-fire, and focus-trap handlers are blocked at window-capture and retired when the overlay closes. A CSS focus ring marks the input during keyboard navigation. "Save as new" (from an update offer) reveals the name input on the first click (hides the picker and Update button) and saves on the second. Names are `sanitizeTitle`-cleaned (C0/C1 controls, bidi marks stripped) throughout.
 
 - **Signed-out messaging**: when the user is signed out and has items saved on the browser (or was previously signed in), the Sync tab shows a contextual message instead of the generic "Cloud Sync" prompt. The heading reflects the reason: "Your session expired", "You signed out", or "You're signed out". The message names the item count and last email, and pre-fills the email field. The trial hint is hidden for accounts that already used a trial.
@@ -43,6 +41,8 @@
 - **Save offer after Chrome autofill + Enter**: pressing Enter from the username field now captures the login even on pages that don't fire a native form submit (a `type="button"` sign-in, or no `<form>`). Only that path is new: in a form OTPilot reads the controls the form owns (`form.elements`); without a form it walks up from the field to the nearest container holding exactly one password, sharing a submit control, and treats anything ambiguous (another form, a sibling panel) as a username step. Clicks, submits and Enter in a password field capture as before. A rejected password still isn't offered for saving while its form remains visible, even off-screen.
 
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
+
+- **AI agents in the login editor**: a login with no agent access shows “No agents” and a plus button. Choose an agent and confirm its permissions to grant access, or follow the setup instructions if none is connected. The picker and access rows show the agent's machine, plus its ID when name and machine match another agent. Removing the last grant restores the empty state.
 
 ### Web
 
