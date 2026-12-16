@@ -44,6 +44,8 @@
 
 - The Activity tab of the Agents view says how long activity is kept on the user's plan.
 
+- **AI agents in the login editor**: a login with no agent access shows “No agents” and a plus button. Choose an agent and confirm its permissions to grant access, or follow the setup instructions if none is connected. The picker and access rows show the agent's machine, plus its ID when name and machine match another agent. Removing the last grant restores the empty state.
+
 ### Web
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
