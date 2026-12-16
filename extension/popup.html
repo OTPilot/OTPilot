@@ -968,10 +968,14 @@
       display: block; font-size: 10px; color: var(--ink-4); margin-top: 1px;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-    /* No drill-down anymore — the menu stays visible alongside the content, so
-       neither the "enter" chevron nor the "back" button serve a purpose. */
+    /* The menu stays alongside the content; show a back arrow only for a
+       contextual visit from the login editor. */
     .settings-row-chevron { display: none; }
     .settings-back { display: none; }
+    #back-settings-autofill:not([hidden]) {
+      display: inline-flex; border: 0; background: none; padding: 2px;
+      color: var(--ink-2); cursor: pointer;
+    }
     .settings-subview-header { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
     .settings-subview-title { font-size: 13px; font-weight: 700; color: var(--ink-0); }
 
@@ -1904,7 +1908,7 @@
     <!-- Sub-view: Auto-fill & sign-in (popup.js AUTO_PREFS) -->
     <div id="settings-autofill-view" class="settings-subview" style="display:none">
       <div class="settings-subview-header">
-        <button class="settings-back" id="back-settings-autofill">
+        <button class="settings-back" id="back-settings-autofill" type="button" aria-label="Return to login" hidden>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
         <span class="settings-subview-title">Auto-fill &amp; sign-in</span>

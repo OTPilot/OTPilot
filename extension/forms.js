@@ -28,6 +28,8 @@
   let _dismissed = false;   // closed by the user: not again on this page
   let _checkedFor = null;   // the last field queried for login offers
   let _autoAskedFor = null; // the field already considered for auto sign-in
+  let _waitingForEvidence = null;
+  let _autoInterrupted = false;
   let _checking = false;
 
   // On screen: connected, enabled, with a size, not hidden.
@@ -289,7 +291,7 @@
   async function fill({ id, autoLogin }) {
     const fields = findFillFields();
     // A login picked from the offer wins over later sign-in evidence.
-    if (fields) _autoAskedFor = fields.password || fields.username;
+    if (fields) interruptAutoSignIn();
     // A username step gets the username only: the password waits for its page.
     const usernameOnly = !!fields && !fields.password;
     const targets = fields ? extraFields(fields.password || fields.username, fields.username, { filled: false }) : [];
@@ -393,7 +395,7 @@
   async function check() {
     if (_dismissed || _checking || !chrome.runtime?.id) return;
     const fields = findFillFields();
-    if (!fields) { _checkedFor = _autoAskedFor = null; _pageLogins = null; closeOverlay(); syncBadges(); return; }
+    if (!fields) { _checkedFor = _autoAskedFor = _waitingForEvidence = null; _pageLogins = null; closeOverlay(); syncBadges(); return; }
     const asked = fields.password || fields.username;
     const newOffer = asked !== _checkedFor;
     _checking = true;
@@ -407,11 +409,15 @@
       // The offer can be ready before the page reveals its sign-in button.
       // Recheck the live form even with cached logins, but ask the background
       // only once per field once we actually have sign-in evidence.
-      if (res.state === 'unlocked' && offered.logins.length && asked !== _autoAskedFor && !IN_FRAME && _launch !== true) {
+      _waitingForEvidence = null;
+      if (res.state === 'unlocked' && offered.logins.length && asked !== _autoAskedFor
+          && !IN_FRAME && !_autoInterrupted && !_launch) {
         const live = newOffer ? findFillFields() : fields;
-        if (live && (live.password || live.username) === asked && signInEvidence(live)) {
-          _autoAskedFor = asked;
-          if (await autoSignIn()) { closeOverlay(); return; }
+        if (live && (live.password || live.username) === asked) {
+          if (signInEvidence(live)) {
+            _autoAskedFor = asked;
+            if (await autoSignIn(live)) { closeOverlay(); return; }
+          } else _waitingForEvidence = live;
         }
       }
       if (!newOffer) return;
@@ -1011,7 +1017,7 @@
   // combobox says it's open (aria-expanded) — a second click on one that
   // didn't open would open it. DOM events only, from this world. → the key
   // the select must then hold (the pre-submit check), or null: no such label.
-  async function pickInComponent(el, { entries, host }, text) {
+  async function pickInComponent(el, { entries, host }, text, canFill) {
     const entry = entries.find(e => normText(e.label) === normText(text)) || entries.find(e => e.key === text);
     if (!entry) return null;
     if (el.value === entry.key) return entry.key;
@@ -1023,6 +1029,7 @@
     let option = find();
     for (const end = Date.now() + 500; !option && Date.now() < end;) {
       await new Promise(res => setTimeout(res, 25));
+      if (!canFill()) return null;
       option = find();
     }
     if (option) option.click();
@@ -1045,16 +1052,17 @@
   // Fills the background's `extras` ([{ index, value }] into `targets`):
   // selects first, then typed fields. → what was filled, for the pre-submit
   // check: [{ el, label, ok() }] (ok() false: not filled, or reverted).
-  async function fillExtras(targets, extras) {
+  async function fillExtras(targets, extras, canFill = () => true) {
     const done = [];
     const list = (Array.isArray(extras) ? extras : [])
       .filter(x => Number.isInteger(x?.index) && targets[x.index] && typeof x.value === 'string' && x.value)
       .map(x => ({ ...targets[x.index], value: x.value }));
     const selects = list.filter(t => t.el instanceof HTMLSelectElement);
     for (const { el, label, value } of selects) {
+      if (!canFill()) return done;
       const items = itemsList(el);
       if (items) {
-        const key = await pickInComponent(el, items, value);
+        const key = await pickInComponent(el, items, value, canFill);
         done.push({ el, label, ok: () => key !== null && el.isConnected && el.value === key });
         continue;
       }
@@ -1063,6 +1071,7 @@
     }
     if (selects.length) await twoFrames();
     for (const { el, label, value } of list.filter(t => !(t.el instanceof HTMLSelectElement))) {
+      if (!canFill()) return done;
       fillInputValue(el, value);
       done.push({ el, label, ok: () => el.isConnected && reads(el, value) });
     }
@@ -2075,7 +2084,9 @@
   // check again, so a login added meanwhile is offered without a reload.
   try {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area !== 'local' || !changes.vaultIndex || !chrome.runtime?.id) return;
+      if (area !== 'local' || !chrome.runtime?.id) return;
+      if (changes.autoSignInOnLoad && changes.autoSignInOnLoad.newValue !== true) interruptAutoSignIn();
+      if (!changes.vaultIndex) return;
       _pageLogins = null;
       _checkedFor = null;
       _answerState = null; // set up / locked / unlocked meanwhile
@@ -2088,8 +2099,41 @@
   // the sign-in form as they appear and submit them (not where auto-submit
   // is known to be rejected: there the click is left to the user). The
   // background releases the password once, so a rejected one never loops.
-  let _launch = null; // null: not asked yet; false: no launch; true: on
+  let _launch = null; // null: not asked yet; false: none; otherwise 'auto' or 'explicit'
   let _launchStep = ''; // the step already filled on this page
+  let _startingAutoLaunch = false;
+
+  function interruptAutoSignIn() {
+    if (IN_FRAME || _autoInterrupted) return;
+    _autoInterrupted = true;
+    _waitingForEvidence = null;
+    if (_launch === 'auto') _launch = false;
+    if (chrome.runtime?.id) chrome.runtime.sendMessage({ action: 'vaultCancelAutoSignIn' }).catch(() => {});
+  }
+
+  // A real edit or submit takes precedence over sign-in on load. Synthetic
+  // events from our fill (or the page) are not user intervention.
+  const manualSignIn = event => {
+    if (IN_FRAME || _autoInterrupted || !event.isTrusted || (event.type === 'keydown' && event.key !== 'Enter')) return;
+    const target = event.target;
+    if (event.type === 'click' ? !target.closest?.('button, input, [role="button"], [type="submit"]')
+      : !target.matches?.('input, select, textarea')) return;
+    if (event.type !== 'click' && target instanceof HTMLInputElement
+        && (target.type === 'password' || autocompleteOf(target).split(/\s+/).includes('username'))) {
+      interruptAutoSignIn();
+      return;
+    }
+    const fields = findFillFields();
+    if (!fields) return;
+    const field = fields.password || fields.username;
+    if (event.type === 'click') {
+      const button = fields.password ? passwordButtonFor(field) : signInButtonFor(field);
+      if (button && event.composedPath().includes(button)) interruptAutoSignIn();
+    } else if (target === fields.username || target === fields.password || (field.form && target.form === field.form)) {
+      interruptAutoSignIn();
+    }
+  };
+  for (const type of ['beforeinput', 'input', 'change', 'keydown', 'click']) document.addEventListener(type, manualSignIn, true);
   const launchFill = (step, targets = []) => chrome.runtime.sendMessage({
     action: 'vaultLaunchFill', step, ...(targets.length ? { fields: targets.map(t => t.desc) } : {}),
   }).catch(() => null);
@@ -2180,12 +2224,12 @@
   // before the click — one not holding exactly what was filled (emptied, or
   // a stale value the page put back) means the user checks it and signs in
   // themselves.
-  async function submitAfterFill(field, findButton, filled = []) {
-    // Settings' "Submit after filling" off, or a site that rejects the
-    // synthetic click: filled, the user signs in.
-    if (!(await shouldAutoSubmit(location.hostname.toLowerCase()))) return;
-    setTimeout(() => {
-      if (!chrome.runtime?.id) return;
+  function submitAfterFill(field, findButton, filled = [], canSubmit = () => true) {
+    setTimeout(async () => {
+      if (!chrome.runtime?.id || !canSubmit()) return;
+      // Settings' "Submit after filling" off, or a site that rejects the
+      // synthetic click: filled, the user signs in.
+      if (!(await shouldAutoSubmit(location.hostname.toLowerCase())) || !chrome.runtime?.id || !canSubmit()) return;
       const wrong = filled.find(f => !f.ok());
       if (wrong) { showToast(`Check ${wrong.label} before signing in`, false); return; }
       const button = field.isConnected ? findButton(field) : null;
@@ -2212,49 +2256,73 @@
     return all.length === 1 ? all[0] : host;
   }
 
+  // Keep the intended fields and their values across every asynchronous part
+  // of an automatic fill. Explicit launches may replace a remembered username.
+  function autoFormGuard(fields) {
+    const url = location.href;
+    const controls = [fields.username, fields.password].filter(Boolean).map(el => ({ el, form: el.form, value: el.value }));
+    const current = () => chrome.runtime?.id && !_autoInterrupted && location.href === url
+      && controls.every(({ el, form }) => isShown(el) && el.form === form)
+      && signInEvidence(fields);
+    const unchanged = () => {
+      if (!current() || !controls.every(({ el, value }) => el.value === value)) return false;
+      const live = findFillFields();
+      return live?.username === fields.username && live?.password === fields.password;
+    };
+    return { current, unchanged };
+  }
+
   async function continueLaunch() {
-    if (_launch === false || !chrome.runtime?.id) return;
+    if (_launch === false || _startingAutoLaunch || !chrome.runtime?.id) return false;
     if (_launch === null) {
       const res = await launchFill('probe');
-      // A stale startup probe must not overwrite an auto launch authorized
-      // while it was waiting for the background.
-      if (_launch === null) _launch = !!res?.ok;
+      if (_startingAutoLaunch) return false;
+      if (_launch === null) _launch = res?.ok ? (res.auto ? !_autoInterrupted && 'auto' : 'explicit') : false;
     }
-    if (!_launch) return;
-    const login = findLoginFields();
-    if (login && _launchStep !== 'password') {
-      _launchStep = 'password';
-      const targets = extraFields(login.password, login.username, { filled: false });
-      const res = await launchFill('password', targets);
-      if (!res?.ok) { _launch = false; return; }
-      _launch = false; // the launch ends with the password
-      _filling = true;
-      let done;
-      try {
-        done = await fillExtras(targets, res.extras);
-        if (login.username && res.username) { putUsername(login.username, res.username); done.push(filledCheck(login.username, res.username, 'your username', { username: true, loose: true })); }
-        fillInputValue(login.password, res.password);
-        done.push(filledCheck(login.password, res.password, 'your password'));
-      } finally { _filling = false; }
-      if (res.submit !== false) submitAfterFill(login.password, passwordButtonFor, done);
-      return;
+    if (!_launch) return false;
+    const fields = findFillFields();
+    if (!fields) return false;
+    const { username, password } = fields;
+    const step = password ? 'password' : 'username';
+    if (password ? _launchStep === step : _launchStep !== '') return false;
+    const field = password || username;
+    const findButton = password ? passwordButtonFor : signInButtonFor;
+    const auto = _launch === 'auto';
+    const guard = auto ? autoFormGuard(fields) : null;
+    if (auto && !guard.unchanged()) return false;
+    _launchStep = step;
+    const targets = extraFields(field, username, { filled: false });
+    const res = await launchFill(step, targets);
+    if (password) _launch = false; // the launch ends with the password
+    if (!res?.ok || res.auto !== auto) return false;
+    const usernameMatches = () => !username?.value || username.value.trim().toLowerCase() === String(res.username || '').trim().toLowerCase();
+    if (auto && (!guard.unchanged() || !usernameMatches() || password?.value)) {
+      interruptAutoSignIn();
+      return false;
     }
-    const step = !login && _launchStep === '' && findUsernameOnlyField();
-    if (step) {
-      const { field: userField } = step;
-      _launchStep = 'username';
-      const targets = extraFields(userField, userField, { filled: false });
-      const res = await launchFill('username', targets);
-      if (!res?.ok) return;
-      _filling = true;
-      let done;
-      try {
-        done = await fillExtras(targets, res.extras);
-        putUsername(userField, res.username);
-        done.push(filledCheck(userField, res.username, 'your username', { username: true, loose: true }));
-      } finally { _filling = false; }
-      if (res.submit !== false) submitAfterFill(userField, signInButtonFor, done);
+    _filling = true;
+    let done;
+    try {
+      done = await fillExtras(targets, res.extras, guard?.unchanged);
+      if (auto && !guard.unchanged()) { interruptAutoSignIn(); return false; }
+      if (username && res.username) {
+        putUsername(username, res.username);
+        done.push(filledCheck(username, res.username, 'your username', { username: true, loose: true }));
+      }
+      if (password) {
+        if (auto && (!guard.current() || !usernameMatches() || password.value)) { interruptAutoSignIn(); return false; }
+        fillInputValue(password, res.password);
+        done.push(filledCheck(password, res.password, 'your password'));
+      }
+    } finally { _filling = false; }
+    if (res.submit !== false) {
+      const canSubmit = auto ? () => {
+        const button = findButton(field);
+        return guard.current() && usernameMatches() && !!button && isVisible(button);
+      } : undefined;
+      submitAfterFill(field, findButton, done, canSubmit);
     }
+    return true;
   }
 
   // Settings → "Sign in when a sign-in page loads": the background decides
@@ -2271,29 +2339,48 @@
   const SIGNS_IN_OUTRIGHT = /\b(sign\s*in|log\s*in|login|log\s*on|iniciar|ingresar|acceder|entrar|connexion|se\s+connecter|anmelden|einloggen)\b/i;
   const DESTRUCTIVE = /\b(delete|remove|deactivate|disable|close\s+account|eliminar|borrar|desactivar|dar\s+de\s+baja|supprimer)\b/i;
   function signInEvidence(fields) {
-    if (!fields.password) return true;
-    const b = passwordButtonFor(fields.password);
+    const b = fields.password ? passwordButtonFor(fields.password) : signInButtonFor(fields.username);
     if (!b || !isVisible(b)) return false;
     const label = buttonLabel(b);
     if (DESTRUCTIVE.test(label) || NOT_SUBMIT.test(label) || NOT_SIGN_IN.test(label)) return false;
+    if (!fields.password) return findUsernameOnlyField()?.field === fields.username;
     return fields.username ? readsSignIn(b) : SIGNS_IN_OUTRIGHT.test(label);
   }
 
-  async function autoSignIn() {
+  async function autoSignIn(fields) {
+    const guard = autoFormGuard(fields);
+    _startingAutoLaunch = true;
     let res;
     try { res = await chrome.runtime.sendMessage({ action: 'vaultAutoSignIn' }); } catch { return false; }
+    finally { _startingAutoLaunch = false; }
     if (!res?.ok) return false;
-    // A new launch: its steps start over (an SPA showing its sign-in again
-    // after an earlier one filled the password on this document).
-    _launch = true;
+    if (res.auto && !guard.unchanged()) {
+      interruptAutoSignIn();
+      return false;
+    }
+    // A new launch: its steps start over (an SPA can show its sign-in again).
+    _launch = res.auto ? 'auto' : 'explicit';
     _launchStep = '';
-    await continueLaunch();
-    return true;
+    return continueLaunch();
   }
 
   // Sign-in forms often appear after load (SPAs, modals).
   let timer;
   const observer = new MutationObserver(records => {
+    // Class/style mutations are common (including on our own floating UI).
+    // Only react if one reveals the pending sign-in button, on that button
+    // or an ancestor. Ordinary DOM mutations still drive offers and badges.
+    const regular = records.some(r => r.attributeName !== 'class' && r.attributeName !== 'style');
+    if (!regular) {
+      const fields = _waitingForEvidence;
+      if (_dismissed || !fields) return;
+      const form = (fields.password || fields.username).form;
+      const nearby = records.filter(({ target }) => !target.closest(`[data-otpilot-ui], .${BADGE_CLASS}`)
+        && (!form || form.contains(target) || target.contains(form)));
+      if (!nearby.length || !signInEvidence(fields)) return;
+      const button = fields.password ? passwordButtonFor(fields.password) : signInButtonFor(fields.username);
+      if (!nearby.some(r => r.target.contains(button))) return;
+    }
     // A read-only password field's value when it first shows (see
     // isReadonlySignInPassword): right away, before the page can fill it.
     for (const r of records) {
@@ -2315,7 +2402,7 @@
   });
   observer.observe(document.documentElement, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ['hidden', 'disabled', 'type', 'aria-label'],
+    attributeFilter: ['hidden', 'disabled', 'type', 'aria-label', 'class', 'style'],
   });
   // A sign-in typed in a same-site frame of this page, now over.
   // `otpilotFrameCapture`: one was just typed there; this page's changes (the

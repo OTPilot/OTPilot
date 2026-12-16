@@ -68,6 +68,93 @@ test('on: a sign-in button that appears after the fields still triggers one fill
   await expect(site.locator('#result')).toHaveText('1:me@example.com:pw-123');
 });
 
+const hydrationForm = body => `<!doctype html><body>
+  <form><input type="email" name="email" autocomplete="username">
+  <input type="password" name="password" autocomplete="current-password">${body}</form>
+  <output id="count">0</output><script>
+  const form = document.querySelector('form');
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const count = document.querySelector('#count');
+    count.textContent = Number(count.textContent) + 1;
+    form.reset();
+  });
+  </script>`;
+async function hydrationPage(context, extensionId, html) {
+  await context.route('https://hydrate.example/**', route => route.fulfill({ contentType: 'text/html', body: html }));
+  await popupWith(context, extensionId, [{ ...nav, urls: 'hydrate.example' }], { autoSignInOnLoad: true, autoSubmit: true });
+  return context.newPage();
+}
+
+for (const attribute of ['class', 'style']) {
+  test(`on: a ${attribute}-only reveal of the existing submit button fills and submits once`, async ({ context, extensionId }) => {
+    const hidden = attribute === 'class' ? 'class="loading"' : 'style="display:none"';
+    const site = await hydrationPage(context, extensionId,
+      hydrationForm(`<style>.loading { display: none; }</style><div ${hidden}><button>Sign in</button></div>`));
+    await site.goto('https://hydrate.example/login');
+    await expect(site.locator('#otpilot-login-fill')).toBeVisible();
+    await site.locator('form div').evaluate((el, attr) => el.removeAttribute(attr), attribute);
+    await expect(site.locator('#count')).toHaveText('1');
+    // Subsequent style churn or the form returning to its initial state
+    // must not cause another attempt.
+    await site.locator('form div').evaluate(el => { el.style.opacity = '0.95'; });
+    await site.waitForTimeout(800);
+    await expect(site.locator('#count')).toHaveText('1');
+    await expect(site.locator('input[name="password"]')).toHaveValue('');
+  });
+}
+
+test('on: typing another account that enables the button wins over delayed auto sign-in', async ({ context, extensionId }) => {
+  const site = await hydrationPage(context, extensionId, hydrationForm('<button disabled>Sign in</button>') + `<script>
+    form.email.addEventListener('input', () => { form.querySelector('button').disabled = !form.email.value; });
+  </script>`);
+  await site.goto('https://hydrate.example/login');
+  await expect(site.locator('#otpilot-login-fill')).toBeVisible();
+  const username = site.locator('input[name="email"]');
+  await username.fill('other@example.com');
+  await expect(site.locator('form button')).toBeEnabled();
+  await site.waitForTimeout(850);
+  await expect(username).toHaveValue('other@example.com');
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
+  await expect(site.locator('#count')).toHaveText('0');
+});
+
+for (const edit of ['the user edits', 'the page replaces']) {
+  test(`on: ${edit} the username while the password reply is pending`, async ({ context, extensionId }) => {
+    const site = await hydrationPage(context, extensionId, hydrationForm('<button>Sign in</button>'));
+    const [worker] = context.serviceWorkers();
+    // Hold the worker just before replying to the password step.
+    await worker.evaluate(() => {
+      const touch = VaultLock.touch;
+      VaultLock.touch = async () => {
+        await new Promise(resolve => { globalThis.releaseLaunchReply = resolve; });
+        await touch();
+      };
+    });
+    await site.goto('https://hydrate.example/login');
+    await expect.poll(() => worker.evaluate(() => typeof globalThis.releaseLaunchReply)).toBe('function');
+    const username = site.locator('input[name="email"]');
+    if (edit === 'the user edits') await username.fill('other@example.com');
+    else await username.evaluate(el => { el.value = 'other@example.com'; });
+    await worker.evaluate(() => globalThis.releaseLaunchReply());
+    await site.waitForTimeout(850);
+    await expect(username).toHaveValue('other@example.com');
+    await expect(site.locator('input[name="password"]')).toHaveValue('');
+    await expect(site.locator('#count')).toHaveText('0');
+  });
+}
+
+test('on: an action that stops reading as sign-in during the fill is not clicked', async ({ context, extensionId }) => {
+  const site = await hydrationPage(context, extensionId, hydrationForm('<button>Sign in</button>') + `<script>
+    form.password.addEventListener('input', () => { form.querySelector('button').textContent = 'Delete account'; });
+  </script>`);
+  await site.goto('https://hydrate.example/login');
+  await expect(site.locator('input[name="password"]')).toHaveValue(nav.password);
+  await expect(site.locator('form button')).toHaveText('Delete account');
+  await site.waitForTimeout(850);
+  await expect(site.locator('#count')).toHaveText('0');
+});
+
 test('on: a two-step sign-in gets both steps', async ({ context, extensionId }) => {
   await popupWith(context, extensionId, [
     { name: 'Two step', email: 'two@example.com', secret: '', urls: `${SITE}/login-step1.html`, password: 'tw0-step' },
@@ -75,6 +162,21 @@ test('on: a two-step sign-in gets both steps', async ({ context, extensionId }) 
   const site = await context.newPage();
   await site.goto(`http://${SITE}/login-step1.html`);
   await expect(site).toHaveURL(/welcome\.html\?password=tw0-step/);
+});
+
+test('on: editing the filled username step also cancels the launch on the next page', async ({ context, extensionId }) => {
+  await popupWith(context, extensionId, [{ ...nav, urls: `${SITE}/login-step1.html` }],
+    { autoSignInOnLoad: true, autoSubmit: false });
+  const site = await context.newPage();
+  await site.goto(`http://${SITE}/login-step1.html`);
+  const username = site.locator('input[name="identifier"]');
+  await expect(username).toHaveValue(nav.email);
+  await username.fill('other@example.com');
+  await site.locator('form button').click();
+  await expect(site).toHaveURL(/login-step2\.html\?identifier=other%40example\.com/);
+  await expect(site.locator('#otpilot-login-fill')).toBeVisible();
+  await site.waitForTimeout(850);
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
 });
 
 test('on: a rejected password is not filled again', async ({ context, extensionId }) => {
@@ -251,6 +353,17 @@ test('login editor points to the disabled global switches without opting in or l
   await popup.locator('label.toggle', { has: popup.locator('#toggle-auto-submit') }).click();
   await popup.getByRole('button', { name: 'Back to login' }).click();
   await expect(status).toBeHidden();
+  for (const selector of ['#back-settings-autofill', '#nav-settings']) {
+    const title = popup.locator('#acc-detail .acc-name');
+    await title.fill(`Draft via ${selector}`);
+    const toggle = popup.locator('#acc-detail .acc-advanced label.toggle', { hasText: 'Submit after filling' });
+    await toggle.click();
+    const checked = await popup.locator('#acc-detail .acc-autologin').isChecked();
+    await popup.getByRole('button', { name: 'Auto-fill & sign-in settings' }).click();
+    await popup.locator(selector).click();
+    await expect(title).toHaveValue(`Draft via ${selector}`);
+    expect(await popup.locator('#acc-detail .acc-autologin').isChecked()).toBe(checked);
+  }
 });
 
 test('"Submit after filling" off: a picked login is filled, the user signs in', async ({ context, extensionId }) => {

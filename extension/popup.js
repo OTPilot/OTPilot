@@ -3544,7 +3544,11 @@ function planOtherItems(merged) {
   return { put, remove: [...current.keys()].filter(id => !kept.has(id)) };
 }
 
+let _loginSettingsReturn = false;
+const returnFromLoginSettings = () => showView('accounts', { resumeLogin: _loginSettingsReturn });
+
 function showView(view, opts = {}) {
+  _loginSettingsReturn = view === 'settings' && (opts.fromLogin === true || _loginSettingsReturn);
   if (typeof closeAgentsOverlays === 'function') closeAgentsOverlays(); // a sheet of the view being left
   if (view !== 'settings') { clearRevealedKey(); hideCsvExport(); }
   document.getElementById('home-view').style.display      = view === 'home'     ? '' : 'none';
@@ -3580,7 +3584,8 @@ function showView(view, opts = {}) {
   if (view === 'generate') renderGenerator();
   if (view === 'settings') {
     renderAutoPrefs();
-    document.getElementById('back-to-login').hidden = !opts.fromLogin;
+    document.getElementById('back-to-login').hidden = !_loginSettingsReturn;
+    document.getElementById('back-settings-autofill').hidden = !_loginSettingsReturn;
     showSettingsSubview(opts.fromLogin ? 'settings-autofill-view' : 'settings-list');
   }
 }
@@ -3642,8 +3647,11 @@ document.getElementById('row-settings-backup').addEventListener('click', () => s
 document.getElementById('back-settings-backup').addEventListener('click', () => showSettingsSubview('settings-list'));
 document.getElementById('back-settings-google-import').addEventListener('click', () => showSettingsSubview('settings-list'));
 document.getElementById('row-settings-autofill').addEventListener('click', () => showSettingsSubview('settings-autofill-view'));
-document.getElementById('back-settings-autofill').addEventListener('click', () => showSettingsSubview('settings-list'));
-document.getElementById('back-to-login').addEventListener('click', () => showView('accounts', { resumeLogin: true }));
+document.getElementById('back-settings-autofill').addEventListener('click', () => {
+  if (_loginSettingsReturn) returnFromLoginSettings();
+  else showSettingsSubview('settings-list');
+});
+document.getElementById('back-to-login').addEventListener('click', returnFromLoginSettings);
 
 document.getElementById('row-settings-password').addEventListener('click', async () => {
   ['change-pw-current', 'change-pw-new', 'change-pw-confirm', 'reveal-key-password'].forEach(id => document.getElementById(id).value = '');
@@ -3723,7 +3731,7 @@ document.getElementById('change-pw-submit').addEventListener('click', async () =
 });
 
 document.getElementById('nav-home').addEventListener('click',    () => showView('home'));
-document.getElementById('nav-settings').addEventListener('click', () => showView('accounts'));
+document.getElementById('nav-settings').addEventListener('click', returnFromLoginSettings);
 document.getElementById('nav-config').addEventListener('click',   () => showView('settings'));
 document.getElementById('nav-sync').addEventListener('click',     () => showView('sync'));
 document.getElementById('nav-generate').addEventListener('click', () => showView('generate'));
