@@ -653,11 +653,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'agentsNoticeClear') { document.getElementById('otpilot-agents-notice')?.remove(); return; }
   if (msg.action !== 'agentsNotice' || window.top !== window || !document.body) return;
-  showAgentsNotice(String(msg.text || ''));
+  showAgentsNotice(String(msg.text || ''), msg.activity === true);
   reply({ ok: true });
 });
 
-function showAgentsNotice(text) {
+function showAgentsNotice(text, activity) {
   document.getElementById('otpilot-agents-notice')?.remove();
   const el = makeOverlay('otpilot-agents-notice');
   el.innerHTML = `${OVERLAY_HEADER}
@@ -673,7 +673,7 @@ function showAgentsNotice(text) {
   el.querySelector('.otpilot-overlay-close').onclick = () => el.remove();
   el.querySelector('.otpilot-agents-review').addEventListener('click', e => {
     if (!e.isTrusted || !chrome.runtime?.id) return;
-    chrome.runtime.sendMessage({ action: 'agentsReview' }).catch(() => {});
+    chrome.runtime.sendMessage({ action: 'agentsReview', activity }).catch(() => {});
     el.remove();
   });
 }

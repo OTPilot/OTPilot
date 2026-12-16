@@ -53,7 +53,7 @@ const faqs = [
   },
   {
     q: "What can't it protect against?",
-    a: 'An approved agent acts with its account, so only allow what you would trust it with. A command an agent runs could print a secret on purpose: output is scrubbed (base64, hex, URL and JSON forms), which is not a guarantee. A sign-in leaves a session file in .otpilot/ on your computer. An agent with its own shell on your machine can read the MCP\'s stored key and open the copies you granted, without a log entry. And nothing protects a compromised machine.',
+    a: 'An approved agent acts with its account, so only allow what you would trust it with. A command an agent runs could print a secret on purpose: output is scrubbed (base64, hex, URL and JSON forms), which is not a guarantee. A sign-in leaves a live session file in a private folder under your home directory. An agent with its own shell on your machine can read the MCP\'s stored key and open the copies you granted, without a log entry. And nothing protects a compromised machine.',
   },
   {
     q: 'What happens if I leave a team, or the team plan is cancelled?',

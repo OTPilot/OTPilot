@@ -1,4 +1,7 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
 import { browserLogin } from '../src/browser.js'
@@ -362,6 +365,39 @@ describe('MCP server', () => {
     expect(wrong.text).toContain('"Nope key"')
     expect(opens).toHaveLength(1)
   })
+
+  it.skipIf(process.platform === 'win32')('returns local diagnostics and progress through the MCP transport', async ctx => {
+    try { await (await chromium.launch({ channel: 'chrome', headless: true })).close() } catch { ctx.skip() }
+    const secretMarker = 'PRIVATE_FIXTURE_MARKER'
+    const site = createServer((_req, res) => {
+      setTimeout(() => {
+        res.setHeader('content-type', 'text/html')
+        res.end(`<title>${secretMarker}</title><h1>Verify you are human</h1><p>${secretMarker}</p>`)
+      }, 5200)
+    })
+    await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
+    const home = mkdtempSync(join(tmpdir(), 'otpilot-feedback-'))
+    vi.stubEnv('HOME', home)
+    try {
+      const port = (site.address() as { port: number }).port
+      const { client, uses } = await connect([{ item: loginItem({ title: 'Acme', urls: [`127.0.0.1:${port}/`] }) }])
+      const progress: unknown[] = []
+      const r = await client.callTool({ name: 'browser_login', arguments: {
+        account: 'Acme', url: `127.0.0.1:${port}/${secretMarker}?private=${secretMarker}`, show_browser: false,
+      } }, undefined, { onprogress: p => { progress.push(p) } })
+      expect(r).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/Could not finish.*bot check/) }],
+        structuredContent: { stage: 'find_form', reason: 'captcha', duration_ms: expect.any(Number), visible_state: 'captcha', suggestion: expect.any(String) } })
+      expect(progress).toContainEqual(expect.objectContaining({ progress: 1, message: 'Opening the sign-in page.' }))
+      expect(uses).toMatchObject([{ action: 'login_attempt', detail: '127.0.0.1 · bot check' }])
+      expect(JSON.stringify({ r, progress, uses })).not.toContain(secretMarker)
+      await client.close()
+    } finally {
+      site.closeAllConnections()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   it('browser_login opens its account once, with its own use_id', async () => {
     const item = loginItem({ title: 'Acme', urls: ['127.0.0.1'] })

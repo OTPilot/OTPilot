@@ -77,7 +77,7 @@ export default function AgentsSection() {
             <p className="text-zinc-400 text-sm leading-relaxed">
               No OTPilot tool returns a secret. But an approved agent acts with its account, and a command it runs
               could print a secret: output is scrubbed (base64, hex, URL, JSON forms), which is not a guarantee. A
-              sign-in leaves a session file in .otpilot/. An agent with its own shell on your machine can read the MCP's stored key and open the copies you granted, without a log entry. Only allow what you would trust the agent with.
+              sign-in leaves a live session file in a private folder under your home directory. An agent with its own shell on your machine can read the MCP's stored key and open the copies you granted, without a log entry. Only allow what you would trust the agent with.
             </p>
           </div>
           <div className="flex flex-wrap gap-3">

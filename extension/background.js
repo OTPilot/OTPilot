@@ -10,7 +10,7 @@ importScripts(
   'vaultAccounts.js', 'cloudSync.js', 'vaultLock.js', 'vaultSync.js', 'vaultShares.js',
   // 2.1 AI agents: their copies follow what pages save (keys.js wraps them),
   // shared items too (vaultCollections.js re-reads a collection's).
-  'keys.js', 'vaultCollections.js', 'agents.js',
+  'keys.js', 'vaultCollections.js', 'agents.js', 'loginActivity.js',
 );
 
 // Per-item sync (/vault/items) from the worker: after a page saved or changed
@@ -2043,7 +2043,7 @@ async function handleResolveIcons(rawDomains, hints, prune) {
 // signed in is dropped instead of showing its count.
 const noticesAccount = async () => (await SupabaseAuth.getSession().catch(() => null))?.user?.id ?? null;
 
-async function refreshNotices() {
+async function refreshNotices(checkActivity = false) {
   const account = await noticesAccount();
   let data = { invites: [], notices: [] };
   try {
@@ -2072,8 +2072,8 @@ async function refreshNotices() {
   // (Signed out: neither — the next sign-in refreshes.)
   if (account && (agentsWaiting || agentsKnown)) chrome.alarms.create(AGENTS_ALARM, { periodInMinutes: agentsWaiting ? 0.5 : 1 });
   else chrome.alarms.clear(AGENTS_ALARM);
-  if (agentsWaiting) announceWaitingAgents();
-  else dropAgentsCard();
+  if (account && (agentsWaiting || (checkActivity && agentsKnown))) announceWaitingAgents();
+  else if (!account || !agentsKnown) dropAgentsCard();
   return data;
 }
 
@@ -2087,30 +2087,41 @@ async function refreshNotices() {
 const AGENTS_CARD = 'agentsCard'; // session: { ids: [announced], tabId, pending }
 function announceWaitingAgents() {
   return navigator.locks.request('otpilot-agents-announce', async () => {
+    const account = await noticesAccount();
+    if (!account) return;
     let data;
     try { data = await Agents.list(); } catch { return; }
+    if (await noticesAccount() !== account) return;
     const pending = (data.agents || []).filter(a => a.status === 'pending');
     const requests = data.requests || [];
-    const ids = [...pending.map(a => `a:${a.id}`), ...requests.map(r => `r:${r.id}`)];
+    const approvals = [...pending.map(a => `a:${a.id}`), ...requests.map(r => `r:${r.id}`)];
+    const interventions = LoginActivity.recentKeys(data.activity || []);
+    const ids = [...approvals, ...interventions];
     const { [AGENTS_CARD]: st = {} } = await chrome.storage.session.get(AGENTS_CARD);
-    // Only what still waits is remembered (an answered one never comes back).
-    const known = (st.ids || []).filter(id => ids.includes(id));
+    const known = st.account === account ? (st.ids || []).filter(id => ids.includes(id)) : [];
     if (!ids.length) { await dropAgentsCard(st); return; }
-    if (!ids.some(id => !known.includes(id))) {
-      await chrome.storage.session.set({ [AGENTS_CARD]: { ...st, ids: known } });
+    // Give a fresh approval priority over advice, without consuming the
+    // advice's dedupe key until the user actually gets a card for it.
+    const activity = !approvals.some(id => !known.includes(id));
+    const fresh = (activity ? interventions : approvals).filter(id => !known.includes(id));
+    if (!fresh.length) {
+      const tabId = st.visible?.some(id => ids.includes(id)) && st.account === account ? st.tabId : null;
+      if (tabId == null && st.tabId != null) chrome.tabs.sendMessage(st.tabId, { action: 'agentsNoticeClear' }, { frameId: 0 }).catch(() => {});
+      await chrome.storage.session.set({ [AGENTS_CARD]: { ...st, account, tabId, ids: known, pending: false } });
       return;
     }
-    // An open Agents view (the popup, or its window) shows the new one.
-    chrome.runtime.sendMessage({ action: 'agentsShow' }).catch(() => {});
-    const tabId = await showAgentsCard(agentsCardText(pending.length, requests.length));
+    // An open Agents approval window shows the new request.
+    if (!activity) chrome.runtime.sendMessage({ action: 'agentsShow' }).catch(() => {});
+    const text = activity ? 'An AI agent sign-in needs your attention. Check Activity in OTPilot.' : agentsCardText(pending.length, requests.length);
+    const tabId = await showAgentsCard(text, activity);
     // One card at a time: the one on an earlier tab goes, so none is left
     // behind saying something waits once it's answered.
     if (tabId != null && st.tabId != null && st.tabId !== tabId) {
       chrome.tabs.sendMessage(st.tabId, { action: 'agentsNoticeClear' }, { frameId: 0 }).catch(() => {});
     }
     await chrome.storage.session.set({ [AGENTS_CARD]: tabId == null
-      ? { ids: known, tabId: st.tabId ?? null, pending: true }
-      : { ids, tabId, pending: false } });
+      ? { account, ids: known, visible: st.visible || [], tabId: st.tabId ?? null, pending: true }
+      : { account, ids: [...known, ...fresh], visible: fresh, tabId, pending: false } });
   });
 }
 
@@ -2122,11 +2133,11 @@ function agentsCardText(pending, requests) {
 
 // The card on the active tab's page: its id, or null when that page can't
 // show it.
-async function showAgentsCard(text) {
+async function showAgentsCard(text, activity) {
   let tab;
   try { [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true }); } catch { return null; }
   if (!tab?.id || !/^https?:/.test(tab.url || '')) return null;
-  const res = await chrome.tabs.sendMessage(tab.id, { action: 'agentsNotice', text }, { frameId: 0 }).catch(() => null);
+  const res = await chrome.tabs.sendMessage(tab.id, { action: 'agentsNotice', text, activity }, { frameId: 0 }).catch(() => null);
   return res?.ok ? tab.id : null;
 }
 
@@ -2153,22 +2164,22 @@ chrome.tabs.onUpdated.addListener((_id, info, tab) => { if (info.status === 'com
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action !== 'agentsReview') return;
   if (!sender.tab || sender.frameId !== 0) { sendResponse(null); return; }
-  openAgentsPopup(sender.tab.windowId).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+  openAgentsPopup(sender.tab.windowId, msg.activity === true).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
   return true;
 });
 
-async function openAgentsPopup(windowId) {
-  await chrome.storage.session.set({ agentsOpen: Date.now() });
+async function openAgentsPopup(windowId, activity = false) {
+  await chrome.storage.session.set({ agentsOpen: Date.now(), agentsOpenActivity: activity });
   try {
     await chrome.action.openPopup(windowId != null ? { windowId } : undefined);
     return;
   } catch { /* fall back to a window */ }
-  await chrome.windows.create({ url: chrome.runtime.getURL('popup.html?view=agents&window=1'), type: 'popup', width: 620, height: 640, focused: true });
+  await chrome.windows.create({ url: chrome.runtime.getURL(`popup.html?view=agents&${activity ? 'activity=1' : 'window=1'}`), type: 'popup', width: 620, height: 640, focused: true });
 }
 
 const AGENTS_ALARM = 'otpilot-agents-waiting';
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === AGENTS_ALARM) refreshNotices();
+  if (alarm.name === AGENTS_ALARM) refreshNotices(true);
 });
 
 // AI agents' copies follow the vault on the poll alarm too — also for Free
@@ -2197,7 +2208,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   // Whether the account has agents is learnt again for the next one.
   chrome.storage.local.remove('agentsKnown');
   if (c.newValue) refreshNotices();
-  else { chrome.action.setBadgeText({ text: '' }); chrome.alarms.clear(AGENTS_ALARM); }
+  else { chrome.action.setBadgeText({ text: '' }); chrome.alarms.clear(AGENTS_ALARM); dropAgentsCard(); }
 });
 
 // ── Unlocking the web dashboard ──────────────────────────────────────────────

@@ -5843,14 +5843,16 @@ async function silentPullSync() {
   // Opened for an AI agent waiting: by the card on a page (`agentsOpen`, set
   // by the background a moment ago) or in its own window (?view=agents).
   // Read before the unlock, which can take its time.
-  const { agentsOpen } = await chrome.storage.session.get('agentsOpen');
-  if (agentsOpen) chrome.storage.session.remove('agentsOpen');
+  const { agentsOpen, agentsOpenActivity } = await chrome.storage.session.get(['agentsOpen', 'agentsOpenActivity']);
+  if (agentsOpen) chrome.storage.session.remove(['agentsOpen', 'agentsOpenActivity']);
   const fromAgentsCard = Date.now() - (agentsOpen || 0) < 30_000;
-  const forAgents = new URLSearchParams(location.search).get('view') === 'agents' || fromAgentsCard;
+  const params = new URLSearchParams(location.search);
+  const forAgents = params.get('view') === 'agents' || fromAgentsCard;
   const justAuthenticated = await initLock();
   await loadState();
   if (forAgents) {
-    if (fromAgentsCard) _agentsSel = { kind: 'waiting' };
+    if (params.get('activity') === '1' || (fromAgentsCard && agentsOpenActivity)) _agentsSel = { kind: 'activity' };
+    else if (fromAgentsCard) _agentsSel = { kind: 'waiting' };
     showView('agents');
   }
   await syncActiveIndexToUrl();

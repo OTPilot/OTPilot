@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
-import { browserLogin, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait } from '../src/browser.js'
+import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait } from '../src/browser.js'
 import { generateTOTP } from '../src/extension.js'
 import { loginItem } from './helpers.js'
 
@@ -80,6 +80,8 @@ beforeAll(async () => {
     if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
     // Vercel: the email first, then a code the site emailed (not the app's).
     if (url.pathname === '/recovery-help') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Enter a backup code if you cannot access your authenticator <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
+    if (url.pathname === '/manual-sms') return html('<h1>Check your phone</h1><p>We sent a code by text message.</p><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form><button>Use your authenticator app</button>')
+    if (url.pathname === '/username-decoys') return html('<form method="post" action="/user"><input type="submit" id="user-submit" value="Continue"><input type="button" name="email-button" value="Not a username"><input type="hidden" autocomplete="username"><input type="email" name="email"><button>Continue</button></form>')
     if (url.pathname === '/email-then-pass') return html('<form method="post" action="/email-code-manual"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code-manual') return html(`<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/email-code-ok"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form><script>setTimeout(() => { document.querySelector('input').value = '123456'; document.querySelector('form').requestSubmit() }, 1500)</script>`)
     if (url.pathname === '/email-code-ok') return html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
@@ -268,7 +270,7 @@ describe('browser_login', () => {
   it.each([null, { secret: SECRET }])('recognizes an emailed code even when no authenticator secret is granted (%j)', async (totp, ctx) => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}email-first`, outDir: tmpdir() })
-    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: 'email' })
     expect(r.note).toMatch(/do not save it in the vault/)
     expect(r.sent).toEqual([])
     expect(emailedCodePosts).toBe(0)
@@ -403,7 +405,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir: tmpdir(), show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
-    expect(r.note).toMatch(/API token in OTPilot/)
+    expect(r.note).toMatch(/sign in themselves/)
   }, 60_000)
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
@@ -468,13 +470,15 @@ describe('browser_login', () => {
     expect(r.note).toMatch(/bot check/)
   })
 
-  it('retries a bot check in a visible window, where it clears (or says there is no display)', async ctx => {
-    if (!browserOk || !windows) ctx.skip()
-    const display = process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bot-clears`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
-    if (display) expect(r.status).toBe('signed_in')
-    else expect(r.note).toMatch(/no display/)
-  }, 90_000)
+  it('does not reopen the browser automatically for a bot check', async ctx => {
+    if (!browserOk) ctx.skip()
+    const spy = vi.spyOn(chromium, 'launch')
+    try {
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir() })
+      expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' })
+      expect(spy.mock.calls.filter(([o]) => o?.headless === false)).toHaveLength(0)
+    } finally { spy.mockRestore() }
+  }, 30_000)
 
   it('in a visible window, waits for the person to get a turned-down submit through, then fills the code', async ctx => { // after the 20 s a submit gets
     if (!browserOk || !windows || process.platform === 'linux' && !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) ctx.skip()
@@ -515,13 +519,41 @@ describe('browser_login', () => {
     expect(autoSubmits).toBe(1)
   }, 40_000)
 
-  it('switches a 2FA step that shows a passkey first to the authenticator app (never SMS)', async ctx => {
+  it('leaves a passkey step and its alternate methods to the user', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}gh`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}gh`, outDir: tmpdir(), show: false })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', appVisible: false, sent: [] })
+    expect(r.note).toMatch(/authenticator app/)
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  it('leaves a delivered SMS code alone even with a visible authenticator option', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}manual-sms`, outDir: tmpdir() })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'sms', appVisible: true, sent: [] })
+    expect(r.needs).toBeUndefined()
+    expect(r.storageState).toBeUndefined()
+  })
+
+  it('distinguishes consent on the provider from an ordinary Allow button', async ctx => {
+    if (!browserOk) ctx.skip()
+    const browser = await chromium.launch({ channel: 'chrome', headless: true })
+    try {
+      const p = await browser.newPage()
+      await p.setContent('<h1>Review permissions</h1><button>Allow</button>')
+      expect(await humanStep(p, true, false)).toBe('oauth_consent')
+      expect(await humanStep(p, false, false)).toBeUndefined()
+      await p.setContent('<h1>Sign in</h1><button>Allow</button>')
+      expect(await humanStep(p, true, false)).toBeUndefined()
+    } finally { await browser.close() }
+  })
+
+  it('signs in at a saved bare localhost address and ignores username-like buttons and hidden fields', async ctx => {
+    if (!browserOk) ctx.skip()
+    const saved = base.replace('http://127.0.0.1:', 'localhost:') + 'username-decoys'
+    const r = await browserLogin(loginItem({ urls: [saved], totp: { secret: SECRET } }), { outDir: join(tmpdir(), `otpilot-local-${Date.now()}`) })
     expect(r.status).toBe('signed_in')
-    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
-    expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=signed-in')
-  }, 60_000)
+  }, 30_000)
 
   it('a code field on a page that doesn\'t read like 2FA is still a step it has no code for', async ctx => {
     if (!browserOk) ctx.skip()
@@ -529,12 +561,12 @@ describe('browser_login', () => {
     expect(r).toMatchObject({ status: 'needs_user', needs: '2fa' })
   }, 60_000)
 
-  it('a 2FA step it has no code for is not a sign-in, and says the code is missing', async ctx => {
+  it('does not request a TOTP permission for a passkey prompt', async ctx => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir: tmpdir(), show: false })
-    expect(r).toMatchObject({ status: 'needs_user', needs: '2fa' })
-    expect(r.note).toMatch(/no 2FA code.*save it in 2FA secret/)
-  }, 60_000)
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey' })
+    expect(r.needs).toBeUndefined()
+  }, 20_000)
 
   it('reports a rejected password instead of claiming success', async ctx => {
     if (!browserOk) ctx.skip()
@@ -558,12 +590,12 @@ describe('browser_login', () => {
       expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=cold')
     }, 60_000)
 
-    it('one that never answers is reported as such, submitted once, with a retry suggested', async ctx => {
+    it('one that never answers is reported as such, submitted once, without an automatic retry', async ctx => {
       if (!browserOk) ctx.skip()
       const started = Date.now()
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}hung`, outDir: tmpdir(), show: false })
       expect(r).toMatchObject({ status: 'needs_user', why: 'no_answer' })
-      expect(r.note).toMatch(/didn't answer.*again once/)
+      expect(r.note).toMatch(/didn't answer.*nothing was resubmitted/)
       expect(hungLogins).toBe(1)
       expect(Date.now() - started).toBeGreaterThanOrEqual(submitWait.busyMs)
     }, 60_000)
@@ -587,7 +619,7 @@ describe('browser_login', () => {
   it('says why a sign-in didn\'t finish: no form, a bot check (before or after sending)', async ctx => {
     if (!browserOk) ctx.skip()
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/API token in OTPilot/) })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/complete it in their own browser/) })
     const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, outDir: tmpdir(), show: false })
     expect(after).toMatchObject({ status: 'needs_user', why: 'bot_check' })
     expect(after.note).toMatch(/bot check.*once the sign-in was sent/)
@@ -595,32 +627,36 @@ describe('browser_login', () => {
 })
 
 describe('where browser_login saves sessions', () => {
-  it('in .otpilot/ of the working folder, else ~/.otpilot/sessions, else it says so (before signing in)', async () => {
-    const { mkdtempSync, chmodSync, rmSync, existsSync, statSync } = await import('node:fs')
-    const { sessionDir, NoSessionDir } = await import('../src/browser.js')
-    const { unexpected } = await import('../src/server.js')
-    const root = mkdtempSync(join(tmpdir(), 'otpilot-sessions-'))
-    const cwd = join(root, 'project'), home = join(root, 'home')
-    const { mkdirSync } = await import('node:fs')
-    mkdirSync(cwd); mkdirSync(home)
+  it.skipIf(process.platform === 'win32')('creates private home-only files and rejects symlinks and unsafe permissions', async () => {
+    const { mkdtempSync, mkdirSync, chmodSync, rmSync, statSync, symlinkSync, realpathSync } = await import('node:fs')
+    const { sessionDir, NoSessionDir, writeSession } = await import('../src/sessionFiles.js')
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'otpilot-sessions-')))
+    const home = join(root, 'home'), parent = join(home, '.otpilot'), target = join(root, 'target')
+    mkdirSync(home); mkdirSync(target, { mode: 0o700 })
     try {
-      expect(sessionDir(cwd, home)).toBe(join(cwd, '.otpilot'))
-      expect(statSync(join(cwd, '.otpilot')).mode & 0o777).toBe(0o700)
-      // A desktop app starting the MCP in a folder it can't write (an install folder, System32).
-      const locked = join(root, 'locked')
-      mkdirSync(locked); chmodSync(locked, 0o500)
-      expect(sessionDir(locked, home)).toBe(join(home, '.otpilot', 'sessions'))
-      expect(existsSync(join(locked, '.otpilot'))).toBe(false)
-      const lockedHome = join(root, 'locked-home')
-      mkdirSync(lockedHome); chmodSync(lockedHome, 0o500)
-      let err: unknown
-      try { sessionDir(locked, lockedHome) } catch (e) { err = e }
-      expect(err).toBeInstanceOf(NoSessionDir)
-      expect(unexpected(err)).toBe(true) // reported for support
-      chmodSync(locked, 0o700); chmodSync(lockedHome, 0o700)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+      expect(sessionDir(home)).toBe(join(parent, 'sessions'))
+      const dir = sessionDir(home)
+      const file = writeSession(dir, { cookies: [] })
+      expect(file).toMatch(/^.*[a-f0-9-]{36}\.json$/)
+      expect(statSync(dir).mode & 0o777).toBe(0o700)
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+      chmodSync(dir, 0o755)
+      expect(() => sessionDir(home)).toThrow(NoSessionDir)
+      rmSync(dir, { recursive: true }); symlinkSync(target, dir)
+      expect(() => sessionDir(home)).toThrow(NoSessionDir)
+      expect(() => writeSession(dir, {})).toThrow(NoSessionDir)
+      rmSync(parent, { recursive: true }); symlinkSync(target, parent)
+      expect(() => sessionDir(home)).toThrow(NoSessionDir)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('uses HTTP only for bare loopback addresses and preserves explicit HTTPS', () => {
+    expect(loginUrl('localhost:8000/')).toBe('http://localhost:8000/')
+    expect(loginUrl('localhost:443/')).toBe('http://localhost:443/')
+    expect(loginUrl('[::1]:8000/')).toBe('http://[::1]:8000/')
+    expect(loginUrl('https://localhost:8000/')).toBe('https://localhost:8000/')
+    expect(loginUrl('localhost.example:8000/')).toBe('https://localhost.example:8000/')
+    expect(loginUrl('server.local:8000/')).toBe('https://server.local:8000/')
   })
 })
 

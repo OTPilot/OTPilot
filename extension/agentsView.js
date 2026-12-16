@@ -763,9 +763,10 @@ function activityRowsHTML(items, withAgent) {
     day = label;
     const [cls, icon] = ACTION_STYLE[u.action] || ['', AG_I.pulse];
     const sub = [withAgent && (agentById(u.agent_id)?.name || 'An agent'), u.detail].filter(Boolean);
+    const help = LoginActivity.help(u);
     return `${head}<div class="ag-log"><span class="ag-ai ${cls}">${icon}</span>
       <span class="ag-grow"><span class="ag-t1">${esc(AGENT_ACTIONS[u.action] || u.action)}${u.item_id ? ` <b>${esc(itemTitle(u.item_id))}</b>` : ''}</span>
-      ${sub.length ? `<span class="ag-t2">${sub.map(esc).join(' · ')}</span>` : ''}</span>
+      ${sub.length ? `<span class="ag-t2">${sub.map(esc).join(' · ')}</span>` : ''}${help ? `<span class="ag-t2 ag-login-help">${esc(help)}</span>` : ''}</span>
       <time>${esc(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</time></div>`;
   }).join('');
 }

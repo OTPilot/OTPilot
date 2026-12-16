@@ -25,10 +25,11 @@ async function fakeWaiting(context, extensionId, agents) {
       ? new Response(JSON.stringify({ invites: [], notices: [], agents: { pending: __agents.agents.filter(x => x.status === 'pending').length, requests: __agents.requests.length } }))
       : realFetch(url);
     SupabaseAuth.getAccessToken = async () => 'token';
+    SupabaseAuth.getSession = async () => ({ user: { id: 'fixture-user' } });
     Agents.list = async () => structuredClone(__agents);
     return chrome.storage.session.remove(['agentsCard', 'agentsOpen']);
   }, agents);
-  const run = () => worker.evaluate(async () => { await refreshNotices(); await navigator.locks.request('otpilot-agents-announce', () => {}); });
+  const run = () => worker.evaluate(async () => { await refreshNotices(true); await navigator.locks.request('otpilot-agents-announce', () => {}); });
   return { worker, run };
 }
 
@@ -98,6 +99,35 @@ test("the card names nothing, and its Review opens OTPilot on what waits (a wind
   await card(site).getByRole('button', { name: 'Review in OTPilot' }).click();
   await expect.poll(() => popups(context).length).toBe(1);
   await worker.evaluate(() => chrome.action.setBadgeText({ text: '' }));
+});
+
+test('recent login intervention gives a generic, deduped Activity card, not an approval', async ({ context, extensionId }) => {
+  const use = { id: 'login-1', agent_id: 'ag1', item_id: 'private-item', action: 'login_attempt',
+    detail: 'private.example · the site sent a code by email or SMS', created_at: new Date().toISOString() };
+  const { worker, run } = await fakeWaiting(context, extensionId, {
+    agents: [{ id: 'ag1', status: 'active', name: 'Secret Bot', grants: [] }], requests: [], activity: [use],
+  });
+  const site = await context.newPage();
+  await site.goto(`${SITE}/blank.html`);
+  await site.bringToFront();
+  await run();
+  await expect(card(site)).toContainText('An AI agent sign-in needs your attention. Check Activity in OTPilot.');
+  await expect(card(site)).not.toContainText(/private|Secret Bot|email or SMS/);
+  expect(await worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('');
+  await card(site).locator('.otpilot-overlay-close').click();
+  await worker.evaluate(() => { __agents.activity.unshift({ ...__agents.activity[0], id: 'login-2' }); });
+  await run();
+  await expect(card(site)).toHaveCount(0);
+  // Another login needs attention: Review goes to Activity, not Requests.
+  await worker.evaluate(() => {
+    chrome.action.openPopup = async () => { throw new Error('test popup fallback'); };
+    __agents.activity.unshift({ ...__agents.activity[0], id: 'login-3', item_id: 'other' });
+  });
+  await run();
+  await card(site).getByRole('button', { name: 'Review in OTPilot' }).click();
+  await expect.poll(() => context.pages().some(p => p.url().includes('popup.html?view=agents&activity=1'))).toBe(true);
+  const page = context.pages().find(p => p.url().includes('popup.html?view=agents&activity=1'));
+  expect(await page.evaluate(use => LoginActivity.help(use), use)).toMatch(/complete the email or SMS step yourself/);
 });
 
 test("a page that can't show the card: the next one the user switches to does", async ({ context, extensionId }) => {

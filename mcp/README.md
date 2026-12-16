@@ -100,6 +100,8 @@ otpilot-mcp disconnect [--profile p]   # forget the credentials here (revoke it 
 otpilot-mcp [serve] [--profile p]      # the MCP server (stdio) — what your agent runs
 ```
 
-`browser_login` uses your installed Google Chrome (or Edge); without one, run `npx playwright install chromium`. Sessions are saved to `.otpilot/` in the working directory: keep it out of git.
+`browser_login` uses your installed Google Chrome (or Edge); without one, run `npx playwright install chromium`. Live sessions are saved only in `~/.otpilot/sessions` (directory `0700`, files `0600`), never in the working directory. Delete them when done. If OTPilot cannot verify a user-only folder (including platforms without verifiable POSIX modes, such as Windows), it refuses before opening the grant. It does not move or delete old session files from working directories.
+
+Clients that request MCP progress receive periodic updates during approval and browser waits. Failed sign-ins still return text, plus local `structuredContent`: `stage`, `reason`, `duration_ms`, `visible_state` and `suggestion`. These fields contain no page content, URLs, credentials or file paths. Email/SMS delivery, passkeys, human checks and provider consent are for the user. Headless sign-ins stop at an identified manual step; an explicitly visible sign-in on a machine with a display may briefly wait and signal what the user needs to do. OTPilot never reopens a blocked login or switches verification methods automatically. If detected, an authenticator option can be suggested. Agents → Activity explains the existing failure reason; a recent manual intervention can show a generic card in the extension's existing notice poll.
 
 License: GPL-3.0. Source: [github.com/OTPilot/OTPilot](https://github.com/OTPilot/OTPilot/tree/main/mcp).
