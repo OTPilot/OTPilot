@@ -286,10 +286,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(opts => launch({ ...opts, headless: true }))
+    // Run the visible-mode state machine even on CI; the stub always launches headless.
+    vi.stubEnv('DISPLAY', ':fixture')
     try {
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, outDir: join(tmpdir(), `otpilot-email-${Date.now()}`), show: true })
       expect(r.status).toBe('signed_in')
-    } finally { stub.mockRestore() }
+    } finally { stub.mockRestore(); vi.unstubAllEnvs() }
   }, 60_000)
 
   it('never puts a TOTP into a recovery-code prompt', async ctx => {
@@ -330,6 +332,7 @@ describe('browser_login', () => {
       })
       return browser
     })
+    if (manual) vi.stubEnv('DISPLAY', ':fixture')
     try {
       const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
         url: `${host}/login`, outDir: join(tmpdir(), `otpilot-recovery-${Date.now()}`), show: manual, npmRecovery: manual || outcome === 'npm no opt-in' ? undefined : getCode,
@@ -344,7 +347,7 @@ describe('browser_login', () => {
       if (outcome === 'npm no opt-in') expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
       if (outcome === 'success' || outcome === 'manual') expect(r.status).toBe('signed_in')
       else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
-    } finally { stub.mockRestore() }
+    } finally { stub.mockRestore(); if (manual) vi.unstubAllEnvs() }
   }, 40_000)
 
   it('with a provider allowed, uses it before filling a username-first form', async ctx => {
