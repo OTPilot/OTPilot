@@ -352,7 +352,9 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
 async function authenticatorField(field: Locator): Promise<boolean> {
   return field.evaluate(el => {
     if (!(el instanceof HTMLInputElement)) return false
-    const mentionsApp = /authenticator(?: app)?|authentication app|verification app|code from (?:an?|your|the) app|\btotp\b/i
+    const app = /^(?:(?:use|open) (?:your|the) )?(?:authenticator|authentication|verification) app[.!]?$/i
+    const appCode = /\b(?:authenticator(?: app)?|authentication app|verification app)[ -]+(?:code|otp)\b|\bcode from (?:an?|your|the) (?:authenticator(?: app)?|authentication app|verification app|app)\b|\btotp\b/i
+    const elsewhere = /\b(?:not|can['’]t|couldn['’]t|don['’]t|unable|instead|alternative|another|different)\b/i
     const shows = (x: HTMLElement) => x.getClientRects().length > 0 && getComputedStyle(x).visibility === 'visible'
     const text = (x: HTMLElement) => {
       const walker = document.createTreeWalker(x, NodeFilter.SHOW_TEXT, { acceptNode(node) {
@@ -371,7 +373,7 @@ async function authenticatorField(field: Locator): Promise<boolean> {
     const hints = [document.title.slice(0, 250), el.getAttribute('aria-label'), el.placeholder,
       ...refs('aria-labelledby'), ...refs('aria-describedby'), ...labels, ...headers]
     return [el.id, el.name].some(s => /^(?:app[_-]?)?totp(?:[_-]?code)?$/i.test(s))
-      || hints.some(s => s && !/\b(?:try|use) (?:another|a different)\b/i.test(s) && mentionsApp.test(s))
+      || hints.some(s => s && !elsewhere.test(s) && (app.test(s.trim()) || appCode.test(s)))
   }, undefined, { timeout: 1000 }).catch(() => false)
 }
 

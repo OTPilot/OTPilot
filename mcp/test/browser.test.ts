@@ -83,7 +83,7 @@ beforeAll(async () => {
     if (url.pathname === '/manual-sms') return html('<p>We sent a code by text message. <button>Resend</button></p><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form><button>Use your authenticator app</button>')
     if (url.pathname === '/title-email') return html('<script>document.title = "Check your email"</script><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form>')
     if (url.pathname === '/verify-ambiguous') return html(data
-      ? '<h1>Verification code</h1><form method="post" action="/email-code-ok"><label>Enter your code <input name="otp" autocomplete="one-time-code"></label><button>Verify</button></form><button>Use your authenticator app</button>'
+      ? '<h1>Verification code</h1><h2>Can’t use your authenticator app?</h2><form method="post" action="/email-code-ok"><label>Enter your code <input name="otp" autocomplete="one-time-code"></label><button>Verify</button></form><button>Use your authenticator app</button>'
       : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
     if (url.pathname === '/username-decoys') return html('<form method="post" action="/user"><input type="submit" id="user-submit" value="Continue"><input type="button" name="email-button" value="Not a username"><input type="hidden" autocomplete="username"><input type="email" name="email"><button>Continue</button></form>')
     if (url.pathname === '/email-then-pass') return html('<form method="post" action="/email-code-manual"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
