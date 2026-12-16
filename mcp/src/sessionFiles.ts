@@ -1,7 +1,8 @@
 import { accessSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { windowsSessionFiles } from './windowsSessionFiles.js'
 
 export class NoSessionDir extends Error {
   name = 'NoSessionDir'
@@ -9,8 +10,6 @@ export class NoSessionDir extends Error {
 }
 
 function privateDirectory(dir: string, create: boolean) {
-  // Node's mode bits do not enforce user-only ACLs on Windows. Do not silently
-  // store a session there with permissions we cannot verify.
   const uid = process.getuid?.()
   if (uid === undefined) throw new NoSessionDir()
   if (create) try { mkdirSync(dir, { mode: 0o700 }) } catch (e) {
@@ -24,6 +23,11 @@ function privateDirectory(dir: string, create: boolean) {
 /** Validate before opening grants. No fallback to a repo, temp dir or symlink. */
 export function sessionDir(home = homedir()): string {
   try {
+    if (process.platform === 'win32') {
+      const root = resolve(home)
+      windowsSessionFiles(root)
+      return join(root, '.otpilot', 'sessions')
+    }
     // Resolve the OS-provided home (which can itself use a system alias), not
     // anything underneath it. Its children can't be replaced by other users.
     const root = realpathSync(home)
@@ -42,6 +46,12 @@ export function writeSession(dir: string, state: unknown): string {
   // passing their own private output directory. Refuse symlinks at either end.
   try {
     const parent = dirname(dir)
+    if (process.platform === 'win32') {
+      if (basename(parent) !== '.otpilot' || basename(dir) !== 'sessions') throw new NoSessionDir()
+      const name = `${randomUUID()}.json`
+      windowsSessionFiles(dirname(parent), name, JSON.stringify(state))
+      return join(dir, name)
+    }
     if (basename(parent) === '.otpilot') privateDirectory(parent, false)
     privateDirectory(dir, true)
     const file = join(dir, `${randomUUID()}.json`)

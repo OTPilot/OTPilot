@@ -80,7 +80,11 @@ beforeAll(async () => {
     if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
     // Vercel: the email first, then a code the site emailed (not the app's).
     if (url.pathname === '/recovery-help') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Enter a backup code if you cannot access your authenticator <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
-    if (url.pathname === '/manual-sms') return html('<h1>Check your phone</h1><p>We sent a code by text message.</p><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form><button>Use your authenticator app</button>')
+    if (url.pathname === '/manual-sms') return html('<p>We sent a code by text message. <button>Resend</button></p><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form><button>Use your authenticator app</button>')
+    if (url.pathname === '/title-email') return html('<script>document.title = "Check your email"</script><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form>')
+    if (url.pathname === '/verify-ambiguous') return html(data
+      ? '<h1>Verification code</h1><form method="post" action="/email-code-ok"><label>Enter your code <input name="otp" autocomplete="one-time-code"></label><button>Verify</button></form><button>Use your authenticator app</button>'
+      : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
     if (url.pathname === '/username-decoys') return html('<form method="post" action="/user"><input type="submit" id="user-submit" value="Continue"><input type="button" name="email-button" value="Not a username"><input type="hidden" autocomplete="username"><input type="email" name="email"><button>Continue</button></form>')
     if (url.pathname === '/email-then-pass') return html('<form method="post" action="/email-code-manual"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code-manual') return html(`<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/email-code-ok"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form><script>setTimeout(() => { document.querySelector('input').value = '123456'; document.querySelector('form').requestSubmit() }, 1500)</script>`)
@@ -530,13 +534,72 @@ describe('browser_login', () => {
     expect(r.storageState).toBeUndefined()
   }, 20_000)
 
-  it('leaves a delivered SMS code alone even with a visible authenticator option', async ctx => {
+  it.each([['manual-sms', 'sms', true], ['title-email', 'email', false]] as const)(
+    'never sends a TOTP or asks for one on %s', async (path, step, appVisible, ctx) => {
+      if (!browserOk) ctx.skip()
+      for (const totp of [{ secret: SECRET }, null]) {
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir: tmpdir() })
+        expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, appVisible, sent: [] })
+        expect(r.needs).toBeUndefined()
+        expect(r.storageState).toBeUndefined()
+      }
+    }, 20_000,
+  )
+
+  it('does not request a TOTP permission for an ambiguous code field next to an authenticator alternative', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}manual-sms`, outDir: tmpdir() })
-    expect(r).toMatchObject({ status: 'needs_user', intervention: 'sms', appVisible: true, sent: [] })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}verify-ambiguous`, outDir: tmpdir() })
+    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
     expect(r.needs).toBeUndefined()
     expect(r.storageState).toBeUndefined()
-  })
+  }, 20_000)
+
+  it.each([
+    ['passkey', 'confirmed'], ['passkey', 'no evidence'], ['passkey', 'outside grant'],
+    ['oauth_consent', 'confirmed'], ['oauth_consent', 'no evidence'], ['oauth_consent', 'still at provider'],
+  ] as const)('manual %s landing: %s', async (step, outcome, ctx) => {
+    if (!browserOk) ctx.skip()
+    const app = 'https://app.example'
+    const provider = 'https://accounts.google.com'
+    const dest = outcome === 'outside grant' ? 'https://other.example' : outcome === 'still at provider' ? provider : app
+    const sso = step === 'oauth_consent' ? [{ provider: 'google' as const, item: loginItem({ urls: [provider] }) }] : undefined
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
+        const context = await newContext(opts)
+        await context.route('**/*', async route => {
+          const url = new URL(route.request().url())
+          const send = (body: string, cookie?: string) => route.fulfill({ contentType: 'text/html', body: page(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
+          if (url.pathname === '/login' && sso) return send(`<a href="${provider}/consent">Sign in with Google</a>`)
+          if (url.pathname === '/login' || url.pathname === '/consent') return send(
+            `${sso ? '<h1>Review permissions</h1><button>Allow</button>' : '<h1>Sign in with a passkey</h1>'}
+            <script>setTimeout(() => location.href = ${JSON.stringify(`${dest}/landing`)}, 1400)</script>`,
+            sso ? 'providerFixture=1; Path=/; Secure' : undefined,
+          )
+          if (url.pathname === '/landing') return send(outcome === 'no evidence' ? '<h1>Welcome</h1>' : '<a href="/logout">Sign out</a>', 'appFixture=1; Path=/; Secure')
+          return route.abort()
+        })
+        return context
+      })
+      return browser
+    })
+    vi.stubEnv('DISPLAY', ':fixture')
+    try {
+      const r = await browserLogin(loginItem({ urls: [app] }), { url: `${app}/login`,
+        outDir: join(tmpdir(), `otpilot-manual-${Date.now()}`), show: true, sso })
+      if (outcome === 'confirmed') {
+        expect(r).toMatchObject({ status: 'signed_in', sent: [] })
+        expect(r.why).toBeUndefined()
+        const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+        expect(state.cookies.map((c: { name: string }) => c.name)).toEqual(['appFixture'])
+      } else {
+        expect(r).toMatchObject({ status: 'needs_user', intervention: step, sent: [] })
+        expect(r.storageState).toBeUndefined()
+      }
+    } finally { stub.mockRestore(); vi.unstubAllEnvs() }
+  }, 15_000)
 
   it('distinguishes consent on the provider from an ordinary Allow button', async ctx => {
     if (!browserOk) ctx.skip()
@@ -558,10 +621,10 @@ describe('browser_login', () => {
     expect(r.status).toBe('signed_in')
   }, 30_000)
 
-  it('a code field on a page that doesn\'t read like 2FA is still a step it has no code for', async ctx => {
+  it('asks for permission only when the code field identifies the authenticator', async ctx => {
     if (!browserOk) ctx.skip()
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: base, outDir: tmpdir(), show: false })
-    expect(r).toMatchObject({ status: 'needs_user', needs: '2fa' })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa' })
   }, 60_000)
 
   it('does not request a TOTP permission for a passkey prompt', async ctx => {

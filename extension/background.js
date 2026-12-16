@@ -2100,12 +2100,14 @@ function announceWaitingAgents() {
     const { [AGENTS_CARD]: st = {} } = await chrome.storage.session.get(AGENTS_CARD);
     const known = st.account === account ? (st.ids || []).filter(id => ids.includes(id)) : [];
     if (!ids.length) { await dropAgentsCard(st); return; }
-    // Give a fresh approval priority over advice, without consuming the
-    // advice's dedupe key until the user actually gets a card for it.
-    const activity = !approvals.some(id => !known.includes(id));
-    const fresh = (activity ? interventions : approvals).filter(id => !known.includes(id));
+    // Keep approval priority on every poll until all approvals are resolved.
+    // Don't consume an Activity key until its card actually reached a tab.
+    const activity = approvals.length === 0;
+    const eligible = activity ? interventions : approvals;
+    const fresh = eligible.filter(id => !known.includes(id));
+    const previousTab = st.account === account && st.visible?.some(id => eligible.includes(id)) ? st.tabId : null;
     if (!fresh.length) {
-      const tabId = st.visible?.some(id => ids.includes(id)) && st.account === account ? st.tabId : null;
+      const tabId = previousTab;
       if (tabId == null && st.tabId != null) chrome.tabs.sendMessage(st.tabId, { action: 'agentsNoticeClear' }, { frameId: 0 }).catch(() => {});
       await chrome.storage.session.set({ [AGENTS_CARD]: { ...st, account, tabId, ids: known, pending: false } });
       return;
@@ -2116,11 +2118,11 @@ function announceWaitingAgents() {
     const tabId = await showAgentsCard(text, activity);
     // One card at a time: the one on an earlier tab goes, so none is left
     // behind saying something waits once it's answered.
-    if (tabId != null && st.tabId != null && st.tabId !== tabId) {
+    if (st.tabId != null && (tabId == null ? previousTab == null : st.tabId !== tabId)) {
       chrome.tabs.sendMessage(st.tabId, { action: 'agentsNoticeClear' }, { frameId: 0 }).catch(() => {});
     }
     await chrome.storage.session.set({ [AGENTS_CARD]: tabId == null
-      ? { account, ids: known, visible: st.visible || [], tabId: st.tabId ?? null, pending: true }
+      ? { account, ids: known, visible: previousTab == null ? [] : st.visible || [], tabId: previousTab ?? null, pending: true }
       : { account, ids: [...known, ...fresh], visible: fresh, tabId, pending: false } });
   });
 }

@@ -371,7 +371,8 @@ export function buildServer(ctx: Ctx): McpServer {
       try { if (item.urls[0]) caption = new URL(loginUrl(item.urls[0])).hostname } catch { /* use the generic label */ }
       await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption)
       const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
-      const more = result.needs === '2fa' ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
+      const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
+        ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
       if (result.status === 'signed_in') return text(redact(`Signed in to the website.\nSession: ${result.storageState}\nLoad it with Playwright: browser.newContext({ storageState: ${JSON.stringify(result.storageState)} }). Keep this live session private and delete it when done.`, secrets))
       return { ...fail(redact(`Could not finish signing in: ${result.note}${more}`, secrets)),
         structuredContent: loginDiagnostic(stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }

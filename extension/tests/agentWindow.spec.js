@@ -130,6 +130,29 @@ test('recent login intervention gives a generic, deduped Activity card, not an a
   expect(await page.evaluate(use => LoginActivity.help(use), use)).toMatch(/complete the email or SMS step yourself/);
 });
 
+test('approval keeps priority over recent Activity across polls; resolving it shows Activity once', async ({ context, extensionId }) => {
+  const { worker, run } = await fakeWaiting(context, extensionId, {
+    agents: [{ id: 'ag1', status: 'active', grants: [] }],
+    requests: [{ id: 'rq1', agent_id: 'ag1', item_id: null }],
+    activity: [{ id: 'use1', agent_id: 'ag1', item_id: 'item', action: 'login_attempt',
+      detail: 'example.test · bot check', created_at: new Date().toISOString() }],
+  });
+  const site = await context.newPage();
+  await site.goto(`${SITE}/blank.html`);
+  await site.bringToFront();
+  await run();
+  await expect(card(site)).toContainText('asking to use an account');
+  await card(site).locator('.otpilot-overlay-close').click();
+  await run();
+  await expect(card(site)).toHaveCount(0);
+  await worker.evaluate(() => { __agents.requests = []; });
+  await run();
+  await expect(card(site)).toContainText('Check Activity in OTPilot');
+  await card(site).locator('.otpilot-overlay-close').click();
+  await run();
+  await expect(card(site)).toHaveCount(0);
+});
+
 test("a page that can't show the card: the next one the user switches to does", async ({ context, extensionId }) => {
   const { run } = await fakeWaiting(context, extensionId, { agents: [{ id: 'ag1', status: 'pending', public_key: '', grants: [] }], requests: [] });
   const site = await context.newPage();
