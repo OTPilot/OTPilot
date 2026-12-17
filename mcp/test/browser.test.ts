@@ -23,6 +23,8 @@ let ssoPages = 0
 let ssoPosts = 0
 let googleClicks = 0
 let emailedCodePosts = 0
+let maskedDeliveryWrites = 0
+let usernameSteps = 0
 let bankPosts = 0
 let signups = 0
 let coldLogins = 0
@@ -96,6 +98,28 @@ beforeAll(async () => {
     if (Object.hasOwn(deliveryFields, url.pathname)) return html(data
       ? `<form method="post" action="/email-code-ok">${deliveryFields[url.pathname]}<button>Verify</button></form>`
       : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
+    if (url.pathname === '/masked-email-after-username' && req.method === 'GET') return html(
+      '<form method="post"><input name="email" type="email" autocomplete="username"><button>Next</button></form>')
+    if (url.pathname === '/masked-email-after-username' || url.pathname === '/masked-sms') {
+      if (form.get('email') === 'ops@acme.io') usernameSteps++
+      const hint = url.pathname === '/masked-sms' ? 'placeholder="SMS passcode"' : 'aria-label="Email verification code"'
+      return html(`<form method="post" action="/delivery-write" onsubmit="navigator.sendBeacon('/delivery-write'); return false">
+        <input type="password" name="pw" ${hint} oninput="navigator.sendBeacon('/delivery-write')"><button>Verify</button></form>`)
+    }
+    if (url.pathname === '/delivery-write') { maskedDeliveryWrites++; return html('unexpected write') }
+    const phoneHints: Record<string, string> = {
+      '/phone-app': 'Enter the code from your authenticator app on your phone',
+      '/phone-app-label': 'Authenticator app on your phone',
+      '/phone-sms': 'Enter the code from your authenticator app on your phone or the code sent by SMS',
+      '/phone-ambiguous': 'Enter the verification code on your phone',
+    }
+    if (Object.hasOwn(phoneHints, url.pathname)) {
+      const app = url.pathname.startsWith('/phone-app')
+      const input = `<input name="code" autocomplete="one-time-code" aria-label="${phoneHints[url.pathname]}" ${app ? '' : `oninput="navigator.sendBeacon('/delivery-write')"`}>`
+      return html(data
+        ? `<form method="post" action="${app ? '/otp' : '/delivery-write'}">${input}<button>Verify</button></form>`
+        : '<form method="post"><input name="pw" type="password" aria-label="Email account password"><button>Sign in</button></form>')
+    }
     if (url.pathname === '/verify-ambiguous') return html(data
       ? '<h1>Verification code</h1><h2>Can’t use your authenticator app?</h2><form method="post" action="/email-code-ok"><label>Enter your code <input name="otp" autocomplete="one-time-code"></label><button>Verify</button></form><button>Use your authenticator app</button>'
       : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
@@ -566,6 +590,50 @@ describe('browser_login', () => {
         expect(r.needs).toBeUndefined()
         expect(r.storageState).toBeUndefined()
       }
+    }, 20_000,
+  )
+
+  it.each([['masked-sms', 'sms', 0], ['masked-email-after-username', 'email', 1]] as const)(
+    'does not fill or submit a masked delivery field on %s', async (path, step, usernames, ctx) => {
+      if (!browserOk) ctx.skip()
+      const writesBefore = maskedDeliveryWrites
+      const usernamesBefore = usernameSteps
+      for (const totp of [{ secret: SECRET }, null]) {
+        const progress = vi.fn()
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir, progress })
+        expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
+        expect(r.needs).toBeUndefined()
+        expect(r.storageState).toBeUndefined()
+        expect(progress.mock.calls.flat()).not.toContain('password')
+        expect(progress.mock.calls.flat()).not.toContain('authenticator')
+      }
+      expect(usernameSteps - usernamesBefore).toBe(usernames * 2)
+      expect(maskedDeliveryWrites).toBe(writesBefore)
+    }, 20_000,
+  )
+
+  it.each(['phone-app', 'phone-app-label'])('recognizes an authenticator app on a phone as an authenticator, not SMS: %s', async (path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const opts = { url: `${base}${path}`, outDir }
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), opts)
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+    const missing = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), opts)
+    expect(missing).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa' })
+    expect(missing.intervention).toBeUndefined()
+  }, 20_000)
+
+  it.each([['phone-sms', 'sms'], ['phone-ambiguous', 'delivered_code']] as const)(
+    'leaves %s to the user even if a TOTP is available', async (path, step, ctx) => {
+      if (!browserOk) ctx.skip()
+      const writesBefore = maskedDeliveryWrites
+      for (const totp of [{ secret: SECRET }, null]) {
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir })
+        expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
+        expect(r.needs).toBeUndefined()
+        expect(r.storageState).toBeUndefined()
+      }
+      expect(maskedDeliveryWrites).toBe(writesBefore)
     }, 20_000,
   )
 

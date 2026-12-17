@@ -109,15 +109,20 @@ async function showsSignOut(page: Page): Promise<boolean> {
  * `<input type="tel" name="Pin">`). Never a lone number field elsewhere (a
  * bank's PIN on its sign-in page).
  */
-const DELIVERY_FIELD = /\b(?:e-?mail(?:ed)?|sms|text(?:ed| message)|phone|inbox)\b.{0,45}\b(?:code|passcode|otp|pin)\b|\b(?:code|passcode|otp|pin)\b.{0,45}\b(?:e-?mail(?:ed)?|sms|text(?:ed| message)|phone|inbox)\b/i
+const DELIVERY_FIELD = /\b(?:e-?mail(?:ed)?|sms|text(?:ed| message)|inbox)\b.{0,45}\b(?:code|passcode|otp|pin)\b|\b(?:code|passcode|otp|pin)\b.{0,45}\b(?:e-?mail(?:ed)?|sms|text(?:ed| message)|inbox|by text)\b/i
+const PHONE_CODE_FIELD = /\bphone\b.{0,45}\b(?:code|passcode|otp|pin)\b|\b(?:code|passcode|otp|pin)\b.{0,45}\bphone\b/i
+const AUTHENTICATOR_CODE = /\b(?:authenticator(?: app)?|authentication app|verification app)[ -]+(?:code|otp)\b|\bcode (?:from|(?:shown|generated) (?:in|by)) (?:(?:an?|your|the) )?(?:authenticator(?: app)?|authentication app|verification app|app)\b|\btotp\b/i
+const APP_ON_PHONE = /^(?:(?:use|open) (?:your|the) )?(?:authenticator|authentication|verification) app on (?:your|the) phone[.!]?$/i
+const ALTERNATE_METHOD = /\b(?:not|cannot|can['’]t|couldn['’]t|don['’]t|unable|instead|alternative|another|different)\b/i
 
 async function codeField(page: Page): Promise<Locator | null> {
   // The field's own label or placeholder can be the only delivery cue,
   // even without an OTP-specific name or autocomplete.
-  const delivered = await firstEditable(page.locator('input:not([type="hidden"])').and(
-    page.getByLabel(DELIVERY_FIELD).or(page.getByPlaceholder(DELIVERY_FIELD)),
-  ))
-  if (delivered) return delivered
+  const inputs = page.locator('input:not([type="hidden"])')
+  for (const hint of [DELIVERY_FIELD, PHONE_CODE_FIELD]) {
+    const labelled = await firstEditable(inputs.and(page.getByLabel(hint).or(page.getByPlaceholder(hint))))
+    if (labelled) return labelled
+  }
   const named = await firstVisible(page, OTP)
   if (named) return named
   const numeric = page.locator('input[type="tel"], input[inputmode="numeric"]')
@@ -323,31 +328,39 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
  * around it), the way a person reads it.
  */
 const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
-async function fieldDelivery(field: Locator): Promise<HumanStep | undefined> {
-  return field.evaluate(el => {
+async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanStep | undefined> {
+  return field.evaluate((el, { codeContext, appCode, appOnPhone, alternate }) => {
     if (!(el instanceof HTMLInputElement)) return undefined
-    const labelled = (el.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0, 5)
-      .map(id => document.getElementById(id)?.textContent)
-    const hints = [el.getAttribute('aria-label'), el.placeholder, ...labelled,
+    const labelled = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).slice(0, 5)
+      .map(id => document.getElementById(id)?.textContent || '').join(' ')
+    const hints = [el.getAttribute('aria-label'), el.placeholder, labelled,
       ...[...(el.labels || [])].slice(0, 5).map(label => label.textContent)]
-      .map(text => text?.slice(0, 250) || '')
+      .map(text => (text || '').replace(/\s+/g, ' ').slice(0, 250))
+    // A masked input is not necessarily a password. Require a code cue before
+    // interpreting its channel labels (e.g. "Email account password" isn't a code).
+    if (!codeContext && !hints.some(text => /\b(?:code|passcode|otp|pin)\b/i.test(text))) return undefined
     const email = hints.some(text => /\b(?:e-?mail(?:ed)?|inbox)\b/i.test(text))
-    const sms = hints.some(text => /\b(?:sms|text message|texted|phone)\b/i.test(text))
+    const sms = hints.some(text => /\b(?:sms|text message|texted|by text|text (?:code|passcode|otp|pin))\b|\b(?:sent|delivered) to (?:your |the )?(?:mobile )?phone\b/i.test(text))
     if (email || sms) return email === sms ? 'delivered_code' : email ? 'email' : 'sms'
+    // A phone can host an authenticator app. Unqualified or conflicting phone
+    // language still takes the manual path; explicit delivery always wins.
+    const affirmativeApp = new RegExp(`${appCode}|${appOnPhone}`, 'i')
+    const alternative = new RegExp(`${alternate}|\\b(?:or|backup)\\b`, 'i')
+    if (hints.some(text => /\bphone\b/i.test(text) && (!affirmativeApp.test(text) || alternative.test(text)))) return 'delivered_code'
     return undefined
-  }, undefined, { timeout: 1000 })
+  }, { codeContext, appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => {
+    throw new Error('The sign-in field changed before OTPilot could identify it. Check the site yourself.')
+  })
 }
 
-export async function humanStep(page: Page, provider: boolean, signInForm: boolean, field: Locator | null = null): Promise<HumanStep | undefined> {
+export async function humanStep(page: Page, provider: boolean, signInForm: boolean, field: Locator | null = null, masked: Locator | null = null): Promise<HumanStep | undefined> {
   if (await botCheck(page)) return 'captcha'
-  if (field) {
-    // The particular input being considered wins over unrelated page copy.
-    // If it changed under us, don't assume it's safe to type a TOTP.
-    const delivery = await fieldDelivery(field).catch(() => {
-      throw new Error('The verification field changed before OTPilot could identify it. Check the site yourself.')
-    })
-    if (delivery) return delivery
-  }
+  // The actual inputs win over unrelated page copy. Check the password
+  // candidate even when its masking is the only reason it was selected.
+  const maskedDelivery = masked && await fieldDelivery(masked, false)
+  if (maskedDelivery) return maskedDelivery
+  const delivery = field && await fieldDelivery(field)
+  if (delivery) return delivery
   return page.evaluate(({ sent, provider, signInForm, hasCodeField }) => {
     const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
     const headings = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')]
@@ -382,11 +395,11 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
 
 /** An actual authenticator input, not a generic OTP field or an alternative link. */
 async function authenticatorField(field: Locator): Promise<boolean> {
-  return field.evaluate(el => {
+  return field.evaluate((el, { appCode, appOnPhone, alternate }) => {
     if (!(el instanceof HTMLInputElement)) return false
     const app = /^(?:(?:use|open) (?:your|the) )?(?:authenticator|authentication|verification) app[.!]?$/i
-    const appCode = /\b(?:authenticator(?: app)?|authentication app|verification app)[ -]+(?:code|otp)\b|\bcode from (?:an?|your|the) (?:authenticator(?: app)?|authentication app|verification app|app)\b|\btotp\b/i
-    const elsewhere = /\b(?:not|can['’]t|couldn['’]t|don['’]t|unable|instead|alternative|another|different)\b/i
+    const affirmativeApp = new RegExp(`${appCode}|${appOnPhone}`, 'i')
+    const elsewhere = new RegExp(alternate, 'i')
     const shows = (x: HTMLElement) => x.getClientRects().length > 0 && getComputedStyle(x).visibility === 'visible'
     const text = (x: HTMLElement) => {
       const walker = document.createTreeWalker(x, NodeFilter.SHOW_TEXT, { acceptNode(node) {
@@ -405,8 +418,8 @@ async function authenticatorField(field: Locator): Promise<boolean> {
     const hints = [document.title.slice(0, 250), el.getAttribute('aria-label'), el.placeholder,
       ...refs('aria-labelledby'), ...refs('aria-describedby'), ...labels, ...headers]
     return [el.id, el.name].some(s => /^(?:app[_-]?)?totp(?:[_-]?code)?$/i.test(s))
-      || hints.some(s => s && !elsewhere.test(s) && (app.test(s.trim()) || appCode.test(s)))
-  }, undefined, { timeout: 1000 }).catch(() => false)
+      || hints.some(s => s && !elsewhere.test(s) && (app.test(s.trim()) || affirmativeApp.test(s.trim())))
+  }, { appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => false)
 }
 
 /**
@@ -535,7 +548,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
 
   const manualStep = async (pg: Page) => {
     const code = await codeField(pg)
-    return humanStep(pg, ssoCovers(pg.url()), !code && !!(await firstVisible(pg, PASSWORD) || await firstVisible(pg, USER)), code)
+    const masked = await firstVisible(pg, PASSWORD)
+    return humanStep(pg, ssoCovers(pg.url()), !code && !!(masked || await firstVisible(pg, USER)), code, masked)
   }
   opts.progress?.('open_page')
   if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
@@ -644,6 +658,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         if (!filledSomething && !ssoClicked) throw new Error('The site redirected outside the login’s saved sites. Nothing was filled.')
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
+      const pass = await firstVisible(page, PASSWORD)
+      const maskedDelivery = pass && await fieldDelivery(pass, false)
+      if (maskedDelivery) { await stopForHuman(maskedDelivery); break }
       const recovery = await recoveryField(page)
       if (recovery) {
         why = 'recovery_code_required'
@@ -683,7 +700,6 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
-      const pass = await firstVisible(page, PASSWORD)
       const codeInput = !pass || tried.has('password') ? await codeField(page) : null
       const human = await humanStep(page, ssoCovers(page.url()), !codeInput && !!(pass || await firstVisible(page, USER)), codeInput)
       if (human) { await stopForHuman(human); break }
@@ -709,9 +725,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           if (acct === item && !ssoClicked && (await useProvider(page))) { ssoClicked = true; await settled(page); await settle(page); continue }
           note = 'This agent may only use the 2FA code: sign in with the password yourself first.'; why = 'password_not_allowed'; break
         }
-        opts.progress?.('password')
         const user = await firstVisible(page, USER)
         if (user && username && (await user.inputValue()) !== username) await user.fill(username)
+        // Filling a username can reveal or relabel the masked input in place.
+        const delivery = await fieldDelivery(pass, false)
+        if (delivery) { await stopForHuman(delivery); break }
+        opts.progress?.('password')
         await pass.fill(password)
         await pass.press('Enter')
         filledSomething = true
