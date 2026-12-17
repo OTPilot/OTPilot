@@ -351,9 +351,7 @@ async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanS
     const affirmativeApp = new RegExp(`${appCode}|${appOnPhone}`, 'i')
     const alternative = new RegExp(`${alternate}|\\b(?:or|backup)\\b`, 'i')
     if (hints.some(text => /\bphone\b/i.test(text) && (!affirmativeApp.test(text) || alternative.test(text)))) return 'delivered_code'
-    // A masked one-time-code with no identifiable channel is not a safe
-    // password target or a reason to type or request an authenticator code.
-    return maskedOtp ? 'delivered_code' : undefined
+    return undefined
   }, { codeContext, maskedOtpSelector: MASKED_OTP, appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => {
     throw new Error('The sign-in field changed before OTPilot could identify it. Check the site yourself.')
   })
@@ -553,9 +551,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   if (!covers(start)) throw new Error('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
 
   const manualStep = async (pg: Page) => {
-    const code = await firstVisible(pg, MASKED_OTP) ?? await codeField(pg)
+    const maskedOtp = await firstVisible(pg, MASKED_OTP)
+    const code = maskedOtp ?? await codeField(pg)
     const masked = await firstVisible(pg, PASSWORD)
-    return humanStep(pg, ssoCovers(pg.url()), !code && !!(masked || await firstVisible(pg, USER)), code, masked)
+    const human = await humanStep(pg, ssoCovers(pg.url()), !code && !!(masked || await firstVisible(pg, USER)), code, masked)
+    if (human) return human
+    // Leave explicit recovery to its own flow, not generic verification.
+    if (maskedOtp && !(await recoveryField(pg))) return 'delivered_code'
+    return undefined
   }
   opts.progress?.('open_page')
   if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
@@ -667,8 +670,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const maskedOtp = await firstVisible(page, MASKED_OTP)
       if (maskedOtp) {
         const human = await humanStep(page, ssoCovers(page.url()), false, maskedOtp)
-        await stopForHuman(human ?? 'delivered_code')
-        break
+        if (human) { await stopForHuman(human); break }
       }
       const pass = await firstVisible(page, PASSWORD)
       const maskedDelivery = pass && await fieldDelivery(pass, false)
@@ -709,6 +711,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         note = undefined
         break
       }
+      // Only after ruling out explicit recovery does a masked one-time-code
+      // fall back to manual verification. It must not reach either fill path.
+      if (maskedOtp) { await stopForHuman('delivered_code'); break }
       const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')

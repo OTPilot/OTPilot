@@ -136,6 +136,10 @@ beforeAll(async () => {
     if (url.pathname === '/email-code-manual') return html(`<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/email-code-ok"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form><script>setTimeout(() => { document.querySelector('input').value = '123456'; document.querySelector('form').requestSubmit() }, 1500)</script>`)
     if (url.pathname === '/email-code-ok') return html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
     if (url.pathname === '/recovery') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
+    if (url.pathname === '/masked-recovery') return html(req.method === 'POST'
+      ? `<form method="post" action="/delivery-write" onsubmit="navigator.sendBeacon('/delivery-write'); return false">
+        <label>Recovery code <input type="password" name="code" autocomplete="section-login one-time-code" oninput="navigator.sendBeacon('/delivery-write')"></label><button>Verify</button></form>`
+      : '<form method="post"><input type="password" name="pw" autocomplete="current-password"><button>Sign in</button></form>')
     if (url.pathname === '/email-first') return html('<form method="post" action="/email-code"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code') return html('<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/emailed-code-post"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form>')
     if (url.pathname === '/emailed-code-post') { emailedCodePosts++; return html('posted') }
@@ -357,10 +361,29 @@ describe('browser_login', () => {
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
 
-  it.each(['success', 'unconfirmed', 'wrong origin', 'manual', 'manual rejected', 'npm no opt-in'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
+  it('classifies a masked one-time recovery field without filling, submitting or requesting a code', async ctx => {
+    if (!browserOk) ctx.skip()
+    const writesBefore = maskedDeliveryWrites
+    const npmRecovery = vi.fn(async () => undefined)
+    for (const totp of [{ secret: SECRET }, null]) {
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), {
+        url: `${base}masked-recovery`, outDir, npmRecovery,
+      })
+      expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+      expect(r.intervention).toBeUndefined()
+      expect(r.needs).toBeUndefined()
+      expect(r.storageState).toBeUndefined()
+    }
+    expect(npmRecovery).not.toHaveBeenCalled()
+    expect(maskedDeliveryWrites).toBe(writesBefore)
+  }, 20_000)
+
+  it.each(['success', 'unconfirmed', 'wrong origin', 'manual', 'manual rejected', 'npm no opt-in', 'masked npm no opt-in'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
     if (!browserOk) ctx.skip()
     const code = 'synthetic-recovery-value'
     const manual = outcome === 'manual' || outcome === 'manual rejected'
+    const masked = outcome === 'masked npm no opt-in'
+    const noOptIn = masked || outcome === 'npm no opt-in'
     const host = manual || outcome === 'wrong origin' ? 'https://accounts.example' : NPM_RECOVERY_ORIGIN
     const getCode = vi.fn(async () => code)
     const posted: (string | null)[] = []
@@ -377,7 +400,7 @@ describe('browser_login', () => {
           if (url.origin !== host) return route.abort()
           const send = (body: string) => route.fulfill({ contentType: 'text/html', body: page(body) })
           if (url.pathname === '/login') return send('<form method="post" action="/login/otp"><input name="password" type="password"><button>Sign in</button></form>')
-          if (url.pathname === '/login/otp') return send(`<h1>Two-Factor Authentication</h1><form method="post" action="${manual ? '/account' : '/verify'}"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>${manual ? `<script>setTimeout(() => { document.querySelector('input').value = ${JSON.stringify(code)}; document.querySelector('form').requestSubmit() }, 1500)</script>` : ''}`)
+          if (url.pathname === '/login/otp') return send(`<h1>Two-Factor Authentication</h1><form method="post" action="${manual ? '/account' : '/verify'}"><label>Recovery code <input ${masked ? 'type="password"' : ''} name="code" autocomplete="one-time-code"></label><button>Verify</button></form>${manual ? `<script>setTimeout(() => { document.querySelector('input').value = ${JSON.stringify(code)}; document.querySelector('form').requestSubmit() }, 1500)</script>` : ''}`)
           if (url.pathname === '/verify' || url.pathname === '/account') {
             posted.push(new URLSearchParams(req.postData() || '').get('code'))
             return send(outcome === 'success' || outcome === 'manual' ? '<a href="/logout">Sign out</a>' : '<h1>Try again later</h1>')
@@ -391,16 +414,16 @@ describe('browser_login', () => {
     if (manual) vi.stubEnv('DISPLAY', ':fixture')
     try {
       const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
-        url: `${host}/login`, outDir, show: manual, npmRecovery: manual || outcome === 'npm no opt-in' ? undefined : getCode,
+        url: `${host}/login`, outDir, show: manual, npmRecovery: manual || noOptIn ? undefined : getCode,
       })
-      if (outcome === 'wrong origin' || outcome === 'npm no opt-in') {
+      if (outcome === 'wrong origin' || noOptIn) {
         expect(getCode).not.toHaveBeenCalled()
         expect(posted).toEqual([])
       } else {
         expect(getCode).toHaveBeenCalledTimes(manual ? 0 : 1)
         expect(posted).toEqual([code])
       }
-      if (outcome === 'npm no opt-in') expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
+      if (noOptIn) expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
       if (outcome === 'success' || outcome === 'manual') expect(r.status).toBe('signed_in')
       else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
     } finally { stub.mockRestore(); if (manual) vi.unstubAllEnvs() }
