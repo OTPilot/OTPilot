@@ -51,8 +51,9 @@ const OTP = [
   'input[inputmode="numeric"][maxlength="6"]',
 ].join(', ')
 
-async function firstVisible(page: Page, selector: string): Promise<Locator | null> {
-  const all = page.locator(selector)
+const firstVisible = (page: Page, selector: string) => firstEditable(page.locator(selector))
+
+async function firstEditable(all: Locator): Promise<Locator | null> {
   const n = Math.min(await all.count(), 10)
   for (let i = 0; i < n; i++) {
     const el = all.nth(i)
@@ -108,7 +109,15 @@ async function showsSignOut(page: Page): Promise<boolean> {
  * `<input type="tel" name="Pin">`). Never a lone number field elsewhere (a
  * bank's PIN on its sign-in page).
  */
+const DELIVERY_FIELD = /\b(?:e-?mail(?:ed)?|sms|text(?:ed| message)|phone|inbox)\b.{0,45}\b(?:code|passcode|otp|pin)\b|\b(?:code|passcode|otp|pin)\b.{0,45}\b(?:e-?mail(?:ed)?|sms|text(?:ed| message)|phone|inbox)\b/i
+
 async function codeField(page: Page): Promise<Locator | null> {
+  // The field's own label or placeholder can be the only delivery cue,
+  // even without an OTP-specific name or autocomplete.
+  const delivered = await firstEditable(page.locator('input:not([type="hidden"])').and(
+    page.getByLabel(DELIVERY_FIELD).or(page.getByPlaceholder(DELIVERY_FIELD)),
+  ))
+  if (delivered) return delivered
   const named = await firstVisible(page, OTP)
   if (named) return named
   const numeric = page.locator('input[type="tel"], input[inputmode="numeric"]')
@@ -314,8 +323,31 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
  * around it), the way a person reads it.
  */
 const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
-export async function humanStep(page: Page, provider: boolean, signInForm: boolean, hasCodeField = false): Promise<HumanStep | undefined> {
+async function fieldDelivery(field: Locator): Promise<HumanStep | undefined> {
+  return field.evaluate(el => {
+    if (!(el instanceof HTMLInputElement)) return undefined
+    const labelled = (el.getAttribute('aria-labelledby') || '').split(/\s+/).slice(0, 5)
+      .map(id => document.getElementById(id)?.textContent)
+    const hints = [el.getAttribute('aria-label'), el.placeholder, ...labelled,
+      ...[...(el.labels || [])].slice(0, 5).map(label => label.textContent)]
+      .map(text => text?.slice(0, 250) || '')
+    const email = hints.some(text => /\b(?:e-?mail(?:ed)?|inbox)\b/i.test(text))
+    const sms = hints.some(text => /\b(?:sms|text message|texted|phone)\b/i.test(text))
+    if (email || sms) return email === sms ? 'delivered_code' : email ? 'email' : 'sms'
+    return undefined
+  }, undefined, { timeout: 1000 })
+}
+
+export async function humanStep(page: Page, provider: boolean, signInForm: boolean, field: Locator | null = null): Promise<HumanStep | undefined> {
   if (await botCheck(page)) return 'captcha'
+  if (field) {
+    // The particular input being considered wins over unrelated page copy.
+    // If it changed under us, don't assume it's safe to type a TOTP.
+    const delivery = await fieldDelivery(field).catch(() => {
+      throw new Error('The verification field changed before OTPilot could identify it. Check the site yourself.')
+    })
+    if (delivery) return delivery
+  }
   return page.evaluate(({ sent, provider, signInForm, hasCodeField }) => {
     const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
     const headings = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')]
@@ -345,7 +377,7 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
     if (provider && !signInForm && /(?:permission|consent|authorize|access to your)/i.test(headings)
       && controls.some(label => /^(allow|authorize(?: .{1,40})?|accept|grant access|continue)$/i.test(label))) return 'oauth_consent'
     return undefined
-  }, { sent: CODE_SENT.source, provider, signInForm, hasCodeField }).catch(() => undefined)
+  }, { sent: CODE_SENT.source, provider, signInForm, hasCodeField: !!field }).catch(() => undefined)
 }
 
 /** An actual authenticator input, not a generic OTP field or an alternative link. */
@@ -502,7 +534,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   if (!covers(start)) throw new Error('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
 
   const manualStep = async (pg: Page) => {
-    const code = !!(await codeField(pg))
+    const code = await codeField(pg)
     return humanStep(pg, ssoCovers(pg.url()), !code && !!(await firstVisible(pg, PASSWORD) || await firstVisible(pg, USER)), code)
   }
   opts.progress?.('open_page')
@@ -653,7 +685,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const password = Vault.getValue(acct, 'password')
       const pass = await firstVisible(page, PASSWORD)
       const codeInput = !pass || tried.has('password') ? await codeField(page) : null
-      const human = await humanStep(page, ssoCovers(page.url()), !codeInput && !!(pass || await firstVisible(page, USER)), !!codeInput)
+      const human = await humanStep(page, ssoCovers(page.url()), !codeInput && !!(pass || await firstVisible(page, USER)), codeInput)
       if (human) { await stopForHuman(human); break }
       const otp = acct.totp?.secret ? codeInput : null
       debug(`step ${step}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''}`)
@@ -769,41 +801,59 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
         && !(await siteSays(page)) && page.url() === url
     }
+    // A permitted SPA may hydrate its signed-in UI after changing the URL.
+    // Give that landing a brief grace period inside the existing human budget.
+    const APP_CONFIRM_MS = 5_000
+    let appUntil = 0
+    let confirmedUrl: string | undefined
     const manualWait = intervention || why === 'recovery_code_required' || (!headless && filledSomething && await unsolvedCheck(page))
     if (!headless && !requestedRecovery && (manualWait || (filledSomething && await pending() && !(await siteSays(page))))) {
       opts.progress?.('intervention', intervention ?? (manualWait === true && why !== 'recovery_code_required' ? 'captcha' : undefined))
       // A person who explicitly opened a visible window gets a bounded pause.
       // Do not fill or submit anything while the same manual step is showing.
-      const before = page.url()
       while (humanLeft() > 0 && !(await siteSays(page))) {
         if (intervention) {
           const at = accountAt(page.url())
           if (!at) break
           const current = await manualStep(page)
           if (current && current !== intervention) {
+            appUntil = 0
             await stopForHuman(current)
             opts.progress?.('intervention', current)
           } else if (!current) {
-            if (await confirmedApp()) break
+            const url = page.url()
+            const changed = !!prompt && url !== prompt.url
+            const appLanding = changed && covers(url) && !ssoCovers(url)
+            if (appLanding) {
+              appUntil ||= Date.now() + Math.min(APP_CONFIRM_MS, humanLeft())
+              if (Date.now() >= appUntil) break
+            }
+            if (await confirmedApp() && page.url() === url && humanLeft() > 0 && (!appUntil || Date.now() < appUntil)) {
+              confirmedUrl = url
+              break
+            }
             if (await nextField(true)) {
+              appUntil = 0
               intervention = undefined; why = undefined; note = undefined
               await drive()
               if (intervention) opts.progress?.('intervention', intervention)
               continue
             }
-            if (page.url() !== before) break
+            if (changed && !appLanding) break
           }
         }
         if (!intervention && !(await pending())) break
         if (await nextField()) { await drive(); if (intervention) opts.progress?.('intervention', intervention); continue }
-        await page.waitForTimeout(400)
+        const left = Math.min(humanLeft(), appUntil ? appUntil - Date.now() : Infinity)
+        if (left <= 0) break
+        await page.waitForTimeout(Math.min(400, left))
       }
       await settle(page)
     }
     await settled(page)
     const stillAsking = await pending()
     const completionUrl = page.url()
-    const confirmedIntervention = !headless && !!intervention && await confirmedApp() && page.url() === completionUrl
+    const confirmedIntervention = !!intervention && confirmedUrl === completionUrl && await confirmedApp() && page.url() === completionUrl
     if (!confirmedIntervention && !intervention && stillAsking && !!accountAt(page.url())) {
       const human = await manualStep(page)
       if (human) await stopForHuman(human)
