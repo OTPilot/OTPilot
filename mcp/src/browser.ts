@@ -42,9 +42,12 @@ const USER = [
   'input[id*="user" i]:not([type="hidden"]):not([type="password"])',
   'input[id*="email" i]:not([type="hidden"])',
 ].map(s => `${s}:is(:not([type]), [type="text" i], [type="email" i], [type="tel" i], [type="search" i])`).join(', ')
-const PASSWORD = 'input[type="password"]:not([autocomplete="new-password"])'
+const OTP_AUTOCOMPLETE = '[autocomplete~="one-time-code" i]'
+const MASKED_OTP = `input[type="password"]${OTP_AUTOCOMPLETE}`
+// Masking controls presentation, not what the field is allowed to receive.
+const PASSWORD = `input[type="password"]:not([autocomplete="new-password"], ${OTP_AUTOCOMPLETE})`
 const OTP = [
-  'input[autocomplete~="one-time-code"]',
+  `input${OTP_AUTOCOMPLETE}`,
   'input[name*="otp" i]', 'input[id*="otp" i]',
   'input[name*="totp" i]', 'input[name*="2fa" i]', 'input[name*="mfa" i]',
   'input[name*="code" i]:not([type="hidden"])', 'input[id*="code" i]:not([type="hidden"])',
@@ -272,14 +275,14 @@ const botCheck = (page: Page) => page.evaluate(() =>
  * response field is in the page, empty until the check passes. A submit then
  * waits forever, which isn't a site waking up.
  */
-export const unsolvedCheck = (page: Page) => page.evaluate(() => {
+export const unsolvedCheck = (page: Page) => page.evaluate(passwordSelector => {
   // Only the sign-in form's own check (the form holding the password field):
   // a sign-up form's unused captcha beside it says nothing about this sign-in.
-  const pass = document.querySelector('input[type="password"]')
+  const pass = document.querySelector(passwordSelector)
   const scope: ParentNode = pass?.closest('form') || document
   return [...scope.querySelectorAll('input[name="cf-turnstile-response"], input[name="cf_challenge_response"], input[name*="turnstile" i], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
     .some(el => !(el as HTMLInputElement).value)
-}).catch(() => false)
+}, PASSWORD).catch(() => false)
 
 /**
  * A second step after the password: the address (/two-factor, /mfa, /webauthn…)
@@ -329,8 +332,9 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
  */
 const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
 async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanStep | undefined> {
-  return field.evaluate((el, { codeContext, appCode, appOnPhone, alternate }) => {
+  return field.evaluate((el, { codeContext, maskedOtpSelector, appCode, appOnPhone, alternate }) => {
     if (!(el instanceof HTMLInputElement)) return undefined
+    const maskedOtp = el.matches(maskedOtpSelector)
     const labelled = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).slice(0, 5)
       .map(id => document.getElementById(id)?.textContent || '').join(' ')
     const hints = [el.getAttribute('aria-label'), el.placeholder, labelled,
@@ -338,7 +342,7 @@ async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanS
       .map(text => (text || '').replace(/\s+/g, ' ').slice(0, 250))
     // A masked input is not necessarily a password. Require a code cue before
     // interpreting its channel labels (e.g. "Email account password" isn't a code).
-    if (!codeContext && !hints.some(text => /\b(?:code|passcode|otp|pin)\b/i.test(text))) return undefined
+    if (!codeContext && !maskedOtp && !hints.some(text => /\b(?:code|passcode|otp|pin)\b/i.test(text))) return undefined
     const email = hints.some(text => /\b(?:e-?mail(?:ed)?|inbox)\b/i.test(text))
     const sms = hints.some(text => /\b(?:sms|text message|texted|by text|text (?:code|passcode|otp|pin))\b|\b(?:sent|delivered) to (?:your |the )?(?:mobile )?phone\b/i.test(text))
     if (email || sms) return email === sms ? 'delivered_code' : email ? 'email' : 'sms'
@@ -347,8 +351,10 @@ async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanS
     const affirmativeApp = new RegExp(`${appCode}|${appOnPhone}`, 'i')
     const alternative = new RegExp(`${alternate}|\\b(?:or|backup)\\b`, 'i')
     if (hints.some(text => /\bphone\b/i.test(text) && (!affirmativeApp.test(text) || alternative.test(text)))) return 'delivered_code'
-    return undefined
-  }, { codeContext, appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => {
+    // A masked one-time-code with no identifiable channel is not a safe
+    // password target or a reason to type or request an authenticator code.
+    return maskedOtp ? 'delivered_code' : undefined
+  }, { codeContext, maskedOtpSelector: MASKED_OTP, appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => {
     throw new Error('The sign-in field changed before OTPilot could identify it. Check the site yourself.')
   })
 }
@@ -547,7 +553,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   if (!covers(start)) throw new Error('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
 
   const manualStep = async (pg: Page) => {
-    const code = await codeField(pg)
+    const code = await firstVisible(pg, MASKED_OTP) ?? await codeField(pg)
     const masked = await firstVisible(pg, PASSWORD)
     return humanStep(pg, ssoCovers(pg.url()), !code && !!(masked || await firstVisible(pg, USER)), code, masked)
   }
@@ -585,7 +591,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     await settle(page)
     opts.progress?.('find_form')
-    const formShown = async () => !!((await firstVisible(page, PASSWORD)) || (await firstVisible(page, USER)) || (item.totp?.secret && (await codeField(page))))
+    const formShown = async () => !!((await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}, ${USER}`)) || (item.totp?.secret && (await codeField(page))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
       if (headless) return { status: 'needs_user', url: bare(page.url()), title: '', note: `${note} Ask the user to complete it in their own browser.`, blocked: true, why: 'bot_check', intervention: 'captcha' }
@@ -625,7 +631,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const waited = new Set<string>()
     const fieldsShow = async (pg: Page, acct: VaultItem) => {
       waited.add(bare(pg.url()))
-      const sel = acct.totp?.secret ? `${USER}, ${PASSWORD}, ${OTP}` : `${USER}, ${PASSWORD}`
+      const sel = acct.totp?.secret ? `${USER}, ${PASSWORD}, ${OTP}` : `${USER}, ${PASSWORD}, ${MASKED_OTP}`
       const until = Date.now() + 8_000
       while (Date.now() < until) {
         if ((await firstVisible(pg, sel)) || (acct.totp?.secret && (await codeField(pg)))) return true
@@ -657,6 +663,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (!acct) {
         if (!filledSomething && !ssoClicked) throw new Error('The site redirected outside the login’s saved sites. Nothing was filled.')
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
+      }
+      const maskedOtp = await firstVisible(page, MASKED_OTP)
+      if (maskedOtp) {
+        const human = await humanStep(page, ssoCovers(page.url()), false, maskedOtp)
+        await stopForHuman(human ?? 'delivered_code')
+        break
       }
       const pass = await firstVisible(page, PASSWORD)
       const maskedDelivery = pass && await fieldDelivery(pass, false)
@@ -783,7 +795,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       await settle(page)
     } }
-    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await recoveryField(page)) || (await firstVisible(page, PASSWORD)) || ((a.totp?.secret || why === 'code_sent') && (await codeField(page)))) }
+    const asking = async () => { const a = accountAt(page.url()); return !!a && !!((await recoveryField(page)) || (await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}`)) || ((a.totp?.secret || why === 'code_sent') && (await codeField(page)))) }
     // The step a page shows once the last one went through (a site's 2FA
     // after signing in with a provider), for the same rules: each step once.
     const nextField = async (afterManual = false) => {
@@ -791,7 +803,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (!at || requestedRecovery || (intervention && !afterManual) || why === 'recovery_code_required') return false
       const tried = triedFor(at)
       return !!((at === item && submittedPassword && canRequestRecovery(page) && (await recoveryField(page)))
-        || (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, PASSWORD)))
+        || (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}`)))
         || (at.totp?.secret && (tried.has('password') || (at === item && ssoClicked)) && !tried.has('otp')
           && !!(await codeField(page))))
     }

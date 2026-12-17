@@ -100,11 +100,19 @@ beforeAll(async () => {
       : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
     if (url.pathname === '/masked-email-after-username' && req.method === 'GET') return html(
       '<form method="post"><input name="email" type="email" autocomplete="username"><button>Next</button></form>')
-    if (url.pathname === '/masked-email-after-username' || url.pathname === '/masked-sms') {
+    const maskedHints: Record<string, string> = {
+      '/masked-sms': 'placeholder="SMS passcode"',
+      '/masked-email-after-username': 'aria-label="Email verification code"',
+      '/masked-otp-sms': 'autocomplete="one-time-code" aria-label="SMS"',
+      '/masked-otp-unlabelled': 'autocomplete="section-login ONE-TIME-CODE"',
+      '/masked-otp-after-password': 'autocomplete="section-login one-time-code"',
+    }
+    if (url.pathname === '/masked-otp-after-password' && req.method === 'GET') return html(
+      '<form method="post"><input name="pw" type="password" autocomplete="current-password"><button>Sign in</button></form>')
+    if (Object.hasOwn(maskedHints, url.pathname)) {
       if (form.get('email') === 'ops@acme.io') usernameSteps++
-      const hint = url.pathname === '/masked-sms' ? 'placeholder="SMS passcode"' : 'aria-label="Email verification code"'
       return html(`<form method="post" action="/delivery-write" onsubmit="navigator.sendBeacon('/delivery-write'); return false">
-        <input type="password" name="pw" ${hint} oninput="navigator.sendBeacon('/delivery-write')"><button>Verify</button></form>`)
+        <input type="password" name="pw" ${maskedHints[url.pathname]} oninput="navigator.sendBeacon('/delivery-write')"><button>Verify</button></form>`)
     }
     if (url.pathname === '/delivery-write') { maskedDeliveryWrites++; return html('unexpected write') }
     const phoneHints: Record<string, string> = {
@@ -593,8 +601,12 @@ describe('browser_login', () => {
     }, 20_000,
   )
 
-  it.each([['masked-sms', 'sms', 0], ['masked-email-after-username', 'email', 1]] as const)(
-    'does not fill or submit a masked delivery field on %s', async (path, step, usernames, ctx) => {
+  it.each([
+    ['masked-sms', 'sms', 0, 0], ['masked-email-after-username', 'email', 1, 0],
+    ['masked-otp-sms', 'sms', 0, 0], ['masked-otp-unlabelled', 'delivered_code', 0, 0],
+    ['masked-otp-after-password', 'delivered_code', 0, 1],
+  ] as const)(
+    'does not fill or submit a masked verification field on %s', async (path, step, usernames, passwords, ctx) => {
       if (!browserOk) ctx.skip()
       const writesBefore = maskedDeliveryWrites
       const usernamesBefore = usernameSteps
@@ -604,7 +616,7 @@ describe('browser_login', () => {
         expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
         expect(r.needs).toBeUndefined()
         expect(r.storageState).toBeUndefined()
-        expect(progress.mock.calls.flat()).not.toContain('password')
+        expect(progress.mock.calls.filter(([stage]) => stage === 'password')).toHaveLength(passwords)
         expect(progress.mock.calls.flat()).not.toContain('authenticator')
       }
       expect(usernameSteps - usernamesBefore).toBe(usernames * 2)
