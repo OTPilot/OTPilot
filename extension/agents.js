@@ -320,10 +320,6 @@ const Agents = (() => {
     });
   }
 
-  // Vault items that may answer a request's free text ("github", or a site
-  // like "admin.staging.acme.io"), best first: a login for that very site,
-  // then one for the same domain (another subdomain), then a title, site or
-  // username containing one of its words; logins before other items.
   const hostOf = u => String(u || '').trim().toLowerCase().replace(/^[a-z][a-z0-9+.-]*:\/\//, '')
     .replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/^\*\./, '').replace(/^www\./, '');
   // The last two labels (acme.io); not for a public suffix like co.uk.
@@ -331,24 +327,61 @@ const Agents = (() => {
     const d = h.split('.').slice(-2);
     return d.length === 2 && !['co', 'com', 'net', 'org', 'gov', 'edu', 'ac'].includes(d[0]) ? d.join('.') : null;
   };
+  // Find domains in prose as well as URLs. Skip email addresses and consume a
+  // site's URL path/query as part of the match, not as more domain candidates.
+  const querySites = /(?<![\p{L}\p{N}_@.-])(?:[a-z][a-z0-9+.-]*:\/\/)?(?:\*\.)?((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,})(?![\p{L}\p{N}_@-]|\.[\p{L}\p{N}_-])(?::\d+)?(?:[/?#][^\s<>()\[\]"']*)?/giu;
+  function hostOfQuery(query) {
+    let host = null;
+    let depth = 0;
+    for (const [, site] of String(query || '').matchAll(querySites)) {
+      const h = hostOf(site);
+      const labels = h.split('.').length;
+      if (labels > depth) { host = h; depth = labels; }
+    }
+    return host;
+  }
+  const stopWords = new Set('app id login logon account sign signin the for with please use need access con de del para por los las una com'.split(' '));
+  const tokens = value => String(value ?? '').toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
+  const searchWords = value => tokens(value).filter(w => w.length >= 3 && !stopWords.has(w));
+  const matchesWords = (value, words) => words.length > 0 && tokens(value).some(t => words.some(w => t.startsWith(w)));
+
+  // Vault items that may answer free text, best first: exact host (3),
+  // same domain (2), then a word or prefix in the title, host or username (1).
   function candidates(query, items, limit = 8) {
+    return matchItems(query, items, limit, false);
+  }
+
+  // User-entered search is also a way to look up short names and partial
+  // usernames. Keep substring matching even when the text looks like a site.
+  function searchCandidates(query, items, limit = 8) {
+    return matchItems(query, items, limit, true);
+  }
+
+  function matchItems(query, items, limit, manual) {
     const q = String(query || '').trim().toLowerCase();
     const usable = items.filter(i => i.type === 'login' || (i.fields || []).some(f => f.value));
     if (!q) return usable;
-    const host = /^[a-z0-9.-]+\.[a-z]{2,}$/.test(hostOf(q)) ? hostOf(q) : null;
-    // A site asks for its own logins: words then only count when nothing
-    // matches the site or its domain.
-    const words = q.split(/\s+/).filter(Boolean);
-    const text = i => [i.title, ...(i.urls || []), Vault.getValue(i, 'username')].join(' ').toLowerCase();
-    const score = i => {
-      if (host && Vault.loginCoversHost(i.urls || [], host)) return 3;
-      if (host && domainOf(host) && (i.urls || []).some(u => domainOf(hostOf(u)) === domainOf(host))) return 2;
-      return words.some(w => text(i).includes(w)) ? 1 : 0;
+    const host = hostOfQuery(q);
+    const domain = host && domainOf(host);
+    const words = manual ? q.split(/\s+/) : searchWords(q.replace(querySites, ' '));
+    const matches = value => {
+      if (!manual) return matchesWords(value, words);
+      const text = String(value ?? '').toLowerCase();
+      return words.some(w => text.includes(w));
     };
     return usable
-      .map(i => [i, score(i)])
-      .filter(([, n], _, all) => n && (!host || n > 1 || !all.some(([, m]) => m > 1)))
-      .sort(([a, x], [b, y]) => (y - x) || ((a.type === 'login' ? 0 : 1) - (b.type === 'login' ? 0 : 1)))
+      .map(i => {
+        const urls = i.urls || [];
+        const hosts = urls.map(hostOf);
+        const site = host && hosts.includes(host) ? 3
+          : host && (Vault.loginCoversHost(urls, host) || (domain && hosts.some(h => domainOf(h) === domain))) ? 2 : 0;
+        const rank = matches(i.title) ? 3
+          : (manual ? urls : hosts).some(matches) ? 2
+          : matches(Vault.getValue(i, 'username')) ? 1 : 0;
+        return [i, site || (rank ? 1 : 0), rank];
+      })
+      .filter(([, n]) => n)
+      .sort(([a, x, p], [b, y, r]) => (y - x) || (r - p) || ((a.type !== 'login') - (b.type !== 'login')))
       .map(([i]) => i)
       .slice(0, limit);
   }
@@ -489,7 +522,7 @@ const Agents = (() => {
 
   return {
     code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies,
-    hostOfQuery: q => { const h = hostOf(q); return /^[a-z0-9.-]+\.[a-z]{2,}$/.test(h) ? h : null; },
+    searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };
 })();
