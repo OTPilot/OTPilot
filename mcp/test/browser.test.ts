@@ -34,6 +34,8 @@ let appOptionVisits = 0
 let otherFactorVisits = 0
 let appOptionLoopVisits = 0
 const pathsVisited = new Set<string>()
+let otpPosts = 0  // POST to /otp: a TOTP was submitted
+let challengeDelivered = 0  // the server responded to the password POST with a challenge page
 
 // Like real sites, a code from the previous 30-second window still counts
 // (the window can turn between filling and the server checking it).
@@ -269,36 +271,56 @@ beforeAll(async () => {
       ? html('<h1>Two-factor authentication</h1><a href="/methods-no-app">More options</a>')
       : html('<form method="post" action="/2fa-menu-no-app"><input type="password" name="pw"></form>')
     if (url.pathname === '/methods-no-app') return html('<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>')
-    // Vercel-like: 2FA page with both a TOTP code field and a 'Use passkey' button.
+    // Vercel-like: 2FA page with a generic TOTP field and a 'Use passkey' button.
     // The passkey is an alternative; the TOTP must be filled without intervention.
     if (url.pathname === '/2fa-code-and-passkey') return form.get('pw') === 'hunter2-secret'
-      ? html('<h1>Two-factor authentication</h1>' +
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
           '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
-          '<button type="button">Use passkey</button>')
+          '<button type="button">Use passkey</button>'))
       : html('<form method="post" action="/2fa-code-and-passkey"><input type="password" name="pw"></form>')
     // 2FA page with only a passkey prompt, no code field and no app option.
     if (url.pathname === '/2fa-passkey-only') return form.get('pw') === 'hunter2-secret'
       ? html('<h1>Use your passkey</h1><button type="button">Use passkey</button>')
       : html('<form method="post" action="/2fa-passkey-only"><input type="password" name="pw"></form>')
-    // Negative variants: passkey + a delivery/recovery field that must NOT receive TOTP.
-    // The name, aria-describedby, aria-label, or placeholder signals the channel.
-    if (url.pathname === '/2fa-sms-code-and-passkey') return form.get('pw') === 'hunter2-secret'
-      ? html('<h1>Two-factor authentication</h1>' +
-          '<p id="hint">Enter the code from the SMS</p>' +
-          '<form method="post" action="/otp"><input name="sms_code" autocomplete="one-time-code" aria-describedby="hint"><button>Verify</button></form>' +
-          '<button type="button">Use passkey</button>')
-      : html('<form method="post" action="/2fa-sms-code-and-passkey"><input type="password" name="pw"></form>')
-    if (url.pathname === '/2fa-email-code-and-passkey') return form.get('pw') === 'hunter2-secret'
-      ? html('<h1>Two-factor authentication</h1>' +
-          '<form method="post" action="/otp"><input name="email_code" autocomplete="one-time-code" aria-label="Enter the code from the email"><button>Verify</button></form>' +
-          '<button type="button">Use passkey</button>')
-      : html('<form method="post" action="/2fa-email-code-and-passkey"><input type="password" name="pw"></form>')
-    if (url.pathname === '/2fa-recovery-code-and-passkey') return form.get('pw') === 'hunter2-secret'
-      ? html('<h1>Two-factor authentication</h1>' +
+    // Delivery/recovery fields with isolated signals — each path uses one signal only.
+    // With passkey (passkeyWithCode path) and without passkey (plain otp path).
+    // Signal: name=sms_code (underscore separator → 'sms code' after norm)
+    if (url.pathname === '/2fa-name-sms_code' || url.pathname === '/2fa-name-sms_code-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="sms_code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: name=smsOtp (camelCase → 'sms otp' after norm)
+    if (url.pathname === '/2fa-name-smsOtp' || url.pathname === '/2fa-name-smsOtp-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="smsOtp" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: name=emailCode (camelCase → 'email code' after norm)
+    if (url.pathname === '/2fa-name-emailCode' || url.pathname === '/2fa-name-emailCode-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="emailCode" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: name=backupCode (camelCase → 'backup code' → recovery)
+    if (url.pathname === '/2fa-name-backupCode' || url.pathname === '/2fa-name-backupCode-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="backupCode" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: aria-describedby paragraph 'Enter your recovery code' (no ARIA on name alone)
+    if (url.pathname === '/2fa-aria-recovery' || url.pathname === '/2fa-aria-recovery-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
           '<p id="rdesc">Enter your recovery code</p>' +
           '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code" aria-describedby="rdesc"><button>Verify</button></form>' +
-          '<button type="button">Use passkey</button>')
-      : html('<form method="post" action="/2fa-recovery-code-and-passkey"><input type="password" name="pw"></form>')
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: nearby paragraph 'Enter the code from the SMS' without ARIA reference
+    if (url.pathname === '/2fa-nearby-sms' || url.pathname === '/2fa-nearby-sms-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p>Enter the code from the SMS</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -344,9 +366,9 @@ beforeAll(async () => {
     if (url.pathname === '/otp-pin') return (await validCode(form.get('Pin')))
       ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=pin-ok; Path=/' })
       : html('bad code')
-    if (url.pathname === '/otp') return (await validCode(form.get('code')))
+    if (url.pathname === '/otp') { otpPosts++; return (await validCode(form.get('code')))
       ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=signed-in; Path=/' })
-      : html('bad code')
+      : html('bad code') }
     res.writeHead(404); res.end()
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
@@ -907,26 +929,37 @@ describe('browser_login', () => {
     expect(r.storageState).toBeUndefined()
   }, 15_000)
 
-  // Negative variants: delivery/recovery fields must not receive TOTP even when
-  // passkeyWithCode would otherwise skip the passkey intervention. The delivery
-  // signal lives in name, aria-describedby text, or aria-label.
+  // Delivery/recovery fields must not receive TOTP. Each row tests one isolated
+  // signal in [label, path-with-passkey, path-without-passkey]. The veto must
+  // fire in both cases: passkeyWithCode (passkey present) and plain otp fill
+  // (no passkey button). challengeDelivered counts the POST that serves the
+  // challenge; otpPosts counts POSTs to /otp (must stay 0).
   it.each([
-    ['SMS code via name + aria-describedby', '2fa-sms-code-and-passkey'],
-    ['email code via name + aria-label', '2fa-email-code-and-passkey'],
-    ['recovery code via name + aria-describedby', '2fa-recovery-code-and-passkey'],
-  ] as const)('does not write TOTP into a delivery/recovery field beside a passkey button: %s', async (_label, path, ctx) => {
+    // name= signals (camelCase / underscore after normalization)
+    ['name=sms_code (underscore)', '2fa-name-sms_code-pk', '2fa-name-sms_code'],
+    ['name=smsOtp (camelCase)', '2fa-name-smsOtp-pk', '2fa-name-smsOtp'],
+    ['name=emailCode (camelCase)', '2fa-name-emailCode-pk', '2fa-name-emailCode'],
+    ['name=backupCode (camelCase)', '2fa-name-backupCode-pk', '2fa-name-backupCode'],
+    // aria-describedby: nearby paragraph with recovery text (no signal in name)
+    ['aria-describedby: recovery', '2fa-aria-recovery-pk', '2fa-aria-recovery'],
+    // nearby paragraph without ARIA reference
+    ['nearby paragraph: SMS', '2fa-nearby-sms-pk', '2fa-nearby-sms'],
+  ] as const)('does not write TOTP into a delivery/recovery field: %s', async (_label, withPk, withoutPk, ctx) => {
     if (!browserOk) ctx.skip()
-    const before = new Set(pathsVisited)
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
-    // The challenge page must be reached.
-    expect(pathsVisited.has(`/${path}`)).toBe(true)
-    // No TOTP code may be sent.
-    expect(r.sent).toHaveLength(0)
-    // No session saved.
-    expect(r.storageState).toBeUndefined()
-    expect(r.status).toBe('needs_user')
-    void before
-  }, 20_000)
+    for (const path of [withPk, withoutPk]) {
+      const beforeChallenge = challengeDelivered
+      const beforeOtp = otpPosts
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+      // The challenge page must have been served (password POST reached the fixture).
+      expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+      // No TOTP code sent, no /otp POST.
+      expect(r.sent).toHaveLength(0)
+      expect(otpPosts).toBe(beforeOtp)
+      // No session saved.
+      expect(r.storageState).toBeUndefined()
+      expect(r.status).toBe('needs_user')
+    }
+  }, 30_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()

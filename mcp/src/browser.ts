@@ -853,26 +853,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // A passkey/security-key on the same page as an eligible code field is an
       // alternative, not a blocker: fill the TOTP and let the site continue.
       // Only treat passkey as a manual step when there is no usable code field.
-      // However, if the code field carries any delivery/recovery signal in its
-      // name, id, aria-describedby text, aria-label, placeholder, or nearby
-      // instructions, it is not an authenticator field — don’t override passkey.
-      const totpCandidate = acct.totp?.secret ? codeInput : null
-      const candidateIsDelivery = totpCandidate ? await totpCandidate.evaluate((el, { deliverySrc, recoverySrc }) => {
-        if (!(el instanceof HTMLInputElement)) return false
-        const delivery = new RegExp(deliverySrc, 'i')
-        const recovery = new RegExp(recoverySrc, 'i')
-        const nameId = `${el.name} ${el.id}`
-        if (delivery.test(nameId) || recovery.test(nameId)) return true
-        const described = (el.getAttribute('aria-describedby') || '').trim().split(/\s+/).slice(0, 5)
-          .map(id => document.getElementById(id)?.textContent || '').join(' ')
-        if (delivery.test(described) || recovery.test(described)) return true
-        // Also check aria-label and placeholder (fieldDelivery already checks
-        // these, but only when the field is passed to humanStep; here codeInput
-        // may have been found by name/autocomplete without going through fieldDelivery).
-        const label = el.getAttribute('aria-label') || el.placeholder || ''
-        return delivery.test(label) || recovery.test(label)
-      }, { deliverySrc: /\b(?:e-?mail(?:ed)?|sms|text(?:ed|_message|message)|inbox|phone|sent)\b.{0,60}\b(?:code|otp|pin)\b|\b(?:code|otp|pin)\b.{0,60}\b(?:e-?mail(?:ed)?|sms|text(?:ed|_message|message)|inbox|phone|by.text)\b/i.source, recoverySrc: /\b(?:recovery|backup)\b.{0,30}\b(?:code|key)\b|\b(?:code|key)\b.{0,30}\b(?:recovery|backup)\b/i.source }).catch(() => false) : false
-      const passkeyWithCode = human === 'passkey' && !!totpCandidate && !candidateIsDelivery
+      const passkeyWithCode = human === 'passkey' && !!(acct.totp?.secret ? codeInput : null)
       const manual = passkeyWithCode ? undefined : (human ?? (!codeInput && menu?.passkey ? 'passkey' : undefined))
       if (manual) { await stopForHuman(manual); break }
       const otp = acct.totp?.secret ? codeInput : null
@@ -881,6 +862,85 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // lingers on the page beside it.
       if (otp && (!pass || tried.has('password'))) {
         if (tried.has('otp')) break
+        // Veto: before generating or writing any TOTP, check that the field
+        // does not carry a delivery or recovery signal. Extends fieldDelivery's
+        // hint sources with name, id (normalized: sms_code → 'sms code',
+        // smsOtp → 'sms otp'), aria-describedby text, and the nearest sibling
+        // paragraph. The same decision logic as fieldDelivery applies so
+        // 'authenticator code or backup code' and 'app on your phone' are still
+        // treated as authenticator fields. Fail closed: if inspection throws,
+        // treat it as a veto.
+        const fieldChannel = await otp.evaluate((el, { maskedOtpSel, appCodeSrc, appOnPhoneSrc, alternateSrc }) => {
+          if (!(el instanceof HTMLInputElement)) return 'unknown'
+          // Normalize an identifier to space-separated lowercase words so
+          // sms_code / smsCode / emailCode / backupCode match delivery regex.
+          const normId = (s: string) => s
+            .replace(/([a-z])([A-Z])/g, '$1 $2') // camelCase split
+            .replace(/[_\-.]+/g, ' ')             // separator split
+            .toLowerCase().trim()
+          // Build the same hints[] that fieldDelivery builds, then collect
+          // extra sources separately to apply additional rules to them.
+          const labelled = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).slice(0, 5)
+            .map(id => document.getElementById(id)?.textContent || '').join(' ')
+          const hints: string[] = [
+            el.getAttribute('aria-label'), el.placeholder, labelled,
+            ...[...(el.labels || [])].slice(0, 5).map(l => l.textContent),
+          ].map(t => (t || '').replace(/\s+/g, ' ').slice(0, 250))
+          // Extra sources not in fieldDelivery (checked with stricter rules below):
+          // name and id are identifier-only signals. 'backupCode' as a name
+          // means the field IS a backup-code field — no qualifier needed.
+          const normName = el.name ? normId(el.name) : ''
+          const normElId = el.id ? normId(el.id) : ''
+          // A normalized name/id with 'recovery' or 'backup' is unambiguous.
+          if (/\b(?:recovery|backup)\b/i.test(normName + ' ' + normElId)) return 'recovery'
+          // Push name/id into hints for sms/email/phone checks.
+          if (normName) hints.push(normName)
+          if (normElId) hints.push(normElId)
+          // aria-describedby (description, not label — fieldDelivery skips it)
+          const described = (el.getAttribute('aria-describedby') || '').trim().split(/\s+/).slice(0, 6)
+            .map(id => document.getElementById(id)?.textContent || '').join(' ')
+          const descText = described.replace(/\s+/g, ' ').slice(0, 250)
+          if (descText.trim()) hints.push(descText)
+          // Nearest sibling paragraph / description (no ARIA needed)
+          const nearby = (node: Element | null, depth = 0): string => {
+            if (!node || depth > 3) return ''
+            for (const sib of [node.previousElementSibling, node.nextElementSibling]) {
+              if (sib && /^(p|div|span|small|label|li|td|th)$/i.test(sib.tagName)) {
+                const t = (sib as HTMLElement).innerText?.trim() || ''
+                if (t.length > 0 && t.length <= 300) return t
+              }
+            }
+            return nearby(node.parentElement, depth + 1)
+          }
+          const nearText = nearby(el).replace(/\s+/g, ' ').slice(0, 250)
+          if (nearText) hints.push(nearText)
+          // Apply fieldDelivery's exact decision logic (same edge-case handling:
+          // 'backup' as alternative in a label, 'app on your phone', ALTERNATE_METHOD).
+          const maskedOtp = el.matches(maskedOtpSel)
+          if (!maskedOtp && !hints.some(t => /\b(?:code|passcode|otp|pin)\b/i.test(t))) return 'ok'
+          const email = hints.some(t => /\b(?:e-?mail(?:ed)?|inbox)\b/i.test(t))
+          const sms = hints.some(t => /\b(?:sms|text message|texted|by text|text (?:code|passcode|otp|pin))\b|\b(?:sent|delivered) to (?:your |the )?(?:mobile )?phone\b/i.test(t))
+          if (email || sms) return email === sms ? 'delivered_code' : email ? 'email' : 'sms'
+          const affirmativeApp = new RegExp(`${appCodeSrc}|${appOnPhoneSrc}`, 'i')
+          const alternative = new RegExp(`${alternateSrc}|\\b(?:or|backup)\\b`, 'i')
+          if (hints.some(t => /\bphone\b/i.test(t) && (!affirmativeApp.test(t) || alternative.test(t)))) return 'delivered_code'
+          // Recovery signal in aria-describedby and nearby text: these sources
+          // are more specific — 'Enter your recovery code' is unambiguous. Only
+          // applied here (not to aria-label/labels where 'backup' may be an alt).
+          if ([descText, nearText].some(t => /\b(?:recovery|backup)\b/i.test(t) && /\b(?:code|key|otp|pin)\b/i.test(t))) return 'recovery'
+          return 'ok'
+        }, {
+          maskedOtpSel: MASKED_OTP,
+          appCodeSrc: AUTHENTICATOR_CODE.source,
+          appOnPhoneSrc: APP_ON_PHONE.source,
+          alternateSrc: ALTERNATE_METHOD.source,
+        }).catch(() => 'unknown')
+        if (fieldChannel !== 'ok') {
+          if (fieldChannel === 'sms' || fieldChannel === 'email' || fieldChannel === 'delivered_code') await stopForHuman('delivered_code')
+          else if (fieldChannel === 'recovery') { why = 'recovery_code_required'; note = recoveryNote(page.url()) }
+          // 'unknown' (exception from inspect) or other: stop without writing
+          break
+        }
         opts.progress?.('authenticator')
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
