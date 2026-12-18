@@ -297,14 +297,24 @@ export const challenge = (page: Page) => page.evaluate(([path, text]) => {
   return new RegExp(text, 'i').test(`${document.title} ${heads}`)
 }, [CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
 
-// Only an explicitly named app option, never a generic verification code or
-// a control mixing authenticator text with a different factor.
-const APP_OPTION = /\bauthenticator\b|authentication app|verification app|code from (an?|your|the) app|\btotp\b/i
-const NOT_APP = /\bsms\b|text message|\btext\b|phone call|\bcall\b|e-?mail|backup|recovery|security key|passkey|push|approve|notification|prompt|having (trouble|problems)|can['’]?t use|cannot use/i
-const MORE_OPTIONS = /^(?:more (?:sign[- ]in )?options|other options|other ways|(?:try|use|sign in) another (?:way|method|option)(?: to (?:sign in|verify(?: it(?:'|’)s you)?))?|try another|switch method|use something else)[.!?]?$/i
-
-const appOptionVisible = async (page: Page) => (await page.getByRole('button', { name: APP_OPTION }).or(page.getByRole('link', { name: APP_OPTION })).all())
-  .slice(0, 10).reduce(async (found, el) => (await found) || (await el.isVisible() && !NOT_APP.test(await el.evaluate(node => `${(node as HTMLElement).innerText} ${node.getAttribute('aria-label') || ''}`))), Promise.resolve(false)).catch(() => false)
+// Keep these in sync with the published sign-in behavior. Some sites call
+// their authenticator choice just "Use a verification code".
+const APP_OPTION = /authenticator|authentication app|verification app|code from (an?|your|the) app|use (a|an|your) (verification|one-time|security) code|\btotp\b/i
+const NOT_APP = /\bsms\b|text message|\btext\b|phone call|\bcall\b|e-?mail|backup|recovery|security key|passkey|push|approve|notification|prompt/i
+const MORE_OPTIONS = /more options|other options|another (way|method|option)|different (way|method|option)|other ways|sign in another way|having (trouble|problems)|can.?t use|try another|use something else|switch method/i
+// A help menu can mention the factor it replaces ("Can't use your passkey?").
+// Only exclude an explicit choice appended to the menu wording ("More options: SMS").
+const NOT_OPTIONS = new RegExp(`(?:[:—–]|\\?\\s+)\\s*(?:(?:send|use)\\s+(?:a code (?:via|by)\\s+)?)?(?:${NOT_APP.source})`, 'i')
+// With no TOTP granted, a generic verification control is not evidence that
+// the user should grant this login access to its authenticator.
+const NAMED_APP_OPTION = /\bauthenticator\b|authentication app|verification app|code from (an?|your|the) app|\btotp\b/i
+const appOptionVisible = async (page: Page) => (await page.getByRole('button', { name: NAMED_APP_OPTION }).or(page.getByRole('link', { name: NAMED_APP_OPTION })).all())
+  .slice(0, 10).reduce(async (found, el) => {
+    if (await found) return true
+    if (!(await el.isVisible())) return false
+    const label = await el.evaluate(node => `${(node as HTMLElement).innerText} ${node.getAttribute('aria-label') || ''}`)
+    return !NOT_APP.test(label) && !ALTERNATE_METHOD.test(label) && !/having (trouble|problems)/i.test(label)
+  }, Promise.resolve(false)).catch(() => false)
 
 /** Finds the shortest visible matching control, marking it only for an immediate click. */
 async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false): Promise<boolean> {
@@ -334,7 +344,7 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
 async function switchToApp(page: Page, allowMenu: boolean): Promise<'app' | 'menu' | null> {
   const url = page.url()
   if (await clickOption(page, APP_OPTION, NOT_APP)) return 'app'
-  if (allowMenu && page.url() === url && await clickOption(page, MORE_OPTIONS, NOT_APP)) return 'menu'
+  if (allowMenu && page.url() === url && await clickOption(page, MORE_OPTIONS, NOT_OPTIONS)) return 'menu'
   return null
 }
 
@@ -787,6 +797,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           debug(`switchToApp: selected ${changed} at ${debugPage(stepUrl)}`)
           steps.appSwitches++
           steps.appMenuLanding = undefined
+          if (changed === 'menu') await page.waitForTimeout(800)
           await settled(page)
           await settle(page)
           if (changed === 'menu') {
@@ -907,7 +918,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (human ? human !== 'passkey' : !(await challenge(page)) || !!(await firstVisible(page, `${PASSWORD}, ${USER}`))) return false
       if (await codeField(page) || await recoveryField(page)) return false
       if (!(await findOption(page, APP_OPTION, NOT_APP))
-        && (steps.appMenuOpened || !(await findOption(page, MORE_OPTIONS, NOT_APP)))) return false
+        && (steps.appMenuOpened || !(await findOption(page, MORE_OPTIONS, NOT_OPTIONS)))) return false
       if (page.url() !== url || accountAt(url) !== acct) return false
       debug(`switchToApp: resuming after render at ${debugPage(url)}`)
       intervention = undefined; why = undefined; note = undefined

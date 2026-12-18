@@ -228,9 +228,17 @@ beforeAll(async () => {
         <details><summary>More options</summary><ul><li><a href="/sessions/two-factor/sms">Send a code via SMS</a></li>
         <li><a href="/sessions/two-factor/app">Use your authenticator app</a></li></ul></details>`)
       : html('<form method="post" action="/gh-pass"><input type="password" name="pw"></form>')
-    if (url.pathname === '/passkey-with-methods' || url.pathname === '/passkey-without-methods' || url.pathname === '/passkey-without-app') {
-      const menu = url.pathname === '/passkey-without-methods' ? '' : `<a href="${url.pathname === '/passkey-without-app' ? '/other-sign-in' : '/methods'}">Try another way to sign in</a>`
-      return html(`<h1>Use your passkey</h1><a href="/sessions/two-factor/alternate">Use passkey</a>${menu}`)
+    const passkeyMenus: Record<string, string> = {
+      '/passkey-with-methods': '<a href="/methods">Try another way to sign in</a>',
+      '/passkey-without-methods': '',
+      '/passkey-without-app': '<a href="/other-sign-in">Try another way to sign in</a>',
+      '/passkey-verification-code': '<a href="/sessions/two-factor/app">Use a verification code</a>',
+      '/passkey-having-trouble': '<a href="/methods">Having trouble?</a>',
+      '/passkey-cannot-use': `<a href="/methods">Can't use your passkey?</a>`,
+      '/passkey-different-method': '<a href="/sessions/two-factor/sms">More options: SMS</a><a href="/methods">To continue, try a different method.</a>',
+    }
+    if (Object.hasOwn(passkeyMenus, url.pathname)) {
+      return html(`<h1>Use your passkey</h1><a href="/sessions/two-factor/alternate">Use passkey</a>${passkeyMenus[url.pathname]}`)
     }
     if (url.pathname === '/methods' || url.pathname === '/other-sign-in') {
       const app = url.pathname === '/methods' ? '<a href="/sessions/two-factor/app">Authenticator app</a>' : ''
@@ -625,7 +633,10 @@ describe('browser_login', () => {
     expect(autoSubmits).toBe(1)
   }, 40_000)
 
-  it.each(['gh', 'visible-app', 'passkey-with-methods'])('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
+  it.each([
+    'gh', 'visible-app', 'passkey-with-methods', 'passkey-verification-code',
+    'passkey-having-trouble', 'passkey-cannot-use', 'passkey-different-method',
+  ])('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
     const app = appOptionVisits, other = otherFactorVisits
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
@@ -662,7 +673,7 @@ describe('browser_login', () => {
             if (path === '/login') return send(`<a href="${google}/login">Sign in with Google</a>`)
             if (path === '/login/callback/verify/2fa') {
               const passkey = `<h1>Use your passkey</h1><button onclick="location.href='/passkey'">Use passkey</button>`
-              const link = `<a href="${latePasskey ? '/authenticator' : '/methods'}">${latePasskey ? 'Use authenticator app' : 'Other options'}</a>`
+              const link = `<a href="${latePasskey ? '/authenticator' : '/methods'}">${latePasskey ? 'Use a verification code' : 'Try a different method'}</a>`
               if (visible) return send(`${passkey}<main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(link)} }, 6200)</script>`)
               return send(latePasskey ? `<main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(passkey + link)} }, 1800)</script>` : passkey + link)
             }
