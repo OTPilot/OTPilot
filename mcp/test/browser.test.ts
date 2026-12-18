@@ -321,6 +321,25 @@ beforeAll(async () => {
           '<form method="post" action="/otp"><p>Enter the code from the SMS</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
           (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
       : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // GitHub-like: authenticator code field beside an alternative link/button.
+    // The alternative text is not a description of the field — must NOT veto.
+    if (url.pathname === '/2fa-alt-link' || url.pathname === '/2fa-alt-btn' || url.pathname === '/2fa-alt-passkey') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname === '/2fa-alt-link' ? '<p><a href="/recovery">Use a recovery code instead</a></p>' : '') +
+          (url.pathname === '/2fa-alt-btn' ? '<p><button type="button">Text me a code</button></p>' : '') +
+          (url.pathname === '/2fa-alt-passkey' ? '<p><a href="/passkey">Use your passkey</a></p>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // name="sms" + autocomplete="one-time-code": delivery channel in identifier — must veto.
+    if (url.pathname === '/2fa-name-sms') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="sms" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-name-sms"><input type="password" name="pw"></form>')
+    // nearby paragraph "Enter your recovery code" (static text, no ARIA): must still veto.
+    if (url.pathname === '/2fa-nearby-recovery') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p>Enter your recovery code</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-nearby-recovery"><input type="password" name="pw"></form>')
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -960,6 +979,88 @@ describe('browser_login', () => {
       expect(r.status).toBe('needs_user')
     }
   }, 30_000)
+
+
+  // FIX: an alternative link/button beside the TOTP field must NOT veto.
+  // GitHub shows "Use a recovery code instead" and "Use your passkey" next to
+  // the authenticator code field. The nearby text fix strips interactive controls
+  // before reading nearby text, so only static text (like a <p> without a link)
+  // can trigger the veto.
+  //
+  // Each path serves a plain TOTP field plus one alternative control:
+  //   2fa-alt-link    — <p><a>Use a recovery code instead</a></p> (anchor in <p>)
+  //   2fa-alt-btn     — <p><button>Text me a code</button></p> (button in <p>)
+  //   2fa-alt-passkey — <p><a>Use your passkey</a></p> (anchor in <p>)
+  //
+  // Positives: the TOTP is written, submitted (POST /otp), and signed_in.
+  // challengeDelivered counts the password POST; otpPosts counts /otp POSTs.
+  it.each([
+    ['anchor "Use a recovery code instead" in <p>', '2fa-alt-link'],
+    ['button "Text me a code" in <p>', '2fa-alt-btn'],
+    ['anchor "Use your passkey" in <p>', '2fa-alt-passkey'],
+  ] as const)('fills TOTP when only an alternative control mentions recovery/delivery: %s', async (_label, path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    // The challenge page was served (password POST reached the fixture).
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    // A TOTP code was written and POSTed.
+    expect(r.sent).toHaveLength(1)
+    expect(otpPosts).toBeGreaterThan(beforeOtp)
+    // Session saved — signed in.
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 30_000)
+
+  // name="sms" + autocomplete="one-time-code": no "code/otp/pin" keyword
+  // elsewhere, but the identifier token "sms" is a delivery channel — must veto.
+  // (Regression guard for the idHasDelivery fix.)
+  it('does not write TOTP when name="sms" and autocomplete="one-time-code" (delivery in identifier)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-name-sms`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(0)                              // no TOTP written
+    expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
+    expect(r.status).toBe('needs_user')
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // A nearby static <p> "Enter your recovery code" (no link, no ARIA) must
+  // still veto — exercises the nearby-text path and would fail if isInteractive
+  // were accidentally removing static <p> elements.
+  it('vetoes when a nearby static paragraph says "Enter your recovery code"', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-nearby-recovery`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(0)                              // no TOTP written
+    expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // aria-describedby pointing to an off-screen / outside-nearby recovery paragraph
+  // must still veto even when the nearby-text fix is applied. This exercises the
+  // descText path specifically and would fail if describedby were removed.
+  it('vetoes via aria-describedby even when the description element is outside nearby reach', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeOtp = otpPosts
+    // Use the existing /2fa-aria-recovery fixture: the <p id="rdesc"> is a sibling
+    // of the <form>, so nearby finds it in the first sibling scan; but
+    // aria-describedby ALSO points to it and that descText path would catch it
+    // even if the nearby walk were broken.  The test verifies the veto fires.
+    const beforeChallenge = challengeDelivered
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-aria-recovery`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()

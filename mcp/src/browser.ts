@@ -901,12 +901,23 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
             .map(id => document.getElementById(id)?.textContent || '').join(' ')
           const descText = described.replace(/\s+/g, ' ').slice(0, 250)
           if (descText.trim()) hints.push(descText)
-          // Nearest sibling paragraph / description (no ARIA needed)
+          // Nearest sibling paragraph / description (no ARIA needed).
+          // Skip elements whose visible text is entirely from interactive controls
+          // (a, button, [role=button|link], summary, input[type=button|submit]):
+          // "Use a recovery code instead" and "Text me a code" beside the
+          // authenticator field are alternatives, not descriptions of it.
+          // Static text in a sibling ("Enter your recovery code") still vetoes.
+          const INTERACTIVE_SEL = 'a, button, summary, [role=button], [role=link], input[type=button], input[type=submit]'
+          const nearbyText = (sib: Element): string => {
+            const clone = sib.cloneNode(true) as Element
+            for (const c of clone.querySelectorAll(INTERACTIVE_SEL)) c.remove()
+            return (clone as HTMLElement).innerText?.trim() || ''
+          }
           const nearby = (node: Element | null, depth = 0): string => {
             if (!node || depth > 3) return ''
             for (const sib of [node.previousElementSibling, node.nextElementSibling]) {
               if (sib && /^(p|div|span|small|label|li|td|th)$/i.test(sib.tagName)) {
-                const t = (sib as HTMLElement).innerText?.trim() || ''
+                const t = nearbyText(sib)
                 if (t.length > 0 && t.length <= 300) return t
               }
             }
@@ -917,7 +928,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           // Apply fieldDelivery's exact decision logic (same edge-case handling:
           // 'backup' as alternative in a label, 'app on your phone', ALTERNATE_METHOD).
           const maskedOtp = el.matches(maskedOtpSel)
-          if (!maskedOtp && !hints.some(t => /\b(?:code|passcode|otp|pin)\b/i.test(t))) return 'ok'
+          // A delivery token in name/id (e.g. name="sms") is a channel signal
+          // even without 'code'/'otp'/'pin' elsewhere — skip the early exit.
+          const idHasDelivery = /\b(?:sms|e-?mail|phone)\b/i.test(normName + ' ' + normElId)
+          if (!maskedOtp && !idHasDelivery && !hints.some(t => /\b(?:code|passcode|otp|pin)\b/i.test(t))) return 'ok'
           const email = hints.some(t => /\b(?:e-?mail(?:ed)?|inbox)\b/i.test(t))
           const sms = hints.some(t => /\b(?:sms|text message|texted|by text|text (?:code|passcode|otp|pin))\b|\b(?:sent|delivered) to (?:your |the )?(?:mobile )?phone\b/i.test(t))
           if (email || sms) return email === sms ? 'delivered_code' : email ? 'email' : 'sms'

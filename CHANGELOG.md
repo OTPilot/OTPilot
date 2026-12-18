@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **TOTP veto — alternative controls**: the nearby-text check that guards against writing a TOTP into a recovery or delivery field now ignores the text of interactive alternatives (`<a>`, `<button>`, `[role=button]`, `[role=link]`, `<summary>`, `input[type=button|submit]`). A link "Use a recovery code instead" or a button "Text me a code" beside a standard authenticator field is an alternative, not a description of the field, and no longer causes a false veto. Static paragraph text ("Enter your recovery code") continues to veto as before. The `name="sms"` identifier is also recognised as a delivery-channel signal even when no `code`/`otp`/`pin` keyword appears elsewhere in the field's hints, closing a gap where `autocomplete="one-time-code"` with `name="sms"` was incorrectly passed through.
+
 - **Agent sign-in feedback**: `browser_login` keeps its text and adds local structured failure diagnostics and MCP progress. OTPilot does not reopen a blocked sign-in. When the account already allows TOTP, it may open the verification options and select the authenticator app. Other verification methods remain manual. Agents → Activity gives next steps and recent interventions can show a generic reminder. Browser sessions are saved only in the private home session folder.
 - **Agent account requests**: suggestions recognize domains inside free-text requests and match the start of meaningful words instead of arbitrary substrings. Search the vault from the request to choose another account, even when there are no suggestions.
 
