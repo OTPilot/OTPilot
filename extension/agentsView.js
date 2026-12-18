@@ -629,11 +629,19 @@ const pickRowHTML = (i, extra = '') => `<button type="button" data-id="${esc(i.i
   <span class="ag-grow"><span class="ag-t1">${esc(i.title || 'Untitled')}</span>${extra}
   <span class="ag-t2">${i._shared ? `Shared · ${esc(i._sharedBy)}${(i.urls || [])[0] ? ' · ' : ''}` : ''}${esc((i.urls || [])[0] || (i._shared ? '' : Vault.TYPES[i.type]?.label || ''))}</span></span></button>`;
 
-function mountPick(pick, onPick) {
-  pick.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-    pick.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
-    onPick(itemById(b.dataset.id));
-  }));
+function mountPick(pick, selectedId, onPick) {
+  const buttons = pick.querySelectorAll('button');
+  const mark = (button, selected) => {
+    button.classList.toggle('sel', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  };
+  buttons.forEach(b => {
+    mark(b, b.dataset.id === selectedId);
+    b.addEventListener('click', () => {
+      buttons.forEach(x => mark(x, x === b));
+      onPick(itemById(b.dataset.id));
+    });
+  });
 }
 
 // A searchable list of vault items (and items shared with the user); `onPick(item)`.
@@ -644,7 +652,7 @@ function mountAddPicker(container, have, selected, toggle) {
   const mark = b => b.setAttribute('aria-pressed', String(selected.has(b.dataset.id)));
   const show = () => {
     const items = _agentsItems.filter(i => !have.has(i.id));
-    const found = input.value.trim() ? Agents.candidates(input.value, items) : items;
+    const found = input.value.trim() ? Agents.searchCandidates(input.value, items) : items;
     pick.innerHTML = found.map(i => pickRowHTML(i)).join('') || '<div class="ag-note">No accounts available to add.</div>';
     pick.querySelectorAll('button').forEach(b => {
       mark(b);
@@ -669,15 +677,14 @@ function mountRequestPicker(container, r, agent, onPick) {
   let selectedId;
   const show = () => {
     const query = input.value.trim();
-    const found = query ? Agents.candidates(query, _agentsItems, Infinity) : suggested;
+    const found = query ? Agents.searchCandidates(query, _agentsItems, Infinity) : suggested;
     pick.innerHTML = found.map(i => {
       const elsewhere = host && i.type === 'login' && !Vault.loginCoversHost(i.urls || [], host);
       return pickRowHTML(i, `${has.has(i.id) ? '<span class="ag-pill muted">Already allowed</span>' : ''}
         ${elsewhere ? `<span class="ag-t2 ag-warn">Saved for ${esc(Agents.hostOfQuery((i.urls || [])[0]) || 'another site')}, not ${esc(host)}: add the site to it to sign in there</span>` : ''}`);
     }).join('') || (query ? '<div class="ag-note">No accounts match your search.</div>'
       : `<div class="ag-note">No account in your vault matches <b>${esc(r.query || 'this')}</b>. Search for another account, deny the request, or save the login${host ? ` for ${esc(host)}` : ''} first.</div>`);
-    pick.querySelectorAll('button').forEach(b => b.classList.toggle('sel', b.dataset.id === selectedId));
-    mountPick(pick, item => { selectedId = item.id; onPick(item); });
+    mountPick(pick, selectedId, item => { selectedId = item.id; onPick(item); });
   };
   input.addEventListener('input', show);
   show();

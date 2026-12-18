@@ -897,20 +897,64 @@ test('an Apple ID request finds relevant logins and can search outside its sugge
   const apple = pick.getByRole('button', { name: /Apple ID/ });
   await expect(apple).toContainText('Already allowed');
   await expect(apple).toContainText('Saved for idmsa.apple.com, not appstoreconnect.apple.com');
+  await expect(apple).toHaveAttribute('aria-pressed', 'false');
   await apple.click();
+  await expect(apple).toHaveAttribute('aria-pressed', 'true');
   const search = pick.getByPlaceholder('Search the vault…');
-  await search.fill('rid');
+  await search.fill('not-in-the-vault');
   await expect(pick).toContainText('No accounts match your search');
-  await search.fill('mad');
+  await search.fill('rid');
   await expect(titles).toHaveText(['Madrid']);
   await expect(pick.locator('.ag-warn')).toContainText('Saved for raices.madrid.org, not appstoreconnect.apple.com');
   await search.clear();
   await expect(titles).toHaveText(suggested);
   await expect(apple).toHaveClass('sel');
+  await expect(apple).toHaveAttribute('aria-pressed', 'true');
+  await expect(pick.getByRole('button', { name: /Media/ })).toHaveAttribute('aria-pressed', 'false');
   await expect(detail.getByRole('button', { name: 'Update Apple ID for AI agent' })).toBeEnabled();
 });
 
-test('agent search prefers title words to hosts and usernames, not arbitrary substrings', async ({ context, extensionId }) => {
+for (const picker of ['Add account', 'Requests']) {
+  test(`${picker} manual search finds short and domain-shaped names without saved URLs`, async ({ context, extensionId }) => {
+    const page = await setup(context, extensionId);
+    await writeAccounts(page, [
+      { name: 'QA', password: 'test-password' },
+      { name: 'Apple ID', password: 'test-password' },
+      { name: 'example.org', password: 'test-password' },
+      { name: 'Personal', email: 'first.last@example.net', password: 'test-password' },
+    ]);
+    await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
+    const appleQuery = 'Apple ID / App Store Connect (appstoreconnect.apple.com)';
+    const id = await page.evaluate(async ({ picker, appleQuery }) => {
+      const a = await fakeAgents.addAgent({ name: 'AI agent', status: 'active' });
+      await Agents.pin(a);
+      if (picker === 'Requests') fakeAgents.addRequest(a.id, { query: appleQuery });
+      return a.id;
+    }, { picker, appleQuery });
+    const detail = page.locator('#agents-detail');
+    let container;
+    if (picker === 'Requests') {
+      await page.click('#nav-agents');
+      await detail.getByRole('button', { name: 'Review' }).click();
+      container = detail.locator('.ag-picker');
+      await expect(container.locator('.ag-pick button .ag-t1')).toHaveText(['Apple ID']);
+    } else {
+      await openAgent(page, id);
+      await detail.getByRole('button', { name: 'Add account' }).click();
+      container = sheetOf(page);
+    }
+    const input = container.getByPlaceholder('Search the vault…');
+    const titles = container.locator('.ag-pick button .ag-t1');
+    for (const [query, title] of [['QA', 'QA'], ['app', 'Apple ID'], ['example.org', 'example.org'], ['first.last', 'Personal']]) {
+      await input.fill(query);
+      await expect(titles).toHaveText([title]);
+    }
+    await input.fill(appleQuery);
+    await expect(titles.filter({ hasText: /^Apple ID$/ })).toBeVisible();
+  });
+}
+
+test('agent request suggestions prefer title words to hosts and usernames, not arbitrary substrings', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   const result = await page.evaluate(() => {
     const items = [

@@ -348,21 +348,36 @@ const Agents = (() => {
   // Vault items that may answer free text, best first: exact host (3),
   // same domain (2), then a word or prefix in the title, host or username (1).
   function candidates(query, items, limit = 8) {
-    const q = String(query || '').trim();
+    return matchItems(query, items, limit, false);
+  }
+
+  // User-entered search is also a way to look up short names and partial
+  // usernames. Keep substring matching even when the text looks like a site.
+  function searchCandidates(query, items, limit = 8) {
+    return matchItems(query, items, limit, true);
+  }
+
+  function matchItems(query, items, limit, manual) {
+    const q = String(query || '').trim().toLowerCase();
     const usable = items.filter(i => i.type === 'login' || (i.fields || []).some(f => f.value));
     if (!q) return usable;
     const host = hostOfQuery(q);
     const domain = host && domainOf(host);
-    const words = searchWords(q.replace(querySites, ' '));
+    const words = manual ? q.split(/\s+/) : searchWords(q.replace(querySites, ' '));
+    const matches = value => {
+      if (!manual) return matchesWords(value, words);
+      const text = String(value ?? '').toLowerCase();
+      return words.some(w => text.includes(w));
+    };
     return usable
       .map(i => {
         const urls = i.urls || [];
         const hosts = urls.map(hostOf);
         const site = host && hosts.includes(host) ? 3
           : host && (Vault.loginCoversHost(urls, host) || (domain && hosts.some(h => domainOf(h) === domain))) ? 2 : 0;
-        const rank = matchesWords(i.title, words) ? 3
-          : hosts.some(h => matchesWords(h, words)) ? 2
-          : matchesWords(Vault.getValue(i, 'username'), words) ? 1 : 0;
+        const rank = matches(i.title) ? 3
+          : (manual ? urls : hosts).some(matches) ? 2
+          : matches(Vault.getValue(i, 'username')) ? 1 : 0;
         return [i, site || (rank ? 1 : 0), rank];
       })
       .filter(([, n]) => n)
@@ -507,7 +522,7 @@ const Agents = (() => {
 
   return {
     code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies,
-    hostOfQuery,
+    searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };
 })();
