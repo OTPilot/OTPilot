@@ -269,6 +269,17 @@ beforeAll(async () => {
       ? html('<h1>Two-factor authentication</h1><a href="/methods-no-app">More options</a>')
       : html('<form method="post" action="/2fa-menu-no-app"><input type="password" name="pw"></form>')
     if (url.pathname === '/methods-no-app') return html('<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>')
+    // Vercel-like: 2FA page with both a TOTP code field and a 'Use passkey' button.
+    // The passkey is an alternative; the TOTP must be filled without intervention.
+    if (url.pathname === '/2fa-code-and-passkey') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<button type="button">Use passkey</button>')
+      : html('<form method="post" action="/2fa-code-and-passkey"><input type="password" name="pw"></form>')
+    // 2FA page with only a passkey prompt, no code field and no app option.
+    if (url.pathname === '/2fa-passkey-only') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Use your passkey</h1><button type="button">Use passkey</button>')
+      : html('<form method="post" action="/2fa-passkey-only"><input type="password" name="pw"></form>')
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -854,6 +865,28 @@ describe('browser_login', () => {
       if (debugOutput) vi.unstubAllEnvs()
     }
   }, 35_000)
+
+  // Regression: a 2FA page with both a TOTP code field and a 'Use passkey' button
+  // (Vercel-like) must fill the TOTP and return signed_in without an intervention.
+  it('fills the TOTP when a passkey button co-exists with a code field', async ctx => {
+    if (!browserOk) ctx.skip()
+    const app = appOptionVisits, other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-code-and-passkey`, outDir, show: false })
+    expect(r.status).toBe('signed_in')
+    expect(r.intervention).toBeUndefined()
+    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
+    expect(appOptionVisits).toBe(app)   // no click on the passkey button via switchToApp
+    expect(otherFactorVisits).toBe(other)
+  }, 20_000)
+
+  // A pure passkey prompt without a code field or an app option still needs the user.
+  it('stops at a passkey-only 2FA page (no code field, no app option)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-passkey-only`, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 15_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()

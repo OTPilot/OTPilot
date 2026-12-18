@@ -850,7 +850,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // direct login's TOTP, but never expand a menu without that permission.
       if (appStep && acct === item && (lastStep === 'password' || onSiteAfterProvider(acct)) && !item.totp?.secret && (!human || human === 'passkey')
         && await appOptionVisible(page)) break
-      const manual = human ?? (!codeInput && menu?.passkey ? 'passkey' : undefined)
+      // A passkey/security-key on the same page as an eligible code field is an
+      // alternative, not a blocker: fill the TOTP and let the site continue.
+      // Only treat passkey as a manual step when there is no usable code field.
+      const passkeyWithCode = human === 'passkey' && !!(acct.totp?.secret ? codeInput : null)
+      const manual = passkeyWithCode ? undefined : (human ?? (!codeInput && menu?.passkey ? 'passkey' : undefined))
       if (manual) { await stopForHuman(manual); break }
       const otp = acct.totp?.secret ? codeInput : null
       debug(`step ${step}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''}`)
