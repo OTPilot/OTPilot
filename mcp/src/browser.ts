@@ -636,7 +636,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const page = await context.newPage()
     page.on('close', () => { closed = true })
     // Track which covered hosts were actually visited (for sessionPolicy).
+    // Seed with start host since we're about to navigate there (page.goto fires
+    // framenavigated, but seeding is safer for edge cases).
     const visitedHosts = new Set<string>()
+    try { visitedHosts.add(new URL(start).hostname) } catch { /* skip non-URL start */ }
     page.on('framenavigated', frame => {
       if (frame !== page.mainFrame()) return
       try { visitedHosts.add(new URL(frame.url()).hostname) } catch { /* skip non-URL frames */ }

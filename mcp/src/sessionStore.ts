@@ -37,7 +37,7 @@ import {
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { windowsSessionFiles } from './windowsSessionFiles.js'
 
 export { NoSessionDir } from './sessionFiles.js'
@@ -108,15 +108,11 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
   try {
     const simple = /^[a-zA-Z0-9_-]{1,64}$/.test(agentId)
     if (process.platform === 'win32') {
+      // On Windows the PowerShell ACL script creates and verifies exactly
+      // ~/.otpilot/sessions/; per-agent subdirs are not supported there.
       const root = resolve(home)
       windowsSessionFiles(root)
-      const base = join(root, '.otpilot', 'sessions')
-      if (!simple) return base
-      const dir = join(base, agentId)
-      // Windows: create + verify the per-agent dir via PowerShell too.
-      windowsSessionFiles(root)
-      try { mkdirSync(dir, { recursive: true }) } catch { /* already exists */ }
-      return dir
+      return join(root, '.otpilot', 'sessions')
     }
     const base = sessionsRoot(home)
     if (!simple) return base
@@ -135,10 +131,13 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
  */
 export function writeSessionAtomic(dir: string, state: unknown): string {
   if (process.platform === 'win32') {
-    // Windows path: delegate to PowerShell for ACL enforcement (same as before).
+    // Windows: same path logic as the original writeSession.
+    // agentSessionDir returns ~/.otpilot/sessions/ (no per-agent subdir on Windows).
+    // The parent is .otpilot/ and its parent is home.
+    const parent = resolve(dir, '..')
+    if (basename(parent) !== '.otpilot' || basename(dir) !== 'sessions') throw new NoSessionDir()
     const name = `${randomUUID()}.json`
-    const root = resolve(dir, '..', '..', '..')  // home
-    windowsSessionFiles(root, name, JSON.stringify(state))
+    windowsSessionFiles(resolve(parent, '..'), name, JSON.stringify(state))
     return join(dir, name)
   }
   try {
