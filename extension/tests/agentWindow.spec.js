@@ -124,9 +124,12 @@ test('recent login intervention gives a generic, deduped Activity card, not an a
     __agents.activity.unshift({ ...__agents.activity[0], id: 'login-3', item_id: 'other' });
   });
   await run();
+  const opened = context.waitForEvent('page');
   await card(site).getByRole('button', { name: 'Review in OTPilot' }).click();
-  await expect.poll(() => context.pages().some(p => p.url().includes('popup.html?view=agents&activity=1'))).toBe(true);
-  const page = context.pages().find(p => p.url().includes('popup.html?view=agents&activity=1'));
+  const page = await opened;
+  // The target URL is visible before Chrome finishes running the popup's
+  // classic scripts. Evaluate in the Activity document once those ran.
+  await page.waitForURL(`chrome-extension://${extensionId}/popup.html?view=agents&activity=1`, { waitUntil: 'domcontentloaded' });
   expect(await page.evaluate(use => LoginActivity.help(use), use)).toMatch(/complete the email or SMS step yourself/);
 });
 
