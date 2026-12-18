@@ -156,22 +156,25 @@ export class MissingField extends Error {}
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 
 /** Polls a request until the user answers or `waitMs` passes. */
-export async function waitForAnswer(api: Api, requestId: string, waitMs: number): Promise<'allowed' | 'denied' | 'pending'> {
+export async function waitForAnswer(api: Api, requestId: string, waitMs: number, signal?: AbortSignal): Promise<'allowed' | 'denied' | 'pending'> {
   const until = Date.now() + waitMs
   // Always asked at least once (a retry checks an earlier request with no wait).
   for (let first = true; ; first = false) {
+    if (signal?.aborted) return 'pending'
     const left = Math.max(until - Date.now(), first ? 5_000 : 0)
     if (left <= 0) return 'pending'
     // Each check gives up with the deadline, so a stalled reply can't hold the tool past it.
     // A timeout, a network blip or a server error (5xx, 429) is retried
     // within the deadline; a definite answer (revoked agent, unknown
     // request) goes up to the tool.
-    const r = await api.get<{ status: 'pending' | 'allowed' | 'denied' }>(`/agent/requests/${requestId}`, Math.min(left, 15_000))
+    const r = await api.get<{ status: 'pending' | 'allowed' | 'denied' }>(`/agent/requests/${requestId}`, Math.min(left, 15_000), signal)
       .catch(e => {
+        if (signal?.aborted) return { status: 'pending' as const }
         if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 429) throw e
         return { status: 'pending' as const }
       })
     if (r.status !== 'pending') return r.status
+    if (signal?.aborted) return 'pending'
     if (Date.now() >= until) return 'pending'
     await sleep(Math.min(2000, Math.max(0, until - Date.now())))
   }
@@ -271,10 +274,14 @@ async function ask(api: Api, grant: Grant, tool: string, reason: string): Promis
  * `waitMs` passes (PendingApproval). A denial ends the call at once; the
  * other requests stay for a retry.
  */
-async function waitAll(api: Api, claims: Claim[], waitMs: number): Promise<void> {
+async function waitAll(api: Api, claims: Claim[], waitMs: number, signal?: AbortSignal): Promise<void> {
   const until = Date.now() + waitMs
   // Each one is asked at least once (a retry checks an earlier request even with no wait left).
   for (let first = true; ; first = false) {
+    if (signal?.aborted) {
+      const what = claims.filter(c => !c.ready).map(c => `"${c.grant.title}"`).join(', ')
+      throw new PendingApproval(claims.filter(c => !c.ready)[0]?.w.id ?? '', `use ${what} this time`)
+    }
     const open = claims.filter(c => !c.ready)
     if (!open.length) return
     const left = Math.max(until - Date.now(), first ? 5_000 : 0)
@@ -284,8 +291,12 @@ async function waitAll(api: Api, claims: Claim[], waitMs: number): Promise<void>
     }
     // Each check gives up with the deadline, so a stalled reply can't hold the tool past it.
     const answers = await Promise.all(open.map(c =>
-      api.get<{ status: 'pending' | 'allowed' | 'denied' }>(`/agent/requests/${c.w.id}`, Math.min(left, 15_000))
-        .catch(e => { if (definite(e)) throw e; return { status: 'pending' as const } })))
+      api.get<{ status: 'pending' | 'allowed' | 'denied' }>(`/agent/requests/${c.w.id}`, Math.min(left, 15_000), signal)
+        .catch(e => { if (!signal?.aborted && definite(e)) throw e; return { status: 'pending' as const } })))
+    if (signal?.aborted) {
+      const what = open.map(c => `"${c.grant.title}"`).join(', ')
+      throw new PendingApproval(open[0].w.id, `use ${what} this time`)
+    }
     open.forEach((c, i) => { if (answers[i].status === 'allowed') c.ready = true })
     const denied = open.find((c, i) => answers[i].status === 'denied')
     if (denied) {
@@ -303,11 +314,13 @@ type OpenResult = { grants: GrantRow[]; usage?: Usage | null }
 export const openRetry = { ms: 500 }
 
 /** POST /agent/grants/open; a network or server failure is retried with the same use_id (never counted twice). */
-async function postOpen(api: Api, body: { use_id: string; tool: string; item_ids: string[] }): Promise<OpenResult> {
+async function postOpen(api: Api, body: { use_id: string; tool: string; item_ids: string[] }, signal?: AbortSignal): Promise<OpenResult> {
   for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) throw new Error('Cancelled')
     try {
-      return await api.post<OpenResult>('/agent/grants/open', body)
+      return await api.post<OpenResult>('/agent/grants/open', body, signal)
     } catch (e) {
+      if (signal?.aborted) throw new Error('Cancelled')
       const passing = !(e instanceof ApiError) || e.status >= 500 || e.status === 429
       if (!passing || attempt >= 2) throw e
       await sleep(openRetry.ms * (attempt + 1))
@@ -328,7 +341,7 @@ async function postOpen(api: Api, body: { use_id: string; tool: string; item_ids
  */
 export async function openGrants(
   api: Api, privateJwk: JsonWebKey, grants: Grant[], tool: 'browser_login' | 'run', reason: string,
-  useId: string = randomUUID(), waitMs = 90_000,
+  useId: string = randomUUID(), waitMs = 90_000, signal?: AbortSignal,
 ): Promise<{ items: Map<string, VaultItem>; usage: Usage | null }> {
   const unique = [...new Map(grants.map(g => [g.itemId, g])).values()]
   // Before any approval is asked for: the server would refuse the open after the user answered.
@@ -357,7 +370,7 @@ export async function openGrants(
         throw new Error(`This command needs approval for ${needed} "ask every time" accounts; the most one call can ask for is ${MAX_PENDING_REQUESTS}. Split it into smaller commands, or turn off "ask every time" for some of them in the OTPilot extension (Agents).`)
       }
       for (const g of toAsk) claims.push(await ask(api, g, tool, reason))
-      await waitAll(api, claims, waitMs)
+      await waitAll(api, claims, waitMs, signal)
     } catch (e) { keep(); throw e }
   }
   await approveAll(unique.filter(g => g.askEveryTime))
@@ -369,7 +382,7 @@ export async function openGrants(
   let res: OpenResult | undefined
   for (let asked = false; !res;) {
     try {
-      res = await postOpen(api, { use_id: useId, tool, item_ids: unique.map(g => g.itemId) })
+      res = await postOpen(api, { use_id: useId, tool, item_ids: unique.map(g => g.itemId) }, signal)
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         // Those approvals ran out: gone. The others still release their copies: kept.

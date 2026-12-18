@@ -1,0 +1,158 @@
+/**
+ * sessionPolicy: filter a Playwright storageState to only the cookies and
+ * origins that belong to the hosts the login covers and that were actually
+ * visited during the sign-in.
+ *
+ * Rules (§3.3 of session-security-plan.md):
+ *
+ * 1. `origins`: only the exact origins of the covered+visited hosts.
+ * 2. Cookies: only the ones that domain-match (RFC 6265) one of those hosts.
+ *    - Host-only: the cookie's domain must equal the host exactly.
+ *    - Domain cookie (Domain=.example.com): the host must be that domain or a
+ *      subdomain of it. Chromium already rejects cookies set on public suffixes,
+ *      so no PSL check is needed here.
+ * 3. Never export cookies or origins of SSO_PROVIDERS[*].cookies, unless the
+ *    starting host belongs to that provider (a direct Google login).
+ * 4. If no covered host was visited at all: return { refused: true, ... }.
+ * 5. Provider mixed into the login (e.g. accounts.google.com as a saved site
+ *    rather than via scope.sso): don't block, but strip those cookies and
+ *    warn in the note.
+ */
+
+import { SSO_PROVIDERS, type SsoProvider } from './browser.js'
+export type { SsoProvider }
+
+/** A minimal Playwright storageState shape (we only need cookies and origins). */
+export type StorageState = {
+  cookies: Array<{
+    name: string
+    value: string
+    domain: string
+    path: string
+    expires: number
+    httpOnly: boolean
+    secure: boolean
+    sameSite: string
+  }>
+  origins: Array<{
+    origin: string
+    localStorage: Array<{ name: string; value: string }>
+  }>
+}
+
+export type PolicyResult =
+  | { refused: true; why: 'export_refused'; note: string; unvisitedCovered: string[] }
+  | { refused: false; state: StorageState; providerWarning?: string }
+
+/**
+ * Apply the session export policy.
+ *
+ * @param state         Full Playwright storageState from context.storageState().
+ * @param coveredHosts  Hosts the login covers (from Vault.loginCoversHost).
+ * @param visitedHosts  Hosts that received a main-frame navigation during the sign-in.
+ * @param startHost     Hostname the sign-in started from (item.urls[0] after loginUrl()).
+ */
+export function sessionPolicy(
+  state: StorageState,
+  coveredHosts: string[],
+  visitedHosts: Set<string>,
+  startHost: string,
+): PolicyResult {
+  // 1. Covered hosts that were actually visited.
+  const allowedHosts = coveredHosts.filter(h => visitedHosts.has(h))
+
+  if (allowedHosts.length === 0) {
+    // No covered host was visited — the sign-in ended somewhere the login doesn't cover.
+    const unvisited = coveredHosts.filter(h => !visitedHosts.has(h))
+    const finalHosts = [...visitedHosts].filter(h => !coveredHosts.includes(h))
+    const finishedAt = finalHosts.length ? ` (finished at: ${finalHosts.slice(0, 3).join(', ')})` : ''
+    const needsAdding = unvisited.length
+      ? `\nTo export a session here, add ${unvisited.slice(0, 3).map(h => `"${h}"`).join(', ')} to this login's saved sites in OTPilot.`
+      : ''
+    return {
+      refused: true,
+      why: 'export_refused',
+      unvisitedCovered: unvisited,
+      note: `The sign-in ended on a host this login does not cover${finishedAt}.${needsAdding}`,
+    }
+  }
+
+  // 2. Provider filtering: which providers are allowed in this export?
+  //    A provider is allowed only when the starting host belongs to it.
+  const allowedProviders = new Set<SsoProvider>()
+  for (const [p, def] of Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]) {
+    if ((def.hosts as readonly string[]).includes(startHost)) allowedProviders.add(p)
+  }
+
+  // 3. Detect if any covered host belongs to a provider that is NOT in the allowed set
+  //    (a "mixed" login: e.g. accounts.google.com added as a site, not via sso scope).
+  const mixedProviders: SsoProvider[] = []
+  for (const [p, def] of Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]) {
+    if (!allowedProviders.has(p)) {
+      const provHosts = def.hosts as readonly string[]
+      if (allowedHosts.some(h => provHosts.includes(h))) {
+        mixedProviders.push(p)
+      }
+    }
+  }
+
+  // 4. Build the set of non-provider allowed hosts.
+  const finalAllowed = new Set(allowedHosts.filter(h => {
+    for (const [p, def] of Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]) {
+      if (!allowedProviders.has(p) && (def.hosts as readonly string[]).includes(h)) return false
+    }
+    return true
+  }))
+
+  // Add provider hosts if they are in the allowed set.
+  for (const p of allowedProviders) {
+    for (const h of SSO_PROVIDERS[p].hosts) {
+      if (allowedHosts.includes(h)) finalAllowed.add(h)
+    }
+  }
+
+  // 5. Build allowed origin set (exact match).
+  const allowedOrigins = new Set<string>()
+  for (const { origin } of state.origins) {
+    try {
+      const host = new URL(origin).hostname
+      if (finalAllowed.has(host)) allowedOrigins.add(origin)
+    } catch { /* skip malformed */ }
+  }
+
+  // 6. Build allowed cookie set (RFC 6265 domain-match, never provider cookies).
+  const isProviderCookie = (cookieDomain: string): boolean => {
+    const d = cookieDomain.replace(/^\./, '')
+    for (const [p, def] of Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]) {
+      if (!allowedProviders.has(p) && def.cookies.test(d)) return true
+    }
+    return false
+  }
+
+  const domainMatches = (cookieDomain: string, host: string): boolean => {
+    const d = cookieDomain.replace(/^\./, '')
+    if (!cookieDomain.startsWith('.')) {
+      // Host-only: exact match only.
+      return d === host
+    }
+    // Domain cookie: host is d or a subdomain of d.
+    return host === d || host.endsWith(`.${d}`)
+  }
+
+  const allowedCookies = state.cookies.filter(c => {
+    if (isProviderCookie(c.domain)) return false
+    return [...finalAllowed].some(h => domainMatches(c.domain, h))
+  })
+
+  const filteredOrigins = state.origins.filter(o => allowedOrigins.has(o.origin))
+
+  const providerWarning = mixedProviders.length
+    ? `Note: this login includes ${mixedProviders.map(p => SSO_PROVIDERS[p].name).join(', ')} as a saved site. Those provider cookies were not exported. Consider keeping ${mixedProviders.map(p => `"${SSO_PROVIDERS[p].name}"`).join(', ')} in its own separate login and using "Sign in with ${mixedProviders.map(p => SSO_PROVIDERS[p].name).join('/')}".`
+    : undefined
+
+  return {
+    refused: false,
+    state: { cookies: allowedCookies, origins: filteredOrigins },
+    providerWarning,
+  }
+}
