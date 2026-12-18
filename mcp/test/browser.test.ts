@@ -1,10 +1,10 @@
 import { createServer, type Server } from 'node:http'
-import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
-import { browserLogin, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait } from '../src/browser.js'
+import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, sessionDir, SSO_PROVIDERS, submitWait } from '../src/browser.js'
 import { generateTOTP } from '../src/extension.js'
 import { loginItem } from './helpers.js'
 
@@ -14,6 +14,8 @@ const SECRET = 'JBSWY3DPEHPK3PXP'
 let server: Server
 let base = ''
 let browserOk = true
+let fixtureHome: string | undefined
+let outDir: string
 // HEADLESS=1: skip the tests that open a visible window (so none pops up while you work).
 const windows = !process.env.HEADLESS
 let spaLogins = 0
@@ -21,11 +23,19 @@ let ssoPages = 0
 let ssoPosts = 0
 let googleClicks = 0
 let emailedCodePosts = 0
+let maskedDeliveryWrites = 0
+let usernameSteps = 0
 let bankPosts = 0
 let signups = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
+let appOptionVisits = 0
+let otherFactorVisits = 0
+let appOptionLoopVisits = 0
+const pathsVisited = new Set<string>()
+let otpPosts = 0  // POST to /otp: a TOTP was submitted
+let challengeDelivered = 0  // the server responded to the password POST with a challenge page
 
 // Like real sites, a code from the previous 30-second window still counts
 // (the window can turn between filling and the server checking it).
@@ -39,8 +49,13 @@ const validCode = async (code: string | null) => !!code
 const page = (body: string) => `<!doctype html><html><head><title>Acme</title></head><body>${body}</body></html>`
 
 beforeAll(async () => {
+  // Use the real private-session preflight and writer on every OS. A Windows
+  // fixture must sit under a private profile directory, not a shared temp.
+  fixtureHome = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'otpilot-browser-home-'))
+  outDir = sessionDir(fixtureHome)
   server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://x')
+    pathsVisited.add(url.pathname)
     let data = ''
     for await (const c of req) data += c
     const form = new URLSearchParams(data)
@@ -80,10 +95,58 @@ beforeAll(async () => {
     if (url.pathname === '/google-sso') { googleClicks++; return html('google') }
     // Vercel: the email first, then a code the site emailed (not the app's).
     if (url.pathname === '/recovery-help') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Enter a backup code if you cannot access your authenticator <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
+    if (url.pathname === '/manual-sms') return html('<p>We sent a code by text message. <button>Resend</button></p><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form><button>Use your authenticator app</button>')
+    if (url.pathname === '/title-email') return html('<script>document.title = "Check your email"</script><form method="post" action="/email-code-ok"><input name="otp" autocomplete="one-time-code"><button>Verify</button></form>')
+    const deliveryFields: Record<string, string> = {
+      '/delivery-label': '<label for="entry">SMS passcode</label><input id="entry">',
+      '/delivery-aria-label': '<input aria-label="Email verification code">',
+      '/delivery-placeholder': '<input placeholder="SMS code">',
+    }
+    if (Object.hasOwn(deliveryFields, url.pathname)) return html(data
+      ? `<form method="post" action="/email-code-ok">${deliveryFields[url.pathname]}<button>Verify</button></form>`
+      : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
+    if (url.pathname === '/masked-email-after-username' && req.method === 'GET') return html(
+      '<form method="post"><input name="email" type="email" autocomplete="username"><button>Next</button></form>')
+    const maskedHints: Record<string, string> = {
+      '/masked-sms': 'placeholder="SMS passcode"',
+      '/masked-email-after-username': 'aria-label="Email verification code"',
+      '/masked-otp-sms': 'autocomplete="one-time-code" aria-label="SMS"',
+      '/masked-otp-unlabelled': 'autocomplete="section-login ONE-TIME-CODE"',
+      '/masked-otp-after-password': 'autocomplete="section-login one-time-code"',
+    }
+    if (url.pathname === '/masked-otp-after-password' && req.method === 'GET') return html(
+      '<form method="post"><input name="pw" type="password" autocomplete="current-password"><button>Sign in</button></form>')
+    if (Object.hasOwn(maskedHints, url.pathname)) {
+      if (form.get('email') === 'ops@acme.io') usernameSteps++
+      return html(`<form method="post" action="/delivery-write" onsubmit="navigator.sendBeacon('/delivery-write'); return false">
+        <input type="password" name="pw" ${maskedHints[url.pathname]} oninput="navigator.sendBeacon('/delivery-write')"><button>Verify</button></form>`)
+    }
+    if (url.pathname === '/delivery-write') { maskedDeliveryWrites++; return html('unexpected write') }
+    const phoneHints: Record<string, string> = {
+      '/phone-app': 'Enter the code from your authenticator app on your phone',
+      '/phone-app-label': 'Authenticator app on your phone',
+      '/phone-sms': 'Enter the code from your authenticator app on your phone or the code sent by SMS',
+      '/phone-ambiguous': 'Enter the verification code on your phone',
+    }
+    if (Object.hasOwn(phoneHints, url.pathname)) {
+      const app = url.pathname.startsWith('/phone-app')
+      const input = `<input name="code" autocomplete="one-time-code" aria-label="${phoneHints[url.pathname]}" ${app ? '' : `oninput="navigator.sendBeacon('/delivery-write')"`}>`
+      return html(data
+        ? `<form method="post" action="${app ? '/otp' : '/delivery-write'}">${input}<button>Verify</button></form>`
+        : '<form method="post"><input name="pw" type="password" aria-label="Email account password"><button>Sign in</button></form>')
+    }
+    if (url.pathname === '/verify-ambiguous') return html(data
+      ? '<h1>Verification code</h1><h2>Can’t use your authenticator app?</h2><form method="post" action="/email-code-ok"><label>Enter your code <input name="otp" autocomplete="one-time-code"></label><button>Verify</button></form><button>Use your authenticator app</button>'
+      : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
+    if (url.pathname === '/username-decoys') return html('<form method="post" action="/user"><input type="submit" id="user-submit" value="Continue"><input type="button" name="email-button" value="Not a username"><input type="hidden" autocomplete="username"><input type="email" name="email"><button>Continue</button></form>')
     if (url.pathname === '/email-then-pass') return html('<form method="post" action="/email-code-manual"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code-manual') return html(`<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/email-code-ok"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form><script>setTimeout(() => { document.querySelector('input').value = '123456'; document.querySelector('form').requestSubmit() }, 1500)</script>`)
     if (url.pathname === '/email-code-ok') return html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
     if (url.pathname === '/recovery') return html('<h1>Two-Factor Authentication</h1><form method="post" action="/emailed-code-post"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>')
+    if (url.pathname === '/masked-recovery') return html(req.method === 'POST'
+      ? `<form method="post" action="/delivery-write" onsubmit="navigator.sendBeacon('/delivery-write'); return false">
+        <label>Recovery code <input type="password" name="code" autocomplete="section-login one-time-code" oninput="navigator.sendBeacon('/delivery-write')"></label><button>Verify</button></form>`
+      : '<form method="post"><input type="password" name="pw" autocomplete="current-password"><button>Sign in</button></form>')
     if (url.pathname === '/email-first') return html('<form method="post" action="/email-code"><input name="email" type="email" autocomplete="username"><button>Continue with Email</button></form>')
     if (url.pathname === '/email-code') return html('<h1>Check your email</h1><p>We sent a code to ops@acme.io.</p><form method="post" action="/emailed-code-post"><input name="code" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form>')
     if (url.pathname === '/emailed-code-post') { emailedCodePosts++; return html('posted') }
@@ -169,8 +232,110 @@ beforeAll(async () => {
         <details><summary>More options</summary><ul><li><a href="/sessions/two-factor/sms">Send a code via SMS</a></li>
         <li><a href="/sessions/two-factor/app">Use your authenticator app</a></li></ul></details>`)
       : html('<form method="post" action="/gh-pass"><input type="password" name="pw"></form>')
-    if (url.pathname === '/sessions/two-factor/app') return html('<form method="post" action="/otp"><input id="app_totp" name="code" autocomplete="one-time-code"><button>Verify</button></form>')
-    if (url.pathname === '/sessions/two-factor/sms') return html('sms sent')
+    const passkeyMenus: Record<string, string> = {
+      '/passkey-with-methods': '<a href="/methods">Try another way to sign in</a>',
+      '/passkey-without-methods': '',
+      '/passkey-without-app': '<a href="/other-sign-in">Try another way to sign in</a>',
+      '/passkey-verification-code': '<a href="/sessions/two-factor/app">Use a verification code</a>',
+      '/passkey-having-trouble': '<a href="/methods">Having trouble?</a>',
+      '/passkey-cannot-use': `<a href="/methods">Can't use your passkey?</a>`,
+      '/passkey-different-method': '<a href="/sessions/two-factor/sms">More options: SMS</a><a href="/methods">To continue, try a different method.</a>',
+      // ALTA 1: prohibited-factor labels that look like navigation menus
+      '/passkey-sms-way': '<a href="/sessions/two-factor/sms">Try another way with SMS</a>',
+      '/passkey-another-passkey': '<a href="/sessions/two-factor/alternate">Try another passkey</a>',
+      '/passkey-email-options': '<a href="/sessions/two-factor/sms">More options - Email</a>',
+      '/passkey-recovery-method': '<a href="/sessions/two-factor/sms">Use a different method: a recovery code</a>',
+      '/passkey-push-way': '<a href="/sessions/two-factor/sms">Try another way \u00b7 Send push notification</a>',
+      // ALTA 1 aria-label: visible text is generic navigation, aria-label names the prohibited factor
+      '/passkey-aria-sms': '<a href="/sessions/two-factor/sms" aria-label="Send a code via SMS">Try another way</a>',
+    }
+    if (Object.hasOwn(passkeyMenus, url.pathname)) {
+      return html(`<h1>Use your passkey</h1><a href="/sessions/two-factor/alternate">Use passkey</a>${passkeyMenus[url.pathname]}`)
+    }
+    if (url.pathname === '/methods' || url.pathname === '/other-sign-in') {
+      const app = url.pathname === '/methods' ? '<a href="/sessions/two-factor/app">Authenticator app</a>' : ''
+      return html(`<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>${app}`)
+    }
+    // ALTA 1 / ALTA 2 fixtures: pages with prohibited-method controls only.
+    // After the password, a 2FA page whose only options name forbidden factors.
+    if (url.pathname === '/2fa-pass') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1>' +
+          '<a href="/sessions/two-factor/sms">Try another way with SMS</a>' +
+          '<a href="/sessions/two-factor/sms">Try another passkey</a>' +
+          '<a href="/sessions/two-factor/sms">More options - Email</a>' +
+          '<a href="/sessions/two-factor/sms">Use a different method: a recovery code</a>' +
+          '<a href="/sessions/two-factor/sms">Try another way \u00b7 Send push notification</a>')
+      : html('<form method="post" action="/2fa-pass"><input type="password" name="pw"></form>')
+    // ALTA 2: after the password, 'More options' leads to a methods page with no authenticator.
+    if (url.pathname === '/2fa-menu-no-app') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1><a href="/methods-no-app">More options</a>')
+      : html('<form method="post" action="/2fa-menu-no-app"><input type="password" name="pw"></form>')
+    if (url.pathname === '/methods-no-app') return html('<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>')
+    // Vercel-like: 2FA page with a generic TOTP field and a 'Use passkey' button.
+    // The passkey is an alternative; the TOTP must be filled without intervention.
+    if (url.pathname === '/2fa-code-and-passkey') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<button type="button">Use passkey</button>'))
+      : html('<form method="post" action="/2fa-code-and-passkey"><input type="password" name="pw"></form>')
+    // 2FA page with only a passkey prompt, no code field and no app option.
+    if (url.pathname === '/2fa-passkey-only') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Use your passkey</h1><button type="button">Use passkey</button>')
+      : html('<form method="post" action="/2fa-passkey-only"><input type="password" name="pw"></form>')
+    // Delivery/recovery fields with isolated signals — each path uses one signal only.
+    // With passkey (passkeyWithCode path) and without passkey (plain otp path).
+    // Signal: name=sms_code (underscore separator → 'sms code' after norm)
+    if (url.pathname === '/2fa-name-sms_code' || url.pathname === '/2fa-name-sms_code-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="sms_code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: name=smsOtp (camelCase → 'sms otp' after norm)
+    if (url.pathname === '/2fa-name-smsOtp' || url.pathname === '/2fa-name-smsOtp-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="smsOtp" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: name=emailCode (camelCase → 'email code' after norm)
+    if (url.pathname === '/2fa-name-emailCode' || url.pathname === '/2fa-name-emailCode-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="emailCode" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: name=backupCode (camelCase → 'backup code' → recovery)
+    if (url.pathname === '/2fa-name-backupCode' || url.pathname === '/2fa-name-backupCode-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="backupCode" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: aria-describedby paragraph 'Enter your recovery code' (no ARIA on name alone)
+    if (url.pathname === '/2fa-aria-recovery' || url.pathname === '/2fa-aria-recovery-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<p id="rdesc">Enter your recovery code</p>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code" aria-describedby="rdesc"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // Signal: nearby paragraph 'Enter the code from the SMS' without ARIA reference
+    if (url.pathname === '/2fa-nearby-sms' || url.pathname === '/2fa-nearby-sms-pk') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p>Enter the code from the SMS</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
+      ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
+        <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
+        <a href="/sessions/two-factor/sms" aria-label="Send an SMS">Authenticator</a>
+        <a href="/sessions/two-factor/${url.pathname === '/app-option-loop' ? 'repeat-app' : 'app'}">Use your authenticator app</a>`
+      : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
+    if (url.pathname === '/sessions/two-factor/app') {
+      appOptionVisits++
+      return html('<form method="post" action="/otp"><input id="app_totp" name="code" autocomplete="one-time-code"><button>Verify</button></form>')
+    }
+    if (url.pathname === '/sessions/two-factor/repeat-app') {
+      appOptionLoopVisits++
+      return html('<h1>Two-factor authentication</h1><a href="/sessions/two-factor/repeat-app">Use your authenticator app</a>')
+    }
+    if (url.pathname === '/sessions/two-factor/sms' || url.pathname === '/sessions/two-factor/alternate') { otherFactorVisits++; return html('unexpected factor') }
     if (url.pathname === '/spa-login') { spaLogins++; res.writeHead(204); return res.end() }
     // A single-page app whose sign-in API is waking up: it answers after
     // longer than a submit's usual wait, then the app shows the dashboard.
@@ -201,9 +366,9 @@ beforeAll(async () => {
     if (url.pathname === '/otp-pin') return (await validCode(form.get('Pin')))
       ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=pin-ok; Path=/' })
       : html('bad code')
-    if (url.pathname === '/otp') return (await validCode(form.get('code')))
+    if (url.pathname === '/otp') { otpPosts++; return (await validCode(form.get('code')))
       ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=signed-in; Path=/' })
-      : html('bad code')
+      : html('bad code') }
     res.writeHead(404); res.end()
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
@@ -212,40 +377,46 @@ beforeAll(async () => {
     const { chromium } = await import('playwright-core')
     const b = await chromium.launch({ channel: 'chrome', timeout: 30_000 }).catch(() => chromium.launch({ timeout: 30_000 }))
     await b.close()
-  } catch { browserOk = false }
+  } catch (e) {
+    if (process.env.OTPILOT_REQUIRE_TEST_BROWSER) throw e
+    browserOk = false
+  }
 }, 90_000) // a cold browser start on a CI runner can take a while
-afterAll(() => new Promise<void>(r => server.close(() => r())))
+afterAll(async () => {
+  try { if (server) await new Promise<void>(r => server.close(() => r())) }
+  finally { if (fixtureHome) rmSync(fixtureHome, { recursive: true, force: true }) }
+})
 
 describe('browser_login', () => {
   it('signs in through username, password and 2FA, and saves the session', async ctx => {
     if (!browserOk) ctx.skip()
-    const out = join(tmpdir(), `otpilot-test-${Date.now()}`)
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: base, outDir: out })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: base, outDir })
     expect(r.status).toBe('signed_in')
+    expect(dirname(r.storageState!)).toBe(outDir)
     expect(r.title).toBe('Acme')
     const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
     expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=signed-in')
   })
 
   it('never sends a password over plain HTTP to a public site', async () => {
-    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: 'http://acme.example/login', outDir: tmpdir() })).rejects.toThrow(/over HTTPS/)
+    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: 'http://acme.example/login', outDir })).rejects.toThrow(/over HTTPS/)
   })
 
   it('a username the site doesn\'t take is not a sign-in', async ctx => {
     if (!browserOk) ctx.skip()
     const item = loginItem({ urls: ['127.0.0.1'] })
     item.fields[0].value = 'nobody@acme.io'
-    const r = await browserLogin(item, { url: base, outDir: tmpdir() })
+    const r = await browserLogin(item, { url: base, outDir })
     expect(r.status).toBe('needs_user')
   })
 
   it('never starts on a site the account doesn\'t cover', async () => {
-    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: base, outDir: tmpdir() })).rejects.toThrow(/only signs in there/)
+    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: base, outDir })).rejects.toThrow(/only signs in there/)
   })
 
   it('submits a password once, even when the site is slow to answer', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}spa`, outDir: tmpdir() })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}spa`, outDir })
     expect(r.status).toBe('needs_user')
     expect(spaLogins).toBe(1)
   }, 60_000)
@@ -253,22 +424,22 @@ describe('browser_login', () => {
   it('goes on when the password field shows under the username on the same page', async ctx => {
     if (!browserOk) ctx.skip()
     const started = Date.now()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal`, outDir })
     expect(r.status).toBe('signed_in')
     expect(Date.now() - started).toBeLessThan(15_000) // not after the 20 s wait
   }, 40_000)
 
   it('opens the password form hidden behind "Continue with email", never another provider', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}choice`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}choice`, outDir })
     expect(r.status).toBe('signed_in')
     expect(googleClicks).toBe(0)
   }, 40_000)
 
   it.each([null, { secret: SECRET }])('recognizes an emailed code even when no authenticator secret is granted (%j)', async (totp, ctx) => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}email-first`, outDir: tmpdir() })
-    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}email-first`, outDir })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: 'email' })
     expect(r.note).toMatch(/do not save it in the vault/)
     expect(r.sent).toEqual([])
     expect(emailedCodePosts).toBe(0)
@@ -276,7 +447,7 @@ describe('browser_login', () => {
 
   it('a recovery field explained by a lost authenticator never gets the TOTP', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery-help`, outDir: tmpdir(), show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery-help`, outDir, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
   }, 40_000)
 
@@ -284,23 +455,44 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(opts => launch({ ...opts, headless: true }))
+    // Run the visible-mode state machine even on CI; the stub always launches headless.
+    vi.stubEnv('DISPLAY', ':fixture')
     try {
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, outDir: join(tmpdir(), `otpilot-email-${Date.now()}`), show: true })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, outDir, show: true })
       expect(r.status).toBe('signed_in')
-    } finally { stub.mockRestore() }
+    } finally { stub.mockRestore(); vi.unstubAllEnvs() }
   }, 60_000)
 
   it('never puts a TOTP into a recovery-code prompt', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery`, outDir: tmpdir() })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery`, outDir })
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
 
-  it.each(['success', 'unconfirmed', 'wrong origin', 'manual', 'manual rejected', 'npm no opt-in'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
+  it('classifies a masked one-time recovery field without filling, submitting or requesting a code', async ctx => {
+    if (!browserOk) ctx.skip()
+    const writesBefore = maskedDeliveryWrites
+    const npmRecovery = vi.fn(async () => undefined)
+    for (const totp of [{ secret: SECRET }, null]) {
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), {
+        url: `${base}masked-recovery`, outDir, npmRecovery,
+      })
+      expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+      expect(r.intervention).toBeUndefined()
+      expect(r.needs).toBeUndefined()
+      expect(r.storageState).toBeUndefined()
+    }
+    expect(npmRecovery).not.toHaveBeenCalled()
+    expect(maskedDeliveryWrites).toBe(writesBefore)
+  }, 20_000)
+
+  it.each(['success', 'unconfirmed', 'wrong origin', 'manual', 'manual rejected', 'npm no opt-in', 'masked npm no opt-in'] as const)('handles a recovery prompt: %s', async (outcome, ctx) => {
     if (!browserOk) ctx.skip()
     const code = 'synthetic-recovery-value'
     const manual = outcome === 'manual' || outcome === 'manual rejected'
+    const masked = outcome === 'masked npm no opt-in'
+    const noOptIn = masked || outcome === 'npm no opt-in'
     const host = manual || outcome === 'wrong origin' ? 'https://accounts.example' : NPM_RECOVERY_ORIGIN
     const getCode = vi.fn(async () => code)
     const posted: (string | null)[] = []
@@ -317,7 +509,7 @@ describe('browser_login', () => {
           if (url.origin !== host) return route.abort()
           const send = (body: string) => route.fulfill({ contentType: 'text/html', body: page(body) })
           if (url.pathname === '/login') return send('<form method="post" action="/login/otp"><input name="password" type="password"><button>Sign in</button></form>')
-          if (url.pathname === '/login/otp') return send(`<h1>Two-Factor Authentication</h1><form method="post" action="${manual ? '/account' : '/verify'}"><label>Recovery code <input name="code" autocomplete="one-time-code"></label><button>Verify</button></form>${manual ? `<script>setTimeout(() => { document.querySelector('input').value = ${JSON.stringify(code)}; document.querySelector('form').requestSubmit() }, 1500)</script>` : ''}`)
+          if (url.pathname === '/login/otp') return send(`<h1>Two-Factor Authentication</h1><form method="post" action="${manual ? '/account' : '/verify'}"><label>Recovery code <input ${masked ? 'type="password"' : ''} name="code" autocomplete="one-time-code"></label><button>Verify</button></form>${manual ? `<script>setTimeout(() => { document.querySelector('input').value = ${JSON.stringify(code)}; document.querySelector('form').requestSubmit() }, 1500)</script>` : ''}`)
           if (url.pathname === '/verify' || url.pathname === '/account') {
             posted.push(new URLSearchParams(req.postData() || '').get('code'))
             return send(outcome === 'success' || outcome === 'manual' ? '<a href="/logout">Sign out</a>' : '<h1>Try again later</h1>')
@@ -328,26 +520,27 @@ describe('browser_login', () => {
       })
       return browser
     })
+    if (manual) vi.stubEnv('DISPLAY', ':fixture')
     try {
       const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
-        url: `${host}/login`, outDir: join(tmpdir(), `otpilot-recovery-${Date.now()}`), show: manual, npmRecovery: manual || outcome === 'npm no opt-in' ? undefined : getCode,
+        url: `${host}/login`, outDir, show: manual, npmRecovery: manual || noOptIn ? undefined : getCode,
       })
-      if (outcome === 'wrong origin' || outcome === 'npm no opt-in') {
+      if (outcome === 'wrong origin' || noOptIn) {
         expect(getCode).not.toHaveBeenCalled()
         expect(posted).toEqual([])
       } else {
         expect(getCode).toHaveBeenCalledTimes(manual ? 0 : 1)
         expect(posted).toEqual([code])
       }
-      if (outcome === 'npm no opt-in') expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
+      if (noOptIn) expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
       if (outcome === 'success' || outcome === 'manual') expect(r.status).toBe('signed_in')
       else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
-    } finally { stub.mockRestore() }
+    } finally { stub.mockRestore(); if (manual) vi.unstubAllEnvs() }
   }, 40_000)
 
   it('with a provider allowed, uses it before filling a username-first form', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}choice`, outDir: tmpdir(), sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: ['accounts.google.com'] }) }] })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}choice`, outDir, sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: ['accounts.google.com'] }) }] })
     // /choice shows "Continue with Google" (→ /google-sso, on the site): clicked, nothing filled.
     expect(googleClicks).toBe(1)
     expect(r.status).toBe('needs_user')
@@ -355,19 +548,19 @@ describe('browser_login', () => {
 
   it('finds a username field whose autocomplete lists several tokens (Google: "username webauthn")', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tokens`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tokens`, outDir })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('waits for a form the page draws a moment after loading', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}late`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}late`, outDir })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('finds the code field of a 2FA step by its being the step\'s only number field (Google: type=tel name=Pin)', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tel-pass`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tel-pass`, outDir })
     expect(r.status).toBe('signed_in')
     const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
     expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=pin-ok')
@@ -375,7 +568,7 @@ describe('browser_login', () => {
 
   it('a lone number field on a page that isn\'t a 2FA step gets no code', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bank`, outDir: tmpdir(), show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bank`, outDir, show: false })
     expect(r.status).toBe('needs_user')
     expect(bankPosts).toBe(0)
     expect(r.sent).toEqual([])
@@ -383,37 +576,37 @@ describe('browser_login', () => {
 
   it('follows a home page\'s "Log in" link, never "Sign up"', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}home`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}home`, outDir })
     expect(r.status).toBe('signed_in')
     expect(signups).toBe(0)
   }, 40_000)
 
   it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}wrong-pass`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}wrong-pass`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('a site refusing the browser with an error status is a check a window may pass, not a crash', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}refuse`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', blocked: true })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}refuse`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', blocked: true })
   }, 40_000)
 
   it('says a sign-in is stuck on a Turnstile check, not that the site is waking up', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir: tmpdir(), show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
-    expect(r.note).toMatch(/API token in OTPilot/)
+    expect(r.note).toMatch(/sign in themselves/)
   }, 60_000)
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}magic`, outDir: tmpdir() })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}magic`, outDir })
     expect(r).toMatchObject({ status: 'needs_user', why: 'no_form' })
   }, 40_000)
 
@@ -423,7 +616,7 @@ describe('browser_login', () => {
     site.fields = site.fields.filter(f => f.id !== 'password')
     // The Google account even covers that fake host: still not Google's sign-in host.
     const google = loginItem({ title: 'Google', urls: ['accounts.google.com', 'localhost'] })
-    const r = await browserLogin(site, { url: `${base}sso-only`, outDir: tmpdir(), sso: [{ provider: 'google', item: google }] })
+    const r = await browserLogin(site, { url: `${base}sso-only`, outDir, sso: [{ provider: 'google', item: google }] })
     expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
     expect(ssoPages).toBe(1)
     expect(ssoPosts).toBe(0)
@@ -435,7 +628,7 @@ describe('browser_login', () => {
     site.fields = site.fields.filter(f => f.id !== 'password')
     const google = loginItem({ title: 'Google', urls: ['accounts.google.com', 'localhost'] })
     const pagesBefore = ssoPages
-    const r = await browserLogin(site, { url: `${base}cf-access`, outDir: tmpdir(), sso: [{ provider: 'google', item: google }] })
+    const r = await browserLogin(site, { url: `${base}cf-access`, outDir, sso: [{ provider: 'google', item: google }] })
     // It got to the provider: the gateway's button was clicked, and nothing typed on a host that
     // isn't Google's sign-in, as on /sso-only.
     expect(ssoPages).toBe(pagesBefore + 1)
@@ -446,63 +639,65 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const site = loginItem({ urls: ['127.0.0.1'] })
     site.fields = site.fields.filter(f => f.id !== 'password')
-    await expect(browserLogin({ ...site, totp: undefined }, { url: `${base}sso-only`, outDir: tmpdir() })).rejects.toThrow(/nothing to sign in with/)
+    await expect(browserLogin({ ...site, totp: undefined }, { url: `${base}sso-only`, outDir })).rejects.toThrow(/nothing to sign in with/)
   })
 
   it('skips a password field it can\'t type in (inert, as on x.com) for the real one', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}inert`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}inert`, outDir })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('fills the 2FA code when it shows beside the password field', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}both`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}both`, outDir })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('stops at a bot check without sending anything, and says so', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir, show: false })
     expect(r).toMatchObject({ status: 'needs_user', blocked: true })
     expect(r.note).toMatch(/bot check/)
   })
 
-  it('retries a bot check in a visible window, where it clears (or says there is no display)', async ctx => {
-    if (!browserOk || !windows) ctx.skip()
-    const display = process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bot-clears`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
-    if (display) expect(r.status).toBe('signed_in')
-    else expect(r.note).toMatch(/no display/)
-  }, 90_000)
+  it('does not reopen the browser automatically for a bot check', async ctx => {
+    if (!browserOk) ctx.skip()
+    const spy = vi.spyOn(chromium, 'launch')
+    try {
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir })
+      expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' })
+      expect(spy.mock.calls.filter(([o]) => o?.headless === false)).toHaveLength(0)
+    } finally { spy.mockRestore() }
+  }, 30_000)
 
   it('in a visible window, waits for the person to get a turned-down submit through, then fills the code', async ctx => { // after the 20 s a submit gets
     if (!browserOk || !windows || process.platform === 'linux' && !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}turned-down`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: true })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}turned-down`, outDir, show: true })
     expect(r.status).toBe('signed_in')
   }, 90_000)
 
   it('in a visible window, goes on to the password once the person gets a turned-down username through', async ctx => {
     if (!browserOk || !windows || process.platform === 'linux' && !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}user-turned-down`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: true })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}user-turned-down`, outDir, show: true })
     expect(r.status).toBe('signed_in')
   }, 90_000)
 
   it('types a 2FA code into one box per digit', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes`, outDir })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('puts each digit in its box when the page doesn\'t move the focus', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes-still`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes-still`, outDir })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('waits for a slow sign-in response before saving the session (its cookie included)', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}slow`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}slow`, outDir })
     expect(r.status).toBe('signed_in')
     const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
     expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=slow')
@@ -510,37 +705,459 @@ describe('browser_login', () => {
 
   it('a code field that sends itself on the last digit gets the code once', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}auto`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`) })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}auto`, outDir })
     expect(r.status).toBe('signed_in')
     expect(autoSubmits).toBe(1)
   }, 40_000)
 
-  it('switches a 2FA step that shows a passkey first to the authenticator app (never SMS)', async ctx => {
+  it.each([
+    'gh', 'visible-app', 'passkey-with-methods', 'passkey-verification-code',
+    'passkey-having-trouble', 'passkey-cannot-use', 'passkey-different-method',
+  ] as const)('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}gh`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: false })
+    const app = appOptionVisits, other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
     expect(r.status).toBe('signed_in')
     const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
-    expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=signed-in')
+    expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
+    expect(appOptionVisits - app).toBe(1)
+    expect(otherFactorVisits).toBe(other)
+  }, 20_000)
+
+  // ALTA 1: controls whose text names a prohibited factor must never be clicked
+  // as a navigation menu, whether encountered after the password or as a direct
+  // SSO challenge. The five labels below each activate a forbidden factor
+  // directly (SMS, passkey, email, recovery, push) rather than opening options.
+  it.each([
+    // After the password: page with 5 prohibited-factor links and no authenticator
+    ['after-password-prohibited-factors', '2fa-pass'],
+    // Direct challenge (passkey-like page): one prohibited-factor link each
+    ['direct-challenge: try another way with SMS', 'passkey-sms-way'],
+    ['direct-challenge: try another passkey', 'passkey-another-passkey'],
+    ['direct-challenge: more options - email', 'passkey-email-options'],
+    ['direct-challenge: use a different method: a recovery code', 'passkey-recovery-method'],
+    ['direct-challenge: try another way · send push notification', 'passkey-push-way'],
+    ['direct-challenge: aria-label names SMS, visible text is generic', 'passkey-aria-sms'],
+  ] as const)('never clicks a prohibited-factor control as a menu: %s', async (_label, path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const other = otherFactorVisits
+    const before = new Set(pathsVisited)
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    expect(r.status).toBe('needs_user')
+    // The fixture page must have been reached (confirms the path was not truncated).
+    expect(pathsVisited.has(`/${path}`)).toBe(true)
+    // No click on a prohibited factor (/sessions/two-factor/sms or /alternate).
+    expect(otherFactorVisits).toBe(other)
+    // No session file saved.
+    expect(r.storageState).toBeUndefined()
+    void before // used only to document test isolation intent
+  }, 20_000)
+
+  // ALTA 2: after the password, 'More options' leads to a methods page with no
+  // authenticator option — the sign-in is still pending, not signed_in.
+  it('a methods menu with no authenticator is a pending 2FA step, not a sign-in', async ctx => {
+    if (!browserOk) ctx.skip()
+    const other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-menu-no-app`, outDir, show: false })
+    expect(r.status).toBe('needs_user')
+    expect(r.why).toBe('2fa_step')
+    expect(otherFactorVisits).toBe(other) // no click on /sessions/two-factor/sms
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // ALTA 2 cross-origin: the methods menu leads to a different origin (both
+  // covered by the same account). appMenuLanding is not saved (origin differs),
+  // but menuPending must still mark the challenge as unresolved.
+  it('a cross-origin methods menu with no authenticator is a pending 2FA step', async ctx => {
+    if (!browserOk) ctx.skip()
+    const site = 'https://example.test'
+    const auth = 'https://auth.example.test'
+    const smsVisits: string[] = []
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
+        const context = await newContext(opts)
+        await context.route('**/*', async route => {
+          const req = route.request(), url = new URL(req.url())
+          const send = (body: string) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>${body}</body></html>` })
+          if (url.origin === site && url.pathname === '/login') {
+            if (req.method() === 'POST') {
+              const data = req.postData() || ''
+              return new URLSearchParams(data).get('pw') === 'hunter2-secret'
+                ? send(`<h1>Two-factor authentication</h1><a href="${auth}/methods">More options</a>`)
+                : send('<form method="post" action="/login"><input type="password" name="pw"><button>Sign in</button></form>')
+            }
+            return send('<form method="post" action="/login"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>')
+          }
+          if (url.origin === auth && url.pathname === '/methods') {
+            return send('<h1>Choose an option</h1><a href="/sms">Text me a code</a>')
+          }
+          if (url.origin === auth && url.pathname === '/sms') {
+            smsVisits.push(url.pathname)
+            return send('SMS step')
+          }
+          return route.abort()
+        })
+        return context
+      })
+      return browser
+    })
+    try {
+      const r = await browserLogin(
+        loginItem({ urls: ['example.test', 'auth.example.test'], totp: { secret: SECRET } }),
+        { url: `${site}/login`, outDir, show: false },
+      )
+      expect(r.status).toBe('needs_user')
+      expect(r.why).toBe('2fa_step')
+      expect(smsVisits).toHaveLength(0) // no click on the SMS link
+      expect(r.storageState).toBeUndefined()
+    } finally {
+      stub.mockRestore()
+    }
+  }, 20_000)
+
+  it.each(['after password', 'straight to passkey', 'provider and site OTP', 'late site passkey after SSO', 'site passkey while waiting visibly'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {
+    if (!browserOk) ctx.skip()
+    const app = 'https://app.example'
+    const google = 'https://accounts.google.com'
+    const appTotp = { secret: 'GEZDGNBVGY3TQOJQ', digits: 8 }
+    const visible = flow === 'site passkey while waiting visibly'
+    const latePasskey = flow === 'late site passkey after SSO' || visible
+    const siteOtp = flow === 'provider and site OTP' || latePasskey
+    let appCodeAtLoad: string | undefined
+    const appVisits: string[] = []
+    const visits: string[] = []
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
+        const context = await newContext(opts)
+        await context.route('**/*', async route => {
+          const req = route.request(), url = new URL(req.url())
+          const path = url.pathname
+          const send = (body: string) => route.fulfill({ contentType: 'text/html', body: page(body) })
+          if (url.origin === app) {
+            appVisits.push(path)
+            if (path === '/login') return send(`<a href="${google}/login">Sign in with Google</a>`)
+            if (path === '/login/callback/verify/2fa') {
+              const passkey = `<h1>Use your passkey</h1><button onclick="location.href='/passkey'">Use passkey</button>`
+              const link = `<a href="${latePasskey ? '/authenticator' : '/methods'}">${latePasskey ? 'Use a verification code' : 'Try a different method'}</a>`
+              if (visible) return send(`${passkey}<main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(link)} }, 6200)</script>`)
+              return send(latePasskey ? `<main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(passkey + link)} }, 1800)</script>` : passkey + link)
+            }
+            if (path === '/methods') return send(`<h1>Choose an option</h1><a href="/sms">Text me a code</a>
+              <a href="/authenticator">Authenticator app</a>`)
+            if (path === '/authenticator') {
+              appCodeAtLoad = await generateTOTP(appTotp.secret, 30, appTotp.digits)
+              return send('<form method="post" action="/verify"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>')
+            }
+            if (path === '/verify') {
+              const code = new URLSearchParams(req.postData() || '').get('code')
+              if (code && (code === appCodeAtLoad || code === await generateTOTP(appTotp.secret, 30, appTotp.digits))) {
+                return send(`<script>location.replace(${JSON.stringify(`${app}/account?private=FIXTURE_QUERY#FIXTURE_FRAGMENT`)})</script>`)
+              }
+            }
+            if (path === '/account') return send('<script>document.title="FIXTURE_TITLE"</script><a href="/logout">Sign out</a>')
+            return route.abort()
+          }
+          if (url.origin !== google) return route.abort()
+          visits.push(path)
+          if (path === '/login' && flow === 'after password') return send('<form method="post" action="/challenge/options"><input name="pw" type="password"><button>Sign in</button></form>')
+          if (path === '/login' || path === '/challenge/options') return send(`<h1>Use your passkey</h1>
+            <a href="/challenge/passkey">Use passkey</a><a href="/methods">Try another way to sign in</a>`)
+          if (path === '/methods') return send(`<h1>Choose an option</h1><a href="/challenge/sms">Text me a code</a>
+            <a href="/challenge/app">Get a code from Google Authenticator</a>`)
+          if (path === '/challenge/app') return send('<form method="post" action="/challenge/verify"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>')
+          if (path === '/challenge/verify' && await validCode(new URLSearchParams(req.postData() || '').get('code'))) {
+            const landing = siteOtp ? '/login/callback/verify/2fa?private=provider-return' : '/account'
+            // Navigate in-page so Playwright intercepts the destination too;
+            // only the first URL in a network redirect chain is routed.
+            return send(`<script>location.replace(${JSON.stringify(`${app}${landing}`)})</script>`)
+          }
+          return route.abort()
+        })
+        return context
+      })
+      return browser
+    })
+    const debugOutput = siteOtp ? vi.spyOn(process.stderr, 'write').mockImplementation(() => true) : undefined
+    if (debugOutput) vi.stubEnv('OTPILOT_DEBUG', '1')
+    if (visible) vi.stubEnv('DISPLAY', ':fixture')
+    try {
+      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, outDir, show: visible,
+        sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
+      expect(r).toMatchObject({ status: 'signed_in', url: `${app}/account` })
+      expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
+      expect(appVisits).toEqual(['/login', ...(siteOtp ? ['/login/callback/verify/2fa', ...(!latePasskey ? ['/methods'] : []), '/authenticator', '/verify'] : []), '/account'])
+      if (debugOutput) {
+        const output = debugOutput.mock.calls.map(([line]) => String(line)).join('')
+        expect(output).toContain(`switchToApp: attempting site at ${app}/login/callback/verify/2fa`)
+        if (latePasskey) expect(output).toContain(`switchToApp: resuming after render at ${app}/login/callback/verify/2fa`)
+        if (visible) expect(output).toContain(`intervention: passkey at ${app}/login/callback/verify/2fa`)
+        expect(output).toContain(`done: ${app}/account, still asking false, last step otp`)
+        expect(output).not.toMatch(/provider-return|FIXTURE_QUERY|FIXTURE_FRAGMENT|FIXTURE_TITLE/)
+      }
+    } finally {
+      stub.mockRestore()
+      debugOutput?.mockRestore()
+      if (debugOutput) vi.unstubAllEnvs()
+    }
+  }, 35_000)
+
+  // Regression: a 2FA page with both a TOTP code field and a 'Use passkey' button
+  // (Vercel-like) must fill the TOTP and return signed_in without an intervention.
+  it('fills the TOTP when a passkey button co-exists with a code field', async ctx => {
+    if (!browserOk) ctx.skip()
+    const app = appOptionVisits, other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-code-and-passkey`, outDir, show: false })
+    expect(r.status).toBe('signed_in')
+    expect(r.intervention).toBeUndefined()
+    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
+    expect(appOptionVisits).toBe(app)   // no click on the passkey button via switchToApp
+    expect(otherFactorVisits).toBe(other)
+  }, 20_000)
+
+  // A pure passkey prompt without a code field or an app option still needs the user.
+  it('stops at a passkey-only 2FA page (no code field, no app option)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-passkey-only`, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 15_000)
+
+  // Delivery/recovery fields must not receive TOTP. Each row tests one isolated
+  // signal in [label, path-with-passkey, path-without-passkey]. The veto must
+  // fire in both cases: passkeyWithCode (passkey present) and plain otp fill
+  // (no passkey button). challengeDelivered counts the POST that serves the
+  // challenge; otpPosts counts POSTs to /otp (must stay 0).
+  it.each([
+    // name= signals (camelCase / underscore after normalization)
+    ['name=sms_code (underscore)', '2fa-name-sms_code-pk', '2fa-name-sms_code'],
+    ['name=smsOtp (camelCase)', '2fa-name-smsOtp-pk', '2fa-name-smsOtp'],
+    ['name=emailCode (camelCase)', '2fa-name-emailCode-pk', '2fa-name-emailCode'],
+    ['name=backupCode (camelCase)', '2fa-name-backupCode-pk', '2fa-name-backupCode'],
+    // aria-describedby: nearby paragraph with recovery text (no signal in name)
+    ['aria-describedby: recovery', '2fa-aria-recovery-pk', '2fa-aria-recovery'],
+    // nearby paragraph without ARIA reference
+    ['nearby paragraph: SMS', '2fa-nearby-sms-pk', '2fa-nearby-sms'],
+  ] as const)('does not write TOTP into a delivery/recovery field: %s', async (_label, withPk, withoutPk, ctx) => {
+    if (!browserOk) ctx.skip()
+    for (const path of [withPk, withoutPk]) {
+      const beforeChallenge = challengeDelivered
+      const beforeOtp = otpPosts
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+      // The challenge page must have been served (password POST reached the fixture).
+      expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+      // No TOTP code sent, no /otp POST.
+      expect(r.sent).toHaveLength(0)
+      expect(otpPosts).toBe(beforeOtp)
+      // No session saved.
+      expect(r.storageState).toBeUndefined()
+      expect(r.status).toBe('needs_user')
+    }
+  }, 30_000)
+
+  it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const app = appOptionVisits, other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', why: '2fa_step', sent: [] })
+    expect(r.storageState).toBeUndefined()
+    expect(appOptionVisits).toBe(app)
+    expect(otherFactorVisits).toBe(other)
+  }, 15_000)
+
+  it('stops after two authenticator choices without retrying a verification submission', async ctx => {
+    if (!browserOk) ctx.skip()
+    const before = appOptionLoopVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}app-option-loop`, outDir })
+    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
+    expect(appOptionLoopVisits - before).toBe(2)
+  }, 20_000)
+
+  it('suggests a visible app and asks for its per-login permission without clicking it', async ctx => {
+    if (!browserOk) ctx.skip()
+    const before = appOptionVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}visible-app`, outDir })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa', appVisible: true, sent: [] })
+    expect(r.intervention).toBeUndefined()
+    expect(appOptionVisits).toBe(before)
+  }, 20_000)
+
+  it('leaves a passkey step and its hidden alternate methods to the user without permitted TOTP', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', appVisible: false, sent: [] })
+    expect(r.note).toMatch(/authenticator app/)
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  it.each([
+    ['manual-sms', 'sms', true], ['title-email', 'email', false],
+    ['delivery-label', 'sms', false], ['delivery-aria-label', 'email', false], ['delivery-placeholder', 'sms', false],
+  ] as const)(
+    'never sends a TOTP or asks for one on %s', async (path, step, appVisible, ctx) => {
+      if (!browserOk) ctx.skip()
+      for (const totp of [{ secret: SECRET }, null]) {
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir })
+        expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, appVisible, sent: [] })
+        expect(r.needs).toBeUndefined()
+        expect(r.storageState).toBeUndefined()
+      }
+    }, 20_000,
+  )
+
+  it.each([
+    ['masked-sms', 'sms', 0, 0], ['masked-email-after-username', 'email', 1, 0],
+    ['masked-otp-sms', 'sms', 0, 0], ['masked-otp-unlabelled', 'delivered_code', 0, 0],
+    ['masked-otp-after-password', 'delivered_code', 0, 1],
+  ] as const)(
+    'does not fill or submit a masked verification field on %s', async (path, step, usernames, passwords, ctx) => {
+      if (!browserOk) ctx.skip()
+      const writesBefore = maskedDeliveryWrites
+      const usernamesBefore = usernameSteps
+      for (const totp of [{ secret: SECRET }, null]) {
+        const progress = vi.fn()
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir, progress })
+        expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
+        expect(r.needs).toBeUndefined()
+        expect(r.storageState).toBeUndefined()
+        expect(progress.mock.calls.filter(([stage]) => stage === 'password')).toHaveLength(passwords)
+        expect(progress.mock.calls.flat()).not.toContain('authenticator')
+      }
+      expect(usernameSteps - usernamesBefore).toBe(usernames * 2)
+      expect(maskedDeliveryWrites).toBe(writesBefore)
+    }, 20_000,
+  )
+
+  it.each(['phone-app', 'phone-app-label'])('recognizes an authenticator app on a phone as an authenticator, not SMS: %s', async (path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const opts = { url: `${base}${path}`, outDir }
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), opts)
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+    const missing = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), opts)
+    expect(missing).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa' })
+    expect(missing.intervention).toBeUndefined()
+  }, 20_000)
+
+  it.each([['phone-sms', 'sms'], ['phone-ambiguous', 'delivered_code']] as const)(
+    'leaves %s to the user even if a TOTP is available', async (path, step, ctx) => {
+      if (!browserOk) ctx.skip()
+      const writesBefore = maskedDeliveryWrites
+      for (const totp of [{ secret: SECRET }, null]) {
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir })
+        expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
+        expect(r.needs).toBeUndefined()
+        expect(r.storageState).toBeUndefined()
+      }
+      expect(maskedDeliveryWrites).toBe(writesBefore)
+    }, 20_000,
+  )
+
+  it('does not request a TOTP permission for an ambiguous code field next to an authenticator alternative', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}verify-ambiguous`, outDir })
+    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
+    expect(r.needs).toBeUndefined()
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  it.each([
+    ['passkey', 'confirmed'], ['passkey', 'delayed sign-out'], ['passkey', 'no evidence'], ['passkey', 'outside grant'],
+    ['oauth_consent', 'confirmed'], ['oauth_consent', 'delayed sign-out'], ['oauth_consent', 'no evidence'], ['oauth_consent', 'still at provider'],
+  ] as const)('manual %s landing: %s', async (step, outcome, ctx) => {
+    if (!browserOk) ctx.skip()
+    const app = 'https://app.example'
+    const provider = 'https://accounts.google.com'
+    const dest = outcome === 'outside grant' ? 'https://other.example' : outcome === 'still at provider' ? provider : app
+    const sso = step === 'oauth_consent' ? [{ provider: 'google' as const, item: loginItem({ urls: [provider] }) }] : undefined
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
+        const context = await newContext(opts)
+        await context.route('**/*', async route => {
+          const url = new URL(route.request().url())
+          const send = (body: string, cookie?: string) => route.fulfill({ contentType: 'text/html', body: page(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
+          if (url.pathname === '/login' && sso) return send(`<a href="${provider}/consent">Sign in with Google</a>`)
+          if (url.pathname === '/login' || url.pathname === '/consent') return send(
+            `${sso ? '<h1>Review permissions</h1><button>Allow</button>' : '<h1>Sign in with a passkey</h1>'}
+            <script>setTimeout(() => location.href = ${JSON.stringify(`${dest}/landing`)}, 1400)</script>`,
+            sso ? 'providerFixture=1; Path=/; Secure' : undefined,
+          )
+          if (url.pathname === '/landing') {
+            const signOut = '<a href="/logout">Sign out</a>'
+            const body = outcome === 'no evidence' ? '<h1>Welcome</h1>' : outcome === 'delayed sign-out'
+              ? `<main>Loading</main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(signOut)} }, 1600)</script>`
+              : signOut
+            return send(body, 'appFixture=1; Path=/; Secure')
+          }
+          return route.abort()
+        })
+        return context
+      })
+      return browser
+    })
+    vi.stubEnv('DISPLAY', ':fixture')
+    try {
+      const r = await browserLogin(loginItem({ urls: [app] }), { url: `${app}/login`,
+        outDir, show: true, sso })
+      if (outcome === 'confirmed' || outcome === 'delayed sign-out') {
+        expect(r).toMatchObject({ status: 'signed_in', sent: [] })
+        expect(r.why).toBeUndefined()
+        const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+        expect(state.cookies.map((c: { name: string }) => c.name)).toEqual(['appFixture'])
+      } else {
+        expect(r).toMatchObject({ status: 'needs_user', intervention: step, sent: [] })
+        expect(r.storageState).toBeUndefined()
+      }
+    } finally { stub.mockRestore(); vi.unstubAllEnvs() }
+  }, 30_000)
+
+  it('distinguishes consent on the provider from an ordinary Allow button', async ctx => {
+    if (!browserOk) ctx.skip()
+    const browser = await chromium.launch({ channel: 'chrome', headless: true })
+    try {
+      const p = await browser.newPage()
+      await p.setContent('<h1>Review permissions</h1><button>Allow</button>')
+      expect(await humanStep(p, true, false)).toBe('oauth_consent')
+      expect(await humanStep(p, false, false)).toBeUndefined()
+      await p.setContent('<h1>Sign in</h1><button>Allow</button>')
+      expect(await humanStep(p, true, false)).toBeUndefined()
+    } finally { await browser.close() }
+  })
+
+  it('signs in at a saved bare localhost address and ignores username-like buttons and hidden fields', async ctx => {
+    if (!browserOk) ctx.skip()
+    const saved = base.replace('http://127.0.0.1:', 'localhost:') + 'username-decoys'
+    const r = await browserLogin(loginItem({ urls: [saved], totp: { secret: SECRET } }), { outDir })
+    expect(r.status).toBe('signed_in')
+  }, 30_000)
+
+  it('asks for permission only when the code field identifies the authenticator', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: base, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa' })
   }, 60_000)
 
-  it('a code field on a page that doesn\'t read like 2FA is still a step it has no code for', async ctx => {
+  it('does not request a TOTP permission for a passkey prompt', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: base, outDir: tmpdir(), show: false })
-    expect(r).toMatchObject({ status: 'needs_user', needs: '2fa' })
-  }, 60_000)
-
-  it('a 2FA step it has no code for is not a sign-in, and says the code is missing', async ctx => {
-    if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir: tmpdir(), show: false })
-    expect(r).toMatchObject({ status: 'needs_user', needs: '2fa' })
-    expect(r.note).toMatch(/no 2FA code.*save it in 2FA secret/)
-  }, 60_000)
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey' })
+    expect(r.needs).toBeUndefined()
+  }, 20_000)
 
   it('reports a rejected password instead of claiming success', async ctx => {
     if (!browserOk) ctx.skip()
     const item = loginItem({ urls: ['127.0.0.1'] })
     item.fields[1].value = 'wrong'
-    const r = await browserLogin(item, { url: base, outDir: tmpdir() })
+    const r = await browserLogin(item, { url: base, outDir })
     expect(r).toMatchObject({ status: 'needs_user', why: 'still_asking' })
   })
 
@@ -551,26 +1168,26 @@ describe('browser_login', () => {
 
     it('waits on while its sign-in request is under way, past the usual wait, and signs in', async ctx => {
       if (!browserOk) ctx.skip()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold`, outDir, show: false })
       expect(r).toMatchObject({ status: 'signed_in', title: 'Acme' })
       expect(coldLogins).toBe(1)
       const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
       expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=cold')
     }, 60_000)
 
-    it('one that never answers is reported as such, submitted once, with a retry suggested', async ctx => {
+    it('one that never answers is reported as such, submitted once, without an automatic retry', async ctx => {
       if (!browserOk) ctx.skip()
       const started = Date.now()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}hung`, outDir: tmpdir(), show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}hung`, outDir, show: false })
       expect(r).toMatchObject({ status: 'needs_user', why: 'no_answer' })
-      expect(r.note).toMatch(/didn't answer.*again once/)
+      expect(r.note).toMatch(/didn't answer.*nothing was resubmitted/)
       expect(hungLogins).toBe(1)
       expect(Date.now() - started).toBeGreaterThanOrEqual(submitWait.busyMs)
     }, 60_000)
 
     it('one that answers late with a rejection is a rejection, not a site that never answered', async ctx => {
       if (!browserOk) ctx.skip()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold-reject`, outDir: tmpdir(), show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold-reject`, outDir, show: false })
       // The page says why: a wrong password (never "didn't answer").
       expect(r).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
     }, 60_000)
@@ -578,7 +1195,7 @@ describe('browser_login', () => {
     it("never holds a 2FA code's Enter for a hidden form's disabled button (the code would expire)", async ctx => {
       if (!browserOk) ctx.skip()
       const started = Date.now()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}code-hidden-signup`, outDir: join(tmpdir(), `otpilot-test-${Date.now()}`), show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}code-hidden-signup`, outDir, show: false })
       expect(r.status).toBe('signed_in')
       expect(Date.now() - started).toBeLessThan(submitWait.busyMs)
     }, 60_000)
@@ -586,41 +1203,45 @@ describe('browser_login', () => {
 
   it('says why a sign-in didn\'t finish: no form, a bot check (before or after sending)', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir: tmpdir(), show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/API token in OTPilot/) })
-    const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, outDir: tmpdir(), show: false })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/complete it in their own browser/) })
+    const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, outDir, show: false })
     expect(after).toMatchObject({ status: 'needs_user', why: 'bot_check' })
     expect(after.note).toMatch(/bot check.*once the sign-in was sent/)
   }, 60_000)
 })
 
 describe('where browser_login saves sessions', () => {
-  it('in .otpilot/ of the working folder, else ~/.otpilot/sessions, else it says so (before signing in)', async () => {
-    const { mkdtempSync, chmodSync, rmSync, existsSync, statSync } = await import('node:fs')
-    const { sessionDir, NoSessionDir } = await import('../src/browser.js')
-    const { unexpected } = await import('../src/server.js')
-    const root = mkdtempSync(join(tmpdir(), 'otpilot-sessions-'))
-    const cwd = join(root, 'project'), home = join(root, 'home')
-    const { mkdirSync } = await import('node:fs')
-    mkdirSync(cwd); mkdirSync(home)
+  it.skipIf(process.platform === 'win32')('creates private home-only files and rejects symlinks and unsafe permissions', async () => {
+    const { mkdtempSync, mkdirSync, chmodSync, rmSync, statSync, symlinkSync, realpathSync } = await import('node:fs')
+    const { sessionDir, NoSessionDir, writeSession } = await import('../src/sessionFiles.js')
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'otpilot-sessions-')))
+    const home = join(root, 'home'), parent = join(home, '.otpilot'), target = join(root, 'target')
+    mkdirSync(home); mkdirSync(target, { mode: 0o700 })
     try {
-      expect(sessionDir(cwd, home)).toBe(join(cwd, '.otpilot'))
-      expect(statSync(join(cwd, '.otpilot')).mode & 0o777).toBe(0o700)
-      // A desktop app starting the MCP in a folder it can't write (an install folder, System32).
-      const locked = join(root, 'locked')
-      mkdirSync(locked); chmodSync(locked, 0o500)
-      expect(sessionDir(locked, home)).toBe(join(home, '.otpilot', 'sessions'))
-      expect(existsSync(join(locked, '.otpilot'))).toBe(false)
-      const lockedHome = join(root, 'locked-home')
-      mkdirSync(lockedHome); chmodSync(lockedHome, 0o500)
-      let err: unknown
-      try { sessionDir(locked, lockedHome) } catch (e) { err = e }
-      expect(err).toBeInstanceOf(NoSessionDir)
-      expect(unexpected(err)).toBe(true) // reported for support
-      chmodSync(locked, 0o700); chmodSync(lockedHome, 0o700)
-    } finally {
-      rmSync(root, { recursive: true, force: true })
-    }
+      expect(sessionDir(home)).toBe(join(parent, 'sessions'))
+      const dir = sessionDir(home)
+      const file = writeSession(dir, { cookies: [] })
+      expect(file).toMatch(/^.*[a-f0-9-]{36}\.json$/)
+      expect(statSync(dir).mode & 0o777).toBe(0o700)
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+      chmodSync(dir, 0o755)
+      expect(() => sessionDir(home)).toThrow(NoSessionDir)
+      rmSync(dir, { recursive: true }); symlinkSync(target, dir)
+      expect(() => sessionDir(home)).toThrow(NoSessionDir)
+      expect(() => writeSession(dir, {})).toThrow(NoSessionDir)
+      rmSync(parent, { recursive: true }); symlinkSync(target, parent)
+      expect(() => sessionDir(home)).toThrow(NoSessionDir)
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
+
+  it('uses HTTP only for bare loopback addresses and preserves explicit HTTPS', () => {
+    expect(loginUrl('localhost:8000/')).toBe('http://localhost:8000/')
+    expect(loginUrl('localhost:443/')).toBe('http://localhost:443/')
+    expect(loginUrl('[::1]:8000/')).toBe('http://[::1]:8000/')
+    expect(loginUrl('https://localhost:8000/')).toBe('https://localhost:8000/')
+    expect(loginUrl('localhost.example:8000/')).toBe('https://localhost.example:8000/')
+    expect(loginUrl('server.local:8000/')).toBe('https://server.local:8000/')
   })
 })
 

@@ -4,9 +4,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
-import { resolve } from 'node:path'
+import { performance } from 'node:perf_hooks'
+import { loginDiagnostic, loginProgress, type DiagnosticReason, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, VERSION } from './api.js'
-import { browserLogin, sessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { browserLogin, loginUrl, sessionDir, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
@@ -23,7 +24,7 @@ export const PLATFORM = `${process.platform} ${process.arch} · Node ${process.v
 export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords, 2FA codes, other fields) without ever seeing them.
 - Never ask the user to paste a password, a 2FA code or a secret into the chat: use OTPilot instead.
 - list_accounts shows the accounts the user allowed you. To use another one, call request_access; the user approves it in the OTPilot browser extension. browser_login and run ask by themselves when an account isn't allowed yet, or doesn't allow what they need (its sign-in, its 2FA code, a field): the user sees the request in OTPilot.
-- browser_login signs in with the authenticator app's code. When a site shows another 2FA method first (a passkey, a security key, a prompt on a phone), OTPilot looks for the site's option to use the authenticator app instead; if it still can't finish, tell the user what the site asked for. Never sign in by hand or ask the user for a code.
+- browser_login may select the site's authenticator-app option when that account already allows its TOTP. If a site needs a person, relay the suggested action and stop. Never retry automatically, choose a different verification method yourself, attempt to use the user's mailbox or ask for a code or link in chat.
 - For npm, set request_npm_recovery only when the user explicitly wants to use a recovery code. A second approval in the extension is required; the code is reserved even if npm does not confirm success. Never retry recovery automatically or ask for a code in chat.
 - To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
 - For a service with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer run with an API token the user keeps in OTPilot over signing in to its dashboard: many dashboards block automated browsers (Cloudflare's Turnstile never lets one through). If the user hasn't saved a token, ask them to (request_access names what you need).
@@ -125,7 +126,7 @@ export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: Sso
   return out
 }
 
-export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
+export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => ReturnType<typeof fail> | void) {
   return withSecrets(async () => { try {
     return await fn()
   } catch (e) {
@@ -134,9 +135,8 @@ export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => v
     // The server writes these sentences (date, link): relayed as they are.
     if (e instanceof ApiError && e.status === 402) return fail(`${e.message} Tell the user this message, with the link. Don't call browser_login or run again before it renews.`)
     if (e instanceof ApiError && e.status === 426) return fail(`${e.message} Tell the user this message.`)
-    onError?.(e)
     // Never the raw message: Playwright's spells out what it typed.
-    return fail(safeMessage(e))
+    return onError?.(e) ?? fail(safeMessage(e))
   } })
 }
 
@@ -220,8 +220,23 @@ async function reportMissing(ctx: Ctx, grant: Grant, need: Need, tool: string, r
       })).id
       asked.set(key, id)
     }
-    return ` OTPilot asked the user to allow it (request ${id}): once they do, call check_request, then try again.`
+    return tool === 'browser_login'
+      ? ` OTPilot asked the user to review this login’s permission (request ${id}). Only start a new sign-in if the user explicitly asks.`
+      : ` OTPilot asked the user to allow it (request ${id}): once they do, call check_request, then try again.`
   } catch { return '' }
+}
+
+/** Sign-in errors can carry page content outside Playwright's call log.
+ * For support, retain only a known operation, error type, or system code. */
+function browserErrorKind(e: unknown): string {
+  if (e instanceof Error) {
+    const kind = /^(?:TimeoutError|TypeError|RangeError|ReferenceError|SyntaxError)$/.exec(e.name)?.[0]
+    const code = 'code' in e && typeof e.code === 'string'
+      ? /^(?:ENOENT|EACCES|EPERM|ECONNREFUSED|ENOTFOUND|ETIMEDOUT)$/.exec(e.code)?.[0] : undefined
+    const operation = /^(browserType\.launch|page\.(?:goto|waitForURL)|locator\.(?:fill|click|press)):/.exec(e.message)?.[1]
+    return kind ?? code ?? operation ?? 'Unexpected error'
+  }
+  return 'Unexpected error'
 }
 
 export function buildServer(ctx: Ctx): McpServer {
@@ -234,10 +249,12 @@ export function buildServer(ctx: Ctx): McpServer {
     void ctx.api.post('/agent/client', { name: client?.name || 'unknown', version: client?.version ?? '', platform: PLATFORM }).catch(() => {})
   }
   // An error a tool hit (not an answer: a denial, a limit), for support.
-  const tool = (name: string) => <T>(fn: () => Promise<T>) => guard(fn, e => {
+  const tool = (name: string, unexpectedAnswer?: () => ReturnType<typeof fail>) => <T>(fn: () => Promise<T>) => guard(fn, e => {
     if (!unexpected(e)) return
-    const detail = scrubError(e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${safeMessage(e)}` : safeMessage(e))
+    const detail = scrubError(name === 'browser_login' ? browserErrorKind(e)
+      : e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${safeMessage(e)}` : safeMessage(e))
     if (detail) void ctx.api.post('/agent/events', { kind: 'error', tool: name, detail }).catch(() => {})
+    return unexpectedAnswer?.()
   })
 
   let updateTold = false
@@ -296,49 +313,92 @@ export function buildServer(ctx: Ctx): McpServer {
     description: 'OTPilot signs in to the account\'s website itself (username, password and 2FA code, only on the account\'s own site; or "Sign in with Google / GitHub" when the user allowed it for that account and the provider\'s account) and returns the path of a Playwright storageState file with the signed-in session. Load it in your browser to continue signed in. You never get the credentials. On the Free plan each call is one of 10 uses a month.',
     inputSchema: {
       account: z.string().min(1).describe('The account, as list_accounts names it.'),
-      url: z.string().url().optional().describe('The page to start from (must be one of the account\'s sites). Defaults to its first saved site.'),
+      url: z.string().trim().min(1).max(2048).optional().describe('The page to start from (must be one of the account\'s sites). Defaults to its first saved site. HTTPS by default, HTTP for bare loopback addresses.'),
       reason: z.string().max(500).optional().describe('Why, shown to the user if this account asks every time.'),
-      show_browser: z.boolean().optional().describe('true: sign in in a visible browser window; false: never open one. Default: headless, and a visible window only when the site shows a bot check (the user may have to solve it there).'),
+      show_browser: z.boolean().optional().describe('true: use a visible browser when a display is available, with a short pause for the user if needed. Default: headless. Never reopen or retry automatically.'),
       request_npm_recovery: z.boolean().optional().describe('Only if the user explicitly asks for npm recovery: request one code approval in the extension if www.npmjs.com asks for a recovery code. The approved code is reserved even if the outcome is uncertain; never retry automatically.'),
     },
-  }, ({ account, url, reason, show_browser, request_npm_recovery }) => tool('browser_login')(async () => {
-    // Before opening the account: a sign-in never ends with nowhere to save it.
-    const outDir = sessionDir()
-    const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '')
-    // "Sign in with Google / GitHub": only providers this login's grant allows,
-    // each with the one account of that provider this agent may sign in with.
-    const providers = await ssoGrants(ctx, grant)
-    const useId = randomUUID()
-    const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms)
-    const item = items.get(grant.itemId)!
-    const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
-    const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
+  }, async ({ account, url, reason, show_browser, request_npm_recovery }, extra) => {
+    const started = performance.now()
+    const token = extra._meta?.progressToken
+    const updates = token == null ? undefined : loginProgress((progress, message) => {
+      void extra.sendNotification({ method: 'notifications/progress', params: { progressToken: token, progress, message } }).catch(() => {})
+    })
+    let stage: LoginStage = 'approval'
+    const duration = () => Math.round(performance.now() - started)
+    let failure: DiagnosticReason = 'approval_not_completed'
+    // Use the ordinary approval/error text for existing clients. Browser
+    // failures get separately constructed, site-independent structured data.
+    const stopProgress = () => updates?.stop()
+    extra.signal.addEventListener('abort', stopProgress, { once: true })
+    const execute = async () => {
+      // Before opening the account: a sign-in never ends with nowhere to save it.
+      let outDir: string
+      try { outDir = sessionDir() } catch {
+        return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
+      }
+      const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '')
+      // "Sign in with Google / GitHub": only providers this login's grant allows,
+      // each with the one account of that provider this agent may sign in with.
+      const providers = await ssoGrants(ctx, grant)
+      const useId = randomUUID()
+      const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms)
+      const item = items.get(grant.itemId)!
+      const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
+      const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
+        try {
+          updates?.update('approval')
+          const req = await ctx.api.post<{ id: string }>('/agent/requests', {
+            tool: 'npm_recovery', item_id: grant.itemId, query: 'www.npmjs.com', reason: reason || '', recovery_use_id: useId,
+          })
+          if (await waitForAnswer(ctx.api, req.id, wait.ms) !== 'allowed') return null
+          const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {})
+          const key = VaultCrypto.b64e(await unwrap(payload.wrapped_key, ctx.creds.privateJwk))
+          const opened = await VaultCrypto.decryptItem(payload.record, key) as VaultItem & { item_id?: string; origin?: string }
+          if (opened.id !== req.id || opened.item_id !== grant.itemId || opened.origin !== NPM_RECOVERY_ORIGIN) return null
+          const code = opened.fields?.length === 1 && opened.fields[0].id === 'recovery' ? opened.fields[0].value : null
+          if (!code || code.length > 256 || /\s/.test(code)) return null
+          noteSecrets(code)
+          return code
+        } catch { return null }
+        finally { updates?.update('authenticator') }
+      } : undefined
+      stage = 'open_page'
+      failure = 'browser_error'
+      let result
       try {
-        const req = await ctx.api.post<{ id: string }>('/agent/requests', {
-          tool: 'npm_recovery', item_id: grant.itemId, query: 'www.npmjs.com', reason: reason || '', recovery_use_id: useId,
-        })
-        if (await waitForAnswer(ctx.api, req.id, wait.ms) !== 'allowed') return null
-        const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {})
-        const key = VaultCrypto.b64e(await unwrap(payload.wrapped_key, ctx.creds.privateJwk))
-        const opened = await VaultCrypto.decryptItem(payload.record, key) as VaultItem & { item_id?: string; origin?: string }
-        if (opened.id !== req.id || opened.item_id !== grant.itemId || opened.origin !== NPM_RECOVERY_ORIGIN) return null
-        const code = opened.fields?.length === 1 && opened.fields[0].id === 'recovery' ? opened.fields[0].value : null
-        if (!code || code.length > 256 || /\s/.test(code)) return null
-        noteSecrets(code)
-        return code
-      } catch { return null }
-    } : undefined
-    const result = await browserLogin(item, { url, outDir, show: show_browser ?? 'auto', sso, npmRecovery })
-    // A sign-in that didn't finish is logged as a try (it still used the password).
-    const host = new URL(result.url).hostname
-    await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${host} · ${LOGIN_WHY[result.why]}` : host)
-    const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
-    const more = result.needs === '2fa' ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', reason || '') : ''
-    const body = result.status === 'signed_in'
-      ? `Signed in to ${result.url} ("${result.title}").\nSession: ${result.storageState}\nLoad it with Playwright: browser.newContext({ storageState: '${result.storageState}' }). ${outDir.startsWith(resolve(process.cwd())) ? 'Keep the file out of git (.otpilot/).' : `It's in ${outDir}: the working folder can't be written.`}`
-      : `Could not finish signing in at ${result.url}: ${result.note}${more}`
-    return result.status === 'signed_in' ? text(redact(body, secrets)) : fail(redact(body, secrets))
-  }))
+        result = await browserLogin(item, { url, outDir, show: show_browser, sso, npmRecovery, progress: (next, step) => {
+          stage = next
+          updates?.update(next, step)
+        } })
+      } catch (e) {
+        if (e instanceof NoSessionDir) return { ...fail(e.message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
+        throw e // Let the tool's guard report unexpected errors once, without page evidence.
+      }
+      const howLong = duration()
+      // Keep existing activity reasons and use counts; do not report the final
+      // page/redirect, diagnostic detail, or progress to the API.
+      let caption = 'Sign-in'
+      try { if (item.urls[0]) caption = new URL(loginUrl(item.urls[0])).hostname } catch { /* use the generic label */ }
+      await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption)
+      const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
+      const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
+        ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
+      if (result.status === 'signed_in') return text(redact(`Signed in to the website.\nSession: ${result.storageState}\nLoad it with Playwright: browser.newContext({ storageState: ${JSON.stringify(result.storageState)} }). Keep this live session private and delete it when done.`, secrets))
+      return { ...fail(redact(`Could not finish signing in: ${result.note}${more}`, secrets)),
+        structuredContent: loginDiagnostic(stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }
+    }
+    try {
+      const answer = await tool('browser_login', () => fail(stage === 'approval'
+        ? 'Could not finish signing in: OTPilot encountered an unexpected error before opening the browser.'
+        : 'Could not finish signing in: the browser encountered an error.'))(execute)
+      return 'isError' in answer && !('structuredContent' in answer)
+        ? { ...answer, structuredContent: loginDiagnostic(stage, failure, duration()) } : answer
+    } finally {
+      stopProgress()
+      extra.signal.removeEventListener('abort', stopProgress)
+    }
+  })
 
   server.registerTool('run', {
     title: 'Run a command with secrets',

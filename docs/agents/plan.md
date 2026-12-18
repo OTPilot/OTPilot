@@ -141,7 +141,7 @@ mcp/
   - `browser_login(account, url?)` → signs in with Playwright (system Chrome
     via `channel: 'chrome'`, else bundled Chromium) on the account's own site
     only (`loginCoversHost` from `vault.js`), fills username → password → TOTP,
-    saves `storageState` to `.otpilot/<account>.json` (0600, expires) and
+    saves `storageState` to the verified private home session folder (0700 directory, 0600 file; delete it when done) and
     returns its path. Login-form detection starts simple (autocomplete,
     `type=password`, OTP inputs) and reuses the extension's heuristics where it
     can.

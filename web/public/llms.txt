@@ -6,6 +6,8 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
+- Unreleased agent sign-in feedback: local structured failure diagnostics and MCP progress, actionable Agents Activity, and generic intervention reminders. Email/SMS, passkeys, captcha and consent require the person. When TOTP is permitted, OTPilot may open the verification options and select the authenticator app; other methods remain manual. Session files stay in a private home folder, not the working directory.
+
 - 2.1.20 (development): OTPilot suggests an editable name when saving a new login, captures Chrome-autofilled logins submitted with Enter, and fixes a session refresh race that could cause unexpected sign-outs. The login editor shows “No agents” when no agent has access; use the plus button to choose an agent and confirm permissions.
 
 - Unreleased agent UX: account requests recognize sites in free text, and you can search your vault to choose a different account. Add several accounts and review their permissions individually. Google and GitHub sign-in toggles are visible in the sign-in scope. The MCP explains how to set up a missing authenticator secret or npm recovery code; email/SMS codes stay manual.
@@ -74,7 +76,7 @@ The user manages everything in the extension; the agent only talks to the OTPilo
 - Two approvals: an agent connects with a verification code checked in the extension and gets no accounts; each account is then allowed per agent, with a scope (2FA code only, whole sign-in, chosen fields) and a duration, or "ask every time"
 - Team plans: accounts teammates share with the user (directly or through a collection) can be allowed too; the agent's copy follows the shared item and goes when the user loses access to it
 - Each allowed account is encrypted for that agent's own key (kept in the OS keychain); the server stores ciphertext plus grant metadata (agent name, scopes, expiry, allowed commands, and the sites and programs each use touched); revoking an agent cuts its access
-- When a site shows another 2FA method first (a passkey, a security key, a prompt on a phone), OTPilot picks the site's option to use the authenticator app's code
+- When a site shows another 2FA method first (a passkey, a security key, a prompt on a phone), OTPilot picks the site's option to use the authenticator app's code when the account already permits TOTP. Without that permission it can point out a visible authenticator option, but won't select it
 - A sign-in hidden behind a choice ("Continue with email", "Use password") is opened; a login can also let the agent "Sign in with Google" or "with GitHub" (the user's choice per account, with that provider's account allowed too): the provider's password is only filled on the provider's own sign-in page, and the session handed over is the site's, never the provider's
 - An agent that needs an account it wasn't allowed (or more of one: its sign-in, its 2FA code, a field) asks the user in the extension on its own, and waits for the answer; the user can pick a suggested account or search the vault for another one
 - Limits: Free has 1 connected agent, as many accounts as you like and 10 uses per month (a use = one browser_login or one run; listing accounts and asking for access are free; renews on the 1st, UTC, no rollover). When the 10 run out, one email says so and when they come back. Personal, Team and the trial have unlimited uses

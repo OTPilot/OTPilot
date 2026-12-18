@@ -603,7 +603,7 @@ export const GUIDES: Guide[] = [
           'Ask the agent to sign in to the account with OTPilot\'s browser_login tool. OTPilot fills the username, password and 2FA code on the account\'s own site and returns the path of a Playwright storageState file.',
           'Load that file in Playwright: browser.newContext({ storageState: \'<the path>\' }), or storageState in playwright.config.ts. Every test starts signed in.',
         ],
-        after: ['The file is a live session: keep it out of git (OTPilot saves it under .otpilot/) and delete it when you\'re done.'],
+        after: ['The file is a live session: OTPilot saves it in a private folder under your home directory (not the project); delete it when you\'re done.'],
       },
       {
         h2: 'Option 2: a fresh code when the test signs in itself',
@@ -621,7 +621,7 @@ export const GUIDES: Guide[] = [
     ],
     faq: [
       { q: 'Does this work in CI without an agent?', a: 'Not today: the values reach your tests through the OTPilot MCP server, called by an agent you connected and approved. In CI, the usual options remain a secret in the CI\'s secret store, or a test environment without 2FA.' },
-      { q: 'Which 2FA methods does it support?', a: 'Authenticator-app codes (TOTP). When a site shows another method first (a passkey, a phone prompt), browser_login looks for the authenticator-app option. Codes sent by email or SMS aren\'t supported: OTPilot stops and says so.' },
+      { q: 'Which 2FA methods does it support?', a: 'Authenticator-app codes (TOTP). Other verification steps, such as a passkey, phone prompt, or an email or SMS code, are for the user. OTPilot explains when it needs help and can point out a visible authenticator option.' },
       { q: 'Can the agent read the password?', a: 'No OTPilot tool returns it: browser_login returns a session file and run returns the command\'s output with known values scrubbed. A command can still print what it receives, so allow only the accounts and commands you trust the agent with.' },
     ],
   },

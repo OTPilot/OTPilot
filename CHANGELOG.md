@@ -3,6 +3,7 @@
 
 ## Unreleased
 
+- **Agent sign-in feedback**: `browser_login` keeps its text and adds local structured failure diagnostics and MCP progress. OTPilot does not reopen a blocked sign-in. When the account already allows TOTP, it may open the verification options and select the authenticator app. Other verification methods remain manual. Agents → Activity gives next steps and recent interventions can show a generic reminder. Browser sessions are saved only in the private home session folder.
 - **Agent account requests**: suggestions recognize domains inside free-text requests and match the start of meaningful words instead of arbitrary substrings. Search the vault from the request to choose another account, even when there are no suggestions.
 
 - **Recovery code button**: the login editor’s `+ Recovery code` button now matches the neighboring custom-field controls, including theme colors, hover, and keyboard focus.
