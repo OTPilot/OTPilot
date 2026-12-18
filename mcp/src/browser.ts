@@ -301,7 +301,7 @@ export const challenge = (page: Page) => page.evaluate(([path, text]) => {
 // a control mixing authenticator text with a different factor.
 const APP_OPTION = /\bauthenticator\b|authentication app|verification app|code from (an?|your|the) app|\btotp\b/i
 const NOT_APP = /\bsms\b|text message|\btext\b|phone call|\bcall\b|e-?mail|backup|recovery|security key|passkey|push|approve|notification|prompt|having (trouble|problems)|can['’]?t use|cannot use/i
-const MORE_OPTIONS = /^(?:more options|other options|other ways|(?:try|use|sign in) another (?:way|method|option)|try another|switch method|use something else)[.!?]?$/i
+const MORE_OPTIONS = /^(?:more (?:sign[- ]in )?options|other options|other ways|(?:try|use|sign in) another (?:way|method|option)(?: to (?:sign in|verify(?: it(?:'|’)s you)?))?|try another|switch method|use something else)[.!?]?$/i
 
 const appOptionVisible = async (page: Page) => (await page.getByRole('button', { name: APP_OPTION }).or(page.getByRole('link', { name: APP_OPTION })).all())
   .slice(0, 10).reduce(async (found, el) => (await found) || (await el.isVisible() && !NOT_APP.test(await el.evaluate(node => `${(node as HTMLElement).innerText} ${node.getAttribute('aria-label') || ''}`))), Promise.resolve(false)).catch(() => false)
@@ -641,6 +641,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     let ways = 0
     let appSwitches = 0
     let appMenuOpened = false
+    let appMenuLanding: { url: string; account: VaultItem; passkey: boolean } | undefined
     let ssoClicked = false
     let loginLink = false
     // Pages already given time for a field to show (once each).
@@ -669,7 +670,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // The provider's page draws its form after loading (Google's email
         // field shows a moment later): wait for a field before reading it.
         const until = Date.now() + 15_000
-        while (Date.now() < until && ssoCovers(pg.url()) && !(await firstVisible(pg, `${USER}, ${PASSWORD}`)) && !(await manualStep(pg))) await pg.waitForTimeout(300)
+        while (Date.now() < until && ssoCovers(pg.url()) && !(await firstVisible(pg, `${USER}, ${PASSWORD}`))
+          && !(await challenge(pg)) && !(await manualStep(pg))) await pg.waitForTimeout(300)
         return true
       }
       return false
@@ -730,18 +732,33 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
-      const codeInput = !pass || tried.has('password') ? await codeField(page) : null
+      const stepUrl = page.url()
+      const menu = appMenuLanding?.account === acct && appMenuLanding.url === stepUrl ? appMenuLanding : undefined
+      // A provider can land straight on a passkey challenge, before OTPilot
+      // has submitted any credentials. An options screen may also have no
+      // challenge heading: carry that context only across our menu click.
+      const onChallenge = !tried.has('otp') && (!!menu || await challenge(page))
+      const codeInput = onChallenge || !pass || tried.has('password') ? await codeField(page) : null
       const user = !pass && !codeInput ? await firstVisible(page, USER) : null
-      const human = await humanStep(page, ssoCovers(page.url()), !codeInput && !!(pass || user), codeInput)
-      const appStep = !pass && !codeInput && !user && lastStep !== null && lastStep !== 'otp'
-        && !tried.has('otp') && human !== 'captcha' && human !== 'oauth_consent' && await challenge(page)
-      if (appStep && acct.totp?.secret && appSwitches < 2 && accountAt(page.url()) === acct) {
+      const oldForm = onChallenge && (tried.has('password') || (!pass && tried.has('username')))
+      const human = await humanStep(page, ssoCovers(stepUrl), !codeInput && !!(pass || user) && !oldForm, codeInput)
+      const appStep = (onChallenge || (human === 'passkey' && !tried.has('otp')))
+        && !codeInput && (!!menu || (!pass && !user) || human === 'passkey')
+        && human !== 'captcha' && human !== 'oauth_consent'
+      if (appStep && acct.totp?.secret && appSwitches < 2 && page.url() === stepUrl && accountAt(stepUrl) === acct) {
         const changed = await switchToApp(page, !appMenuOpened)
         if (changed) {
           appSwitches++
-          if (changed === 'menu') appMenuOpened = true
+          appMenuLanding = undefined
           await settled(page)
           await settle(page)
+          if (changed === 'menu') {
+            appMenuOpened = true
+            const landing = page.url()
+            if (accountAt(landing) === acct && new URL(landing).origin === new URL(stepUrl).origin) {
+              appMenuLanding = { url: landing, account: acct, passkey: human === 'passkey' }
+            }
+          }
           continue
         }
       }
@@ -749,7 +766,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // direct login's TOTP, but never expand a menu without that permission.
       if (appStep && acct === item && lastStep === 'password' && !item.totp?.secret && (!human || human === 'passkey')
         && await appOptionVisible(page)) break
-      if (human) { await stopForHuman(human); break }
+      const manual = human ?? (!codeInput && menu?.passkey ? 'passkey' : undefined)
+      if (manual) { await stopForHuman(manual); break }
       const otp = acct.totp?.secret ? codeInput : null
       debug(`step ${step}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''}`)
       // The code once the password went in, even if the password field

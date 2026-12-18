@@ -228,6 +228,14 @@ beforeAll(async () => {
         <details><summary>More options</summary><ul><li><a href="/sessions/two-factor/sms">Send a code via SMS</a></li>
         <li><a href="/sessions/two-factor/app">Use your authenticator app</a></li></ul></details>`)
       : html('<form method="post" action="/gh-pass"><input type="password" name="pw"></form>')
+    if (url.pathname === '/passkey-with-methods' || url.pathname === '/passkey-without-methods' || url.pathname === '/passkey-without-app') {
+      const menu = url.pathname === '/passkey-without-methods' ? '' : `<a href="${url.pathname === '/passkey-without-app' ? '/other-sign-in' : '/methods'}">Try another way to sign in</a>`
+      return html(`<h1>Use your passkey</h1><a href="/sessions/two-factor/alternate">Use passkey</a>${menu}`)
+    }
+    if (url.pathname === '/methods' || url.pathname === '/other-sign-in') {
+      const app = url.pathname === '/methods' ? '<a href="/sessions/two-factor/app">Authenticator app</a>' : ''
+      return html(`<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>${app}`)
+    }
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -242,7 +250,7 @@ beforeAll(async () => {
       appOptionLoopVisits++
       return html('<h1>Two-factor authentication</h1><a href="/sessions/two-factor/repeat-app">Use your authenticator app</a>')
     }
-    if (url.pathname === '/sessions/two-factor/sms') { otherFactorVisits++; return html('sms sent') }
+    if (url.pathname === '/sessions/two-factor/sms' || url.pathname === '/sessions/two-factor/alternate') { otherFactorVisits++; return html('unexpected factor') }
     if (url.pathname === '/spa-login') { spaLogins++; res.writeHead(204); return res.end() }
     // A single-page app whose sign-in API is waking up: it answers after
     // longer than a submit's usual wait, then the app shows the dashboard.
@@ -617,7 +625,7 @@ describe('browser_login', () => {
     expect(autoSubmits).toBe(1)
   }, 40_000)
 
-  it.each(['gh', 'visible-app'])('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
+  it.each(['gh', 'visible-app', 'passkey-with-methods'])('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
     const app = appOptionVisits, other = otherFactorVisits
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
@@ -628,7 +636,7 @@ describe('browser_login', () => {
     expect(otherFactorVisits).toBe(other)
   }, 20_000)
 
-  it('selects the authenticator using the permitted Google account in an SSO sign-in', async ctx => {
+  it.each(['after password', 'straight to passkey'] as const)('selects the permitted Google authenticator during SSO: %s', async (flow, ctx) => {
     if (!browserOk) ctx.skip()
     const app = 'https://app.example'
     const google = 'https://accounts.google.com'
@@ -647,10 +655,11 @@ describe('browser_login', () => {
           if (url.origin === app && path === '/account') return send('<a href="/logout">Sign out</a>')
           if (url.origin !== google) return route.abort()
           visits.push(path)
-          if (path === '/login') return send('<form method="post" action="/challenge/options"><input name="pw" type="password"><button>Sign in</button></form>')
-          if (path === '/challenge/options') return send(`<h1>2-Step Verification</h1><p>Check your phone</p>
-            <details><summary>Try another way</summary><a href="/challenge/sms">Text me a code</a>
-            <a href="/challenge/app">Get a code from Google Authenticator</a></details>`)
+          if (path === '/login' && flow === 'after password') return send('<form method="post" action="/challenge/options"><input name="pw" type="password"><button>Sign in</button></form>')
+          if (path === '/login' || path === '/challenge/options') return send(`<h1>Use your passkey</h1>
+            <a href="/challenge/passkey">Use passkey</a><a href="/methods">Try another way to sign in</a>`)
+          if (path === '/methods') return send(`<h1>Choose an option</h1><a href="/challenge/sms">Text me a code</a>
+            <a href="/challenge/app">Get a code from Google Authenticator</a>`)
           if (path === '/challenge/app') return send('<form method="post" action="/challenge/verify"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>')
           if (path === '/challenge/verify' && await validCode(new URLSearchParams(req.postData() || '').get('code'))) {
             return route.fulfill({ status: 303, headers: { location: `${app}/account` } })
@@ -665,9 +674,19 @@ describe('browser_login', () => {
       const r = await browserLogin(loginItem({ urls: ['app.example'], totp: null }), { url: `${app}/login`, outDir,
         sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
       expect(r.status).toBe('signed_in')
-      expect(visits).toEqual(['/login', '/challenge/options', '/challenge/app', '/challenge/verify'])
+      expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
     } finally { stub.mockRestore() }
   }, 20_000)
+
+  it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const app = appOptionVisits, other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', why: '2fa_step', sent: [] })
+    expect(r.storageState).toBeUndefined()
+    expect(appOptionVisits).toBe(app)
+    expect(otherFactorVisits).toBe(other)
+  }, 15_000)
 
   it('stops after two authenticator choices without retrying a verification submission', async ctx => {
     if (!browserOk) ctx.skip()
