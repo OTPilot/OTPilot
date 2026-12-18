@@ -838,7 +838,7 @@ test('a request with a long account name fits the popup (no sideways scroll)', a
   expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(600);
 });
 
-test('a request for a site offers the logins of that domain, else every account', async ({ context, extensionId }) => {
+test('a request for a site with no matches still lets the user search and allow another account', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   await writeAccounts(page, [...ACCOUNTS, { name: 'QA counterpart', email: 'qa@cp.io', password: 'qa-pass', urls: 'qa-counterpart.test-counterpart.com' }]);
   await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
@@ -855,11 +855,126 @@ test('a request for a site offers the logins of that domain, else every account'
   const detail = page.locator('#agents-detail');
   await detail.getByRole('button', { name: 'Review' }).click();
   await expect(detail.locator('.ag-picker')).toContainText('No account in your vault matches nothing-like-it.example.org');
-  await expect(detail.locator('.ag-picker button, .ag-picker input')).toHaveCount(0); // never the whole vault
-  await expect(detail.getByRole('button', { name: 'Allow' })).toBeDisabled();
+  const pick = detail.locator('.ag-picker');
+  const search = pick.getByRole('textbox', { name: 'Search the vault' });
+  await expect(search).toBeVisible();
+  await expect(pick.locator('button')).toHaveCount(0);
+  await expect(detail.getByRole('button', { name: 'Allow', exact: true })).toBeDisabled();
+  await search.fill('git');
+  await expect(pick.locator('.ag-warn')).toContainText('Saved for github.com, not nothing-like-it.example.org');
+  await pick.getByRole('button', { name: /GitHub/ }).click();
+  await detail.getByRole('button', { name: 'Allow GitHub for AI agent' }).click();
+  await expect(waitingCount(page)).toHaveCount(0);
+  expect(await page.evaluate(() => [...fakeAgents.requests.values()][0].status)).toBe('allowed');
 });
 
-test('a request lists only its matches, says which the agent has and which are saved for another host', async ({ context, extensionId }) => {
+test('an Apple ID request finds relevant logins and can search outside its suggestions', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const entries = [
+    ['Madrid', 'raices.madrid.org'], ['Mi DIGI', 'midigi.digimobil.es'], ['Iboux', 'iboux.com'],
+    ['ABANCA', 'abanca.com'], ['BBVA', 'bbva.es'],
+    ['Media', 'apple.com'], ['Apple ID', 'idmsa.apple.com'], ['Developer', 'appleid.apple.com'],
+    ['App Store Connect', ''],
+  ];
+  await writeAccounts(page, entries.map(([name, urls]) => ({ name, urls, password: 'test-password' })));
+  await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
+  const query = 'Apple ID / App Store Connect (appstoreconnect.apple.com)';
+  await page.evaluate(async q => {
+    const a = await fakeAgents.addAgent({ name: 'AI agent', status: 'active' });
+    await Agents.pin(a);
+    const apple = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Apple ID');
+    await Agents.grant(a, apple, { scope: { kind: 'login' } });
+    fakeAgents.addRequest(a.id, { query: q });
+  }, query);
+  await page.click('#nav-agents');
+  const detail = page.locator('#agents-detail');
+  await detail.getByRole('button', { name: 'Review' }).click();
+  const pick = detail.locator('.ag-picker');
+  const titles = pick.locator('.ag-pick button .ag-t1');
+  const suggested = [/^Apple ID$/, /^(Media|Developer)$/, /^(Media|Developer)$/, /^App Store Connect$/];
+  await expect(titles).toHaveText(suggested);
+  expect(await titles.allTextContents()).toEqual(expect.arrayContaining(['Media', 'Developer']));
+  const apple = pick.getByRole('button', { name: /Apple ID/ });
+  await expect(apple).toContainText('Already allowed');
+  await expect(apple).toContainText('Saved for idmsa.apple.com, not appstoreconnect.apple.com');
+  await expect(apple).toHaveAttribute('aria-pressed', 'false');
+  await apple.click();
+  await expect(apple).toHaveAttribute('aria-pressed', 'true');
+  const search = pick.getByPlaceholder('Search the vault…');
+  await search.fill('not-in-the-vault');
+  await expect(pick).toContainText('No accounts match your search');
+  await search.fill('rid');
+  await expect(titles).toHaveText(['Madrid']);
+  await expect(pick.locator('.ag-warn')).toContainText('Saved for raices.madrid.org, not appstoreconnect.apple.com');
+  await search.clear();
+  await expect(titles).toHaveText(suggested);
+  await expect(apple).toHaveClass('sel');
+  await expect(apple).toHaveAttribute('aria-pressed', 'true');
+  await expect(pick.getByRole('button', { name: /Media/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(detail.getByRole('button', { name: 'Update Apple ID for AI agent' })).toBeEnabled();
+});
+
+for (const picker of ['Add account', 'Requests']) {
+  test(`${picker} manual search finds short and domain-shaped names without saved URLs`, async ({ context, extensionId }) => {
+    const page = await setup(context, extensionId);
+    await writeAccounts(page, [
+      { name: 'QA', password: 'test-password' },
+      { name: 'Apple ID', password: 'test-password' },
+      { name: 'example.org', password: 'test-password' },
+      { name: 'Personal', email: 'first.last@example.net', password: 'test-password' },
+    ]);
+    await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
+    const appleQuery = 'Apple ID / App Store Connect (appstoreconnect.apple.com)';
+    const id = await page.evaluate(async ({ picker, appleQuery }) => {
+      const a = await fakeAgents.addAgent({ name: 'AI agent', status: 'active' });
+      await Agents.pin(a);
+      if (picker === 'Requests') fakeAgents.addRequest(a.id, { query: appleQuery });
+      return a.id;
+    }, { picker, appleQuery });
+    const detail = page.locator('#agents-detail');
+    let container;
+    if (picker === 'Requests') {
+      await page.click('#nav-agents');
+      await detail.getByRole('button', { name: 'Review' }).click();
+      container = detail.locator('.ag-picker');
+      await expect(container.locator('.ag-pick button .ag-t1')).toHaveText(['Apple ID']);
+    } else {
+      await openAgent(page, id);
+      await detail.getByRole('button', { name: 'Add account' }).click();
+      container = sheetOf(page);
+    }
+    const input = container.getByPlaceholder('Search the vault…');
+    const titles = container.locator('.ag-pick button .ag-t1');
+    for (const [query, title] of [['QA', 'QA'], ['app', 'Apple ID'], ['example.org', 'example.org'], ['first.last', 'Personal']]) {
+      await input.fill(query);
+      await expect(titles).toHaveText([title]);
+    }
+    await input.fill(appleQuery);
+    await expect(titles.filter({ hasText: /^Apple ID$/ })).toBeVisible();
+  });
+}
+
+test('agent request suggestions prefer title words to hosts and usernames, not arbitrary substrings', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const result = await page.evaluate(() => {
+    const items = [
+      { title: 'Username', fields: [{ id: 'username', value: 'blue-user@example.org' }] },
+      { title: 'Substring', urls: ['notblue.example.org'] },
+      { title: 'Host', urls: ['blue-team.example.org'] },
+      { title: 'Bluebird' },
+    ].map(i => ({ ...i, type: 'login' }));
+    return {
+      ranked: Agents.candidates('Sign in for the blu app / ID', items).map(i => i.title),
+      limited: Agents.candidates('blu', items, 1).map(i => i.title),
+      generic: Agents.candidates('app / ID con de login account', items),
+      host: Agents.hostOfQuery('Apple ID / apple.com / https://appstoreconnect.apple.com:443/a?next=not.a.site.example.org'),
+      email: Agents.hostOfQuery('first.last@example.org'),
+    };
+  });
+  expect(result).toEqual({ ranked: ['Bluebird', 'Host', 'Username'], limited: ['Bluebird'], generic: [], host: 'appstoreconnect.apple.com', email: null });
+});
+
+test('a request suggests matches, says which the agent has and which are saved for another host', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   await writeAccounts(page, [...ACCOUNTS, { name: 'QA counterpart', email: 'qa@cp.io', password: 'qa-pass', urls: 'qa-counterpart.test-counterpart.com' }]);
   await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));

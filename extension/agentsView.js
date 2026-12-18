@@ -629,11 +629,19 @@ const pickRowHTML = (i, extra = '') => `<button type="button" data-id="${esc(i.i
   <span class="ag-grow"><span class="ag-t1">${esc(i.title || 'Untitled')}</span>${extra}
   <span class="ag-t2">${i._shared ? `Shared · ${esc(i._sharedBy)}${(i.urls || [])[0] ? ' · ' : ''}` : ''}${esc((i.urls || [])[0] || (i._shared ? '' : Vault.TYPES[i.type]?.label || ''))}</span></span></button>`;
 
-function mountPick(pick, onPick) {
-  pick.querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-    pick.querySelectorAll('button').forEach(x => x.classList.toggle('sel', x === b));
-    onPick(itemById(b.dataset.id));
-  }));
+function mountPick(pick, selectedId, onPick) {
+  const buttons = pick.querySelectorAll('button');
+  const mark = (button, selected) => {
+    button.classList.toggle('sel', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  };
+  buttons.forEach(b => {
+    mark(b, b.dataset.id === selectedId);
+    b.addEventListener('click', () => {
+      buttons.forEach(x => mark(x, x === b));
+      onPick(itemById(b.dataset.id));
+    });
+  });
 }
 
 // A searchable list of vault items (and items shared with the user); `onPick(item)`.
@@ -644,7 +652,7 @@ function mountAddPicker(container, have, selected, toggle) {
   const mark = b => b.setAttribute('aria-pressed', String(selected.has(b.dataset.id)));
   const show = () => {
     const items = _agentsItems.filter(i => !have.has(i.id));
-    const found = input.value.trim() ? Agents.candidates(input.value, items) : items;
+    const found = input.value.trim() ? Agents.searchCandidates(input.value, items) : items;
     pick.innerHTML = found.map(i => pickRowHTML(i)).join('') || '<div class="ag-note">No accounts available to add.</div>';
     pick.querySelectorAll('button').forEach(b => {
       mark(b);
@@ -656,25 +664,30 @@ function mountAddPicker(container, have, selected, toggle) {
   return show;
 }
 
-// The accounts that match what an agent asked for — only those: a request
-// never opens the whole vault (adding any other account is the agent page's
-// "+ Add account", the user's own choice). Each says when the agent already
-// has it, and when a login is saved for another host than the one asked
-// (a sign-in there would be refused: add the site to the login first).
+// Suggest matches to the request first. The user can search the whole vault
+// and explicitly pick another account. Warnings always refer to the request's
+// host, not the user's search (the login still has to cover the sign-in site).
 function mountRequestPicker(container, r, agent, onPick) {
-  const found = Agents.candidates(r.query, _agentsItems, Infinity); // no search here: every match
+  const suggested = Agents.candidates(r.query, _agentsItems, Infinity);
   const host = Agents.hostOfQuery(r.query);
-  if (!found.length) {
-    container.innerHTML = `<div class="ag-note">No account in your vault matches <b>${esc(r.query || 'this')}</b>. Deny it, or save the login${host ? ` for ${esc(host)}` : ''} first: it shows here.</div>`;
-    return;
-  }
   const has = new Set((agent?.grants || []).map(g => g.item_id));
-  container.innerHTML = `<div class="ag-pick">${found.map(i => {
-    const elsewhere = host && i.type === 'login' && !Vault.loginCoversHost(i.urls || [], host);
-    return pickRowHTML(i, `${has.has(i.id) ? '<span class="ag-pill muted">Already allowed</span>' : ''}
-      ${elsewhere ? `<span class="ag-t2 ag-warn">Saved for ${esc(Agents.hostOfQuery((i.urls || [])[0]) || 'another site')}, not ${esc(host)}: add the site to it to sign in there</span>` : ''}`);
-  }).join('')}</div>`;
-  mountPick(container.querySelector('.ag-pick'), onPick);
+  container.innerHTML = `<input type="text" class="ag-search" placeholder="Search the vault…" aria-label="Search the vault"><div class="ag-pick"></div>`;
+  const input = container.querySelector('.ag-search');
+  const pick = container.querySelector('.ag-pick');
+  let selectedId;
+  const show = () => {
+    const query = input.value.trim();
+    const found = query ? Agents.searchCandidates(query, _agentsItems, Infinity) : suggested;
+    pick.innerHTML = found.map(i => {
+      const elsewhere = host && i.type === 'login' && !Vault.loginCoversHost(i.urls || [], host);
+      return pickRowHTML(i, `${has.has(i.id) ? '<span class="ag-pill muted">Already allowed</span>' : ''}
+        ${elsewhere ? `<span class="ag-t2 ag-warn">Saved for ${esc(Agents.hostOfQuery((i.urls || [])[0]) || 'another site')}, not ${esc(host)}: add the site to it to sign in there</span>` : ''}`);
+    }).join('') || (query ? '<div class="ag-note">No accounts match your search.</div>'
+      : `<div class="ag-note">No account in your vault matches <b>${esc(r.query || 'this')}</b>. Search for another account, deny the request, or save the login${host ? ` for ${esc(host)}` : ''} first.</div>`);
+    mountPick(pick, selectedId, item => { selectedId = item.id; onPick(item); });
+  };
+  input.addEventListener('input', show);
+  show();
 }
 
 async function renderRecoveryRequest(detail, r, agent) {
