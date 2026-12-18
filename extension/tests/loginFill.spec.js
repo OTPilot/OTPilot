@@ -523,7 +523,9 @@ test('locked: unlocking an offer that opened on its own keeps Auto-fill off logi
 test('locked: the unlock frame opened by a click takes the keyboard (no autofocus attribute, which Chrome blocks cross-origin)', async ({ context, extensionId }) => {
   const page = await vaultWith(context, extensionId, [github]);
   await page.evaluate(() => VaultLock.lock());
+  await page.close(); // don't leave the setup tab competing for keyboard focus in headed CI
   const site = await context.newPage();
+  await site.bringToFront();
   const warnings = [];
   site.on('console', m => { if (/autofocus/i.test(m.text())) warnings.push(m.text()); });
   await site.goto(`${SITE}/login.html`);

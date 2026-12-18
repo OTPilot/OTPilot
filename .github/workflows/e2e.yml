@@ -27,12 +27,11 @@ jobs:
         run: npx playwright install chromium --with-deps
         working-directory: extension
 
+      - name: Install xvfb (headed Chrome required for extensions)
+        run: sudo apt-get install -y xvfb
+
       - name: Run E2E tests
-        # HEADLESS=1 uses Chrome's new headless mode, which loads extensions.
-        # Previously xvfb was used, but multi-worker runs there cause intermittent
-        # window-focus loss ("inactive" from toBeFocused) when workers compete for
-        # the virtual display's OS-level focus.
-        run: HEADLESS=1 npm test
+        run: xvfb-run --auto-servernum npm test
         working-directory: extension
 
       - name: Upload test report on failure
