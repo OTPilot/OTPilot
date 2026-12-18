@@ -306,10 +306,10 @@ const MORE_OPTIONS = /^(?:more (?:sign[- ]in )?options|other options|other ways|
 const appOptionVisible = async (page: Page) => (await page.getByRole('button', { name: APP_OPTION }).or(page.getByRole('link', { name: APP_OPTION })).all())
   .slice(0, 10).reduce(async (found, el) => (await found) || (await el.isVisible() && !NOT_APP.test(await el.evaluate(node => `${(node as HTMLElement).innerText} ${node.getAttribute('aria-label') || ''}`))), Promise.resolve(false)).catch(() => false)
 
-/** Clicks the shortest visible control whose text matches `re` (and not `not`); whether it found one. */
-async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<boolean> {
-  const found = await page.evaluate(([src, notSrc]) => {
-    document.querySelectorAll('[data-otpilot-pick]').forEach(el => el.removeAttribute('data-otpilot-pick'))
+/** Finds the shortest visible matching control, marking it only for an immediate click. */
+async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false): Promise<boolean> {
+  return page.evaluate(([src, notSrc, mark]) => {
+    if (mark) document.querySelectorAll('[data-otpilot-pick]').forEach(el => el.removeAttribute('data-otpilot-pick'))
     const want = new RegExp(src, 'i')
     const skip = notSrc ? new RegExp(notSrc, 'i') : null
     const shown = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' }
@@ -319,10 +319,13 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
         && !(skip && skip.test(`${t} ${el.getAttribute('aria-label') || ''}`)) && shown(el))
       .sort((a, b) => a[1].length - b[1].length)
     if (!all.length) return false
-    all[0][0].setAttribute('data-otpilot-pick', '')
+    if (mark) all[0][0].setAttribute('data-otpilot-pick', '')
     return true
-  }, [re.source, not?.source ?? null] as const).catch(() => false)
-  if (!found) return false
+  }, [re.source, not?.source ?? null, mark] as const).catch(() => false)
+}
+
+async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<boolean> {
+  if (!(await findOption(page, re, not, true))) return false
   return page.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
 }
 
@@ -483,6 +486,7 @@ export function loginUrl(input: string): string {
 
 /** Steps (never values) to stderr with OTPILOT_DEBUG=1, for a sign-in that misbehaves. */
 const debug = (m: string) => { if (process.env.OTPILOT_DEBUG) process.stderr.write(`[otpilot] ${new Date().toISOString().slice(11, 23)} ${m}\n`) }
+const debugPage = (url: string) => /^https?:\/\//i.test(url) ? bare(url) : '(non-web page)'
 
 /** Whether this machine can show a window (a VPS usually can't). */
 const canShow = () => process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
@@ -627,8 +631,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     let appVisible = false
     let prompt: { url: string; hadSignOut: boolean } | undefined
     const stopForHuman = async (step: HumanStep) => {
+      const url = page.url()
+      debug(`intervention: ${step} at ${debugPage(url)}`)
       intervention = step
-      prompt = { url: page.url(), hadSignOut: await showsSignOut(page) }
+      prompt = { url, hadSignOut: await showsSignOut(page) }
       why = step === 'captcha' ? 'bot_check' : step === 'oauth_consent' ? 'sso_step'
         : step === 'passkey' ? '2fa_step' : 'code_sent'
       appVisible = await appOptionVisible(page)
@@ -702,6 +708,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         if (!filledSomething && !ssoClicked) throw new Error('The site redirected outside the login’s saved sites. Nothing was filled.')
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
+      debug(`drive: ${acct === item ? 'site' : 'provider'} at ${debugPage(page.url())}`)
       const maskedOtp = await firstVisible(page, MASKED_OTP)
       if (maskedOtp) {
         const human = await humanStep(page, ssoCovers(page.url()), false, maskedOtp)
@@ -766,9 +773,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const appStep = (onChallenge || (human === 'passkey' && !tried.has('otp')))
         && !codeInput && (!!menu || (!pass && !user) || human === 'passkey')
         && human !== 'captcha' && human !== 'oauth_consent'
-      if (appStep && acct.totp?.secret && steps.appSwitches < 2 && page.url() === stepUrl && accountAt(stepUrl) === acct) {
+      const skipSwitch = codeInput ? 'code-field-present' : human === 'captcha' || human === 'oauth_consent' ? human
+        : !acct.totp?.secret ? 'no-permitted-totp' : steps.tried.has('otp') ? 'otp-already-submitted'
+        : !appStep ? 'not-an-eligible-challenge' : steps.appSwitches >= 2 ? 'switch-limit'
+        : page.url() !== stepUrl || accountAt(stepUrl) !== acct ? 'page-changed' : undefined
+      if (onChallenge || human === 'passkey') {
+        if (skipSwitch) debug(`switchToApp: skipped ${skipSwitch} at ${debugPage(stepUrl)}`)
+        else debug(`switchToApp: attempting ${acct === item ? 'site' : 'provider'} at ${debugPage(stepUrl)}`)
+      }
+      if (!skipSwitch) {
         const changed = await switchToApp(page, !steps.appMenuOpened)
         if (changed) {
+          debug(`switchToApp: selected ${changed} at ${debugPage(stepUrl)}`)
           steps.appSwitches++
           steps.appMenuLanding = undefined
           await settled(page)
@@ -782,6 +798,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           }
           continue
         }
+        debug(`switchToApp: no safe option at ${debugPage(stepUrl)}`)
       }
       // A clearly named, already visible app option can justify asking for the
       // direct login's TOTP, but never expand a menu without that permission.
@@ -877,7 +894,39 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         || (at.totp?.secret && (tried.has('password') || (at === item && ssoClicked)) && !tried.has('otp')
           && !!(await codeField(page))))
     }
+    // A passkey page need not have an input at all. The ordinary nextField
+    // check cannot resume it after a provider handoff or a late render.
+    const resumeAuthenticator = async () => {
+      if ((intervention && intervention !== 'passkey') || why === 'recovery_code_required' || requestedRecovery) return false
+      const url = page.url()
+      const acct = accountAt(url)
+      if (!acct?.totp?.secret) return false
+      const steps = stepsFor(acct)
+      if (steps.tried.has('otp') || steps.appSwitches >= 2) return false
+      const human = await manualStep(page)
+      if (human ? human !== 'passkey' : !(await challenge(page)) || !!(await firstVisible(page, `${PASSWORD}, ${USER}`))) return false
+      if (await codeField(page) || await recoveryField(page)) return false
+      if (!(await findOption(page, APP_OPTION, NOT_APP))
+        && (steps.appMenuOpened || !(await findOption(page, MORE_OPTIONS, NOT_APP)))) return false
+      if (page.url() !== url || accountAt(url) !== acct) return false
+      debug(`switchToApp: resuming after render at ${debugPage(url)}`)
+      intervention = undefined; why = undefined; note = undefined
+      await drive()
+      return true
+    }
     await drive()
+    const handoffUrl = page.url()
+    if (accountAt(handoffUrl) === item && onSiteAfterProvider(item) && item.totp?.secret && !stepsFor(item).tried.has('otp')
+      && (!intervention || intervention === 'passkey') && (intervention === 'passkey' || await challenge(page))) {
+      // Let the first site challenge hydrate without waiting for a code field
+      // that is deliberately hidden until the authenticator option is chosen.
+      debug(`switchToApp: waiting for site challenge controls at ${debugPage(handoffUrl)}`)
+      const until = Date.now() + 4_000
+      while (Date.now() < until && page.url() === handoffUrl) {
+        if (await resumeAuthenticator() || (intervention && intervention !== 'passkey') || await codeField(page)) break
+        await page.waitForTimeout(250)
+      }
+    }
     for (let again = 0; again < 3 && (await settled(page), await nextField()); again++) await drive()
     // In a visible window, a submit the site turned down (a bot check on the
     // button, a captcha under the form) is the person's to finish: OTPilot
@@ -918,6 +967,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // A person who explicitly opened a visible window gets a bounded pause.
       // Do not fill or submit anything while the same manual step is showing.
       while (humanLeft() > 0 && !(await siteSays(page))) {
+        if (await resumeAuthenticator()) {
+          appUntil = 0
+          if (intervention) opts.progress?.('intervention', intervention)
+          continue
+        }
         if (intervention) {
           const at = accountAt(page.url())
           if (!at) break
@@ -978,8 +1032,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const eligibleAuthenticator = stuckAt2fa && accountAt(page.url()) === item && !item.totp?.secret ? await codeField(page) : null
     const needsAuthenticator = offeredAuthenticator
       || (!!eligibleAuthenticator && await authenticatorField(eligibleAuthenticator) && !(await manualStep(page)))
-    const debugLocation = /^https?:\/\//i.test(completionUrl) ? bare(completionUrl) : '(non-web page)'
-    debug(`done: ${debugLocation}, still asking ${stillAsking}, last step ${lastStepAt(completionUrl)}${stuckAt2fa ? ', at a 2FA step' : ''}`)
+    debug(`done: ${debugPage(completionUrl)}, still asking ${stillAsking}, last step ${lastStepAt(completionUrl)}${stuckAt2fa ? ', at a 2FA step' : ''}`)
     if (stuckAt2fa && !note) {
       why = needsAuthenticator ? 'no_2fa_code' : '2fa_step'
       note = needsAuthenticator

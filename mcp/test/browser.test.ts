@@ -636,18 +636,20 @@ describe('browser_login', () => {
     expect(otherFactorVisits).toBe(other)
   }, 20_000)
 
-  it.each(['after password', 'straight to passkey', 'provider and site OTP'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {
+  it.each(['after password', 'straight to passkey', 'provider and site OTP', 'late site passkey after SSO', 'site passkey while waiting visibly'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {
     if (!browserOk) ctx.skip()
     const app = 'https://app.example'
     const google = 'https://accounts.google.com'
     const appTotp = { secret: 'GEZDGNBVGY3TQOJQ', digits: 8 }
-    const siteOtp = flow === 'provider and site OTP'
+    const visible = flow === 'site passkey while waiting visibly'
+    const latePasskey = flow === 'late site passkey after SSO' || visible
+    const siteOtp = flow === 'provider and site OTP' || latePasskey
     let appCodeAtLoad: string | undefined
     const appVisits: string[] = []
     const visits: string[] = []
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
-      const browser = await launch(opts)
+      const browser = await launch({ ...opts, headless: true })
       const newContext = browser.newContext.bind(browser)
       vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
         const context = await newContext(opts)
@@ -658,8 +660,12 @@ describe('browser_login', () => {
           if (url.origin === app) {
             appVisits.push(path)
             if (path === '/login') return send(`<a href="${google}/login">Sign in with Google</a>`)
-            if (path === '/login/callback/verify/2fa') return send(`<h1>Use your passkey</h1>
-              <a href="/passkey">Use passkey</a><a href="/methods">Try another way</a>`)
+            if (path === '/login/callback/verify/2fa') {
+              const passkey = `<h1>Use your passkey</h1><button onclick="location.href='/passkey'">Use passkey</button>`
+              const link = `<a href="${latePasskey ? '/authenticator' : '/methods'}">${latePasskey ? 'Use authenticator app' : 'Other options'}</a>`
+              if (visible) return send(`${passkey}<main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(link)} }, 6200)</script>`)
+              return send(latePasskey ? `<main></main><script>setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(passkey + link)} }, 1800)</script>` : passkey + link)
+            }
             if (path === '/methods') return send(`<h1>Choose an option</h1><a href="/sms">Text me a code</a>
               <a href="/authenticator">Authenticator app</a>`)
             if (path === '/authenticator') {
@@ -697,16 +703,20 @@ describe('browser_login', () => {
     })
     const debugOutput = siteOtp ? vi.spyOn(process.stderr, 'write').mockImplementation(() => true) : undefined
     if (debugOutput) vi.stubEnv('OTPILOT_DEBUG', '1')
+    if (visible) vi.stubEnv('DISPLAY', ':fixture')
     try {
-      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, outDir,
+      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, outDir, show: visible,
         sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
       expect(r).toMatchObject({ status: 'signed_in', url: `${app}/account` })
       expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
-      expect(appVisits).toEqual(['/login', ...(siteOtp ? ['/login/callback/verify/2fa', '/methods', '/authenticator', '/verify'] : []), '/account'])
+      expect(appVisits).toEqual(['/login', ...(siteOtp ? ['/login/callback/verify/2fa', ...(!latePasskey ? ['/methods'] : []), '/authenticator', '/verify'] : []), '/account'])
       if (debugOutput) {
-        const done = debugOutput.mock.calls.map(([line]) => String(line)).filter(line => line.includes('done:'))
-        expect(done).toEqual([expect.stringMatching(/done: https:\/\/app\.example\/account, still asking false, last step otp/)])
-        expect(done.join('')).not.toMatch(/FIXTURE_QUERY|FIXTURE_FRAGMENT|FIXTURE_TITLE/)
+        const output = debugOutput.mock.calls.map(([line]) => String(line)).join('')
+        expect(output).toContain(`switchToApp: attempting site at ${app}/login/callback/verify/2fa`)
+        if (latePasskey) expect(output).toContain(`switchToApp: resuming after render at ${app}/login/callback/verify/2fa`)
+        if (visible) expect(output).toContain(`intervention: passkey at ${app}/login/callback/verify/2fa`)
+        expect(output).toContain(`done: ${app}/account, still asking false, last step otp`)
+        expect(output).not.toMatch(/provider-return|FIXTURE_QUERY|FIXTURE_FRAGMENT|FIXTURE_TITLE/)
       }
     } finally {
       stub.mockRestore()
