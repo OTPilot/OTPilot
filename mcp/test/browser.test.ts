@@ -236,6 +236,12 @@ beforeAll(async () => {
       '/passkey-having-trouble': '<a href="/methods">Having trouble?</a>',
       '/passkey-cannot-use': `<a href="/methods">Can't use your passkey?</a>`,
       '/passkey-different-method': '<a href="/sessions/two-factor/sms">More options: SMS</a><a href="/methods">To continue, try a different method.</a>',
+      // ALTA 1: prohibited-factor labels that look like navigation menus
+      '/passkey-sms-way': '<a href="/sessions/two-factor/sms">Try another way with SMS</a>',
+      '/passkey-another-passkey': '<a href="/sessions/two-factor/alternate">Try another passkey</a>',
+      '/passkey-email-options': '<a href="/sessions/two-factor/sms">More options - Email</a>',
+      '/passkey-recovery-method': '<a href="/sessions/two-factor/sms">Use a different method: a recovery code</a>',
+      '/passkey-push-way': '<a href="/sessions/two-factor/sms">Try another way \u00b7 Send push notification</a>',
     }
     if (Object.hasOwn(passkeyMenus, url.pathname)) {
       return html(`<h1>Use your passkey</h1><a href="/sessions/two-factor/alternate">Use passkey</a>${passkeyMenus[url.pathname]}`)
@@ -244,6 +250,21 @@ beforeAll(async () => {
       const app = url.pathname === '/methods' ? '<a href="/sessions/two-factor/app">Authenticator app</a>' : ''
       return html(`<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>${app}`)
     }
+    // ALTA 1 / ALTA 2 fixtures: pages with prohibited-method controls only.
+    // After the password, a 2FA page whose only options name forbidden factors.
+    if (url.pathname === '/2fa-pass') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1>' +
+          '<a href="/sessions/two-factor/sms">Try another way with SMS</a>' +
+          '<a href="/sessions/two-factor/sms">Try another passkey</a>' +
+          '<a href="/sessions/two-factor/sms">More options - Email</a>' +
+          '<a href="/sessions/two-factor/sms">Use a different method: a recovery code</a>' +
+          '<a href="/sessions/two-factor/sms">Try another way \u00b7 Send push notification</a>')
+      : html('<form method="post" action="/2fa-pass"><input type="password" name="pw"></form>')
+    // ALTA 2: after the password, 'More options' leads to a methods page with no authenticator.
+    if (url.pathname === '/2fa-menu-no-app') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1><a href="/methods-no-app">More options</a>')
+      : html('<form method="post" action="/2fa-menu-no-app"><input type="password" name="pw"></form>')
+    if (url.pathname === '/methods-no-app') return html('<h1>Choose an option</h1><a href="/sessions/two-factor/sms">Text me a code</a>')
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -636,7 +657,7 @@ describe('browser_login', () => {
   it.each([
     'gh', 'visible-app', 'passkey-with-methods', 'passkey-verification-code',
     'passkey-having-trouble', 'passkey-cannot-use', 'passkey-different-method',
-  ])('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
+  ] as const)('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
     const app = appOptionVisits, other = otherFactorVisits
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
@@ -645,6 +666,40 @@ describe('browser_login', () => {
     expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
     expect(appOptionVisits - app).toBe(1)
     expect(otherFactorVisits).toBe(other)
+  }, 20_000)
+
+  // ALTA 1: controls whose text names a prohibited factor must never be clicked
+  // as a navigation menu, whether encountered after the password or as a direct
+  // SSO challenge. The five labels below each activate a forbidden factor
+  // directly (SMS, passkey, email, recovery, push) rather than opening options.
+  it.each([
+    // After the password: page with 5 prohibited-factor links and no authenticator
+    ['after-password-prohibited-factors', '2fa-pass'],
+    // Direct challenge (passkey-like page): one prohibited-factor link each
+    ['direct-challenge: try another way with SMS', 'passkey-sms-way'],
+    ['direct-challenge: try another passkey', 'passkey-another-passkey'],
+    ['direct-challenge: more options - email', 'passkey-email-options'],
+    ['direct-challenge: use a different method: a recovery code', 'passkey-recovery-method'],
+    ['direct-challenge: try another way · send push notification', 'passkey-push-way'],
+  ] as const)('never clicks a prohibited-factor control as a menu: %s', async ([, path], ctx) => {
+    if (!browserOk) ctx.skip()
+    const other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    expect(r.status).toBe('needs_user')
+    expect(otherFactorVisits).toBe(other) // no click on /sessions/two-factor/sms or /alternate
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // ALTA 2: after the password, 'More options' leads to a methods page with no
+  // authenticator option — the sign-in is still pending, not signed_in.
+  it('a methods menu with no authenticator is a pending 2FA step, not a sign-in', async ctx => {
+    if (!browserOk) ctx.skip()
+    const other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-menu-no-app`, outDir, show: false })
+    expect(r.status).toBe('needs_user')
+    expect(r.why).toBe('2fa_step')
+    expect(otherFactorVisits).toBe(other) // no click on /sessions/two-factor/sms
+    expect(r.storageState).toBeUndefined()
   }, 20_000)
 
   it.each(['after password', 'straight to passkey', 'provider and site OTP', 'late site passkey after SSO', 'site passkey while waiting visibly'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {

@@ -317,25 +317,30 @@ const appOptionVisible = async (page: Page) => (await page.getByRole('button', {
   }, Promise.resolve(false)).catch(() => false)
 
 /** Finds the shortest visible matching control, marking it only for an immediate click. */
-async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false): Promise<boolean> {
-  return page.evaluate(([src, notSrc, mark]) => {
+async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false, notFull: RegExp | null = null): Promise<boolean> {
+  return page.evaluate(([src, notSrc, mark, notFullSrc]) => {
     if (mark) document.querySelectorAll('[data-otpilot-pick]').forEach(el => el.removeAttribute('data-otpilot-pick'))
     const want = new RegExp(src, 'i')
     const skip = notSrc ? new RegExp(notSrc, 'i') : null
+    // A menu control is blocked when its full text names a prohibited factor,
+    // unless it is a help question ("Can't use your passkey?", "Having trouble?").
+    const skipFull = notFullSrc ? new RegExp(notFullSrc, 'i') : null
+    const helpQuestion = /^(can.?t|having (trouble|problems?)|need help|problem|trouble|forgot|lost|no longer have|(don.?t|can.?t) have)/i
     const shown = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' }
     const all = [...document.querySelectorAll('a, button, summary, [role=button], [role=link], [role=menuitem], [role=option], [role=radio], [role=tab], li[tabindex], div[tabindex]')]
       .map(el => [el, ((el as HTMLElement).innerText || el.getAttribute('aria-label') || '').trim()] as const)
       .filter(([el, t]) => t && t.length <= 140 && want.test(t)
-        && !(skip && skip.test(`${t} ${el.getAttribute('aria-label') || ''}`)) && shown(el))
+        && !(skip && skip.test(`${t} ${el.getAttribute('aria-label') || ''}`)) && shown(el)
+        && !(skipFull && skipFull.test(t) && !(t.endsWith('?') && helpQuestion.test(t))))
       .sort((a, b) => a[1].length - b[1].length)
     if (!all.length) return false
     if (mark) all[0][0].setAttribute('data-otpilot-pick', '')
     return true
-  }, [re.source, not?.source ?? null, mark] as const).catch(() => false)
+  }, [re.source, not?.source ?? null, mark, notFull?.source ?? null] as const).catch(() => false)
 }
 
-async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<boolean> {
-  if (!(await findOption(page, re, not, true))) return false
+async function clickOption(page: Page, re: RegExp, not: RegExp | null, notFull: RegExp | null = null): Promise<boolean> {
+  if (!(await findOption(page, re, not, true, notFull))) return false
   return page.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
 }
 
@@ -344,7 +349,11 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
 async function switchToApp(page: Page, allowMenu: boolean): Promise<'app' | 'menu' | null> {
   const url = page.url()
   if (await clickOption(page, APP_OPTION, NOT_APP)) return 'app'
-  if (allowMenu && page.url() === url && await clickOption(page, MORE_OPTIONS, NOT_OPTIONS)) return 'menu'
+  // A menu control is only clicked if its full text does not name a prohibited
+  // factor (NOT_APP): "Try another way with SMS" or "Try another passkey" must
+  // not be treated as navigation. Help questions ("Can't use your passkey?") are
+  // allowed because findOption's helpQuestion exception covers them.
+  if (allowMenu && page.url() === url && await clickOption(page, MORE_OPTIONS, NOT_OPTIONS, NOT_APP)) return 'menu'
   return null
 }
 
@@ -918,7 +927,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (human ? human !== 'passkey' : !(await challenge(page)) || !!(await firstVisible(page, `${PASSWORD}, ${USER}`))) return false
       if (await codeField(page) || await recoveryField(page)) return false
       if (!(await findOption(page, APP_OPTION, NOT_APP))
-        && (steps.appMenuOpened || !(await findOption(page, MORE_OPTIONS, NOT_OPTIONS)))) return false
+        && (steps.appMenuOpened || !(await findOption(page, MORE_OPTIONS, NOT_OPTIONS, false, NOT_APP)))) return false
       if (page.url() !== url || accountAt(url) !== acct) return false
       debug(`switchToApp: resuming after render at ${debugPage(url)}`)
       intervention = undefined; why = undefined; note = undefined
@@ -950,9 +959,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const secondStep = async () => {
       const at = accountAt(page.url())
       if (!at) return false
-      const { lastStep } = stepsFor(at)
-      return (lastStep === 'password' || (lastStep === null && onSiteAfterProvider(at)))
-        && ((await challenge(page)) || !!(await codeField(page)))
+      const { lastStep, appMenuLanding } = stepsFor(at)
+      if (lastStep !== 'password' && !onSiteAfterProvider(at)) return false
+      // A methods menu OTPilot opened (appMenuLanding) that landed without an
+      // authenticator option or code field is still a pending 2FA step: the
+      // challenge is not resolved just because the menu page loaded.
+      if (appMenuLanding && page.url() === appMenuLanding.url) return true
+      return (await challenge(page)) || !!(await codeField(page))
     }
     const pending = async () => (await asking()) || (!!accountAt(page.url())
       && ((lastStepAt(page.url()) === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
