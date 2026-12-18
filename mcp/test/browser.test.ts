@@ -636,10 +636,14 @@ describe('browser_login', () => {
     expect(otherFactorVisits).toBe(other)
   }, 20_000)
 
-  it.each(['after password', 'straight to passkey'] as const)('selects the permitted Google authenticator during SSO: %s', async (flow, ctx) => {
+  it.each(['after password', 'straight to passkey', 'provider and site OTP'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {
     if (!browserOk) ctx.skip()
     const app = 'https://app.example'
     const google = 'https://accounts.google.com'
+    const appTotp = { secret: 'GEZDGNBVGY3TQOJQ', digits: 8 }
+    const siteOtp = flow === 'provider and site OTP'
+    let appCodeAtLoad: string | undefined
+    const appVisits: string[] = []
     const visits: string[] = []
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
@@ -651,8 +655,26 @@ describe('browser_login', () => {
           const req = route.request(), url = new URL(req.url())
           const path = url.pathname
           const send = (body: string) => route.fulfill({ contentType: 'text/html', body: page(body) })
-          if (url.origin === app && path === '/login') return send(`<a href="${google}/login">Sign in with Google</a>`)
-          if (url.origin === app && path === '/account') return send('<a href="/logout">Sign out</a>')
+          if (url.origin === app) {
+            appVisits.push(path)
+            if (path === '/login') return send(`<a href="${google}/login">Sign in with Google</a>`)
+            if (path === '/login/callback/verify/2fa') return send(`<h1>Use your passkey</h1>
+              <a href="/passkey">Use passkey</a><a href="/methods">Try another way</a>`)
+            if (path === '/methods') return send(`<h1>Choose an option</h1><a href="/sms">Text me a code</a>
+              <a href="/authenticator">Authenticator app</a>`)
+            if (path === '/authenticator') {
+              appCodeAtLoad = await generateTOTP(appTotp.secret, 30, appTotp.digits)
+              return send('<form method="post" action="/verify"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>')
+            }
+            if (path === '/verify') {
+              const code = new URLSearchParams(req.postData() || '').get('code')
+              if (code && (code === appCodeAtLoad || code === await generateTOTP(appTotp.secret, 30, appTotp.digits))) {
+                return send(`<script>location.replace(${JSON.stringify(`${app}/account?private=FIXTURE_QUERY#FIXTURE_FRAGMENT`)})</script>`)
+              }
+            }
+            if (path === '/account') return send('<script>document.title="FIXTURE_TITLE"</script><a href="/logout">Sign out</a>')
+            return route.abort()
+          }
           if (url.origin !== google) return route.abort()
           visits.push(path)
           if (path === '/login' && flow === 'after password') return send('<form method="post" action="/challenge/options"><input name="pw" type="password"><button>Sign in</button></form>')
@@ -662,7 +684,10 @@ describe('browser_login', () => {
             <a href="/challenge/app">Get a code from Google Authenticator</a>`)
           if (path === '/challenge/app') return send('<form method="post" action="/challenge/verify"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>')
           if (path === '/challenge/verify' && await validCode(new URLSearchParams(req.postData() || '').get('code'))) {
-            return route.fulfill({ status: 303, headers: { location: `${app}/account` } })
+            const landing = siteOtp ? '/login/callback/verify/2fa?private=provider-return' : '/account'
+            // Navigate in-page so Playwright intercepts the destination too;
+            // only the first URL in a network redirect chain is routed.
+            return send(`<script>location.replace(${JSON.stringify(`${app}${landing}`)})</script>`)
           }
           return route.abort()
         })
@@ -670,13 +695,25 @@ describe('browser_login', () => {
       })
       return browser
     })
+    const debugOutput = siteOtp ? vi.spyOn(process.stderr, 'write').mockImplementation(() => true) : undefined
+    if (debugOutput) vi.stubEnv('OTPILOT_DEBUG', '1')
     try {
-      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: null }), { url: `${app}/login`, outDir,
+      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, outDir,
         sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
-      expect(r.status).toBe('signed_in')
+      expect(r).toMatchObject({ status: 'signed_in', url: `${app}/account` })
       expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
-    } finally { stub.mockRestore() }
-  }, 20_000)
+      expect(appVisits).toEqual(['/login', ...(siteOtp ? ['/login/callback/verify/2fa', '/methods', '/authenticator', '/verify'] : []), '/account'])
+      if (debugOutput) {
+        const done = debugOutput.mock.calls.map(([line]) => String(line)).filter(line => line.includes('done:'))
+        expect(done).toEqual([expect.stringMatching(/done: https:\/\/app\.example\/account, still asking false, last step otp/)])
+        expect(done.join('')).not.toMatch(/FIXTURE_QUERY|FIXTURE_FRAGMENT|FIXTURE_TITLE/)
+      }
+    } finally {
+      stub.mockRestore()
+      debugOutput?.mockRestore()
+      if (debugOutput) vi.unstubAllEnvs()
+    }
+  }, 35_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()

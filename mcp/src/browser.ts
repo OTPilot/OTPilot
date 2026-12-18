@@ -617,8 +617,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     const sent: string[] = []
     let filledSomething = false
-    let submittedPassword = false
-    let lastStep: 'username' | 'password' | 'otp' | null = null
+    type SignInStep = 'username' | 'password' | 'otp'
+    // Used only to evaluate the overall result, including after a redirect
+    // away from the account whose credentials were submitted.
+    let lastSubmission: SignInStep | null = null
     let note: string | undefined
     let why: LoginWhy | undefined
     let intervention: HumanStep | undefined
@@ -633,16 +635,34 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       note = step === 'captcha' ? `The site showed a bot check (captcha)${filledSomething ? ' once the sign-in was sent' : ''}. ${humanSuggestion(step)}`
         : `${why === 'code_sent' ? `${SENT_CODE_NOTE} ` : ''}${humanSuggestion(step, appVisible)}`
     }
-    // Each step is submitted at most once per account: a page still asking for
-    // the same thing after it means it was rejected (or needs a person), never a retry.
-    const triedBy = new Map<VaultItem, Set<'username' | 'password' | 'otp'>>()
-    const triedFor = (acct: VaultItem) => { let t = triedBy.get(acct); if (!t) triedBy.set(acct, t = new Set()); return t }
+    // Each credential step is submitted at most once per account. The
+    // provider's OTP and option clicks must not exhaust the site's own 2FA.
+    type AccountSteps = {
+      tried: Set<SignInStep>; lastStep: SignInStep | null; appSwitches: number; appMenuOpened: boolean
+      appMenuLanding?: { url: string; passkey: boolean }
+    }
+    const stepsBy = new Map<VaultItem, AccountSteps>()
+    const stepsFor = (acct: VaultItem) => {
+      let steps = stepsBy.get(acct)
+      if (!steps) stepsBy.set(acct, steps = { tried: new Set(), lastStep: null, appSwitches: 0, appMenuOpened: false })
+      return steps
+    }
+    const lastStepAt = (url: string) => {
+      const acct = accountAt(url)
+      return acct ? stepsFor(acct).lastStep : null
+    }
+    const recordSubmission = (steps: AccountSteps, step: SignInStep) => {
+      steps.tried.add(step)
+      steps.lastStep = lastSubmission = step
+    }
     // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
     let ways = 0
-    let appSwitches = 0
-    let appMenuOpened = false
-    let appMenuLanding: { url: string; account: VaultItem; passkey: boolean } | undefined
     let ssoClicked = false
+    const onSiteAfterProvider = (acct: VaultItem) => {
+      if (acct !== item || !ssoClicked || !ssoUsed) return false
+      const step = stepsFor(ssoUsed.item).lastStep
+      return step === 'password' || step === 'otp'
+    }
     let loginLink = false
     // Pages already given time for a field to show (once each).
     const waited = new Set<string>()
@@ -690,11 +710,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const pass = await firstVisible(page, PASSWORD)
       const maskedDelivery = pass && await fieldDelivery(pass, false)
       if (maskedDelivery) { await stopForHuman(maskedDelivery); break }
+      const steps = stepsFor(acct)
+      const { tried, lastStep } = steps
       const recovery = await recoveryField(page)
       if (recovery) {
         why = 'recovery_code_required'
         note = recoveryNote(page.url())
-        if (!submittedPassword || acct !== item || !canRequestRecovery(page)) break
+        if (acct !== item || !tried.has('password') || !canRequestRecovery(page)) break
         // The user approved one code for this call. Never ask for a second,
         // even if navigation or the response makes the outcome ambiguous.
         requestedRecovery = true
@@ -719,7 +741,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         }, { origin: NPM_RECOVERY_ORIGIN, challengeUrl, code }, { timeout: 1000 }).catch(() => false)
         note = 'An npm recovery code was reserved, but sign-in was not confirmed. Check the sign-in before trying another code.'
         if (!typed || !(await submitted(page, field!, null)) || wait.slow) break
-        lastStep = 'otp'
+        recordSubmission(steps, 'otp')
         await settle(page)
         if (await recoveryField(page) || (await firstVisible(page, PASSWORD)) || (await siteSays(page)) || !(await npmSessionConfirmed(page))) break
         why = undefined
@@ -729,11 +751,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // Only after ruling out explicit recovery does a masked one-time-code
       // fall back to manual verification. It must not reach either fill path.
       if (maskedOtp) { await stopForHuman('delivered_code'); break }
-      const tried = triedFor(acct)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
       const stepUrl = page.url()
-      const menu = appMenuLanding?.account === acct && appMenuLanding.url === stepUrl ? appMenuLanding : undefined
+      const menu = steps.appMenuLanding?.url === stepUrl ? steps.appMenuLanding : undefined
       // A provider can land straight on a passkey challenge, before OTPilot
       // has submitted any credentials. An options screen may also have no
       // challenge heading: carry that context only across our menu click.
@@ -745,18 +766,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const appStep = (onChallenge || (human === 'passkey' && !tried.has('otp')))
         && !codeInput && (!!menu || (!pass && !user) || human === 'passkey')
         && human !== 'captcha' && human !== 'oauth_consent'
-      if (appStep && acct.totp?.secret && appSwitches < 2 && page.url() === stepUrl && accountAt(stepUrl) === acct) {
-        const changed = await switchToApp(page, !appMenuOpened)
+      if (appStep && acct.totp?.secret && steps.appSwitches < 2 && page.url() === stepUrl && accountAt(stepUrl) === acct) {
+        const changed = await switchToApp(page, !steps.appMenuOpened)
         if (changed) {
-          appSwitches++
-          appMenuLanding = undefined
+          steps.appSwitches++
+          steps.appMenuLanding = undefined
           await settled(page)
           await settle(page)
           if (changed === 'menu') {
-            appMenuOpened = true
+            steps.appMenuOpened = true
             const landing = page.url()
             if (accountAt(landing) === acct && new URL(landing).origin === new URL(stepUrl).origin) {
-              appMenuLanding = { url: landing, account: acct, passkey: human === 'passkey' }
+              steps.appMenuLanding = { url: landing, passkey: human === 'passkey' }
             }
           }
           continue
@@ -764,7 +785,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       // A clearly named, already visible app option can justify asking for the
       // direct login's TOTP, but never expand a menu without that permission.
-      if (appStep && acct === item && lastStep === 'password' && !item.totp?.secret && (!human || human === 'passkey')
+      if (appStep && acct === item && (lastStep === 'password' || onSiteAfterProvider(acct)) && !item.totp?.secret && (!human || human === 'passkey')
         && await appOptionVisible(page)) break
       const manual = human ?? (!codeInput && menu?.passkey ? 'passkey' : undefined)
       if (manual) { await stopForHuman(manual); break }
@@ -780,8 +801,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         noteSecrets(code)
         await typeCode(page, otp, code, () => navsStarted)
         filledSomething = true
-        tried.add('otp')
-        lastStep = 'otp'
+        recordSubmission(steps, 'otp')
         if (!(await submitted(page, otp, null))) break
       } else if (pass) {
         if (tried.has('password')) break
@@ -799,9 +819,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         await pass.fill(password)
         await pass.press('Enter')
         filledSomething = true
-        submittedPassword = true
-        tried.add('password')
-        lastStep = 'password'
+        recordSubmission(steps, 'password')
         if (!(await submitted(page, pass, acct.totp?.secret ? OTP : null))) break
       } else {
         const user = await firstVisible(page, USER)
@@ -825,8 +843,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           await user.fill(username)
           await user.press('Enter')
           filledSomething = true
-          tried.add('username')
-          lastStep = 'username'
+          recordSubmission(steps, 'username')
           if (!(await submitted(page, user, PASSWORD))) break
         } else if (acct === item && !filledSomething && !loginLink && (loginLink = true) && (await clickOption(page, LOGIN_LINK, NOT_PASSWORD_WAY))) {
           // A home page: its "Log in" link, on the same site (the next step
@@ -854,8 +871,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const nextField = async (afterManual = false) => {
       const at = accountAt(page.url())
       if (!at || requestedRecovery || (intervention && !afterManual) || why === 'recovery_code_required') return false
-      const tried = triedFor(at)
-      return !!((at === item && submittedPassword && canRequestRecovery(page) && (await recoveryField(page)))
+      const { tried, lastStep } = stepsFor(at)
+      return !!((at === item && tried.has('password') && canRequestRecovery(page) && (await recoveryField(page)))
         || (lastStep === 'username' && !tried.has('password') && (await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}`)))
         || (at.totp?.secret && (tried.has('password') || (at === item && ssoClicked)) && !tried.has('otp')
           && !!(await codeField(page))))
@@ -870,10 +887,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // the password yet, or a bot check is up (its fields hidden is no success).
     // A 2FA step after the password that OTPilot couldn't fill: no code in
     // this copy, or no way to the authenticator app.
-    const secondStep = async () => lastStep === 'password' && !!accountAt(page.url())
-      && ((await challenge(page)) || !!(await codeField(page)))
+    const secondStep = async () => {
+      const at = accountAt(page.url())
+      if (!at) return false
+      const { lastStep } = stepsFor(at)
+      return (lastStep === 'password' || (lastStep === null && onSiteAfterProvider(at)))
+        && ((await challenge(page)) || !!(await codeField(page)))
+    }
     const pending = async () => (await asking()) || (!!accountAt(page.url())
-      && ((lastStep === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
+      && ((lastStepAt(page.url()) === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
     // A vanished prompt or a redirect is not success. Require a newly
     // observed sign-out action on the granted app (not the provider), without
     // a remaining credential/verification prompt or a sign-in error.
@@ -942,7 +964,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     if (!confirmedIntervention && !intervention && stillAsking && !!accountAt(page.url())) {
       const human = await manualStep(page)
       offeredAuthenticator = why !== 'recovery_code_required' && (!human || human === 'passkey')
-        && accountAt(page.url()) === item && !item.totp?.secret && lastStep === 'password' && await challenge(page)
+        && accountAt(page.url()) === item && !item.totp?.secret
+        && (stepsFor(item).lastStep === 'password' || onSiteAfterProvider(item)) && await challenge(page)
         && !(await codeField(page)) && !(await firstVisible(page, `${PASSWORD}, ${USER}`)) && await appOptionVisible(page)
       if (offeredAuthenticator) appVisible = true
       else if (human) await stopForHuman(human)
@@ -955,7 +978,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const eligibleAuthenticator = stuckAt2fa && accountAt(page.url()) === item && !item.totp?.secret ? await codeField(page) : null
     const needsAuthenticator = offeredAuthenticator
       || (!!eligibleAuthenticator && await authenticatorField(eligibleAuthenticator) && !(await manualStep(page)))
-    debug(`done: still asking ${stillAsking}, last step ${lastStep}${stuckAt2fa ? ', at a 2FA step' : ''}`)
+    const debugLocation = /^https?:\/\//i.test(completionUrl) ? bare(completionUrl) : '(non-web page)'
+    debug(`done: ${debugLocation}, still asking ${stillAsking}, last step ${lastStepAt(completionUrl)}${stuckAt2fa ? ', at a 2FA step' : ''}`)
     if (stuckAt2fa && !note) {
       why = needsAuthenticator ? 'no_2fa_code' : '2fa_step'
       note = needsAuthenticator
@@ -968,12 +992,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // themselves. The npm-only success check is for automated recovery, not
     // a recovery the user finished themselves on another saved site.
     const personFinished = confirmedIntervention || (!headless && !intervention && !stillAsking && covers(page.url()) && !ssoCovers(page.url())
-      && why === 'recovery_code_required' && !requestedRecovery && submittedPassword && !(await siteSays(page)) && await showsSignOut(page))
+      && why === 'recovery_code_required' && !requestedRecovery && stepsFor(item).tried.has('password') && !(await siteSays(page)) && await showsSignOut(page))
     if (!personFinished && !headless && !stillAsking && why === 'recovery_code_required' && !requestedRecovery) {
       note = 'OTPilot could not confirm the recovery sign-in. Check the site before trying another code.'
     }
     if (personFinished) { intervention = undefined; why = undefined; note = undefined }
-    const unfinished = !personFinished && (lastStep === 'username' || (!submittedPassword && lastStep !== 'otp'))
+    const unfinished = !personFinished && lastSubmission !== 'password' && lastSubmission !== 'otp'
     // Signing in with a provider that stopped on the provider's pages (a
     // consent to give, its own check): the site was never reached.
     // (Set inside useProvider: TypeScript can't see it from here.)
