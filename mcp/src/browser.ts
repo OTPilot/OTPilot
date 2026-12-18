@@ -328,10 +328,28 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
     const helpQuestion = /^(can.?t|having (trouble|problems?)|need help|problem|trouble|forgot|lost|no longer have|(don.?t|can.?t) have)/i
     const shown = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' }
     const all = [...document.querySelectorAll('a, button, summary, [role=button], [role=link], [role=menuitem], [role=option], [role=radio], [role=tab], li[tabindex], div[tabindex]')]
-      .map(el => [el, ((el as HTMLElement).innerText || el.getAttribute('aria-label') || '').trim()] as const)
-      .filter(([el, t]) => t && t.length <= 140 && want.test(t)
-        && !(skip && skip.test(`${t} ${el.getAttribute('aria-label') || ''}`)) && shown(el)
-        && !(skipFull && skipFull.test(t) && !(t.endsWith('?') && helpQuestion.test(t))))
+      .map(el => {
+        const visible = ((el as HTMLElement).innerText || '').trim()
+        const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim()
+        const t = visible || aria
+        return [el, t, visible, aria] as const
+      })
+      .filter(([el, t, visible, aria]) => {
+        if (!t || t.length > 140 || !want.test(t)) return false
+        if (skip && skip.test(`${t} ${aria}`)) return false
+        if (!shown(el)) return false
+        if (skipFull) {
+          // Block if either visible text or aria-label names a prohibited factor.
+          // A help question ("Can't use your passkey?") is only an exception when
+          // the same string is the help question — it doesn't excuse an explicit
+          // action named in the other attribute.
+          const visibleBlocked = !!visible && skipFull.test(visible) && !(visible.endsWith('?') && helpQuestion.test(visible))
+          const ariaBlocked = !!aria && skipFull.test(aria) && !(aria.endsWith('?') && helpQuestion.test(aria))
+          if (visibleBlocked || ariaBlocked) return false
+        }
+        return true
+      })
+      .map(([el, t]) => [el, t] as const)
       .sort((a, b) => a[1].length - b[1].length)
     if (!all.length) return false
     if (mark) all[0][0].setAttribute('data-otpilot-pick', '')
@@ -665,6 +683,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     type AccountSteps = {
       tried: Set<SignInStep>; lastStep: SignInStep | null; appSwitches: number; appMenuOpened: boolean
       appMenuLanding?: { url: string; passkey: boolean }
+      // A methods menu was opened but its challenge hasn't been resolved yet.
+      // Tracked independently of origin so a cross-origin landing (same account
+      // covers both) also signals a pending 2FA step.
+      menuPending?: boolean
     }
     const stepsBy = new Map<VaultItem, AccountSteps>()
     const stepsFor = (acct: VaultItem) => {
@@ -679,6 +701,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const recordSubmission = (steps: AccountSteps, step: SignInStep) => {
       steps.tried.add(step)
       steps.lastStep = lastSubmission = step
+      if (step === 'otp') steps.menuPending = false // challenge resolved
     }
     // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
     let ways = 0
@@ -812,8 +835,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           if (changed === 'menu') {
             steps.appMenuOpened = true
             const landing = page.url()
-            if (accountAt(landing) === acct && new URL(landing).origin === new URL(stepUrl).origin) {
-              steps.appMenuLanding = { url: landing, passkey: human === 'passkey' }
+            if (accountAt(landing) === acct) {
+              steps.menuPending = true
+              if (new URL(landing).origin === new URL(stepUrl).origin) {
+                steps.appMenuLanding = { url: landing, passkey: human === 'passkey' }
+              }
             }
           }
           continue
@@ -959,11 +985,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const secondStep = async () => {
       const at = accountAt(page.url())
       if (!at) return false
-      const { lastStep, appMenuLanding } = stepsFor(at)
+      const { lastStep, appMenuLanding, menuPending } = stepsFor(at)
       if (lastStep !== 'password' && !onSiteAfterProvider(at)) return false
-      // A methods menu OTPilot opened (appMenuLanding) that landed without an
-      // authenticator option or code field is still a pending 2FA step: the
-      // challenge is not resolved just because the menu page loaded.
+      // A methods menu OTPilot opened is still a pending 2FA step until the OTP
+      // is submitted. menuPending covers cross-origin landings (same account
+      // covers both hosts); appMenuLanding covers the same-origin case where we
+      // also know the exact landing URL.
+      if (menuPending) return true
       if (appMenuLanding && page.url() === appMenuLanding.url) return true
       return (await challenge(page)) || !!(await codeField(page))
     }

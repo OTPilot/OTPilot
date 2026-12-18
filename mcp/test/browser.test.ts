@@ -33,6 +33,7 @@ let autoSubmits = 0
 let appOptionVisits = 0
 let otherFactorVisits = 0
 let appOptionLoopVisits = 0
+const pathsVisited = new Set<string>()
 
 // Like real sites, a code from the previous 30-second window still counts
 // (the window can turn between filling and the server checking it).
@@ -52,6 +53,7 @@ beforeAll(async () => {
   outDir = sessionDir(fixtureHome)
   server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://x')
+    pathsVisited.add(url.pathname)
     let data = ''
     for await (const c of req) data += c
     const form = new URLSearchParams(data)
@@ -242,6 +244,8 @@ beforeAll(async () => {
       '/passkey-email-options': '<a href="/sessions/two-factor/sms">More options - Email</a>',
       '/passkey-recovery-method': '<a href="/sessions/two-factor/sms">Use a different method: a recovery code</a>',
       '/passkey-push-way': '<a href="/sessions/two-factor/sms">Try another way \u00b7 Send push notification</a>',
+      // ALTA 1 aria-label: visible text is generic navigation, aria-label names the prohibited factor
+      '/passkey-aria-sms': '<a href="/sessions/two-factor/sms" aria-label="Send a code via SMS">Try another way</a>',
     }
     if (Object.hasOwn(passkeyMenus, url.pathname)) {
       return html(`<h1>Use your passkey</h1><a href="/sessions/two-factor/alternate">Use passkey</a>${passkeyMenus[url.pathname]}`)
@@ -681,13 +685,20 @@ describe('browser_login', () => {
     ['direct-challenge: more options - email', 'passkey-email-options'],
     ['direct-challenge: use a different method: a recovery code', 'passkey-recovery-method'],
     ['direct-challenge: try another way · send push notification', 'passkey-push-way'],
-  ] as const)('never clicks a prohibited-factor control as a menu: %s', async ([, path], ctx) => {
+    ['direct-challenge: aria-label names SMS, visible text is generic', 'passkey-aria-sms'],
+  ] as const)('never clicks a prohibited-factor control as a menu: %s', async (_label, path, ctx) => {
     if (!browserOk) ctx.skip()
     const other = otherFactorVisits
+    const before = new Set(pathsVisited)
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
     expect(r.status).toBe('needs_user')
-    expect(otherFactorVisits).toBe(other) // no click on /sessions/two-factor/sms or /alternate
+    // The fixture page must have been reached (confirms the path was not truncated).
+    expect(pathsVisited.has(`/${path}`)).toBe(true)
+    // No click on a prohibited factor (/sessions/two-factor/sms or /alternate).
+    expect(otherFactorVisits).toBe(other)
+    // No session file saved.
     expect(r.storageState).toBeUndefined()
+    void before // used only to document test isolation intent
   }, 20_000)
 
   // ALTA 2: after the password, 'More options' leads to a methods page with no
@@ -700,6 +711,59 @@ describe('browser_login', () => {
     expect(r.why).toBe('2fa_step')
     expect(otherFactorVisits).toBe(other) // no click on /sessions/two-factor/sms
     expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // ALTA 2 cross-origin: the methods menu leads to a different origin (both
+  // covered by the same account). appMenuLanding is not saved (origin differs),
+  // but menuPending must still mark the challenge as unresolved.
+  it('a cross-origin methods menu with no authenticator is a pending 2FA step', async ctx => {
+    if (!browserOk) ctx.skip()
+    const site = 'https://example.test'
+    const auth = 'https://auth.example.test'
+    const smsVisits: string[] = []
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
+        const context = await newContext(opts)
+        await context.route('**/*', async route => {
+          const req = route.request(), url = new URL(req.url())
+          const send = (body: string) => route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><body>${body}</body></html>` })
+          if (url.origin === site && url.pathname === '/login') {
+            if (req.method() === 'POST') {
+              const data = req.postData() || ''
+              return new URLSearchParams(data).get('pw') === 'hunter2-secret'
+                ? send(`<h1>Two-factor authentication</h1><a href="${auth}/methods">More options</a>`)
+                : send('<form method="post" action="/login"><input type="password" name="pw"><button>Sign in</button></form>')
+            }
+            return send('<form method="post" action="/login"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>')
+          }
+          if (url.origin === auth && url.pathname === '/methods') {
+            return send('<h1>Choose an option</h1><a href="/sms">Text me a code</a>')
+          }
+          if (url.origin === auth && url.pathname === '/sms') {
+            smsVisits.push(url.pathname)
+            return send('SMS step')
+          }
+          return route.abort()
+        })
+        return context
+      })
+      return browser
+    })
+    try {
+      const r = await browserLogin(
+        loginItem({ urls: ['example.test', 'auth.example.test'], totp: { secret: SECRET } }),
+        { url: `${site}/login`, outDir, show: false },
+      )
+      expect(r.status).toBe('needs_user')
+      expect(r.why).toBe('2fa_step')
+      expect(smsVisits).toHaveLength(0) // no click on the SMS link
+      expect(r.storageState).toBeUndefined()
+    } finally {
+      stub.mockRestore()
+    }
   }, 20_000)
 
   it.each(['after password', 'straight to passkey', 'provider and site OTP', 'late site passkey after SSO', 'site passkey while waiting visibly'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {
