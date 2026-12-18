@@ -902,16 +902,50 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           const descText = described.replace(/\s+/g, ' ').slice(0, 250)
           if (descText.trim()) hints.push(descText)
           // Nearest sibling paragraph / description (no ARIA needed).
-          // Skip elements whose visible text is entirely from interactive controls
-          // (a, button, [role=button|link], summary, input[type=button|submit]):
-          // "Use a recovery code instead" and "Text me a code" beside the
-          // authenticator field are alternatives, not descriptions of it.
-          // Static text in a sibling ("Enter your recovery code") still vetoes.
-          const INTERACTIVE_SEL = 'a, button, summary, [role=button], [role=link], input[type=button], input[type=submit]'
+          // Uses the live element's innerText (rendered text, respects CSS
+          // visibility) so hidden controls don't contribute text.
+          //
+          // Interactive controls (a, button, [role=button|link], summary,
+          // input[type=button|submit]) beside the authenticator field are
+          // often alternatives, not descriptions. The rule:
+          //
+          // • If the sibling contains any non-interactive text node (static
+          //   text), the interactive descendants are part of an instruction
+          //   (e.g. "Enter your <a>recovery code</a>") — include everything.
+          //
+          // • If the sibling's entire visible text comes from interactive
+          //   controls, skip it ONLY when the text is a short action phrase
+          //   that does NOT start with an instruction verb (enter/type/input/
+          //   provide). Those are standalone navigation alternatives ("Use a
+          //   recovery code instead", "Text me a code", "Use your passkey").
+          //   Fail closed: if the text starts with an instruction verb or is
+          //   long, include it so the downstream veto can fire.
+          const NEARBY_INTERACTIVE = 'a, button, summary, [role=button], [role=link], input[type=button], input[type=submit]'
           const nearbyText = (sib: Element): string => {
-            const clone = sib.cloneNode(true) as Element
-            for (const c of clone.querySelectorAll(INTERACTIVE_SEL)) c.remove()
-            return (clone as HTMLElement).innerText?.trim() || ''
+            const full = (sib as HTMLElement).innerText?.trim() || ''
+            if (!full) return '' // empty or entirely hidden — nothing to read
+            // TreeWalker: does the sibling contain any text node that is NOT
+            // structurally inside an interactive descendant?
+            let hasStaticText = false
+            const tw = document.createTreeWalker(sib, NodeFilter.SHOW_TEXT, {
+              acceptNode(n) {
+                if (!(n.textContent || '').trim()) return NodeFilter.FILTER_SKIP
+                const p = (n as Text).parentElement
+                return (p && p.closest(NEARBY_INTERACTIVE))
+                  ? NodeFilter.FILTER_REJECT
+                  : NodeFilter.FILTER_ACCEPT
+              },
+            })
+            if (tw.nextNode()) hasStaticText = true
+            if (hasStaticText) return full  // instruction with linked words, or plain text
+            // All visible text is from interactive controls. Skip only when the
+            // text reads as a standalone alternative action: short, and does not
+            // start with an instruction verb for this field (enter/type/input/provide).
+            // Fail closed: if the text starts with an instruction verb or is > 80
+            // chars, include it so the veto can still fire.
+            const isStandaloneAlt = full.length <= 80
+              && !/^(?:enter|type|input|provide|please (?:enter|type))/i.test(full)
+            return isStandaloneAlt ? '' : full
           }
           const nearby = (node: Element | null, depth = 0): string => {
             if (!node || depth > 3) return ''
