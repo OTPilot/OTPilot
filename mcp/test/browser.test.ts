@@ -280,6 +280,25 @@ beforeAll(async () => {
     if (url.pathname === '/2fa-passkey-only') return form.get('pw') === 'hunter2-secret'
       ? html('<h1>Use your passkey</h1><button type="button">Use passkey</button>')
       : html('<form method="post" action="/2fa-passkey-only"><input type="password" name="pw"></form>')
+    // Negative variants: passkey + a delivery/recovery field that must NOT receive TOTP.
+    // The name, aria-describedby, aria-label, or placeholder signals the channel.
+    if (url.pathname === '/2fa-sms-code-and-passkey') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1>' +
+          '<p id="hint">Enter the code from the SMS</p>' +
+          '<form method="post" action="/otp"><input name="sms_code" autocomplete="one-time-code" aria-describedby="hint"><button>Verify</button></form>' +
+          '<button type="button">Use passkey</button>')
+      : html('<form method="post" action="/2fa-sms-code-and-passkey"><input type="password" name="pw"></form>')
+    if (url.pathname === '/2fa-email-code-and-passkey') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="email_code" autocomplete="one-time-code" aria-label="Enter the code from the email"><button>Verify</button></form>' +
+          '<button type="button">Use passkey</button>')
+      : html('<form method="post" action="/2fa-email-code-and-passkey"><input type="password" name="pw"></form>')
+    if (url.pathname === '/2fa-recovery-code-and-passkey') return form.get('pw') === 'hunter2-secret'
+      ? html('<h1>Two-factor authentication</h1>' +
+          '<p id="rdesc">Enter your recovery code</p>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code" aria-describedby="rdesc"><button>Verify</button></form>' +
+          '<button type="button">Use passkey</button>')
+      : html('<form method="post" action="/2fa-recovery-code-and-passkey"><input type="password" name="pw"></form>')
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -887,6 +906,27 @@ describe('browser_login', () => {
     expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
     expect(r.storageState).toBeUndefined()
   }, 15_000)
+
+  // Negative variants: delivery/recovery fields must not receive TOTP even when
+  // passkeyWithCode would otherwise skip the passkey intervention. The delivery
+  // signal lives in name, aria-describedby text, or aria-label.
+  it.each([
+    ['SMS code via name + aria-describedby', '2fa-sms-code-and-passkey'],
+    ['email code via name + aria-label', '2fa-email-code-and-passkey'],
+    ['recovery code via name + aria-describedby', '2fa-recovery-code-and-passkey'],
+  ] as const)('does not write TOTP into a delivery/recovery field beside a passkey button: %s', async (_label, path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const before = new Set(pathsVisited)
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    // The challenge page must be reached.
+    expect(pathsVisited.has(`/${path}`)).toBe(true)
+    // No TOTP code may be sent.
+    expect(r.sent).toHaveLength(0)
+    // No session saved.
+    expect(r.storageState).toBeUndefined()
+    expect(r.status).toBe('needs_user')
+    void before
+  }, 20_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()

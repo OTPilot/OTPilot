@@ -853,7 +853,26 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // A passkey/security-key on the same page as an eligible code field is an
       // alternative, not a blocker: fill the TOTP and let the site continue.
       // Only treat passkey as a manual step when there is no usable code field.
-      const passkeyWithCode = human === 'passkey' && !!(acct.totp?.secret ? codeInput : null)
+      // However, if the code field carries any delivery/recovery signal in its
+      // name, id, aria-describedby text, aria-label, placeholder, or nearby
+      // instructions, it is not an authenticator field — don’t override passkey.
+      const totpCandidate = acct.totp?.secret ? codeInput : null
+      const candidateIsDelivery = totpCandidate ? await totpCandidate.evaluate((el, { deliverySrc, recoverySrc }) => {
+        if (!(el instanceof HTMLInputElement)) return false
+        const delivery = new RegExp(deliverySrc, 'i')
+        const recovery = new RegExp(recoverySrc, 'i')
+        const nameId = `${el.name} ${el.id}`
+        if (delivery.test(nameId) || recovery.test(nameId)) return true
+        const described = (el.getAttribute('aria-describedby') || '').trim().split(/\s+/).slice(0, 5)
+          .map(id => document.getElementById(id)?.textContent || '').join(' ')
+        if (delivery.test(described) || recovery.test(described)) return true
+        // Also check aria-label and placeholder (fieldDelivery already checks
+        // these, but only when the field is passed to humanStep; here codeInput
+        // may have been found by name/autocomplete without going through fieldDelivery).
+        const label = el.getAttribute('aria-label') || el.placeholder || ''
+        return delivery.test(label) || recovery.test(label)
+      }, { deliverySrc: /\b(?:e-?mail(?:ed)?|sms|text(?:ed|_message|message)|inbox|phone|sent)\b.{0,60}\b(?:code|otp|pin)\b|\b(?:code|otp|pin)\b.{0,60}\b(?:e-?mail(?:ed)?|sms|text(?:ed|_message|message)|inbox|phone|by.text)\b/i.source, recoverySrc: /\b(?:recovery|backup)\b.{0,30}\b(?:code|key)\b|\b(?:code|key)\b.{0,30}\b(?:recovery|backup)\b/i.source }).catch(() => false) : false
+      const passkeyWithCode = human === 'passkey' && !!totpCandidate && !candidateIsDelivery
       const manual = passkeyWithCode ? undefined : (human ?? (!codeInput && menu?.passkey ? 'passkey' : undefined))
       if (manual) { await stopForHuman(manual); break }
       const otp = acct.totp?.secret ? codeInput : null
