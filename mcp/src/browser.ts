@@ -297,13 +297,14 @@ export const challenge = (page: Page) => page.evaluate(([path, text]) => {
   return new RegExp(text, 'i').test(`${document.title} ${heads}`)
 }, [CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
 
-// Suggest a visible authenticator option, without clicking it or expanding
-// another-method menus.
-const APP_OPTION = /authenticator app|authentication app|verification app|code from (an?|your|the) app|\btotp\b/i
-const NOT_APP = /\bsms\b|text message|\btext\b|phone call|\bcall\b|e-?mail|backup|recovery|security key|passkey|push|approve|notification|prompt/i
+// Only an explicitly named app option, never a generic verification code or
+// a control mixing authenticator text with a different factor.
+const APP_OPTION = /\bauthenticator\b|authentication app|verification app|code from (an?|your|the) app|\btotp\b/i
+const NOT_APP = /\bsms\b|text message|\btext\b|phone call|\bcall\b|e-?mail|backup|recovery|security key|passkey|push|approve|notification|prompt|having (trouble|problems)|can['’]?t use|cannot use/i
+const MORE_OPTIONS = /^(?:more options|other options|other ways|(?:try|use|sign in) another (?:way|method|option)|try another|switch method|use something else)[.!?]?$/i
 
 const appOptionVisible = async (page: Page) => (await page.getByRole('button', { name: APP_OPTION }).or(page.getByRole('link', { name: APP_OPTION })).all())
-  .slice(0, 10).reduce(async (found, el) => (await found) || (await el.isVisible() && !NOT_APP.test(await el.innerText({ timeout: 500 }))), Promise.resolve(false)).catch(() => false)
+  .slice(0, 10).reduce(async (found, el) => (await found) || (await el.isVisible() && !NOT_APP.test(await el.evaluate(node => `${(node as HTMLElement).innerText} ${node.getAttribute('aria-label') || ''}`))), Promise.resolve(false)).catch(() => false)
 
 /** Clicks the shortest visible control whose text matches `re` (and not `not`); whether it found one. */
 async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<boolean> {
@@ -314,7 +315,8 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
     const shown = (el: Element) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' }
     const all = [...document.querySelectorAll('a, button, summary, [role=button], [role=link], [role=menuitem], [role=option], [role=radio], [role=tab], li[tabindex], div[tabindex]')]
       .map(el => [el, ((el as HTMLElement).innerText || el.getAttribute('aria-label') || '').trim()] as const)
-      .filter(([el, t]) => t && t.length <= 140 && want.test(t) && !(skip && skip.test(t)) && shown(el))
+      .filter(([el, t]) => t && t.length <= 140 && want.test(t)
+        && !(skip && skip.test(`${t} ${el.getAttribute('aria-label') || ''}`)) && shown(el))
       .sort((a, b) => a[1].length - b[1].length)
     if (!all.length) return false
     all[0][0].setAttribute('data-otpilot-pick', '')
@@ -322,6 +324,15 @@ async function clickOption(page: Page, re: RegExp, not: RegExp | null): Promise<
   }, [re.source, not?.source ?? null] as const).catch(() => false)
   if (!found) return false
   return page.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
+}
+
+// One click per iteration. After opening options, the caller rechecks the
+// account, the fields, and manual blockers before clicking anything else.
+async function switchToApp(page: Page, allowMenu: boolean): Promise<'app' | 'menu' | null> {
+  const url = page.url()
+  if (await clickOption(page, APP_OPTION, NOT_APP)) return 'app'
+  if (allowMenu && page.url() === url && await clickOption(page, MORE_OPTIONS, NOT_APP)) return 'menu'
+  return null
 }
 
 /**
@@ -628,6 +639,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const triedFor = (acct: VaultItem) => { let t = triedBy.get(acct); if (!t) triedBy.set(acct, t = new Set()); return t }
     // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
     let ways = 0
+    let appSwitches = 0
+    let appMenuOpened = false
     let ssoClicked = false
     let loginLink = false
     // Pages already given time for a field to show (once each).
@@ -718,7 +731,24 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const username = Vault.getValue(acct, 'username')
       const password = Vault.getValue(acct, 'password')
       const codeInput = !pass || tried.has('password') ? await codeField(page) : null
-      const human = await humanStep(page, ssoCovers(page.url()), !codeInput && !!(pass || await firstVisible(page, USER)), codeInput)
+      const user = !pass && !codeInput ? await firstVisible(page, USER) : null
+      const human = await humanStep(page, ssoCovers(page.url()), !codeInput && !!(pass || user), codeInput)
+      const appStep = !pass && !codeInput && !user && lastStep !== null && lastStep !== 'otp'
+        && !tried.has('otp') && human !== 'captcha' && human !== 'oauth_consent' && await challenge(page)
+      if (appStep && acct.totp?.secret && appSwitches < 2 && accountAt(page.url()) === acct) {
+        const changed = await switchToApp(page, !appMenuOpened)
+        if (changed) {
+          appSwitches++
+          if (changed === 'menu') appMenuOpened = true
+          await settled(page)
+          await settle(page)
+          continue
+        }
+      }
+      // A clearly named, already visible app option can justify asking for the
+      // direct login's TOTP, but never expand a menu without that permission.
+      if (appStep && acct === item && lastStep === 'password' && !item.totp?.secret && (!human || human === 'passkey')
+        && await appOptionVisible(page)) break
       if (human) { await stopForHuman(human); break }
       const otp = acct.totp?.secret ? codeInput : null
       debug(`step ${step}: ${otp ? 'code field' : ''} ${pass ? 'password field' : ''}`)
@@ -890,9 +920,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const stillAsking = await pending()
     const completionUrl = page.url()
     const confirmedIntervention = !!intervention && confirmedUrl === completionUrl && await confirmedApp() && page.url() === completionUrl
+    let offeredAuthenticator = false
     if (!confirmedIntervention && !intervention && stillAsking && !!accountAt(page.url())) {
       const human = await manualStep(page)
-      if (human) await stopForHuman(human)
+      offeredAuthenticator = why !== 'recovery_code_required' && (!human || human === 'passkey')
+        && accountAt(page.url()) === item && !item.totp?.secret && lastStep === 'password' && await challenge(page)
+        && !(await codeField(page)) && !(await firstVisible(page, `${PASSWORD}, ${USER}`)) && await appOptionVisible(page)
+      if (offeredAuthenticator) appVisible = true
+      else if (human) await stopForHuman(human)
     }
     if (stillAsking && !intervention && why !== 'recovery_code_required' && !!accountAt(page.url()) && (await recoveryField(page))) {
       why = 'recovery_code_required'
@@ -900,7 +935,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     const stuckAt2fa = stillAsking && !intervention && why !== 'recovery_code_required' && (await secondStep())
     const eligibleAuthenticator = stuckAt2fa && accountAt(page.url()) === item && !item.totp?.secret ? await codeField(page) : null
-    const needsAuthenticator = !!eligibleAuthenticator && await authenticatorField(eligibleAuthenticator) && !(await manualStep(page))
+    const needsAuthenticator = offeredAuthenticator
+      || (!!eligibleAuthenticator && await authenticatorField(eligibleAuthenticator) && !(await manualStep(page)))
     debug(`done: still asking ${stillAsking}, last step ${lastStep}${stuckAt2fa ? ', at a 2FA step' : ''}`)
     if (stuckAt2fa && !note) {
       why = needsAuthenticator ? 'no_2fa_code' : '2fa_step'

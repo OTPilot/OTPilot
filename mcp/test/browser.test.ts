@@ -30,6 +30,9 @@ let signups = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
+let appOptionVisits = 0
+let otherFactorVisits = 0
+let appOptionLoopVisits = 0
 
 // Like real sites, a code from the previous 30-second window still counts
 // (the window can turn between filling and the server checking it).
@@ -225,8 +228,21 @@ beforeAll(async () => {
         <details><summary>More options</summary><ul><li><a href="/sessions/two-factor/sms">Send a code via SMS</a></li>
         <li><a href="/sessions/two-factor/app">Use your authenticator app</a></li></ul></details>`)
       : html('<form method="post" action="/gh-pass"><input type="password" name="pw"></form>')
-    if (url.pathname === '/sessions/two-factor/app') return html('<form method="post" action="/otp"><input id="app_totp" name="code" autocomplete="one-time-code"><button>Verify</button></form>')
-    if (url.pathname === '/sessions/two-factor/sms') return html('sms sent')
+    if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
+      ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
+        <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
+        <a href="/sessions/two-factor/sms" aria-label="Send an SMS">Authenticator</a>
+        <a href="/sessions/two-factor/${url.pathname === '/app-option-loop' ? 'repeat-app' : 'app'}">Use your authenticator app</a>`
+      : '<form method="post"><input name="pw" type="password"><button>Sign in</button></form>')
+    if (url.pathname === '/sessions/two-factor/app') {
+      appOptionVisits++
+      return html('<form method="post" action="/otp"><input id="app_totp" name="code" autocomplete="one-time-code"><button>Verify</button></form>')
+    }
+    if (url.pathname === '/sessions/two-factor/repeat-app') {
+      appOptionLoopVisits++
+      return html('<h1>Two-factor authentication</h1><a href="/sessions/two-factor/repeat-app">Use your authenticator app</a>')
+    }
+    if (url.pathname === '/sessions/two-factor/sms') { otherFactorVisits++; return html('sms sent') }
     if (url.pathname === '/spa-login') { spaLogins++; res.writeHead(204); return res.end() }
     // A single-page app whose sign-in API is waking up: it answers after
     // longer than a submit's usual wait, then the app shows the dashboard.
@@ -601,9 +617,78 @@ describe('browser_login', () => {
     expect(autoSubmits).toBe(1)
   }, 40_000)
 
-  it('leaves a passkey step and its alternate methods to the user', async ctx => {
+  it.each(['gh', 'visible-app'])('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}gh`, outDir, show: false })
+    const app = appOptionVisits, other = otherFactorVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    expect(r.status).toBe('signed_in')
+    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
+    expect(appOptionVisits - app).toBe(1)
+    expect(otherFactorVisits).toBe(other)
+  }, 20_000)
+
+  it('selects the authenticator using the permitted Google account in an SSO sign-in', async ctx => {
+    if (!browserOk) ctx.skip()
+    const app = 'https://app.example'
+    const google = 'https://accounts.google.com'
+    const visits: string[] = []
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch(opts)
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async opts => {
+        const context = await newContext(opts)
+        await context.route('**/*', async route => {
+          const req = route.request(), url = new URL(req.url())
+          const path = url.pathname
+          const send = (body: string) => route.fulfill({ contentType: 'text/html', body: page(body) })
+          if (url.origin === app && path === '/login') return send(`<a href="${google}/login">Sign in with Google</a>`)
+          if (url.origin === app && path === '/account') return send('<a href="/logout">Sign out</a>')
+          if (url.origin !== google) return route.abort()
+          visits.push(path)
+          if (path === '/login') return send('<form method="post" action="/challenge/options"><input name="pw" type="password"><button>Sign in</button></form>')
+          if (path === '/challenge/options') return send(`<h1>2-Step Verification</h1><p>Check your phone</p>
+            <details><summary>Try another way</summary><a href="/challenge/sms">Text me a code</a>
+            <a href="/challenge/app">Get a code from Google Authenticator</a></details>`)
+          if (path === '/challenge/app') return send('<form method="post" action="/challenge/verify"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>')
+          if (path === '/challenge/verify' && await validCode(new URLSearchParams(req.postData() || '').get('code'))) {
+            return route.fulfill({ status: 303, headers: { location: `${app}/account` } })
+          }
+          return route.abort()
+        })
+        return context
+      })
+      return browser
+    })
+    try {
+      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: null }), { url: `${app}/login`, outDir,
+        sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
+      expect(r.status).toBe('signed_in')
+      expect(visits).toEqual(['/login', '/challenge/options', '/challenge/app', '/challenge/verify'])
+    } finally { stub.mockRestore() }
+  }, 20_000)
+
+  it('stops after two authenticator choices without retrying a verification submission', async ctx => {
+    if (!browserOk) ctx.skip()
+    const before = appOptionLoopVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}app-option-loop`, outDir })
+    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
+    expect(appOptionLoopVisits - before).toBe(2)
+  }, 20_000)
+
+  it('suggests a visible app and asks for its per-login permission without clicking it', async ctx => {
+    if (!browserOk) ctx.skip()
+    const before = appOptionVisits
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}visible-app`, outDir })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa', appVisible: true, sent: [] })
+    expect(r.intervention).toBeUndefined()
+    expect(appOptionVisits).toBe(before)
+  }, 20_000)
+
+  it('leaves a passkey step and its hidden alternate methods to the user without permitted TOTP', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir, show: false })
     expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', appVisible: false, sent: [] })
     expect(r.note).toMatch(/authenticator app/)
     expect(r.storageState).toBeUndefined()
