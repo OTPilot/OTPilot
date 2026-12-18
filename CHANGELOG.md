@@ -3,6 +3,8 @@
 
 ## Unreleased
 
+- **Agent account requests**: suggestions recognize domains inside free-text requests and match the start of meaningful words instead of arbitrary substrings. Search the vault from the request to choose another account, even when there are no suggestions.
+
 - **Recovery code button**: the login editor’s `+ Recovery code` button now matches the neighboring custom-field controls, including theme colors, hover, and keyboard focus.
 
 - **Login name from page title**: when saving a new login, OTPilot suggests the site's brand name from the page's `og:site_name`, `application-name` or `document.title` (top frame only; frames are skipped because same-site ≠ same-origin). The extractor splits on separators with or without spaces, strips generic auth/password-reset/step phrases, picks the best non-generic part (≤ 40 chars), preferring the one that matches the registrable domain’s brand label (not the public suffix), then falls back to the host. The title must stay on the exact origin across capture, offer and save; this also applies to the title from step 1 of a two-step sign-in. Frame captures use the top host. The save overlay shows the suggested name in an editable `.otpilot-save-name` input — Enter and Escape require `isTrusted` (synthetic page events are ignored), IME composition is guarded, a `_saving` flag prevents double-fire, and focus-trap handlers are blocked at window-capture and retired when the overlay closes. A CSS focus ring marks the input during keyboard navigation. "Save as new" (from an update offer) reveals the name input on the first click (hides the picker and Update button) and saves on the second. Names are `sanitizeTitle`-cleaned (C0/C1 controls, bidi marks stripped) throughout.
