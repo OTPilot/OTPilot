@@ -198,7 +198,7 @@ export default function SecuritySection() {
             <p>
               AI agents: no tool returns a secret, but a command an agent runs could print one. Its output is scrubbed of
               the secrets it used (base64, hex, URL and JSON forms too), which is not a guarantee, and a sign-in leaves
-              a session file in <code className="text-zinc-400">.otpilot/</code>. An agent with its own shell on your
+              a live session file in a private folder under your home directory. An agent with its own shell on your
               machine can read the MCP's stored key and open the copies you granted, without a log entry.
             </p>
           </div>

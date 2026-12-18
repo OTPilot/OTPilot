@@ -1,4 +1,7 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
 import { browserLogin } from '../src/browser.js'
@@ -361,6 +364,85 @@ describe('MCP server', () => {
     expect(wrong.isError).toBe(true)
     expect(wrong.text).toContain('"Nope key"')
     expect(opens).toHaveLength(1)
+  })
+
+  it.skipIf(process.platform === 'win32')('returns local diagnostics and progress through the MCP transport', async ctx => {
+    try { await (await chromium.launch({ channel: 'chrome', headless: true })).close() } catch { ctx.skip() }
+    const secretMarker = 'PRIVATE_FIXTURE_MARKER'
+    const site = createServer((_req, res) => {
+      setTimeout(() => {
+        res.setHeader('content-type', 'text/html')
+        res.end(`<title>${secretMarker}</title><h1>Verify you are human</h1><p>${secretMarker}</p>`)
+      }, 5200)
+    })
+    await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
+    const home = mkdtempSync(join(tmpdir(), 'otpilot-feedback-'))
+    vi.stubEnv('HOME', home)
+    try {
+      const port = (site.address() as { port: number }).port
+      const { client, uses } = await connect([{ item: loginItem({ title: 'Acme', urls: [`127.0.0.1:${port}/`] }) }])
+      const progress: unknown[] = []
+      const r = await client.callTool({ name: 'browser_login', arguments: {
+        account: 'Acme', url: `127.0.0.1:${port}/${secretMarker}?private=${secretMarker}`, show_browser: false,
+      } }, undefined, { onprogress: p => { progress.push(p) } })
+      expect(r).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringMatching(/Could not finish.*bot check/) }],
+        structuredContent: { stage: 'find_form', reason: 'captcha', duration_ms: expect.any(Number), visible_state: 'captcha', suggestion: expect.any(String) } })
+      expect(progress).toContainEqual(expect.objectContaining({ progress: 1, message: 'Opening the sign-in page.' }))
+      expect(uses).toMatchObject([{ action: 'login_attempt', detail: '127.0.0.1 · bot check' }])
+      expect(JSON.stringify({ r, progress, uses })).not.toContain(secretMarker)
+      await client.close()
+    } finally {
+      site.closeAllConnections()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
+  it.each(['browser', 'opening grants', 'expected'] as const)('browser_login support event: %s', async origin => {
+    const home = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'otpilot-report-'))
+    const marker = 'Private Page Evidence https://fixture.example/secret me@fixture.example /users/private/file'
+    const item = loginItem({ title: 'Acme', urls: ['127.0.0.1'] })
+    const pageError = new Error(`page.goto: ${marker}\nCall log:\n- ${marker}`)
+    const goto = vi.fn(async () => { throw pageError })
+    const browser = {
+      newContext: async () => ({ setDefaultTimeout() {}, newPage: async () => ({ on() {}, goto }) }),
+      isConnected: () => true,
+      close: async () => {},
+    }
+    const launch = vi.spyOn(chromium, 'launch').mockResolvedValue(browser as unknown as Awaited<ReturnType<typeof chromium.launch>>)
+    vi.stubEnv(process.platform === 'win32' ? 'USERPROFILE' : 'HOME', home)
+    const events: unknown[] = []
+    try {
+      const { client, opens, uses } = await connect([{ item }], (_m, p, body) => {
+        if (p === '/agent/events') { events.push(body); return { body: { ok: true } } }
+        if (p === '/agent/grants/open' && origin === 'opening grants') throw new TypeError(`fetch failed: ${marker}`)
+      })
+      try {
+        const r = await client.callTool({ name: 'browser_login', arguments: {
+          account: 'Acme', show_browser: false, ...(origin === 'expected' ? { url: 'https://other.example' } : {}),
+        } })
+        expect(opens.length).toBeGreaterThan(0)
+        expect(uses).toEqual([])
+        if (origin === 'expected') {
+          expect(r).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('not one of the login’s saved sites') }] })
+          expect(events).toEqual([])
+        } else {
+          const browserFailed = origin === 'browser'
+          expect(r).toMatchObject({ isError: true, content: [{ type: 'text', text: browserFailed
+            ? 'Could not finish signing in: the browser encountered an error.'
+            : 'Could not finish signing in: OTPilot encountered an unexpected error before opening the browser.' }],
+          structuredContent: { stage: browserFailed ? 'open_page' : 'approval', reason: browserFailed ? 'browser_error' : 'approval_not_completed' } })
+          await expect.poll(() => events).toEqual([{ kind: 'error', tool: 'browser_login', detail: browserFailed ? 'page.goto' : 'TypeError' }])
+        }
+        expect(goto).toHaveBeenCalledTimes(origin === 'browser' ? 1 : 0)
+        expect(launch).toHaveBeenCalledTimes(origin === 'browser' ? 1 : 0)
+      } finally { await client.close() }
+    } finally {
+      launch.mockRestore()
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 
   it('browser_login opens its account once, with its own use_id', async () => {

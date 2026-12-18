@@ -50,7 +50,7 @@ const compare: [string, string, string][] = [
 const handled = [
   {
     title: 'The whole sign-in, on supported pages',
-    text: 'Username, password and the 2FA code, including two-step pages and "Continue with email". On a 2FA step that shows a phone prompt first, OTPilot looks for the authenticator-app option.',
+    text: 'Username, password and the 2FA code, including two-step pages and "Continue with email". When a verification step needs a person, OTPilot explains what to do and can point out a visible authenticator option.',
   },
   {
     title: 'Sign in with Google or GitHub',
