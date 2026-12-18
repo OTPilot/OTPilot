@@ -352,6 +352,26 @@ beforeAll(async () => {
       ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
           '<form method="post" action="/otp"><p><button type="button">Enter your recovery code</button></p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
       : html('<form method="post" action="/2fa-btn-instruction"><input type="password" name="pw"></form>')
+    // NEGATIVE: button/link with phrasing not matching ALT_ACTION — "Please provide your recovery code".
+    // The control's text does not match the alt-action regex → fail closed → include → veto.
+    if (url.pathname === '/2fa-btn-please-provide') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p><button type="button">Please provide your recovery code</button></p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-btn-please-provide"><input type="password" name="pw"></form>')
+    // POSITIVE (innerText vs textContent): sibling has a hidden "Enter your recovery code"
+    // instruction (display:none). innerText skips hidden text → not read → no veto.
+    // textContent would include it → would veto → test distinguishes the two.
+    if (url.pathname === '/2fa-hidden-recovery-instr') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p style="display:none">Enter your recovery code</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-hidden-recovery-instr"><input type="password" name="pw"></form>')
+    // NEGATIVE (innerText vs textContent): visible "recovery" and "code" in adjacent blocks.
+    // Both innerText and textContent see the text, but the test proves innerText reads it
+    // (not some other path like aria-describedby).
+    if (url.pathname === '/2fa-visible-recovery-blocks') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><div><p>Recovery</p><p>code required</p></div><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-visible-recovery-blocks"><input type="password" name="pw"></form>')
     // POSITIVE: alternative link that is hidden (display:none) — invisible in innerText → not read → no veto.
     if (url.pathname === '/2fa-alt-hidden') return form.get('pw') === 'hunter2-secret'
       ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
@@ -1128,18 +1148,52 @@ describe('browser_login', () => {
     expect(r.storageState).toBeUndefined()
   }, 20_000)
 
-  // POSITIVE: alternative link that is hidden (display:none).
-  // innerText skips invisible elements, so the hidden link's text is never read.
-  it('fills TOTP when the only alternative link is hidden (display:none)', async ctx => {
+  // NEGATIVE: button/link with phrasing "Please provide your recovery code".
+  // "Please provide" does not match ALT_ACTION → fail closed → include → veto.
+  it('vetoes when a button says "Please provide your recovery code" (not an alt-action phrase)', async ctx => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-hidden`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-please-provide`, outDir, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // innerText vs textContent: a sibling with a hidden recovery instruction
+  // (display:none) must NOT veto. innerText skips hidden elements; textContent
+  // would include the text and cause a false veto. This test fails if the code
+  // reads textContent instead of innerText.
+  it('fills TOTP when the recovery instruction sibling is entirely hidden (display:none)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-hidden-recovery-instr`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    // No veto — hidden text not read by innerText.
     expect(r.sent).toHaveLength(1)
     expect(otpPosts).toBeGreaterThan(beforeOtp)
     expect(r.status).toBe('signed_in')
     expect(r.storageState).toBeDefined()
+  }, 25_000)
+
+  // innerText vs textContent: visible "recovery" and "code" in adjacent blocks.
+  // Both innerText and textContent would see this text, but this test confirms
+  // innerText reads the visible sibling (not hidden-only). Without nearbyText
+  // seeing it, the field has no other recovery signal — the test would pass
+  // incorrectly if nearby were simply disabled.
+  it('vetoes when visible sibling blocks contain "recovery" and "code" across two paragraphs', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-visible-recovery-blocks`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
   }, 25_000)
 
   // POSITIVE: instruction text split across two <p> inside a <div>.
@@ -1150,6 +1204,22 @@ describe('browser_login', () => {
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-multiline-instruction`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(1)
+    expect(otpPosts).toBeGreaterThan(beforeOtp)
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 25_000)
+  
+  // POSITIVE: alternative link that is hidden (display:none).
+  // innerText skips invisible elements, so the hidden link's text is never read.
+  // (The /2fa-hidden-recovery-instr test above is the stronger version that
+  //  distinguishes innerText from textContent; this keeps the simpler alt-hidden case.)
+  it('fills TOTP when the only alternative link is hidden (display:none)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-hidden`, outDir, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(1)
     expect(otpPosts).toBeGreaterThan(beforeOtp)

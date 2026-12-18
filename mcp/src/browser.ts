@@ -907,20 +907,30 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           //
           // Interactive controls (a, button, [role=button|link], summary,
           // input[type=button|submit]) beside the authenticator field are
-          // often alternatives, not descriptions. The rule:
+          // sometimes standalone navigation alternatives, not descriptions.
+          // The rule (fail closed — when in doubt, include the text):
           //
-          // • If the sibling contains any non-interactive text node (static
-          //   text), the interactive descendants are part of an instruction
+          // • If the sibling contains any static (non-interactive) text node,
+          //   the interactive descendants are part of an instruction
           //   (e.g. "Enter your <a>recovery code</a>") — include everything.
           //
           // • If the sibling's entire visible text comes from interactive
-          //   controls, skip it ONLY when the text is a short action phrase
-          //   that does NOT start with an instruction verb (enter/type/input/
-          //   provide). Those are standalone navigation alternatives ("Use a
-          //   recovery code instead", "Text me a code", "Use your passkey").
-          //   Fail closed: if the text starts with an instruction verb or is
-          //   long, include it so the downstream veto can fire.
+          //   controls, skip it ONLY when every control's text is a
+          //   POSITIVELY-IDENTIFIED standalone alternative action phrase:
+          //   "Use/Try/Switch to/Choose <other method>", "More options",
+          //   "Text/Send/Call me (a code)", "Try another way", etc.
+          //   Anything else (ambiguous or unknown phrasing) is kept.
           const NEARBY_INTERACTIVE = 'a, button, summary, [role=button], [role=link], input[type=button], input[type=submit]'
+          // Recognises a complete alternative-navigation phrase — the kind a
+          // site puts beside the authenticator field to let the user switch to
+          // a different method. The text must be an entire interactive control,
+          // not a fragment, so that partial matches inside instructions don’t
+          // fire (checked against the trimmed innerText of each control).
+          const ALT_ACTION = /^(?:use|try|switch to|choose|select|pick|go to|back to|try another|more options?|(?:text|send|call|get)(?: me)?(?: a| my)?(?: verification)?(?: code)?|sign in with|continue with|log in with)/i
+          const isAltControl = (c: Element): boolean => {
+            const t = ((c as HTMLElement).innerText || '').trim()
+            return !!t && ALT_ACTION.test(t)
+          }
           const nearbyText = (sib: Element): string => {
             const full = (sib as HTMLElement).innerText?.trim() || ''
             if (!full) return '' // empty or entirely hidden — nothing to read
@@ -938,19 +948,24 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
             })
             if (tw.nextNode()) hasStaticText = true
             if (hasStaticText) return full  // instruction with linked words, or plain text
-            // All visible text is from interactive controls. Skip only when the
-            // text reads as a standalone alternative action: short, and does not
-            // start with an instruction verb for this field (enter/type/input/provide).
-            // Fail closed: if the text starts with an instruction verb or is > 80
-            // chars, include it so the veto can still fire.
-            const isStandaloneAlt = full.length <= 80
-              && !/^(?:enter|type|input|provide|please (?:enter|type))/i.test(full)
-            return isStandaloneAlt ? '' : full
+            // All visible text comes from interactive controls.
+            // Skip only when EVERY interactive control in this sibling is a
+            // positively-identified standalone alternative. Any ambiguous
+            // control means we include the full text (fail closed).
+            const controls = [...sib.querySelectorAll<Element>(NEARBY_INTERACTIVE)]
+              .filter(c => ((c as HTMLElement).innerText || '').trim())
+            if (controls.length > 0 && controls.every(isAltControl)) return ''
+            return full // unknown phrasing — include so veto can fire
           }
           const nearby = (node: Element | null, depth = 0): string => {
             if (!node || depth > 3) return ''
             for (const sib of [node.previousElementSibling, node.nextElementSibling]) {
               if (sib && /^(p|div|span|small|label|li|td|th)$/i.test(sib.tagName)) {
+                // Per the DOM spec, innerText on a display:none element returns
+                // its text content (not empty). Guard with getComputedStyle so
+                // hidden siblings are skipped before nearbyText is called.
+                const cs = getComputedStyle(sib as HTMLElement)
+                if (cs.display === 'none' || cs.visibility === 'hidden') continue
                 const t = nearbyText(sib)
                 if (t.length > 0 && t.length <= 300) return t
               }
