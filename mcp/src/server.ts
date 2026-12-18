@@ -126,7 +126,7 @@ export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: Sso
   return out
 }
 
-export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => void) {
+export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => ReturnType<typeof fail> | void) {
   return withSecrets(async () => { try {
     return await fn()
   } catch (e) {
@@ -135,9 +135,8 @@ export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => v
     // The server writes these sentences (date, link): relayed as they are.
     if (e instanceof ApiError && e.status === 402) return fail(`${e.message} Tell the user this message, with the link. Don't call browser_login or run again before it renews.`)
     if (e instanceof ApiError && e.status === 426) return fail(`${e.message} Tell the user this message.`)
-    onError?.(e)
     // Never the raw message: Playwright's spells out what it typed.
-    return fail(safeMessage(e))
+    return onError?.(e) ?? fail(safeMessage(e))
   } })
 }
 
@@ -227,6 +226,19 @@ async function reportMissing(ctx: Ctx, grant: Grant, need: Need, tool: string, r
   } catch { return '' }
 }
 
+/** Sign-in errors can carry page content outside Playwright's call log.
+ * For support, retain only a known operation, error type, or system code. */
+function browserErrorKind(e: unknown): string {
+  if (e instanceof Error) {
+    const kind = /^(?:TimeoutError|TypeError|RangeError|ReferenceError|SyntaxError)$/.exec(e.name)?.[0]
+    const code = 'code' in e && typeof e.code === 'string'
+      ? /^(?:ENOENT|EACCES|EPERM|ECONNREFUSED|ENOTFOUND|ETIMEDOUT)$/.exec(e.code)?.[0] : undefined
+    const operation = /^(browserType\.launch|page\.(?:goto|waitForURL)|locator\.(?:fill|click|press)):/.exec(e.message)?.[1]
+    return kind ?? code ?? operation ?? 'Unexpected error'
+  }
+  return 'Unexpected error'
+}
+
 export function buildServer(ctx: Ctx): McpServer {
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   // Which client this session runs in (its MCP clientInfo, e.g. claude-code):
@@ -237,10 +249,12 @@ export function buildServer(ctx: Ctx): McpServer {
     void ctx.api.post('/agent/client', { name: client?.name || 'unknown', version: client?.version ?? '', platform: PLATFORM }).catch(() => {})
   }
   // An error a tool hit (not an answer: a denial, a limit), for support.
-  const tool = (name: string) => <T>(fn: () => Promise<T>) => guard(fn, e => {
+  const tool = (name: string, unexpectedAnswer?: () => ReturnType<typeof fail>) => <T>(fn: () => Promise<T>) => guard(fn, e => {
     if (!unexpected(e)) return
-    const detail = scrubError(e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${safeMessage(e)}` : safeMessage(e))
+    const detail = scrubError(name === 'browser_login' ? browserErrorKind(e)
+      : e instanceof Error ? `${e.name === 'Error' ? '' : `${e.name}: `}${safeMessage(e)}` : safeMessage(e))
     if (detail) void ctx.api.post('/agent/events', { kind: 'error', tool: name, detail }).catch(() => {})
+    return unexpectedAnswer?.()
   })
 
   let updateTold = false
@@ -358,11 +372,8 @@ export function buildServer(ctx: Ctx): McpServer {
           updates?.update(next, step)
         } })
       } catch (e) {
-        // Do not forward browser exceptions (including their URLs and call logs)
-        // or add diagnostics to the existing telemetry stream.
         if (e instanceof NoSessionDir) return { ...fail(e.message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
-        if (!unexpected(e)) throw e
-        return { ...fail('Could not finish signing in: the browser encountered an error.'), structuredContent: loginDiagnostic(stage, failure, duration()) }
+        throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
       const howLong = duration()
       // Keep existing activity reasons and use counts; do not report the final
@@ -378,7 +389,9 @@ export function buildServer(ctx: Ctx): McpServer {
         structuredContent: loginDiagnostic(stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }
     }
     try {
-      const answer = await guard(execute)
+      const answer = await tool('browser_login', () => fail(stage === 'approval'
+        ? 'Could not finish signing in: OTPilot encountered an unexpected error before opening the browser.'
+        : 'Could not finish signing in: the browser encountered an error.'))(execute)
       return 'isError' in answer && !('structuredContent' in answer)
         ? { ...answer, structuredContent: loginDiagnostic(stage, failure, duration()) } : answer
     } finally {
