@@ -921,15 +921,26 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           //   "Text/Send/Call me (a code)", "Try another way", etc.
           //   Anything else (ambiguous or unknown phrasing) is kept.
           const NEARBY_INTERACTIVE = 'a, button, summary, [role=button], [role=link], input[type=button], input[type=submit]'
-          // Recognises a complete alternative-navigation phrase — the kind a
-          // site puts beside the authenticator field to let the user switch to
-          // a different method. The text must be an entire interactive control,
-          // not a fragment, so that partial matches inside instructions don’t
-          // fire (checked against the trimmed innerText of each control).
-          const ALT_ACTION = /^(?:use|try|switch to|choose|select|pick|go to|back to|try another|more options?|(?:text|send|call|get)(?: me)?(?: a| my)?(?: verification)?(?: code)?|sign in with|continue with|log in with)/i
+          // Recognises a COMPLETE alternative-navigation phrase — the entire
+          // visible text of one interactive control, nothing more.
+          // Rules (fail closed — when in doubt, preserve the text):
+          //   1. Normalise: lowercase, collapse spaces, strip trailing .?!;
+          //   2. Reject immediately if > 7 words (instructions are longer).
+          //   3. Match the full normalised string against an anchored list of
+          //      known method-switching phrases.
+          // "Use a recovery code instead" → 5 words, matches → alternative.
+          // "Use the recovery code you saved when you set up 2FA" → 12 words
+          //   → rejected at step 2, text kept → veto can fire.
+          const normaliseAlt = (s: string) =>
+            s.toLowerCase().replace(/[.?!;,]+$/, '').replace(/\s+/g, ' ').trim()
+          const ALT_PHRASES = /^(?:use a recovery code(?: instead)?|use (?:a|your) backup code(?: instead)?|use your passkey(?: instead)?|use (?:a|your) security key(?: instead)?|use (?:an|your) authenticator app(?: instead)?|text me a code|send (?:me )?a code(?: by (?:sms|email|text))?|call me(?: instead)?|try another (?:way|method)|try a different (?:way|method)|more options|other options|choose another (?:way|method|option)|use another (?:way|method|option))$/i
           const isAltControl = (c: Element): boolean => {
-            const t = ((c as HTMLElement).innerText || '').trim()
-            return !!t && ALT_ACTION.test(t)
+            const raw = ((c as HTMLElement).innerText || '').trim()
+            if (!raw) return false
+            const norm = normaliseAlt(raw)
+            // More than 7 words → definitely an instruction, not a nav label.
+            if (norm.split(' ').length > 7) return false
+            return ALT_PHRASES.test(norm)
           }
           const nearbyText = (sib: Element): string => {
             const full = (sib as HTMLElement).innerText?.trim() || ''

@@ -330,6 +330,18 @@ beforeAll(async () => {
           (url.pathname === '/2fa-alt-btn' ? '<p><button type="button">Text me a code</button></p>' : '') +
           (url.pathname === '/2fa-alt-passkey' ? '<p><a href="/passkey">Use your passkey</a></p>' : '')))
       : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // NEGATIVE: long "Use …" instruction that starts with "Use" but is not an alt phrase.
+    // Contrast: same TOTP field, two siblings — one instruction ("Use the recovery code
+    // you saved when you set up 2FA") and one alt ("Use a recovery code instead").
+    // /2fa-alt-long-use-neg: only the long instruction → must veto.
+    // /2fa-alt-long-use-pos: only the short alt phrase → must fill.
+    if (url.pathname === '/2fa-alt-long-use-neg' || url.pathname === '/2fa-alt-long-use-pos') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname === '/2fa-alt-long-use-neg'
+            ? '<p><a href="/recovery">Use the recovery code you saved when you set up 2FA</a></p>'
+            : '<p><a href="/recovery">Use a recovery code instead</a></p>')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
     // name="sms" + autocomplete="one-time-code": delivery channel in identifier — must veto.
     if (url.pathname === '/2fa-name-sms') return form.get('pw') === 'hunter2-secret'
       ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
@@ -1162,10 +1174,39 @@ describe('browser_login', () => {
     expect(r.storageState).toBeUndefined()
   }, 20_000)
 
-  // innerText vs textContent: a sibling with a hidden recovery instruction
-  // (display:none) must NOT veto. innerText skips hidden elements; textContent
-  // would include the text and cause a false veto. This test fails if the code
-  // reads textContent instead of innerText.
+  // Contrast: "Use the recovery code you saved when you set up 2FA" (12 words, > 7)
+  // is an instruction on the field, not a navigation alternative. ALT_PHRASES
+  // requires a full match of an exact known phrase and rejects anything > 7 words,
+  // so this long "Use …" phrase is kept → recovery signal → veto.
+  // The sibling in /2fa-alt-long-use-pos has the short "Use a recovery code instead"
+  // (5 words, matches ALT_PHRASES) → discarded → no veto → TOTP fills.
+  it('vetoes when a link says "Use the recovery code you saved when you set up 2FA" (instruction, not alt)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-neg`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(0)                              // no TOTP written
+    expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  it('fills TOTP when a short "Use a recovery code instead" link is the only nearby text (alt phrase)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-pos`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(1)                              // TOTP written
+    expect(otpPosts).toBeGreaterThan(beforeOtp)                // /otp POST happened
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 20_000)
+
+  // getComputedStyle guard: a sibling with display:none is skipped before nearbyText
+  // is called. Without the guard, innerText on a display:none element in a live
+  // Chromium document returns its text content (not empty), causing a false veto.
   it('fills TOTP when the recovery instruction sibling is entirely hidden (display:none)', async ctx => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
@@ -1179,11 +1220,13 @@ describe('browser_login', () => {
     expect(r.storageState).toBeDefined()
   }, 25_000)
 
-  // innerText vs textContent: visible "recovery" and "code" in adjacent blocks.
-  // Both innerText and textContent would see this text, but this test confirms
-  // innerText reads the visible sibling (not hidden-only). Without nearbyText
-  // seeing it, the field has no other recovery signal — the test would pass
-  // incorrectly if nearby were simply disabled.
+  // innerText vs textContent: visible "recovery" and "code" in adjacent blocks
+  // (<div><p>Recovery</p><p>code required</p></div>).
+  // innerText joins the blocks with newlines → "Recovery\ncode required" →
+  //   replace(/\s+/g,' ') → "Recovery code required" → both keywords present → veto.
+  // textContent concatenates without separators → "Recoverycode required" →
+  //   the word boundary \b between "Recovery" and "code" is broken → no veto.
+  // This test therefore fails if the code uses textContent instead of innerText.
   it('vetoes when visible sibling blocks contain "recovery" and "code" across two paragraphs', async ctx => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
@@ -1212,9 +1255,9 @@ describe('browser_login', () => {
   }, 25_000)
   
   // POSITIVE: alternative link that is hidden (display:none).
-  // innerText skips invisible elements, so the hidden link's text is never read.
-  // (The /2fa-hidden-recovery-instr test above is the stronger version that
-  //  distinguishes innerText from textContent; this keeps the simpler alt-hidden case.)
+  // The getComputedStyle guard skips the hidden sibling before nearbyText is called,
+  // so the alt phrase is never read and cannot trigger the interaction check.
+  // The hidden-recovery-instr test above exercises the same guard for the veto side.
   it('fills TOTP when the only alternative link is hidden (display:none)', async ctx => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
