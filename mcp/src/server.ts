@@ -1,5 +1,6 @@
 // The MCP server: the only way an agent reaches OTPilot. No tool returns a
 // password, a 2FA code or any other value: they use them and return results.
+
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
@@ -7,8 +8,11 @@ import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
 import { loginDiagnostic, loginProgress, type DiagnosticReason, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, VERSION } from './api.js'
-import { browserLogin, loginUrl, sessionDir, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { browserLogin, loginUrl, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
+import { agentSessionDir, purgeExpired, retireSession, startCleanupTimer, SESSION_SAFETY_CAP_MS } from './sessionStore.js'
+import { anySignal, abortAfter } from './signals.js'
+import { sessionPolicy } from './sessionPolicy.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -26,7 +30,7 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 - list_accounts shows the accounts the user allowed you. To use another one, call request_access; the user approves it in the OTPilot browser extension. browser_login and run ask by themselves when an account isn't allowed yet, or doesn't allow what they need (its sign-in, its 2FA code, a field): the user sees the request in OTPilot.
 - browser_login may select the site's authenticator-app option when that account already allows its TOTP. If a site needs a person, relay the suggested action and stop. Never retry automatically, choose a different verification method yourself, attempt to use the user's mailbox or ask for a code or link in chat.
 - For npm, set request_npm_recovery only when the user explicitly wants to use a recovery code. A second approval in the extension is required; the code is reserved even if npm does not confirm success. Never retry recovery automatically or ask for a code in chat.
-- To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
+- To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file path. The session is a credential: it expires in 1 hour and is deleted automatically; deleting the file does not close the session on the site. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
 - For a service with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer run with an API token the user keeps in OTPilot over signing in to its dashboard: many dashboards block automated browsers (Cloudflare's Turnstile never lets one through). If the user hasn't saved a token, ask them to (request_access names what you need).
 - To run a command that needs a secret, call run with env values written as "<account>/<field>" (fields: username, password, totp for a fresh 2FA code, notes, or a custom field's label). Secrets are removed from the output.
 - A file (an SSH key, an Apple .p8, a service-account key file) comes as a path: "<account>/@file" (or the file field's label) sets the variable to a private temporary file that exists only while the command runs, e.g. { "KEY": "Deploy key/@file" } with GIT_SSH_COMMAND='ssh -i "$KEY" -o IdentitiesOnly=yes' git push.
@@ -37,7 +41,7 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 /** How long a tool waits for the user's answer before returning "waiting" (tests shorten it). */
 export const wait = { ms: 90_000 }
 
-type Ctx = { api: Api; creds: Credentials }
+type Ctx = { api: Api; creds: Credentials; sessionHome?: string }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
@@ -67,6 +71,7 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   limited: 'the site limited sign-ins for now',
   wrong_password: 'the site said the password is wrong',
   site_error: 'the site answered with an error',
+  export_refused: 'sign-in ended on an uncovered host',
 }
 
 async function report(ctx: Ctx, itemId: string, action: string, detail: string) {
@@ -148,25 +153,28 @@ export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => R
 const asked = new Map<string, string>()
 
 /** Asks the user (an account request, matched by `query` in the extension) and waits for the answer. */
-async function askUser(ctx: Ctx, key: string, query: string, reason: string, tool: string, waitMs: number) {
+async function askUser(ctx: Ctx, key: string, query: string, reason: string, tool: string, waitMs: number, signal?: AbortSignal) {
   let id = asked.get(key)
   for (let fresh = !id; ; fresh = true) {
+    if (signal?.aborted) return { id: id ?? '', answer: 'pending' as const, itemId: null }
     if (!id) {
       try {
-        id = (await ctx.api.post<{ id: string }>('/agent/requests', { query: query.slice(0, 200), reason: reason.slice(0, 500), tool })).id
+        id = (await ctx.api.post<{ id: string }>('/agent/requests', { query: query.slice(0, 200), reason: reason.slice(0, 500), tool }, signal)).id
       } catch (e) {
+        if (signal?.aborted) return { id: '', answer: 'pending' as const, itemId: null }
         if (e instanceof ApiError && e.status === 429) throw new Error('Too many requests from this agent are already waiting for the user. Ask them to answer them in the OTPilot extension (Agents), then try again.')
         throw e
       }
       asked.set(key, id)
     }
     try {
-      const answer = await waitForAnswer(ctx.api, id, waitMs)
+      const answer = await waitForAnswer(ctx.api, id, waitMs, signal)
       if (answer !== 'pending') asked.delete(key)
       if (answer !== 'allowed') return { id, answer, itemId: null }
-      const r = await ctx.api.get<{ item_id?: string | null }>(`/agent/requests/${id}`).catch(() => ({ item_id: null }))
+      const r = await ctx.api.get<{ item_id?: string | null }>(`/agent/requests/${id}`, undefined, signal).catch(() => ({ item_id: null }))
       return { id, answer, itemId: r.item_id ?? null }
     } catch (e) {
+      if (signal?.aborted) return { id: id ?? '', answer: 'pending' as const, itemId: null }
       // Forgotten by the server (answered a day ago): asked anew, once.
       if (e instanceof ApiError && e.status === 404 && !fresh) { asked.delete(key); id = undefined; continue }
       throw e
@@ -179,7 +187,7 @@ async function askUser(ctx: Ctx, key: string, query: string, reason: string, too
  * asked in OTPilot (an account request: the extension lists the matching
  * accounts, the one already allowed too) and the call waits for the answer.
  */
-async function ensureGrant(ctx: Ctx, ref: string, need: Need, tool: string, reason: string, cache: { grants?: Grant[] } = {}): Promise<Grant> {
+async function ensureGrant(ctx: Ctx, ref: string, need: Need, tool: string, reason: string, cache: { grants?: Grant[] } = {}, signal?: AbortSignal): Promise<Grant> {
   // One list per tool call (`cache`), reloaded only once the user answered.
   const grants = cache.grants ??= await loadGrants(ctx.api, ctx.creds.privateJwk)
   const found = matchGrant(grants, ref)
@@ -189,7 +197,7 @@ async function ensureGrant(ctx: Ctx, ref: string, need: Need, tool: string, reas
     ? `${tool}: needs ${what} of "${found.title}"; it may only use ${scopeText(found)} now.`
     : `${tool}: needs ${need.kind === 'signin' ? 'to sign in to' : `${what.replace(/^its /, 'the ')} of`} "${ref.trim()}", which it isn't allowed to use.`
   const key = `${found?.itemId ?? ref.trim().toLowerCase()}|${what}`
-  const r = await askUser(ctx, key, found?.title || ref.trim(), `${ask}${reason ? ` ${reason}` : ''}`, tool, wait.ms)
+  const r = await askUser(ctx, key, found?.title || ref.trim(), `${ask}${reason ? ` ${reason}` : ''}`, tool, wait.ms, signal)
   if (r.answer === 'pending') throw new PendingApproval(r.id, found ? `${what} of "${found.title}"` : `access to "${ref.trim()}"`)
   if (r.answer === 'denied') throw new Error(found ? `The user didn't allow ${what} of "${found.title}" (or didn't answer in time). Don't ask again for it.` : `The user denied access to "${ref.trim()}" (or didn't answer in time). Don't ask again for it.`)
   const fresh = cache.grants = await loadGrants(ctx.api, ctx.creds.privateJwk)
@@ -239,7 +247,20 @@ function browserErrorKind(e: unknown): string {
   return 'Unexpected error'
 }
 
-export function buildServer(ctx: Ctx): McpServer {
+/** Counter of active browser_login calls; drains to 0 after server.close() aborts them. */
+let activeBrowserLogins = 0
+let drainResolve: (() => void) | undefined
+function openBrowsersDrained(): Promise<void> {
+  if (activeBrowserLogins === 0) return Promise.resolve()
+  return new Promise(r => { drainResolve = r })
+}
+function browserStarted() { activeBrowserLogins++ }
+function browserDone() {
+  activeBrowserLogins = Math.max(0, activeBrowserLogins - 1)
+  if (activeBrowserLogins === 0 && drainResolve) { drainResolve(); drainResolve = undefined }
+}
+
+export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional override for agentSessionDir (tests only)
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   // Which client this session runs in (its MCP clientInfo, e.g. claude-code):
   // the extension shows it, so the user can tell agents apart. Best effort.
@@ -310,7 +331,7 @@ export function buildServer(ctx: Ctx): McpServer {
   server.registerTool('browser_login', {
     title: 'Sign in to a website',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    description: 'OTPilot signs in to the account\'s website itself (username, password and 2FA code, only on the account\'s own site; or "Sign in with Google / GitHub" when the user allowed it for that account and the provider\'s account) and returns the path of a Playwright storageState file with the signed-in session. Load it in your browser to continue signed in. You never get the credentials. On the Free plan each call is one of 10 uses a month.',
+    description: 'OTPilot signs in to the account\'s website itself (username, password and 2FA code, only on the account\'s own site; or "Sign in with Google / GitHub" when the user allowed it for that account and the provider\'s account) and returns the path of a Playwright storageState file with the signed-in session. The session is a credential: it expires in 1 hour and is deleted automatically. Deleting the file does not close the session on the site. Load it in your browser to continue signed in. You never get the credentials. On the Free plan each call is one of 10 uses a month.',
     inputSchema: {
       account: z.string().min(1).describe('The account, as list_accounts names it.'),
       url: z.string().trim().min(1).max(2048).optional().describe('The page to start from (must be one of the account\'s sites). Defaults to its first saved site. HTTPS by default, HTTP for bare loopback addresses.'),
@@ -331,18 +352,28 @@ export function buildServer(ctx: Ctx): McpServer {
     // failures get separately constructed, site-independent structured data.
     const stopProgress = () => updates?.stop()
     extra.signal.addEventListener('abort', stopProgress, { once: true })
+    const signal = extra.signal
     const execute = async () => {
       // Before opening the account: a sign-in never ends with nowhere to save it.
+      // Use per-agent subdirectory so disconnect can purge exactly this agent's sessions.
+      // A storage failure is reported but doesn't block other tools (run, list, etc.).
       let outDir: string
-      try { outDir = sessionDir() } catch {
+      try { outDir = agentSessionDir(ctx.creds.agentId, ctx.sessionHome) } catch {
         return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
       }
-      const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '')
+
+      if (signal.aborted) return { ...fail('Cancelled.'), structuredContent: loginDiagnostic(stage, 'approval_not_completed', duration()) }
+      const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '', {}, signal)
+      if (signal.aborted) return { ...fail('Cancelled.'), structuredContent: loginDiagnostic(stage, 'approval_not_completed', duration()) }
       // "Sign in with Google / GitHub": only providers this login's grant allows,
       // each with the one account of that provider this agent may sign in with.
       const providers = await ssoGrants(ctx, grant)
       const useId = randomUUID()
-      const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms)
+      // Open credentials first (may wait for approval); cap starts after credentials are in memory.
+      const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms, signal)
+      // 10-minute safety cap from when credentials were opened.
+      const capSignal = abortAfter(SESSION_SAFETY_CAP_MS)
+      const combinedSignal = anySignal(signal, capSignal)
       const item = items.get(grant.itemId)!
       const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
       const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
@@ -350,9 +381,9 @@ export function buildServer(ctx: Ctx): McpServer {
           updates?.update('approval')
           const req = await ctx.api.post<{ id: string }>('/agent/requests', {
             tool: 'npm_recovery', item_id: grant.itemId, query: 'www.npmjs.com', reason: reason || '', recovery_use_id: useId,
-          })
-          if (await waitForAnswer(ctx.api, req.id, wait.ms) !== 'allowed') return null
-          const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {})
+          }, combinedSignal)
+          if (await waitForAnswer(ctx.api, req.id, wait.ms, combinedSignal) !== 'allowed') return null
+          const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {}, combinedSignal)
           const key = VaultCrypto.b64e(await unwrap(payload.wrapped_key, ctx.creds.privateJwk))
           const opened = await VaultCrypto.decryptItem(payload.record, key) as VaultItem & { item_id?: string; origin?: string }
           if (opened.id !== req.id || opened.item_id !== grant.itemId || opened.origin !== NPM_RECOVERY_ORIGIN) return null
@@ -365,26 +396,59 @@ export function buildServer(ctx: Ctx): McpServer {
       } : undefined
       stage = 'open_page'
       failure = 'browser_error'
+      // Purge expired sessions right before writing a new one (at export time, after approvals).
+      try { purgeExpired(outDir) } catch { /* non-fatal */ }
       let result
+      browserStarted()
       try {
-        result = await browserLogin(item, { url, outDir, show: show_browser, sso, npmRecovery, progress: (next, step) => {
+        result = await browserLogin(item, { url, outDir, show: show_browser, sso, npmRecovery, signal: combinedSignal, progress: (next, step) => {
           stage = next
           updates?.update(next, step)
         } })
       } catch (e) {
-        if (e instanceof NoSessionDir) return { ...fail(e.message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
+        if (e instanceof NoSessionDir) {
+          browserDone()
+          return { ...fail(e.message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
+        }
+        browserDone()
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
+      // Check signal again after Chrome closed. If the client disconnected
+      // during the sign-in, retire the session file and return nothing.
+      if (combinedSignal.aborted && result?.status === 'signed_in' && result.storageState) {
+        retireSession(result.storageState)
+        browserDone()
+        return fail('Cancelled after the sign-in completed.')
+      }
       const howLong = duration()
-      // Keep existing activity reasons and use counts; do not report the final
-      // page/redirect, diagnostic detail, or progress to the API.
+      const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
+      // Report the use: defer browserDone() until after report() so that
+      // shutdown (openBrowsersDrained) cannot exit before retireSession runs.
+      // If the signal fires during the POST, we still retire the file
+      // before yielding the drain.
       let caption = 'Sign-in'
       try { if (item.urls[0]) caption = new URL(loginUrl(item.urls[0])).hostname } catch { /* use the generic label */ }
       await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption)
-      const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
+      // Check once more after report() — the POST may have been slow.
+      if (combinedSignal.aborted && result.status === 'signed_in' && result.storageState) {
+        retireSession(result.storageState)
+        browserDone()
+        return fail('Cancelled after the sign-in completed.')
+      }
+      browserDone()
       const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
         ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
-      if (result.status === 'signed_in') return text(redact(`Signed in to the website.\nSession: ${result.storageState}\nLoad it with Playwright: browser.newContext({ storageState: ${JSON.stringify(result.storageState)} }). Keep this live session private and delete it when done.`, secrets))
+      if (result.status === 'signed_in') {
+        const sessionPath = result.storageState!
+        const lines = [
+          'Signed in to the website.',
+          `Session: ${sessionPath}`,
+          'The session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.',
+          `Load it with Playwright: browser.newContext({ storageState: ${JSON.stringify(sessionPath)} })`,
+        ]
+        if (result.note) lines.push(result.note)
+        return text(redact(lines.join('\n'), secrets))
+      }
       return { ...fail(redact(`Could not finish signing in: ${result.note}${more}`, secrets)),
         structuredContent: loginDiagnostic(stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }
     }
@@ -473,5 +537,38 @@ export function buildServer(ctx: Ctx): McpServer {
 
 export async function serve(ctx: Ctx) {
   const server = buildServer(ctx)
-  await server.connect(new StdioServerTransport())
+  // Start periodic cleanup of expired sessions for this agent.
+  // A storage failure at startup does not prevent non-session tools from working.
+  let cleanup = { stop: () => {} }
+  try {
+    const dir = agentSessionDir(ctx.creds.agentId, ctx.sessionHome)
+    purgeExpired(dir) // initial sweep
+    cleanup = startCleanupTimer(dir)
+  } catch { /* NoSessionDir: browser_login will report it at call time */ }
+  const transport = new StdioServerTransport()
+  await server.connect(transport)
+
+  // Shut down cleanly on stdin end/close (client disconnected), SIGTERM or SIGINT.
+  // Closing the MCP server aborts every pending handler's signal, which causes
+  // browserLogin to close its browser (via onAbort). We wait for the browser
+  // closes with a hard cap; after that, process.exit(0) lets the OS clean up.
+  const SHUTDOWN_BROWSER_WAIT_MS = 8_000
+  const shutdown = async (reason: string) => {
+    cleanup.stop()
+    debug_serve(`${reason} — closing MCP server`)
+    try { await server.close() } catch { /* already closed */ }
+    // Wait for open browsers to close (they receive the abort signal from server.close()),
+    // then exit with a hard cap so a frozen browser can't stall shutdown.
+    await Promise.race([
+      openBrowsersDrained(),
+      new Promise<void>(r => setTimeout(r, SHUTDOWN_BROWSER_WAIT_MS).unref()),
+    ])
+    process.exit(0)
+  }
+  process.stdin.once('end', () => void shutdown('stdin closed'))
+  process.stdin.once('close', () => void shutdown('stdin closed'))
+  process.once('SIGTERM', () => void shutdown('SIGTERM'))
+  process.once('SIGINT', () => void shutdown('SIGINT'))
 }
+
+const debug_serve = (m: string) => { if (process.env.OTPILOT_DEBUG) process.stderr.write(`[otpilot-serve] ${m}\n`) }

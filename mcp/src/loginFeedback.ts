@@ -3,7 +3,7 @@
 export type LoginStage = 'approval' | 'open_page' | 'find_form' | 'username' | 'password' | 'authenticator' | 'provider' | 'intervention' | 'save_session'
 export type HumanStep = 'email' | 'sms' | 'delivered_code' | 'passkey' | 'oauth_consent' | 'captcha'
 export type LoginProgress = (stage: LoginStage, intervention?: HumanStep) => void
-export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'recovery_code_required' | 'limited' | 'wrong_password' | 'site_error'
+export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'recovery_code_required' | 'limited' | 'wrong_password' | 'site_error' | 'export_refused'
 export type DiagnosticReason = LoginWhy | 'browser_error' | 'session_error' | 'approval_not_completed'
 
 const humanAdvice: Record<HumanStep, string> = {
@@ -36,6 +36,7 @@ const advice: Record<DiagnosticReason, string> = {
   site_error: 'Check the site in your own browser.',
   browser_error: 'Check the browser and the saved site. Do not retry automatically.',
   session_error: 'Check the private session folder permissions before trying again.',
+  export_refused: 'The sign-in ended outside the saved sites. Add the destination to this login\'s saved sites in OTPilot if it belongs to the same app.',
 }
 
 export function loginDiagnostic(stage: LoginStage, reason: DiagnosticReason, duration_ms: number, human?: HumanStep, appVisible = false) {

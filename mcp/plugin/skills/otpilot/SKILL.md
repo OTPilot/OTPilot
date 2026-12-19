@@ -35,13 +35,13 @@ You don't have to check first: `browser_login` and `run` ask the user themselves
 ## Test or use a website
 
 1. `browser_login` with the account's name (and `url` if you need a specific page of that site). OTPilot signs in itself: username, password and the 2FA code.
-2. It returns a Playwright **storageState** file under `.otpilot/`. Continue signed in with it:
+2. It returns the path of a Playwright **storageState** file (under `~/.otpilot/sessions/`). Continue signed in with it:
 
 ```ts
-const context = await browser.newContext({ storageState: '.otpilot/staging.json' })
+const context = await browser.newContext({ storageState: '/path/returned/by/browser_login.json' })
 ```
 
-With the Playwright MCP or a test runner, pass the same file as the storage state. Keep `.otpilot/` out of git (add it to `.gitignore`).
+With the Playwright MCP or a test runner, pass the same path as the storage state. **The session is a credential: it expires in 1 hour and is deleted automatically. Deleting the file does not close the session on the site.** Sessions are stored outside the working directory and outside any git repository.
 
 **2FA with another default method.** Many sites (GitHub, Google, Microsoft…) show a passkey, a security key or a prompt on a phone first, and the authenticator app's code only under "More options", "Try another way" or "Use your authenticator app". OTPilot looks for that option and uses the code; you don't need to do anything. If it still can't (the site offers no authenticator app, or the account has no 2FA code in OTPilot), the result says so: tell the user what the site asked for. Never finish the sign-in by hand, and never ask the user to paste a code.
 
@@ -78,4 +78,4 @@ A `run` with a wrong field name still counts as a use (it can only be checked on
 
 - Never print, echo, encode, write to a file or send a secret anywhere: the user trusted you with access, not with the values. (OTPilot scrubs what it returns, but don't try to get around it.)
 - Never chain other commands onto a command an account is limited to.
-- Never commit `.otpilot/` session files.
+- Session files are stored in `~/.otpilot/sessions/` (outside your project), expire in 1 hour, and are deleted automatically. Deleting a session file does not close the session on the site.

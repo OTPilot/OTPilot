@@ -20,6 +20,7 @@ import { loadGrants } from './grants.js'
 import { chooseProfile, connectSteps, missingMessage, setupLines } from './profiles.js'
 import { scrubError, serve, unexpected, VERSION } from './server.js'
 import * as store from './store.js'
+import { agentSessionDir, purgeAgentSessions, NoSessionDir } from './sessionStore.js'
 
 function args() {
   const argv = process.argv.slice(2)
@@ -146,6 +147,13 @@ async function main() {
   if (cmd === 'disconnect') {
     const r = await resolve(profile)
     if (!r.creds) { say(missingMessage(profile, r.saved ?? [])); process.exit(1) }
+    // Purge this agent's sessions before forgetting its credentials.
+    try {
+      const sessDir = agentSessionDir(r.creds.agentId)
+      purgeAgentSessions(sessDir)
+    } catch (e) {
+      if (!(e instanceof NoSessionDir)) say(`Warning: could not remove session files: ${e instanceof Error ? e.message : e}`)
+    }
     await store.remove(r.profile)
     say(`Forgot "${r.creds.name}" here (profile ${r.profile}). Revoke it in the extension too.`)
     return

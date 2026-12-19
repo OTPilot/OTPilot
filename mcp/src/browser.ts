@@ -7,8 +7,9 @@
 import { noteSecrets } from './secrets.js'
 import { humanSuggestion, type HumanStep, type LoginProgress, type LoginWhy } from './loginFeedback.js'
 export type { LoginWhy } from './loginFeedback.js'
-import { writeSession } from './sessionFiles.js'
 export { NoSessionDir, sessionDir } from './sessionFiles.js'
+import { writeSessionAtomic, retireSession } from './sessionStore.js'
+import { sessionPolicy } from './sessionPolicy.js'
 import type { Browser, Page, Locator } from 'playwright-core'
 import { Vault, generateTOTP, type VaultItem } from './extension.js'
 
@@ -137,7 +138,9 @@ async function codeField(page: Page): Promise<Locator | null> {
   return shown.length === 1 && (await challenge(page)) ? shown[0] : null
 }
 
-async function launch(headless: boolean): Promise<Browser> {
+type BrowserHandle = { browser: Browser }
+
+async function launch(headless: boolean): Promise<BrowserHandle> {
   const { chromium } = await import('playwright-core')
   const tries = [
     () => chromium.launch({ channel: 'chrome', headless }),
@@ -146,7 +149,10 @@ async function launch(headless: boolean): Promise<Browser> {
   ]
   let failure: 'missing system dependencies' | 'sandbox or permissions' | 'other launch failure' | undefined
   for (const t of tries) {
-    try { return await t() } catch (e) {
+    try {
+      const browser = await t()
+      return { browser }
+    } catch (e) {
       const message = e instanceof Error ? e.message : ''
       // Only treat explicit Playwright installation errors as absent. The
       // bundled browser being absent must not hide a failure in Chrome/Edge.
@@ -535,10 +541,16 @@ const HUMAN_MS = 35_000
  * Signs in to `item`'s site and saves the session under `outDir`. Headless by
  * default. An explicitly visible call can pause for the person, never retry.
  */
-type BrowserOptions = { url?: string; outDir: string; show?: boolean | 'auto'; sso?: SsoAccount[]; npmRecovery?: () => Promise<string | null>; progress?: LoginProgress }
+type BrowserOptions = { url?: string; outDir: string; show?: boolean | 'auto'; sso?: SsoAccount[]; npmRecovery?: () => Promise<string | null>; signal?: AbortSignal; progress?: LoginProgress }
 
 export async function browserLogin(item: VaultItem, opts: BrowserOptions): Promise<LoginResult> {
+  if (opts.signal?.aborted) return { status: 'needs_user', url: item.urls[0] ?? '', title: '', why: 'no_form', note: 'Cancelled before the browser opened.' }
   const result = await attempt(item, opts, opts.show !== true || !canShow())
+  if (opts.signal?.aborted && result.status === 'signed_in') {
+    // A signed-in result returned after a cancel: retire the file.
+    if (result.storageState) retireSession(result.storageState)
+    return { status: 'needs_user', url: result.url, title: '', why: 'no_form', note: 'Cancelled before the result was delivered.' }
+  }
   if (opts.show === true && !canShow() && result.status === 'needs_user') result.note += ' This machine has no display; complete the step yourself in your browser.'
   return result
 }
@@ -616,15 +628,50 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
-  const browser = await launch(headless)
+  // Check if already aborted before launching.
+  if (opts.signal?.aborted) {
+    return { status: 'needs_user', url: start, title: '', why: 'no_form', note: 'Cancelled before the browser opened.' }
+  }
+  let handle: BrowserHandle | undefined
   let closed = false
+  const onAbort = () => {
+    // Fire-and-forget: close the browser. The 5 s closeTimeout in finally is the
+    // graceful deadline; after that, the browser exits with the process.
+    void (handle?.browser.close().catch(() => {}) ?? Promise.resolve())
+  }
+  opts.signal?.addEventListener('abort', onAbort, { once: true })
   try {
+    handle = await launch(headless)
+    // Recheck signal after launch: an abort during launch is now effective.
+    if (opts.signal?.aborted) {
+      return { status: 'needs_user', url: start, title: '', why: 'no_form', note: 'Cancelled after browser launch.' }
+    }
+    const { browser } = handle
     const context = await browser.newContext()
     // Playwright's locators wait without limit by default: a field the site
     // replaces mid-check (a bot check taking over the page) would hang here.
     context.setDefaultTimeout(10_000)
     const page = await context.newPage()
     page.on('close', () => { closed = true })
+    // Track visited main-frame navigations that covers() approves:
+    // - visitedHosts: hostnames for cookie matching (domain-match rules)
+    // - visitedOrigins: exact URL.origin for localStorage origin matching
+    const visitedHosts = new Set<string>()
+    const visitedOrigins = new Set<string>()
+    // coversHost: hostname-only predicate for sessionPolicy and cookie matching.
+    const coversHost = (host: string) => Vault.loginCoversHost(item.urls, host)
+    page.on('framenavigated', frame => {
+      if (frame !== page.mainFrame()) return
+      const raw = frame.url()
+      try {
+        const u = new URL(raw)
+        // Record only navigations that covers() admits (full-URL check: HTTPS, loopback, etc.)
+        if (covers(raw)) {
+          visitedHosts.add(u.hostname)
+          visitedOrigins.add(u.origin)
+        }
+      } catch { /* skip non-URL frames */ }
+    })
     const nav = (r: import('playwright-core').Request) => r.isNavigationRequest() && r.frame() === page.mainFrame()
     const call = (r: import('playwright-core').Request) => ['fetch', 'xhr'].includes(r.resourceType())
     page.on('request', r => {
@@ -1239,27 +1286,78 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
     }
     opts.progress?.('save_session')
+    // Check cancellation before reading the session state: a cancelled call must not write anything.
+    if (opts.signal?.aborted) {
+      return { status: 'needs_user', url: bare(page.url()), title: '', why: 'no_form', note: 'Cancelled before the session was saved.' }
+    }
     const state = await context.storageState()
+    // Check again after the async read.
+    if (opts.signal?.aborted) {
+      return { status: 'needs_user', url: bare(page.url()), title: '', why: 'no_form', note: 'Cancelled before the session was saved.' }
+    }
     if (personFinished && (page.url() !== completionUrl || !covers(page.url()))) {
       return { status: 'needs_user', why: 'still_asking', url: bare(start), title: '', sent,
         note: 'The site moved again before OTPilot could save a confirmed session. Check the sign-in yourself.' }
     }
-    // Signed in with a provider: the session handed over is the site's only,
-    // never the provider's (a Google session opens far more than this site).
-    const usedSso = ssoUsed as SsoAccount | null
-    if (usedSso) {
-      const theirs = SSO_PROVIDERS[usedSso.provider].cookies
-      state.cookies = state.cookies.filter(c => !theirs.test(c.domain.replace(/^\./, '')))
-      state.origins = state.origins.filter(o => { try { return !theirs.test(new URL(o.origin).hostname) } catch { return false } })
+    // Apply session policy: only export cookies and origins for covered+visited hosts.
+    // Never export SSO provider cookies unless this is a direct provider login.
+    const startHost = (() => { try { return new URL(start).hostname } catch { return '' } })()
+    // Validate the final URL with the full covers() predicate (HTTPS + loginCoversHost).
+    if (!covers(page.url())) {
+      const fh = (() => { try { return new URL(page.url()).hostname } catch { return page.url() } })()
+      return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const,
+        note: `The sign-in ended on "${fh}", which this login does not cover. Add it to this login's saved sites in OTPilot if it belongs to the same app.` }
     }
-    const file = writeSession(opts.outDir, state)
-    return { status: 'signed_in', url: bare(page.url()), title: await page.title(), storageState: file, sent }
+    const finalHost = (() => { try { return new URL(page.url()).hostname } catch { return '' } })()
+    const coveredHosts = item.urls.map(u => { try { return new URL(loginUrl(u)).hostname } catch { return '' } }).filter(Boolean)
+    const policy = sessionPolicy(
+      state as import('./sessionPolicy.js').StorageState,
+      coveredHosts,
+      visitedHosts,
+      visitedOrigins,
+      startHost,
+      finalHost,
+      coversHost,
+    )
+    if (policy.refused) {
+      return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const, note: policy.note }
+    }
+    const filteredState = policy.state
+    // Write to disk: retain the path in memory until we confirm delivery.
+    const file = writeSessionAtomic(opts.outDir, filteredState)
+    // Check cancellation after the write; retire the file if aborted.
+    if (opts.signal?.aborted) {
+      retireSession(file)
+      return { status: 'needs_user', url: bare(page.url()), title: '', why: 'no_form', note: 'Cancelled after the session was saved.' }
+    }
+    let pageTitle: string
+    try {
+      pageTitle = await page.title()
+    } catch {
+      pageTitle = ''
+    }
+    // Final signal check before delivering the result to the caller.
+    if (opts.signal?.aborted) {
+      retireSession(file)
+      return { status: 'needs_user', url: bare(page.url()), title: '', why: 'no_form', note: 'Cancelled before the result was delivered.' }
+    }
+    if (policy.providerWarning) {
+      return { status: 'signed_in', url: bare(page.url()), title: pageTitle, storageState: file, sent, note: policy.providerWarning }
+    }
+    return { status: 'signed_in', url: bare(page.url()), title: pageTitle, storageState: file, sent }
   } catch (e) {
     // The person closed the window OTPilot opened: nothing more to do there.
-    if (closed || !browser.isConnected()) return { status: 'needs_user', url: start, title: '', why: 'window_closed', note: 'The sign-in window was closed before the sign-in finished. Ask the user to sign in themselves.' }
+    // Only return window_closed when a browser was actually opened and later closed.
+    if (handle && (closed || !handle.browser.isConnected())) {
+      return { status: 'needs_user', url: start, title: '', why: 'window_closed', note: 'The sign-in window was closed before the sign-in finished. Ask the user to sign in themselves.' }
+    }
     throw e
   } finally {
-    // A close Chrome never answers mustn't hold up the result.
-    await Promise.race([browser.close().catch(() => {}), new Promise(r => setTimeout(r, 5000).unref())])
+    opts.signal?.removeEventListener('abort', onAbort)
+    // Close Chrome; if it doesn't answer in 5 s, we give up and let the process clean up.
+    // kill() is not called here — it only calls browser.close() again (no real OS kill with
+    // chromium.launch). The browser will exit when the Node process exits.
+    const closeTimeout = new Promise<void>(r => setTimeout(r, 5_000).unref())
+    await Promise.race([handle?.browser.close().catch(() => {}) ?? Promise.resolve(), closeTimeout])
   }
 }
