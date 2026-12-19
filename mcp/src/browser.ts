@@ -901,12 +901,103 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
             .map(id => document.getElementById(id)?.textContent || '').join(' ')
           const descText = described.replace(/\s+/g, ' ').slice(0, 250)
           if (descText.trim()) hints.push(descText)
-          // Nearest sibling paragraph / description (no ARIA needed)
+          // Nearest sibling paragraph / description (no ARIA needed).
+          // Uses the live element's innerText (rendered text, respects CSS
+          // visibility) so hidden controls don't contribute text.
+          //
+          // Interactive controls (a, button, [role=button|link], summary,
+          // input[type=button|submit]) beside the authenticator field are
+          // sometimes standalone navigation alternatives, not descriptions.
+          // The rule (fail closed — when in doubt, include the text):
+          //
+          // • If the sibling contains any static (non-interactive) text node,
+          //   the interactive descendants are part of an instruction
+          //   (e.g. "Enter your <a>recovery code</a>") — include everything.
+          //
+          // • If the sibling's entire visible text comes from interactive
+          //   controls, skip it ONLY when every control's text is a
+          //   POSITIVELY-IDENTIFIED standalone alternative action phrase:
+          //   "Use/Try/Switch to/Choose <other method>", "More options",
+          //   "Text/Send/Call me (a code)", "Try another way", etc.
+          //   Anything else (ambiguous or unknown phrasing) is kept.
+          const NEARBY_INTERACTIVE = 'a, button, summary, [role=button], [role=link], input[type=button], input[type=submit]'
+          // Recognises a COMPLETE alternative-navigation phrase — the entire
+          // visible text of one interactive control, nothing more.
+          // Rules (fail closed — when in doubt, preserve the text):
+          //   1. Normalise: lowercase, collapse spaces, strip trailing .?!;
+          //   2. Reject immediately if > 7 words (instructions are longer).
+          //   3. Match the full normalised string against an anchored list of
+          //      known method-switching phrases.
+          // "Use a recovery code instead" → 5 words, matches → alternative.
+          // "Use the recovery code you saved when you set up 2FA" → 12 words
+          //   → rejected at step 2, text kept → veto can fire.
+          const normaliseAlt = (s: string) =>
+            s.toLowerCase().replace(/[.?!;,]+$/, '').replace(/\s+/g, ' ').trim()
+          // Recovery/backup phrases only count as alternatives with an explicit
+          // 'instead' — without it the text may be identifying the active method
+          // ("Use your backup code" on the currently-selected factor) rather than
+          // directing the user away. Other-channel phrases (passkey, text, try
+          // another way…) are unambiguous and do not need 'instead'.
+          const ALT_PHRASES = /^(?:use a recovery code instead|use (?:a|your) backup code instead|use your passkey(?: instead)?|use (?:a|your) security key(?: instead)?|use (?:an|your) authenticator app(?: instead)?|text me a code|send (?:me )?a code(?: by (?:sms|email|text))?|call me(?: instead)?|try another (?:way|method)|try a different (?:way|method)|more options|other options|choose another (?:way|method|option)|use another (?:way|method|option))$/i
+          // A control in an active/selected state identifies the current method,
+          // not a navigation alternative — never discard it regardless of text.
+          const isActiveControl = (c: Element): boolean => {
+            const ap = c.getAttribute('aria-pressed')
+            if (ap === 'true') return true
+            const asel = c.getAttribute('aria-selected')
+            if (asel === 'true') return true
+            const ach = c.getAttribute('aria-checked')
+            if (ach === 'true') return true
+            const acur = c.getAttribute('aria-current')
+            if (acur !== null && acur !== 'false' && acur !== '') return true
+            if (c.tagName.toLowerCase() === 'input' && (c as HTMLInputElement).checked) return true
+            return false
+          }
+          const isAltControl = (c: Element): boolean => {
+            if (isActiveControl(c)) return false // active/selected → current method, not an alt
+            const raw = ((c as HTMLElement).innerText || '').trim()
+            if (!raw) return false
+            const norm = normaliseAlt(raw)
+            // More than 7 words → definitely an instruction, not a nav label.
+            if (norm.split(' ').length > 7) return false
+            return ALT_PHRASES.test(norm)
+          }
+          const nearbyText = (sib: Element): string => {
+            const full = (sib as HTMLElement).innerText?.trim() || ''
+            if (!full) return '' // empty or entirely hidden — nothing to read
+            // TreeWalker: does the sibling contain any text node that is NOT
+            // structurally inside an interactive descendant?
+            let hasStaticText = false
+            const tw = document.createTreeWalker(sib, NodeFilter.SHOW_TEXT, {
+              acceptNode(n) {
+                if (!(n.textContent || '').trim()) return NodeFilter.FILTER_SKIP
+                const p = (n as Text).parentElement
+                return (p && p.closest(NEARBY_INTERACTIVE))
+                  ? NodeFilter.FILTER_REJECT
+                  : NodeFilter.FILTER_ACCEPT
+              },
+            })
+            if (tw.nextNode()) hasStaticText = true
+            if (hasStaticText) return full  // instruction with linked words, or plain text
+            // All visible text comes from interactive controls.
+            // Skip only when EVERY interactive control in this sibling is a
+            // positively-identified standalone alternative. Any ambiguous
+            // control means we include the full text (fail closed).
+            const controls = [...sib.querySelectorAll<Element>(NEARBY_INTERACTIVE)]
+              .filter(c => ((c as HTMLElement).innerText || '').trim())
+            if (controls.length > 0 && controls.every(isAltControl)) return ''
+            return full // unknown phrasing — include so veto can fire
+          }
           const nearby = (node: Element | null, depth = 0): string => {
             if (!node || depth > 3) return ''
             for (const sib of [node.previousElementSibling, node.nextElementSibling]) {
               if (sib && /^(p|div|span|small|label|li|td|th)$/i.test(sib.tagName)) {
-                const t = (sib as HTMLElement).innerText?.trim() || ''
+                // Per the DOM spec, innerText on a display:none element returns
+                // its text content (not empty). Guard with getComputedStyle so
+                // hidden siblings are skipped before nearbyText is called.
+                const cs = getComputedStyle(sib as HTMLElement)
+                if (cs.display === 'none' || cs.visibility === 'hidden') continue
+                const t = nearbyText(sib)
                 if (t.length > 0 && t.length <= 300) return t
               }
             }
@@ -917,7 +1008,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           // Apply fieldDelivery's exact decision logic (same edge-case handling:
           // 'backup' as alternative in a label, 'app on your phone', ALTERNATE_METHOD).
           const maskedOtp = el.matches(maskedOtpSel)
-          if (!maskedOtp && !hints.some(t => /\b(?:code|passcode|otp|pin)\b/i.test(t))) return 'ok'
+          // A delivery token in name/id (e.g. name="sms") is a channel signal
+          // even without 'code'/'otp'/'pin' elsewhere — skip the early exit.
+          const idHasDelivery = /\b(?:sms|e-?mail|phone)\b/i.test(normName + ' ' + normElId)
+          if (!maskedOtp && !idHasDelivery && !hints.some(t => /\b(?:code|passcode|otp|pin)\b/i.test(t))) return 'ok'
           const email = hints.some(t => /\b(?:e-?mail(?:ed)?|inbox)\b/i.test(t))
           const sms = hints.some(t => /\b(?:sms|text message|texted|by text|text (?:code|passcode|otp|pin))\b|\b(?:sent|delivered) to (?:your |the )?(?:mobile )?phone\b/i.test(t))
           if (email || sms) return email === sms ? 'delivered_code' : email ? 'email' : 'sms'
