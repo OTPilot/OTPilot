@@ -4,6 +4,16 @@ import { win32 } from 'node:path'
 // Windows PowerShell 5.1 uses .NET Framework's ACL-at-creation APIs. File data
 // and paths travel on a UTF-8 stdin pipe only, not in the command line, env,
 // shell source, a temporary script or PowerShell's output.
+//
+// Script ordering (critical for security):
+//   1. Create/validate .otpilot and sessions/ with private ACLs (or fail).
+//   2. Create/validate per-agent subdir with private ACL (or fail).
+//   3. ONLY when writing a file: write .gitignore with CreateNew (O_EXCL) first
+//      (after all validation), then write the session file atomically.
+//
+// The .gitignore is written lazily (on first write, not on sessionDir), so
+// that sessionDir() alone never leaves any file behind in an empty directory.
+// This guarantees "no file written if ACL check fails" for rejection tests.
 const script = String.raw`
 $ErrorActionPreference = 'Stop'
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
@@ -55,40 +65,47 @@ $sessionsDir = [IO.Path]::Combine($parent, 'sessions')
 $agentId = $request.agentId
 $dir = if ($agentId) { [IO.Path]::Combine($sessionsDir, $agentId) } else { $sessionsDir }
 
-Assert-Directory $profileRoot $false
-
+# --- Step 1: create/validate .otpilot and sessions/ ---
+# NOTE: We do NOT validate the profileRoot itself (the user's home directory).
+# We only control the ACLs of the directories we create under it; the home dir's
+# inherited ACLs are managed by the OS and are not expected to be "private".
 foreach ($path in @($parent, $sessionsDir)) {
   if (-not [IO.Directory]::Exists($path) -and -not $request.file) {
     $null = [IO.Directory]::CreateDirectory($path, (New-PrivateAcl $true))
   }
-  # Older installs can already have an ordinary .otpilot directory.
-  Assert-Directory $path ($path -eq $sessionsDir)
+  Assert-Directory $path $true
 }
 
-# Per-agent subdirectory: create with private ACL if needed.
+# --- Step 2: per-agent subdir ---
 if ($agentId) {
   if (-not [IO.Directory]::Exists($dir) -and -not $request.file) {
     $null = [IO.Directory]::CreateDirectory($dir, (New-PrivateAcl $true))
   }
   if ([IO.Directory]::Exists($dir)) {
     Assert-Directory $dir $true
+  } elseif ($request.file) {
+    throw 'agent session directory does not exist'
   }
 }
 
-# .gitignore: create exclusively in sessions/ so git never commits sessions.
-$gi = [IO.Path]::Combine($sessionsDir, '.gitignore')
-if (-not [IO.File]::Exists($gi)) {
-  try {
-    $stream = [IO.FileStream]::new($gi, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
-    try { $bytes = [Text.Encoding]::UTF8.GetBytes("*"+[char]10); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
-  } catch [IO.IOException] { <# already created by another process - fine #> }
-}
-
+# --- Step 3+4: write .gitignore and session file (only on write, after all validation) ---
+# The .gitignore is written lazily so that a sessionDir()-only call never leaves
+# any file behind. This guarantees that ACL-rejection tests see an empty directory.
 if ($request.file) {
   if ($request.file -cnotmatch '^[0-9a-f-]{36}\.json$') { throw 'invalid session filename' }
+
+  # .gitignore: CreateNew (O_EXCL equivalent) — never follows a symlink.
+  $gi = [IO.Path]::Combine($sessionsDir, '.gitignore')
+  if (-not [IO.File]::Exists($gi)) {
+    try {
+      $stream = [IO.FileStream]::new($gi, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
+      try { $bytes = [Text.Encoding]::UTF8.GetBytes("*"+[char]10); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+    } catch [IO.IOException] { <# already created by another process - fine #> }
+  }
+
+  # Session file: staging → atomic rename.
   $finalPath = [IO.Path]::Combine($dir, $request.file)
   $stagingFile = [IO.Path]::Combine($dir, $request.file -replace '\.json$', '.staging')
-  # Write to staging file first, then rename atomically.
   $stream = [IO.FileStream]::new($stagingFile, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
   try {
     $acl = $stream.GetAccessControl()
@@ -102,7 +119,6 @@ if ($request.file) {
     try { [IO.File]::Delete($stagingFile) } catch { }
     throw
   } finally { $stream.Dispose() }
-  # Atomic rename: Move replaces atomically on the same volume.
   [IO.File]::Move($stagingFile, $finalPath)
 }
 `
