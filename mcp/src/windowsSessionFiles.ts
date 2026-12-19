@@ -73,7 +73,9 @@ foreach ($path in @($parent, $sessionsDir)) {
   if (-not [IO.Directory]::Exists($path) -and -not $request.file) {
     $null = [IO.Directory]::CreateDirectory($path, (New-PrivateAcl $true))
   }
-  Assert-Directory $path $true
+  # .otpilot is validated loosely (existing installs may have inherited ACEs from home);
+  # sessions/ and per-agent subdirs must be strictly private.
+  Assert-Directory $path ($path -eq $sessionsDir)
 }
 
 # --- Step 2: per-agent subdir ---
