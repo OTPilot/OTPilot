@@ -1,5 +1,6 @@
 // The MCP server: the only way an agent reaches OTPilot. No tool returns a
 // password, a 2FA code or any other value: they use them and return results.
+
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
@@ -10,6 +11,7 @@ import { Api, ApiError, VERSION } from './api.js'
 import { browserLogin, loginUrl, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
 import { agentSessionDir, purgeExpired, startCleanupTimer, SESSION_SAFETY_CAP_MS } from './sessionStore.js'
+import { anySignal, abortAfter } from './signals.js'
 import { sessionPolicy } from './sessionPolicy.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
@@ -69,6 +71,7 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   limited: 'the site limited sign-ins for now',
   wrong_password: 'the site said the password is wrong',
   site_error: 'the site answered with an error',
+  export_refused: 'sign-in ended on an uncovered host',
 }
 
 async function report(ctx: Ctx, itemId: string, action: string, detail: string) {
@@ -244,6 +247,19 @@ function browserErrorKind(e: unknown): string {
   return 'Unexpected error'
 }
 
+/** Counter of active browser_login calls; drains to 0 after server.close() aborts them. */
+let activeBrowserLogins = 0
+let drainResolve: (() => void) | undefined
+function openBrowsersDrained(): Promise<void> {
+  if (activeBrowserLogins === 0) return Promise.resolve()
+  return new Promise(r => { drainResolve = r })
+}
+function browserStarted() { activeBrowserLogins++ }
+function browserDone() {
+  activeBrowserLogins = Math.max(0, activeBrowserLogins - 1)
+  if (activeBrowserLogins === 0 && drainResolve) { drainResolve(); drainResolve = undefined }
+}
+
 export function buildServer(ctx: Ctx): McpServer {
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   // Which client this session runs in (its MCP clientInfo, e.g. claude-code):
@@ -340,12 +356,11 @@ export function buildServer(ctx: Ctx): McpServer {
     const execute = async () => {
       // Before opening the account: a sign-in never ends with nowhere to save it.
       // Use per-agent subdirectory so disconnect can purge exactly this agent's sessions.
+      // A storage failure is reported but doesn't block other tools (run, list, etc.).
       let outDir: string
       try { outDir = agentSessionDir(ctx.creds.agentId) } catch {
         return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
       }
-      // Purge expired sessions before writing a new one.
-      try { purgeExpired(outDir) } catch { /* non-fatal */ }
 
       if (signal.aborted) return { ...fail('Cancelled.'), structuredContent: loginDiagnostic(stage, 'approval_not_completed', duration()) }
       const grant = await ensureGrant(ctx, account, { kind: 'signin' }, 'browser_login', reason || '', {}, signal)
@@ -354,10 +369,11 @@ export function buildServer(ctx: Ctx): McpServer {
       // each with the one account of that provider this agent may sign in with.
       const providers = await ssoGrants(ctx, grant)
       const useId = randomUUID()
+      // Open credentials first (may wait for approval); cap starts after credentials are in memory.
+      const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms, signal)
       // 10-minute safety cap from when credentials were opened.
-      const capSignal = AbortSignal.timeout(SESSION_SAFETY_CAP_MS)
-      const combinedSignal = AbortSignal.any([signal, capSignal])
-      const { items } = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms, combinedSignal)
+      const capSignal = abortAfter(SESSION_SAFETY_CAP_MS)
+      const combinedSignal = anySignal(signal, capSignal)
       const item = items.get(grant.itemId)!
       const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
       const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
@@ -380,7 +396,10 @@ export function buildServer(ctx: Ctx): McpServer {
       } : undefined
       stage = 'open_page'
       failure = 'browser_error'
+      // Purge expired sessions right before writing a new one (at export time, after approvals).
+      try { purgeExpired(outDir) } catch { /* non-fatal */ }
       let result
+      browserStarted()
       try {
         result = await browserLogin(item, { url, outDir, show: show_browser, sso, npmRecovery, signal: combinedSignal, progress: (next, step) => {
           stage = next
@@ -389,7 +408,7 @@ export function buildServer(ctx: Ctx): McpServer {
       } catch (e) {
         if (e instanceof NoSessionDir) return { ...fail(e.message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
-      }
+      } finally { browserDone() }
       const howLong = duration()
       // Keep existing activity reasons and use counts; do not report the final
       // page/redirect, diagnostic detail, or progress to the API.
@@ -401,7 +420,14 @@ export function buildServer(ctx: Ctx): McpServer {
         ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
       if (result.status === 'signed_in') {
         const sessionPath = result.storageState!
-        return text(redact(`Signed in to the website.\nSession saved to: ${sessionPath}\nThe session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.\nLoad it with Playwright: browser.newContext({ storageState: ${JSON.stringify(sessionPath)} })`, secrets))
+        const lines = [
+          'Signed in to the website.',
+          `Session: ${sessionPath}`,
+          'The session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.',
+          `Load it with Playwright: browser.newContext({ storageState: ${JSON.stringify(sessionPath)} })`,
+        ]
+        if (result.note) lines.push(result.note)
+        return text(redact(lines.join('\n'), secrets))
       }
       return { ...fail(redact(`Could not finish signing in: ${result.note}${more}`, secrets)),
         structuredContent: loginDiagnostic(stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }
@@ -492,19 +518,31 @@ export function buildServer(ctx: Ctx): McpServer {
 export async function serve(ctx: Ctx) {
   const server = buildServer(ctx)
   // Start periodic cleanup of expired sessions for this agent.
-  const cleanup = startCleanupTimer(agentSessionDir(ctx.creds.agentId))
+  // A storage failure at startup does not prevent non-session tools from working.
+  let cleanup = { stop: () => {} }
+  try {
+    const dir = agentSessionDir(ctx.creds.agentId)
+    purgeExpired(dir) // initial sweep
+    cleanup = startCleanupTimer(dir)
+  } catch { /* NoSessionDir: browser_login will report it at call time */ }
   const transport = new StdioServerTransport()
   await server.connect(transport)
 
   // Shut down cleanly on stdin end/close (client disconnected), SIGTERM or SIGINT.
-  // Closing the MCP server aborts every pending handler's signal.
+  // Closing the MCP server aborts every pending handler's signal, which causes
+  // browserLogin to close its browser (via onAbort). We wait for the browser
+  // closes with a hard cap; after that, process.exit(0) lets the OS clean up.
+  const SHUTDOWN_BROWSER_WAIT_MS = 8_000
   const shutdown = async (reason: string) => {
     cleanup.stop()
     debug_serve(`${reason} — closing MCP server`)
     try { await server.close() } catch { /* already closed */ }
-    // Give open browsers up to 5 s to close (they listen to the abort signal),
-    // then exit.
-    await new Promise<void>(r => setTimeout(r, 5_000).unref())
+    // Wait for open browsers to close (they receive the abort signal from server.close()),
+    // then exit with a hard cap so a frozen browser can't stall shutdown.
+    await Promise.race([
+      openBrowsersDrained(),
+      new Promise<void>(r => setTimeout(r, SHUTDOWN_BROWSER_WAIT_MS).unref()),
+    ])
     process.exit(0)
   }
   process.stdin.once('end', () => void shutdown('stdin closed'))

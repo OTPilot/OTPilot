@@ -50,20 +50,46 @@ function Assert-Directory([string] $path, [bool] $private) {
 
 $profileRoot = $request.root
 $parent = [IO.Path]::Combine($profileRoot, '.otpilot')
-$dir = [IO.Path]::Combine($parent, 'sessions')
+$sessionsDir = [IO.Path]::Combine($parent, 'sessions')
+# Optional per-agent subdirectory (must be a simple slug, validated by the caller).
+$agentId = $request.agentId
+$dir = if ($agentId) { [IO.Path]::Combine($sessionsDir, $agentId) } else { $sessionsDir }
+
 Assert-Directory $profileRoot $false
-foreach ($path in @($parent, $dir)) {
+
+foreach ($path in @($parent, $sessionsDir)) {
   if (-not [IO.Directory]::Exists($path) -and -not $request.file) {
     $null = [IO.Directory]::CreateDirectory($path, (New-PrivateAcl $true))
   }
-  # Older installs can already have an ordinary .otpilot directory. It must
-  # not be replaceable by an untrusted user; only sessions needs private reads.
-  Assert-Directory $path ($path -eq $dir)
+  # Older installs can already have an ordinary .otpilot directory.
+  Assert-Directory $path ($path -eq $sessionsDir)
 }
+
+# Per-agent subdirectory: create with private ACL if needed.
+if ($agentId) {
+  if (-not [IO.Directory]::Exists($dir) -and -not $request.file) {
+    $null = [IO.Directory]::CreateDirectory($dir, (New-PrivateAcl $true))
+  }
+  if ([IO.Directory]::Exists($dir)) {
+    Assert-Directory $dir $true
+  }
+}
+
+# .gitignore: create exclusively in sessions/ so git never commits sessions.
+$gi = [IO.Path]::Combine($sessionsDir, '.gitignore')
+if (-not [IO.File]::Exists($gi)) {
+  try {
+    $stream = [IO.FileStream]::new($gi, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
+    try { $bytes = [Text.Encoding]::UTF8.GetBytes("*"+[char]10); $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Dispose() }
+  } catch [IO.IOException] { <# already created by another process - fine #> }
+}
+
 if ($request.file) {
   if ($request.file -cnotmatch '^[0-9a-f-]{36}\.json$') { throw 'invalid session filename' }
-  $path = [IO.Path]::Combine($dir, $request.file)
-  $stream = [IO.FileStream]::new($path, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
+  $finalPath = [IO.Path]::Combine($dir, $request.file)
+  $stagingFile = [IO.Path]::Combine($dir, $request.file -replace '\.json$', '.staging')
+  # Write to staging file first, then rename atomically.
+  $stream = [IO.FileStream]::new($stagingFile, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
   try {
     $acl = $stream.GetAccessControl()
     Assert-SafeAcl $acl $true
@@ -73,17 +99,19 @@ if ($request.file) {
     $stream.Flush()
   } catch {
     $stream.Dispose()
-    try { [IO.File]::Delete($path) } catch { }
+    try { [IO.File]::Delete($stagingFile) } catch { }
     throw
   } finally { $stream.Dispose() }
+  # Atomic rename: Move replaces atomically on the same volume.
+  [IO.File]::Move($stagingFile, $finalPath)
 }
 `
 
-export function windowsSessionFiles(root: string, file?: string, content?: string) {
+export function windowsSessionFiles(root: string, file?: string, content?: string, agentId?: string) {
   const systemRoot = process.env.SystemRoot
   if (!systemRoot || !win32.isAbsolute(systemRoot)) throw new Error('Windows system directory unavailable')
   const system32 = win32.join(systemRoot, 'System32')
   execFileSync(win32.join(system32, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { cwd: system32, input: JSON.stringify({ root, file, content }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, timeout: 15_000 })
+    { cwd: system32, input: JSON.stringify({ root, file, content, agentId: agentId ?? null }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, timeout: 15_000 })
 }

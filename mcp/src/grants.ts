@@ -219,14 +219,14 @@ const definite = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.s
  * null. Claimed before any wait, so two calls in parallel can't both spend
  * one; one in use by another call (busy) is left to it.
  */
-async function reuse(api: Api, grant: Grant, tool: string, reason: string): Promise<Claim | null> {
+async function reuse(api: Api, grant: Grant, tool: string, reason: string, signal?: AbortSignal): Promise<Claim | null> {
   let pending: Waiting | null = null
   for (const earlier of [...(waiting.get(grant.itemId) || [])]) {
     if (earlier.busy || earlier.tool !== tool || earlier.reason !== reason) continue
     earlier.busy = true
     let r: { status: 'pending' | 'allowed' | 'denied'; released?: boolean }
     try {
-      r = await api.get(`/agent/requests/${earlier.id}`, 15_000)
+      r = await api.get(`/agent/requests/${earlier.id}`, 15_000, signal)
     } catch (e) {
       // Gone (answered requests are forgotten after a day): ask anew.
       if (e instanceof ApiError && e.status === 404) { forget(grant.itemId, earlier); continue }
@@ -251,10 +251,10 @@ async function reuse(api: Api, grant: Grant, tool: string, reason: string): Prom
 }
 
 /** A new request for one use of `grant`, kept (claimed) at once: a retry finds it. */
-async function ask(api: Api, grant: Grant, tool: string, reason: string): Promise<Claim> {
+async function ask(api: Api, grant: Grant, tool: string, reason: string, signal?: AbortSignal): Promise<Claim> {
   let req: { id: string }
   try {
-    req = await api.post<{ id: string }>('/agent/requests', { item_id: grant.itemId, tool, reason })
+    req = await api.post<{ id: string }>('/agent/requests', { item_id: grant.itemId, tool, reason }, signal)
   } catch (e) {
     if (e instanceof ApiError && e.status === 404) throw new Error(`"${grant.title}" is no longer allowed.`)
     // The agent's waiting requests are at the server's cap (this call's own
@@ -359,7 +359,7 @@ export async function openGrants(
       // requests are claimed first, so only the accounts left need a new one.
       const toAsk: Grant[] = []
       for (const g of gs) {
-        const c = await reuse(api, g, tool, reason)
+        const c = await reuse(api, g, tool, reason, signal)
         if (c) claims.push(c)
         else toAsk.push(g)
       }
@@ -369,7 +369,7 @@ export async function openGrants(
       if (needed > MAX_PENDING_REQUESTS) {
         throw new Error(`This command needs approval for ${needed} "ask every time" accounts; the most one call can ask for is ${MAX_PENDING_REQUESTS}. Split it into smaller commands, or turn off "ask every time" for some of them in the OTPilot extension (Agents).`)
       }
-      for (const g of toAsk) claims.push(await ask(api, g, tool, reason))
+      for (const g of toAsk) claims.push(await ask(api, g, tool, reason, signal))
       await waitAll(api, claims, waitMs, signal)
     } catch (e) { keep(); throw e }
   }

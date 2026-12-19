@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { abortAfter, anySignal } from './signals.js'
 // The OTPilot API, as an agent (bearer token) or before it has one (pairing).
 export const DEFAULT_API_URL = 'https://api.otpilot.app'
 
@@ -24,8 +25,8 @@ export class Api {
   constructor(public base: string, private token?: string) {}
 
   async call<T = unknown>(method: string, path: string, body?: unknown, timeoutMs = 30_000, signal?: AbortSignal): Promise<{ status: number; body: T }> {
-    const timeout = AbortSignal.timeout(Math.max(1, timeoutMs))
-    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout
+    const timeout = abortAfter(Math.max(1, timeoutMs))
+    const combined = signal ? anySignal(signal, timeout) : timeout
     const res = await fetch(`${this.base.replace(/\/$/, '')}${path}`, {
       method,
       signal: combined,
