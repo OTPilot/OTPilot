@@ -321,6 +321,106 @@ beforeAll(async () => {
           '<form method="post" action="/otp"><p>Enter the code from the SMS</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
           (url.pathname.endsWith('-pk') ? '<button type="button">Use passkey</button>' : '')))
       : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // GitHub-like: authenticator code field beside an alternative link/button.
+    // The alternative text is not a description of the field — must NOT veto.
+    if (url.pathname === '/2fa-alt-link' || url.pathname === '/2fa-alt-btn' || url.pathname === '/2fa-alt-passkey') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname === '/2fa-alt-link' ? '<p><a href="/recovery">Use a recovery code instead</a></p>' : '') +
+          (url.pathname === '/2fa-alt-btn' ? '<p><button type="button">Text me a code</button></p>' : '') +
+          (url.pathname === '/2fa-alt-passkey' ? '<p><a href="/passkey">Use your passkey</a></p>' : '')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // NEGATIVE: long "Use …" instruction that starts with "Use" but is not an alt phrase.
+    // Contrast: same TOTP field, two siblings — one instruction ("Use the recovery code
+    // you saved when you set up 2FA") and one alt ("Use a recovery code instead").
+    // /2fa-alt-long-use-neg: only the long instruction → must veto.
+    // /2fa-alt-long-use-pos: only the short alt phrase → must fill.
+    if (url.pathname === '/2fa-alt-long-use-neg' || url.pathname === '/2fa-alt-long-use-pos') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          (url.pathname === '/2fa-alt-long-use-neg'
+            ? '<p><a href="/recovery">Use the recovery code you saved when you set up 2FA</a></p>'
+            : '<p><a href="/recovery">Use a recovery code instead</a></p>')))
+      : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // NEGATIVE: button aria-pressed="true" "Use your backup code" — active/selected control
+    // identifies the current method, never an alternative. Must veto.
+    // POSITIVE (contrast): same field, plain link "Use a recovery code instead" — reuses
+    // /2fa-alt-long-use-pos which already serves that fixture.
+    if (url.pathname === '/2fa-active-backup') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<p><button type="button" aria-pressed="true">Use your backup code</button></p>'))
+      : html('<form method="post" action="/2fa-active-backup"><input type="password" name="pw"></form>')
+    // NEGATIVE: short "Use a recovery code you saved" — matches <=7 words but does NOT
+    // end with "instead", so ALT_PHRASES anchor fails and text is kept → veto.
+    if (url.pathname === '/2fa-short-recovery-no-instead') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<p><a href="/recovery">Use a recovery code you saved</a></p>'))
+      : html('<form method="post" action="/2fa-short-recovery-no-instead"><input type="password" name="pw"></form>')
+    // name="sms" + autocomplete="one-time-code": delivery channel in identifier — must veto.
+    if (url.pathname === '/2fa-name-sms') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="sms" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-name-sms"><input type="password" name="pw"></form>')
+    // nearby paragraph "Enter your recovery code" (static text, no ARIA): must still veto.
+    if (url.pathname === '/2fa-nearby-recovery') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p>Enter your recovery code</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-nearby-recovery"><input type="password" name="pw"></form>')
+    // NEGATIVE: link inside instruction text — "Enter your <a>recovery code</a>".
+    // Static text ("Enter your") is present around the link → include everything → veto.
+    if (url.pathname === '/2fa-inline-link-recovery') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p>Enter your <a href="/help">recovery code</a></p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-inline-link-recovery"><input type="password" name="pw"></form>')
+    // NEGATIVE: button whose text IS the full instruction ("Enter your recovery code").
+    // No static text nodes outside the button → isStandaloneAlt=false (long? no; instruction verb? yes) → include → veto.
+    if (url.pathname === '/2fa-btn-instruction') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p><button type="button">Enter your recovery code</button></p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-btn-instruction"><input type="password" name="pw"></form>')
+    // NEGATIVE: button/link with phrasing not matching ALT_ACTION — "Please provide your recovery code".
+    // The control's text does not match the alt-action regex → fail closed → include → veto.
+    if (url.pathname === '/2fa-btn-please-provide') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p><button type="button">Please provide your recovery code</button></p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-btn-please-provide"><input type="password" name="pw"></form>')
+    // POSITIVE (innerText vs textContent): sibling has a hidden "Enter your recovery code"
+    // instruction (display:none). innerText skips hidden text → not read → no veto.
+    // textContent would include it → would veto → test distinguishes the two.
+    if (url.pathname === '/2fa-hidden-recovery-instr') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><p style="display:none">Enter your recovery code</p><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-hidden-recovery-instr"><input type="password" name="pw"></form>')
+    // NEGATIVE (innerText vs textContent): visible "recovery" and "code" in adjacent blocks.
+    // Both innerText and textContent see the text, but the test proves innerText reads it
+    // (not some other path like aria-describedby).
+    if (url.pathname === '/2fa-visible-recovery-blocks') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><div><p>Recovery</p><p>code required</p></div><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-visible-recovery-blocks"><input type="password" name="pw"></form>')
+    // POSITIVE: alternative link that is hidden (display:none) — invisible in innerText → not read → no veto.
+    if (url.pathname === '/2fa-alt-hidden') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<p><a href="/recovery" style="display:none">Use a recovery code instead</a></p>'))
+      : html('<form method="post" action="/2fa-alt-hidden"><input type="password" name="pw"></form>')
+    // POSITIVE: instruction in multiple lines (innerText preserves newlines as spaces).
+    if (url.pathname === '/2fa-multiline-instruction') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><div><p>Enter the code</p><p>from your authenticator app.</p></div><input name="code" autocomplete="one-time-code"><button>Verify</button></form>'))
+      : html('<form method="post" action="/2fa-multiline-instruction"><input type="password" name="pw"></form>')
+    // NEGATIVE: aria-describedby pointing to a paragraph deep enough that nearby cannot reach it
+    // (the reference element is outside the form, 5 levels up from the input, beyond depth > 3).
+    // The aria-describedby path (descText) must still veto even when nearby doesn't find it.
+    if (url.pathname === '/2fa-aria-recovery-deep') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<p id="rdesc-deep">Enter your recovery code</p>' +
+          '<section><div><div><div><div>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code" aria-describedby="rdesc-deep"><button>Verify</button></form>' +
+          '</div></div></div></div></section>'))
+      : html('<form method="post" action="/2fa-aria-recovery-deep"><input type="password" name="pw"></form>')
     if (url.pathname === '/visible-app' || url.pathname === '/app-option-loop') return html(req.method === 'POST'
       ? `<h1>Two-factor authentication</h1><p>Use your passkey</p>
         <a href="/sessions/two-factor/sms">SMS or authenticator app</a>
@@ -960,6 +1060,264 @@ describe('browser_login', () => {
       expect(r.status).toBe('needs_user')
     }
   }, 30_000)
+
+
+  // FIX: an alternative link/button beside the TOTP field must NOT veto.
+  // GitHub shows "Use a recovery code instead" and "Use your passkey" next to
+  // the authenticator code field. The nearby text fix strips interactive controls
+  // before reading nearby text, so only static text (like a <p> without a link)
+  // can trigger the veto.
+  //
+  // Each path serves a plain TOTP field plus one alternative control:
+  //   2fa-alt-link    — <p><a>Use a recovery code instead</a></p> (anchor in <p>)
+  //   2fa-alt-btn     — <p><button>Text me a code</button></p> (button in <p>)
+  //   2fa-alt-passkey — <p><a>Use your passkey</a></p> (anchor in <p>)
+  //
+  // Positives: the TOTP is written, submitted (POST /otp), and signed_in.
+  // challengeDelivered counts the password POST; otpPosts counts /otp POSTs.
+  it.each([
+    ['anchor "Use a recovery code instead" in <p>', '2fa-alt-link'],
+    ['button "Text me a code" in <p>', '2fa-alt-btn'],
+    ['anchor "Use your passkey" in <p>', '2fa-alt-passkey'],
+  ] as const)('fills TOTP when only an alternative control mentions recovery/delivery: %s', async (_label, path, ctx) => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    // The challenge page was served (password POST reached the fixture).
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    // A TOTP code was written and POSTed.
+    expect(r.sent).toHaveLength(1)
+    expect(otpPosts).toBeGreaterThan(beforeOtp)
+    // Session saved — signed in.
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 30_000)
+
+  // name="sms" + autocomplete="one-time-code": no "code/otp/pin" keyword
+  // elsewhere, but the identifier token "sms" is a delivery channel — must veto.
+  // (Regression guard for the idHasDelivery fix.)
+  it('does not write TOTP when name="sms" and autocomplete="one-time-code" (delivery in identifier)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-name-sms`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(0)                              // no TOTP written
+    expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
+    expect(r.status).toBe('needs_user')
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // A nearby static <p> "Enter your recovery code" (no link, no ARIA) must
+  // still veto — exercises the nearby-text path and would fail if isInteractive
+  // were accidentally removing static <p> elements.
+  it('vetoes when a nearby static paragraph says "Enter your recovery code"', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-nearby-recovery`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(0)                              // no TOTP written
+    expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // aria-describedby pointing to an off-screen / outside-nearby recovery paragraph
+  // must still veto even when the nearby-text fix is applied. This exercises the
+  // descText path specifically and would fail if describedby were removed.
+  it('vetoes via aria-describedby when the description element is outside nearby reach (deep nesting)', async ctx => {
+    if (!browserOk) ctx.skip()
+    // /2fa-aria-recovery-deep: <p id="rdesc-deep"> is a sibling of <section>,
+    // but the input is nested 4 levels inside <section>. The nearby walk hits
+    // depth > 3 before it can reach <p id="rdesc-deep">, so only aria-describedby
+    // (descText) sees the recovery text. Removing the reference would let it pass.
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-aria-recovery-deep`, outDir, show: false })
+    // The challenge page was served.
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    // No TOTP code written, no /otp POST, no session — veto via aria-describedby.
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+
+  // NEGATIVE: link embedded in instruction text — "Enter your <a>recovery code</a>"
+  // Static text ("Enter your") is present around the link, so the whole
+  // sibling text is included. The recovery signal fires → veto.
+  it('vetoes when a recovery link is embedded inside an instruction sentence', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-inline-link-recovery`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // NEGATIVE: button that contains the full instruction "Enter your recovery code".
+  // No static text outside the button → isStandaloneAlt check: starts with "Enter"
+  // (instruction verb) → fail closed, include → veto.
+  it('vetoes when a button contains the full instruction "Enter your recovery code"', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-instruction`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // NEGATIVE: button/link with phrasing "Please provide your recovery code".
+  // "Please provide" does not match ALT_ACTION → fail closed → include → veto.
+  it('vetoes when a button says "Please provide your recovery code" (not an alt-action phrase)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-please-provide`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // Contrast: "Use the recovery code you saved when you set up 2FA" (12 words, > 7)
+  // is an instruction on the field, not a navigation alternative. ALT_PHRASES
+  // requires a full match of an exact known phrase and rejects anything > 7 words,
+  // so this long "Use …" phrase is kept → recovery signal → veto.
+  // The sibling in /2fa-alt-long-use-pos has the short "Use a recovery code instead"
+  // (5 words, matches ALT_PHRASES) → discarded → no veto → TOTP fills.
+  it('vetoes when a link says "Use the recovery code you saved when you set up 2FA" (instruction, not alt)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-neg`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(0)                              // no TOTP written
+    expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  it('fills TOTP when a short "Use a recovery code instead" link is the only nearby text (alt phrase)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-pos`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
+    expect(r.sent).toHaveLength(1)                              // TOTP written
+    expect(otpPosts).toBeGreaterThan(beforeOtp)                // /otp POST happened
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 20_000)
+
+  // NEGATIVE: button with aria-pressed="true" and text "Use your backup code".
+  // An active/selected control identifies the current method, not an alternative.
+  // isAltControl returns false for any aria-pressed/selected/current/checked control,
+  // so the text is kept and the recovery signal vetos.
+  // Contrast: /2fa-alt-long-use-pos (plain link "Use a recovery code instead") fills.
+  it('vetoes when an aria-pressed="true" button says "Use your backup code" (active method)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-active-backup`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // NEGATIVE: short link "Use a recovery code you saved" — 6 words, passes the <=7
+  // word gate, but does NOT end with "instead". ALT_PHRASES requires an exact anchor
+  // match; the missing "instead" means it falls through → text kept → veto.
+  // This exercises the anchored end of ALT_PHRASES independently of the word-count gate.
+  it('vetoes when a short link says "Use a recovery code you saved" (no "instead", fails ALT_PHRASES anchor)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-short-recovery-no-instead`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // getComputedStyle guard: a sibling with display:none is skipped before nearbyText
+  // is called. Without the guard, innerText on a display:none element in a live
+  // Chromium document returns its text content (not empty), causing a false veto.
+  it('fills TOTP when the recovery instruction sibling is entirely hidden (display:none)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-hidden-recovery-instr`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    // No veto — hidden text not read by innerText.
+    expect(r.sent).toHaveLength(1)
+    expect(otpPosts).toBeGreaterThan(beforeOtp)
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 25_000)
+
+  // innerText vs textContent: visible "recovery" and "code" in adjacent blocks
+  // (<div><p>Recovery</p><p>code required</p></div>).
+  // innerText joins the blocks with newlines → "Recovery\ncode required" →
+  //   replace(/\s+/g,' ') → "Recovery code required" → both keywords present → veto.
+  // textContent concatenates without separators → "Recoverycode required" →
+  //   the word boundary \b between "Recovery" and "code" is broken → no veto.
+  // This test therefore fails if the code uses textContent instead of innerText.
+  it('vetoes when visible sibling blocks contain "recovery" and "code" across two paragraphs', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-visible-recovery-blocks`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 25_000)
+
+  // POSITIVE: instruction text split across two <p> inside a <div>.
+  // innerText from the live element preserves the multi-block text with spacing.
+  // The sibling text reads as an authenticator-app instruction — no veto.
+  it('fills TOTP when the instruction is split across multiple visible lines (no delivery signal)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-multiline-instruction`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(1)
+    expect(otpPosts).toBeGreaterThan(beforeOtp)
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 25_000)
+  
+  // POSITIVE: alternative link that is hidden (display:none).
+  // The getComputedStyle guard skips the hidden sibling before nearbyText is called,
+  // so the alt phrase is never read and cannot trigger the interaction check.
+  // The hidden-recovery-instr test above exercises the same guard for the veto side.
+  it('fills TOTP when the only alternative link is hidden (display:none)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-hidden`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(1)
+    expect(otpPosts).toBeGreaterThan(beforeOtp)
+    expect(r.status).toBe('signed_in')
+    expect(r.storageState).toBeDefined()
+  }, 25_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()

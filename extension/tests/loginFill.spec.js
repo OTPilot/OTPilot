@@ -527,11 +527,19 @@ test('locked: the unlock frame opened by a click takes the keyboard (no autofocu
   const warnings = [];
   site.on('console', m => { if (/autofocus/i.test(m.text())) warnings.push(m.text()); });
   await site.goto(`${SITE}/login.html`);
+  await site.bringToFront(); // ensure this Chromium instance has OS focus for the click
   await site.focus('input[name="password"]');
   await site.locator('#otpilot-login-dropdown .otpilot-login-unlock').click();
   const frame = site.frameLocator('#otpilot-login-dropdown iframe');
   await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await expect(frame.locator('#pw')).toBeFocused();
+  // toBeFocused() checks document.hasFocus() (requires OS window focus), which another
+  // xvfb Chromium worker can steal at any moment and cause a spurious failure even
+  // though #pw is the DOM activeElement. Verify document.activeElement directly instead
+  // – independent of OS window focus – and then confirm typing reaches #pw, which is
+  // the real invariant: the iframe received the keyboard, not via autofocus.
+  await expect.poll(() =>
+    frame.locator('#pw').evaluate(el => el === document.activeElement)
+  ).toBe(true);
   await site.keyboard.type('test');
   await expect(frame.locator('#pw')).toHaveValue('test');
   expect(warnings).toEqual([]);
