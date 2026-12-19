@@ -933,8 +933,28 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           //   → rejected at step 2, text kept → veto can fire.
           const normaliseAlt = (s: string) =>
             s.toLowerCase().replace(/[.?!;,]+$/, '').replace(/\s+/g, ' ').trim()
-          const ALT_PHRASES = /^(?:use a recovery code(?: instead)?|use (?:a|your) backup code(?: instead)?|use your passkey(?: instead)?|use (?:a|your) security key(?: instead)?|use (?:an|your) authenticator app(?: instead)?|text me a code|send (?:me )?a code(?: by (?:sms|email|text))?|call me(?: instead)?|try another (?:way|method)|try a different (?:way|method)|more options|other options|choose another (?:way|method|option)|use another (?:way|method|option))$/i
+          // Recovery/backup phrases only count as alternatives with an explicit
+          // 'instead' — without it the text may be identifying the active method
+          // ("Use your backup code" on the currently-selected factor) rather than
+          // directing the user away. Other-channel phrases (passkey, text, try
+          // another way…) are unambiguous and do not need 'instead'.
+          const ALT_PHRASES = /^(?:use a recovery code instead|use (?:a|your) backup code instead|use your passkey(?: instead)?|use (?:a|your) security key(?: instead)?|use (?:an|your) authenticator app(?: instead)?|text me a code|send (?:me )?a code(?: by (?:sms|email|text))?|call me(?: instead)?|try another (?:way|method)|try a different (?:way|method)|more options|other options|choose another (?:way|method|option)|use another (?:way|method|option))$/i
+          // A control in an active/selected state identifies the current method,
+          // not a navigation alternative — never discard it regardless of text.
+          const isActiveControl = (c: Element): boolean => {
+            const ap = c.getAttribute('aria-pressed')
+            if (ap === 'true') return true
+            const asel = c.getAttribute('aria-selected')
+            if (asel === 'true') return true
+            const ach = c.getAttribute('aria-checked')
+            if (ach === 'true') return true
+            const acur = c.getAttribute('aria-current')
+            if (acur !== null && acur !== 'false' && acur !== '') return true
+            if (c.tagName.toLowerCase() === 'input' && (c as HTMLInputElement).checked) return true
+            return false
+          }
           const isAltControl = (c: Element): boolean => {
+            if (isActiveControl(c)) return false // active/selected → current method, not an alt
             const raw = ((c as HTMLElement).innerText || '').trim()
             if (!raw) return false
             const norm = normaliseAlt(raw)

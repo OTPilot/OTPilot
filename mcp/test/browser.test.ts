@@ -342,6 +342,22 @@ beforeAll(async () => {
             ? '<p><a href="/recovery">Use the recovery code you saved when you set up 2FA</a></p>'
             : '<p><a href="/recovery">Use a recovery code instead</a></p>')))
       : html(`<form method="post" action="${url.pathname}"><input type="password" name="pw"></form>`)
+    // NEGATIVE: button aria-pressed="true" "Use your backup code" — active/selected control
+    // identifies the current method, never an alternative. Must veto.
+    // POSITIVE (contrast): same field, plain link "Use a recovery code instead" — reuses
+    // /2fa-alt-long-use-pos which already serves that fixture.
+    if (url.pathname === '/2fa-active-backup') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<p><button type="button" aria-pressed="true">Use your backup code</button></p>'))
+      : html('<form method="post" action="/2fa-active-backup"><input type="password" name="pw"></form>')
+    // NEGATIVE: short "Use a recovery code you saved" — matches <=7 words but does NOT
+    // end with "instead", so ALT_PHRASES anchor fails and text is kept → veto.
+    if (url.pathname === '/2fa-short-recovery-no-instead') return form.get('pw') === 'hunter2-secret'
+      ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
+          '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>' +
+          '<p><a href="/recovery">Use a recovery code you saved</a></p>'))
+      : html('<form method="post" action="/2fa-short-recovery-no-instead"><input type="password" name="pw"></form>')
     // name="sms" + autocomplete="one-time-code": delivery channel in identifier — must veto.
     if (url.pathname === '/2fa-name-sms') return form.get('pw') === 'hunter2-secret'
       ? (challengeDelivered++, html('<h1>Two-factor authentication</h1>' +
@@ -1202,6 +1218,39 @@ describe('browser_login', () => {
     expect(otpPosts).toBeGreaterThan(beforeOtp)                // /otp POST happened
     expect(r.status).toBe('signed_in')
     expect(r.storageState).toBeDefined()
+  }, 20_000)
+
+  // NEGATIVE: button with aria-pressed="true" and text "Use your backup code".
+  // An active/selected control identifies the current method, not an alternative.
+  // isAltControl returns false for any aria-pressed/selected/current/checked control,
+  // so the text is kept and the recovery signal vetos.
+  // Contrast: /2fa-alt-long-use-pos (plain link "Use a recovery code instead") fills.
+  it('vetoes when an aria-pressed="true" button says "Use your backup code" (active method)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-active-backup`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
+  }, 20_000)
+
+  // NEGATIVE: short link "Use a recovery code you saved" — 6 words, passes the <=7
+  // word gate, but does NOT end with "instead". ALT_PHRASES requires an exact anchor
+  // match; the missing "instead" means it falls through → text kept → veto.
+  // This exercises the anchored end of ALT_PHRASES independently of the word-count gate.
+  it('vetoes when a short link says "Use a recovery code you saved" (no "instead", fails ALT_PHRASES anchor)', async ctx => {
+    if (!browserOk) ctx.skip()
+    const beforeChallenge = challengeDelivered
+    const beforeOtp = otpPosts
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-short-recovery-no-instead`, outDir, show: false })
+    expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
+    expect(r.sent).toHaveLength(0)
+    expect(otpPosts).toBe(beforeOtp)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
+    expect(r.storageState).toBeUndefined()
   }, 20_000)
 
   // getComputedStyle guard: a sibling with display:none is skipped before nearbyText
