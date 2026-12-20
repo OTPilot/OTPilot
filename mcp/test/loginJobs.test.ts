@@ -54,9 +54,11 @@ async function setup(opts: { revisionAtExport?: number; revokedAtExport?: boolea
   const opens: any[] = []
   const uses: any[] = []
   let exporting = false
+  let exportChecks = 0
   const api = new HeldApi(async (m, p, b) => {
     if (p === '/agent/grants') {
       if (!exporting) return { body: { grants: [row] } }
+      exportChecks++
       await opts.holdGrants?.()
       if (opts.revokedAtExport) return { body: { grants: [] } }
       return { body: { grants: [{ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}) }] } }
@@ -91,13 +93,25 @@ async function setup(opts: { revisionAtExport?: number; revokedAtExport?: boolea
       await new Promise(r => setImmediate(r))
     }
   }
-  return { server, client, call, files, runs, opens, uses, api, item, flush, recovery }
+  /** Waits (without moving the clock) until `ok()`: the server's crypto runs off the event loop, at its own pace. */
+  const until = async (ok: () => boolean, what: string) => {
+    const deadline = performance.now() + 20_000
+    while (!ok()) {
+      if (performance.now() > deadline) throw new Error(`timed out waiting: ${what}`)
+      await flush()
+    }
+  }
+  /** Until the stand-in browser was started `n` times. */
+  const started = (n = 1) => until(() => runs.length >= n, `browser started ${n} time(s)`)
+  /** Until `n` checks before saving reached the API. */
+  const checking = (n = 1) => until(() => exportChecks >= n, `${n} access check(s) before saving`)
+  return { server, client, call, files, runs, opens, uses, api, item, flush, started, checking, recovery }
 }
 
 /** browser_login, past its 45 s: pending with a login_id. */
 async function pending(t: Awaited<ReturnType<typeof setup>>) {
   const call = t.call('browser_login', { account: 'Acme' })
-  await t.flush()
+  await t.started(t.runs.length + 1)
   await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
   const r = await call
   expect(r.structuredContent).toMatchObject({ status: 'pending', note: 'call check_browser_login' })
@@ -109,7 +123,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
   it('answers like before when the sign-in ends within 45 s', async () => {
     const t = await setup()
     const call = t.call('browser_login', { account: 'Acme' })
-    await t.flush()
+    await t.started()
     await vi.advanceTimersByTimeAsync(10_000)
     t.runs[0].finish()
     const r = await call
@@ -177,7 +191,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const t = await setup()
     const abort = new AbortController()
     const call = t.call('browser_login', { account: 'Acme' }, abort.signal).catch(e => e)
-    await t.flush()
+    await t.started()
     await vi.advanceTimersByTimeAsync(5_000)
     abort.abort()
     await call
@@ -188,7 +202,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(t.uses).toEqual([])
     // Not left running: a new sign-in may start.
     const next = t.call('browser_login', { account: 'Acme' })
-    await t.flush()
+    await t.started(2)
     t.runs[1].finish()
     expect((await next).structuredContent).toMatchObject({ status: 'signed_in' })
   })
@@ -229,7 +243,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const id2 = await pending(u)
     u.runs[0].finish()
     const check = u.call('check_browser_login', { login_id: id2 })
-    await u.flush()
+    await u.checking()
     expect((await u.call('cancel_browser_login', { login_id: id2 })).structuredContent).toMatchObject({ status: 'cancelled' })
     release()
     expect((await check).structuredContent).toMatchObject({ status: 'cancelled' })
@@ -244,6 +258,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     t.runs[0].finish()
     const a = t.call('check_browser_login', { login_id: id })
     const b = t.call('check_browser_login', { login_id: id })
+    await t.checking()
     await t.flush()
     release()
     const [ra, rb] = await Promise.all([a, b])
@@ -276,7 +291,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     t.runs[0].finish()
     await vi.advanceTimersByTimeAsync(jobTimes.readyMs - 1_000)
     const c = t.call('check_browser_login', { login_id: id })
-    await t.flush()
+    await t.checking()
     // The access check before saving takes longer than the whole 2 minutes.
     await vi.advanceTimersByTimeAsync(jobTimes.readyMs + 5_000)
     release()
@@ -291,7 +306,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
   ] as const)('a grant %s before the export: no file, grant_changed', async (_name, opts) => {
     const t = await setup(opts)
     const call = t.call('browser_login', { account: 'Acme' })
-    await t.flush()
+    await t.started()
     t.runs[0].finish()
     const r = await call
     expect(r.isError).toBe(true)
@@ -326,7 +341,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     t.runs[0].finish()
     await t.call('check_browser_login', { login_id: id })
     const next = t.call('browser_login', { account: 'Acme' })
-    await t.flush()
+    await t.started(2)
     t.runs[1].finish()
     expect((await next).structuredContent).toMatchObject({ status: 'signed_in' })
   })
@@ -353,7 +368,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
       return undefined
     } })
     const call = t.call('browser_login', { account: 'Acme', request_npm_recovery: true })
-    await t.flush()
+    await t.started()
     expect(await t.recovery[0]()).toBeNull()
     expect(await t.recovery[0]()).toBeNull()
     expect(posted).toHaveLength(1)
