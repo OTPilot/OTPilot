@@ -59,8 +59,16 @@ export type Publisher<A, R> = (ready: R, signal: AbortSignal, step: {
    * await between it and `commit`.
    */
   wanted(needMs?: number): boolean
-  /** Stores the final answer (later waiters get it) and drops the ready result; false if the job ended meanwhile. */
+  /** Stores a final answer that delivers nothing (a failure: later waiters get it) and drops the ready result; false if the job ended meanwhile. */
   commit(answer: A): boolean
+  /**
+   * Delivers what was just written (the session), decided once, right after
+   * the write: only if this call is still live and within its deadline (by
+   * the clock now). Then this same call returns it, however late it resumes.
+   * False: the caller removes what it wrote; the result stays ready for
+   * another check.
+   */
+  deliver(answer: A): boolean
 }) => Promise<void>
 
 export type WaitResult<A> =
@@ -73,7 +81,7 @@ export type WaitResult<A> =
   | { kind: 'unknown'; id: string }
 
 type Progress = (stage: LoginStage, step?: HumanStep) => void
-type Attempt = { signal: AbortSignal; deadline: number; promise: Promise<void> }
+type Attempt<A = unknown> = { signal: AbortSignal; deadline: number; promise: Promise<void>; /** The answer this attempt's own call delivered. */ delivered?: A }
 
 /** One sign-in. The work reads `signal`; it calls `opened` once the credentials are open. */
 export class LoginJob<A, R> {
@@ -96,7 +104,7 @@ export class LoginJob<A, R> {
   settled = false
   waiters = 0
   /** The publish attempt waiters join (its call's signal). */
-  attempt?: Attempt
+  attempt?: Attempt<A>
   attempts = new Set<Promise<void>>()
   /** After a failed publish (the server didn't answer), when to try again. */
   retryAt = 0
@@ -206,6 +214,8 @@ export class LoginJobs<A, R> {
      * call answers pending before any write could hold it past its deadline.
      */
     const giveUpAt = deadline - jobTimes.writeMs
+    /** The save this call started, if any. */
+    let mine: Attempt<A> | undefined
     job.waiters++
     this.schedule(job)
     if (watch) { job.watchers.add(watch); watch(job.stage, job.step) }
@@ -236,11 +246,14 @@ export class LoginJobs<A, R> {
           // otherwise this call publishes.
           let attempt = job.attempt
           if (!attempt || attempt.signal.aborted || Date.now() + jobTimes.writeMs >= attempt.deadline) {
-            attempt = this.attemptFor(job, call, deadline)
+            attempt = mine = this.attemptFor(job, call, deadline)
           }
           const settled = attempt.promise.then(() => {})
           // Joined or its own, this call still gives up on time.
           await Promise.race([settled, nap(giveUpAt, attempt.signal)])
+          // Its own save, delivered within its deadline: returned now, even if
+          // the clock moved since (it was decided when the file was written).
+          if (attempt.delivered !== undefined && attempt.signal === mine?.signal) return { kind: 'answer', answer: attempt.delivered }
           continue
         }
         await nap(job.state === 'ready' ? Math.min(job.retryAt, giveUpAt) : giveUpAt)
@@ -263,7 +276,7 @@ export class LoginJobs<A, R> {
    * only while that call is live and within its deadline. Its signal also
    * ends with the job (cancelled, expired), cutting the access check short.
    */
-  private attemptFor(job: LoginJob<A, R>, call: AbortSignal, deadline: number): Attempt {
+  private attemptFor(job: LoginJob<A, R>, call: AbortSignal, deadline: number): Attempt<A> {
     const ready = job.ready as R
     const signal = anySignal(call, job.signal)
     const wanted = (needMs = 0) => !signal.aborted && Date.now() + needMs < deadline
@@ -276,8 +289,13 @@ export class LoginJobs<A, R> {
       this.settle(job)
       return true
     }
-    const attempt: Attempt = { signal, deadline, promise: Promise.resolve() }
-    attempt.promise = this.publish(ready, signal, { wanted, commit })
+    const attempt: Attempt<A> = { signal, deadline, promise: Promise.resolve() }
+    const deliver = (answer: A) => {
+      if (!wanted() || !commit(answer)) return false
+      attempt.delivered = answer
+      return true
+    }
+    attempt.promise = this.publish(ready, signal, { wanted, commit, deliver })
       .catch(e => {
         if (e instanceof TryAgain) { if (!signal.aborted) job.retryAt = Date.now() + RETRY_MS; return }
         // A publisher that broke its contract: one final answer, never a loop.

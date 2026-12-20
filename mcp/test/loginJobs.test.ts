@@ -760,6 +760,55 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(await jobs.wait(job.id, new AbortController().signal, Date.now() + 10_000)).toEqual({ kind: 'answer', answer: 'done' })
   })
 
+  it.each([
+    ['a live check then collects it once', true],
+    ['nobody checks: nothing stays (expires at 2 min)', false],
+  ] as const)('a write that ends past the call\'s 45 s is removed and not reported: %s', async (_name, again) => {
+    let crossing = true
+    const t = await setup({
+      // The write starts 1 ms before this call's deadline and takes 2 ms (no write margin on POSIX).
+      onWrite: () => { if (crossing) { crossing = false; vi.setSystemTime(Date.now() + 2) } },
+    })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs - 1)
+    t.runs[0].finish()
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending' })
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0) // the file written too late was removed
+    expect(t.uses.filter(u => u.action === 'browser_login')).toHaveLength(0)
+    const id = r.structuredContent.login_id as string
+    if (again) {
+      const c = await t.call('check_browser_login', { login_id: id })
+      expect(c.structuredContent).toMatchObject({ status: 'signed_in' })
+      expect(t.files()).toHaveLength(1)
+      expect(t.files()[0]).toBe(String(c.structuredContent.storage_state).split(/[\\/]/).pop())
+      expect(t.opens).toHaveLength(1) // no second open
+      expect((await t.call('check_browser_login', { login_id: id })).structuredContent.storage_state).toBe(c.structuredContent.storage_state)
+      await t.flush()
+      expect(t.uses.filter(u => u.action === 'browser_login')).toHaveLength(1)
+    } else {
+      await vi.advanceTimersByTimeAsync(jobTimes.readyMs)
+      expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: 'expired' })
+      expect(t.files()).toHaveLength(0)
+    }
+  })
+
+  it('a save delivered within the 45 s is returned even if the call resumes a moment after them', async () => {
+    const t = await setup({
+      // The write ends exactly within the deadline; then the clock moves on before the call resumes.
+      onWrite: () => { queueMicrotask(() => vi.setSystemTime(Date.now() + 5)) },
+    })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs - 2)
+    t.runs[0].finish()
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(t.files()).toHaveLength(1)
+  })
+
   it('a short secret (a one-letter username) never alters OTPilot\'s own text', async () => {
     const t = await setup({ username: 'a' })
     const call = t.call('browser_login', { account: 'Acme' })

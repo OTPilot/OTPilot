@@ -456,7 +456,9 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       step.commit(status({ ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))
       return
     }
-    if (!step.commit(body(sessionPath))) { retireSession(sessionPath); return }
+    // Decided once, now that the file exists: delivered to this call (still
+    // live, within its 45 s), or removed and left ready for another check.
+    if (!step.deliver(body(sessionPath))) { retireSession(sessionPath); return }
     // Recorded without holding the answer: the path goes to the agent right away.
     void report(ctx, ready.itemId, 'browser_login', ready.caption)
   }
