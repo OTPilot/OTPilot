@@ -85,8 +85,7 @@ describe.skipIf(!browserOk)('browser_login cancellation', () => {
       cancel.abort()
       await call
       t.release()
-      await whenIdle(t.server)
-      await new Promise(r => setTimeout(r, 50))
+      await whenIdle(t.server) // the sign-in and its save attempt have finished
       expect(t.files().filter(n => n.endsWith('.json'))).toHaveLength(0)
       expect(t.uses).toEqual([]) // never handed a login_id: not an attempt
       expect(t.files().filter(n => n.endsWith('.staging'))).toHaveLength(0)

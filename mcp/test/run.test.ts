@@ -6,6 +6,12 @@ import { redact } from '../src/redact.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from '../src/run.js'
 
 describe('redact', () => {
+  it('a value with a lone UTF-16 surrogate is scrubbed, not an error', () => {
+    const odd = 'pw-\uD800-odd'
+    expect(() => redact(`x ${odd} y`, [odd])).not.toThrow()
+    expect(redact(`x ${odd} y`, [odd])).toBe('x [REDACTED] y')
+  })
+
   it('scrubs a secret and its encodings', () => {
     const s = 'hunter2-secret'
     const text = `${s} ${Buffer.from(s).toString('base64')} ${encodeURIComponent('a b' + s)} ${Buffer.from(s).toString('hex')}`

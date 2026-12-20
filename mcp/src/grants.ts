@@ -63,7 +63,7 @@ export async function listGrants(api: Api, privateJwk: JsonWebKey, signal?: Abor
         expiresAt: g.expires_at,
         askEveryTime: g.ask_every_time,
         commands: g.commands || [],
-        ...(typeof g.revision === 'number' ? { revision: g.revision } : {}),
+        ...(Number.isSafeInteger(g.revision) ? { revision: g.revision } : {}),
       })
     } catch {
       // Not for this key (re-keyed elsewhere): skipped, the user sees it in the extension.
@@ -418,7 +418,8 @@ export async function openGrants(
   for (const row of res.grants) {
     const grant = unique.find(g => g.itemId === row.item_id)
     if (!grant) continue
-    revisions.set(row.item_id, typeof row.revision === 'number' ? row.revision : grant.revision)
+    // Only the revision of the copy opened: never the one listed earlier (it may have changed in between).
+    revisions.set(row.item_id, Number.isSafeInteger(row.revision) ? row.revision : undefined)
     try {
       if (!row.record) throw new Error('no copy')
       const sk = VaultCrypto.b64e(await unwrap(row.wrapped_key, privateJwk))

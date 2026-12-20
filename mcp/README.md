@@ -65,7 +65,7 @@ Set up as above (`npx -y @otpilot/mcp@latest`), there's nothing to install: **re
 | `list_accounts` | The accounts it may use, by name and site |
 | `request_access(query, reason)` | Asks you for another account; you pick it in the extension |
 | `browser_login(account, url?)` | OTPilot signs in (username, password, 2FA — only on the account's own site) and returns a Playwright `storageState` file with the session. A sign-in longer than 45 s (a phone approval, a visible window waiting for you) answers `pending` with a `login_id` instead |
-| `check_browser_login(login_id)` | The result of a pending sign-in: waits up to 45 s, then `pending` again, or the session file (saved once; asking again returns the same file), or why it stopped. If the agent doesn't check within 90 s, the sign-in is abandoned and nothing is saved |
+| `check_browser_login(login_id)` | The result of a pending sign-in: waits up to 45 s, then `pending` again, or the session file (saved once; asking again returns the same file), or why it stopped. While the sign-in runs, the agent must check again within 90 s; once it finished, its result waits 2 minutes for a check. Otherwise it ends and nothing is saved. Each call waits at most 45 s, saving included |
 | `cancel_browser_login(login_id)` | Stops a pending sign-in: its browser closes and nothing is saved |
 | `run(command, env)` | Runs the command with secrets in its environment (`{ "PGPASSWORD": "Staging DB/password" }`, `…/totp` for a fresh 2FA code); output comes back with every secret removed |
 | `check_request(request_id)` | Whether you answered a request that was still waiting |

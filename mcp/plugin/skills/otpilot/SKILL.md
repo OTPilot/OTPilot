@@ -35,7 +35,7 @@ You don't have to check first: `browser_login` and `run` ask the user themselves
 ## Test or use a website
 
 1. `browser_login` with the account's name (and `url` if you need a specific page of that site). OTPilot signs in itself: username, password and the 2FA code.
-2. It returns the path of a Playwright **storageState** file (under `~/.otpilot/sessions/`). If the sign-in takes longer than 45 s (the user approving on their phone, a visible window), it answers `pending` with a `login_id` instead: call `check_browser_login` with it, and again while it says pending (within 90 s each time, or the sign-in is abandoned). That check returns the path; checking again returns the same file. Call `cancel_browser_login` if you no longer need it. One sign-in runs at a time. Continue signed in with the path:
+2. It returns the path of a Playwright **storageState** file (under `~/.otpilot/sessions/`). If the sign-in takes longer than 45 s (the user approving on their phone, a visible window), it answers `pending` with a `login_id` instead: call `check_browser_login` with it, and again while it says pending (within 90 s each time while it runs; a finished sign-in waits 2 minutes), or it ends without a session. That check returns the path; checking again returns the same file. Call `cancel_browser_login` if you no longer need it. One sign-in runs at a time. Continue signed in with the path:
 
 ```ts
 const context = await browser.newContext({ storageState: '/path/returned/by/browser_login.json' })

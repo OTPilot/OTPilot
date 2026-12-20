@@ -17,6 +17,16 @@ import { buildServer, whenIdle } from '../src/server.js'
 import { agentSessionDir } from '../src/sessionStore.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 
+/** Makes preparing the answer fail (a formatting error), for one test. */
+const redactFails = vi.hoisted(() => ({ on: false }))
+vi.mock('../src/redact.js', async real => {
+  const mod = await real<typeof import('../src/redact.js')>()
+  return { ...mod, redact: (text: string, secrets: string[]) => {
+    if (redactFails.on) throw new URIError('URI malformed')
+    return mod.redact(text, secrets)
+  } }
+})
+
 type Reply = { status?: number; body: unknown } | undefined
 /** An Api answered by an async handler, so a call can be held open. */
 class HeldApi extends Api {
@@ -31,7 +41,7 @@ class HeldApi extends Api {
   }
 }
 
-type Run = { finish(r?: Partial<LoginResult>): void; closed: boolean }
+type Run = { finish(r?: Partial<LoginResult>): void; closed: boolean; title: string }
 
 const SESSION = { cookies: [{ name: 'session', value: 'signed-in', domain: 'app.example', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' as const }], origins: [] }
 
@@ -43,41 +53,84 @@ afterEach(() => {
   homes = []
 })
 
-async function setup(opts: { revisionAtExport?: number; revokedAtExport?: boolean; expiredAtExport?: boolean; holdGrants?: () => Promise<void>; extra?: (m: string, p: string, b: any) => Reply } = {}) {
+type SetupOpts = {
+  revisionAtExport?: number
+  revokedAtExport?: boolean
+  expiredAtExport?: boolean
+  /** The grant's expiry, as the check before saving lists it. */
+  expiresAtExport?: () => string
+  /** Each access check before saving waits for this (per attempt). */
+  holdGrants?: () => Promise<void>
+  extra?: (m: string, p: string, b: any) => Reply
+  /** The revision in the list before the open / in the open / in the check before saving (null: missing). */
+  revisions?: { list?: number | null; open?: number | null; check?: number | null }
+  /** A second login, the provider ("Sign in with Google") the first may use. */
+  provider?: { revisionAtExport?: number }
+  /** A password whose value can't be URL-encoded (a lone UTF-16 surrogate). */
+  oddSecret?: boolean
+  /** The stand-in browser takes this long to close once cancelled (ms of the fake clock). */
+  closeMs?: number
+}
+
+async function setup(opts: SetupOpts = {}) {
   const home = mkdtempSync(join(tmpdir(), 'otpilot-jobs-'))
   homes.push(home)
   const agentId = 'jobs-test'
   const dir = agentSessionDir(agentId, home)
   const keys = await generateKeyPair()
-  const item = loginItem({ title: 'Acme', urls: ['app.example'], totp: undefined })
-  const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login' } })
+  const item = loginItem({ title: 'Acme', urls: ['app.example'], totp: undefined,
+    ...(opts.oddSecret ? { fields: [{ id: 'username', label: 'Username', value: 'ops@acme.io' }, { id: 'password', label: 'Password', value: 'pw-\uD800-odd' }] } : {}) })
+  const other = loginItem({ title: 'Other', urls: ['other.example'], totp: undefined })
+  const google = loginItem({ title: 'Google', urls: ['accounts.google.com'], totp: undefined })
+  const withRev = (r: any, v: number | null | undefined) => {
+    const out = { ...r }
+    if (v === null) delete out.revision
+    else if (v !== undefined) out.revision = v
+    return out
+  }
+  const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login', ...(opts.provider ? { sso: ['google'] } : {}) } })
+  const otherRow = await grantRow(other, keys.publicKey, { revision: 3 })
+  const googleRow = opts.provider ? await grantRow(google, keys.publicKey, { revision: 11 }) : null
+  const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
   const opens: any[] = []
   const uses: any[] = []
   let exporting = false
   let exportChecks = 0
   const api = new HeldApi(async (m, p, b) => {
     if (p === '/agent/grants') {
-      if (!exporting) return { body: { grants: [row] } }
+      if (!exporting) return { body: { grants: [withRev(row, opts.revisions?.list), otherRow, ...(googleRow ? [googleRow] : [])] } }
       exportChecks++
       await opts.holdGrants?.()
       if (opts.revokedAtExport) return { body: { grants: [] } }
-      return { body: { grants: [{ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}) }] } }
+      const app = withRev({ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
+      const prov = googleRow ? [{ ...googleRow, revision: opts.provider?.revisionAtExport ?? googleRow.revision }] : []
+      return { body: { grants: [app, otherRow, ...prov] } }
     }
-    if (m === 'POST' && p === '/agent/grants/open') { opens.push(b); exporting = true; return openFrom([row], b) }
+    if (m === 'POST' && p === '/agent/grants/open') {
+      opens.push(b); exporting = true
+      const r = openFrom(rows(), b) as { status?: number; body: any }
+      if (!r.status) r.body.grants = r.body.grants.map((g: any) => g.item_id === row.item_id ? withRev(g, opts.revisions?.open) : g)
+      return r
+    }
     if (m === 'POST' && p === '/agent/uses') { uses.push(b); return { body: {} } }
     if (m === 'POST' && p === '/agent/client') return { body: {} }
     return opts.extra?.(m, p, b)
   })
   const runs: Run[] = []
   const recovery: (() => Promise<string | null>)[] = []
-  const signIn = (_item: unknown, o: { signal?: AbortSignal; npmRecovery?: () => Promise<string | null> }) => new Promise<LoginResult>(resolve => {
+  const signIn = (signed: { title: string }, o: { signal?: AbortSignal; npmRecovery?: () => Promise<string | null>; sso?: { provider: string }[] }) => new Promise<LoginResult>(resolve => {
     if (o.npmRecovery) recovery.push(o.npmRecovery)
     const run: Run = {
       closed: false,
+      title: signed.title,
       finish: (r = {}) => { run.closed = true; resolve({ status: 'signed_in', url: 'https://app.example/', title: 'Acme', session: SESSION, ...r } as LoginResult) },
     }
     runs.push(run)
-    o.signal?.addEventListener('abort', () => { run.closed = true; resolve({ status: 'needs_user', url: '', title: '', cancelled: true }) }, { once: true })
+    o.signal?.addEventListener('abort', () => {
+      const close = () => { run.closed = true; resolve({ status: 'needs_user', url: '', title: '', cancelled: true }) }
+      if (opts.closeMs) setTimeout(close, opts.closeMs)
+      else close()
+    }, { once: true })
   })
   const server = buildServer({ api, creds: { apiUrl: '', agentId, name: 'Claude', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk }, sessionHome: home, signIn: signIn as any })
   const [a, b] = InMemoryTransport.createLinkedPair()
@@ -105,7 +158,19 @@ async function setup(opts: { revisionAtExport?: number; revokedAtExport?: boolea
   const started = (n = 1) => until(() => runs.length >= n, `browser started ${n} time(s)`)
   /** Until `n` checks before saving reached the API. */
   const checking = (n = 1) => until(() => exportChecks >= n, `${n} access check(s) before saving`)
-  return { server, client, call, files, runs, opens, uses, api, item, flush, started, checking, recovery }
+  return { server, client, call, files, runs, opens, uses, api, item, other, flush, until, started, checking, recovery, dir, checks: () => exportChecks }
+}
+
+/** A hold on the access check before saving: each call to `hold` waits until `release`. */
+function gate() {
+  let release!: () => void
+  let held = new Promise<void>(r => { release = r })
+  return {
+    hold: () => held,
+    release: () => release(),
+    /** From now on, checks go through. */
+    open: () => { release(); held = Promise.resolve() },
+  }
 }
 
 /** browser_login, past its 45 s: pending with a login_id. */
@@ -247,6 +312,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect((await u.call('cancel_browser_login', { login_id: id2 })).structuredContent).toMatchObject({ status: 'cancelled' })
     release()
     expect((await check).structuredContent).toMatchObject({ status: 'cancelled' })
+    await whenIdle(u.server) // the held attempt has finished too
     expect(u.files()).toHaveLength(0)
   })
 
@@ -283,19 +349,105 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(u.files()).toHaveLength(0)
   })
 
-  it('race: the 2-minute expiry doesn\'t cut a check that is already saving', async () => {
-    let release!: () => void
-    const held = new Promise<void>(r => { release = r })
-    const t = await setup({ holdGrants: () => held })
+  it('a ready result checked within 2 min, by a check shorter than 45 s, is saved', async () => {
+    const g = gate()
+    const t = await setup({ holdGrants: g.hold })
     const id = await pending(t)
     t.runs[0].finish()
     await vi.advanceTimersByTimeAsync(jobTimes.readyMs - 1_000)
     const c = t.call('check_browser_login', { login_id: id })
     await t.checking()
-    // The access check before saving takes longer than the whole 2 minutes.
-    await vi.advanceTimersByTimeAsync(jobTimes.readyMs + 5_000)
-    release()
+    await vi.advanceTimersByTimeAsync(10_000) // past the 2 minutes, well within this check's 45 s
+    g.release()
     expect((await c).structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(t.files()).toHaveLength(1)
+  })
+
+  it.each(['browser_login', 'check_browser_login'] as const)('%s: the 45 s include saving; past them the call answers pending and writes nothing, the next check saves once', async tool => {
+    const g = gate()
+    const t = await setup({ holdGrants: g.hold })
+    let first: Promise<any>
+    let id: string
+    if (tool === 'browser_login') {
+      first = t.call('browser_login', { account: 'Acme' })
+      await t.started()
+      await vi.advanceTimersByTimeAsync(40_000)
+      t.runs[0].finish()
+    } else {
+      id = await pending(t)
+      first = t.call('check_browser_login', { login_id: id })
+      await t.flush()
+      await vi.advanceTimersByTimeAsync(40_000)
+      t.runs[0].finish()
+    }
+    await t.checking()
+    await vi.advanceTimersByTimeAsync(5_000) // this call's 45 s run out while the access check is held
+    const r = await first
+    expect(r.structuredContent).toMatchObject({ status: 'pending' })
+    id ??= r.structuredContent.login_id
+    g.release() // the held check answers after the call ended: nothing is written for it
+    await t.flush()
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0)
+    g.open()
+    const again = await t.call('check_browser_login', { login_id: id! })
+    expect(again.structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(t.files()).toHaveLength(1)
+    const third = await t.call('check_browser_login', { login_id: id! })
+    expect(third.structuredContent.storage_state).toBe(again.structuredContent.storage_state)
+    expect(t.files()).toHaveLength(1)
+  })
+
+  it('a check cancelled while saving leaves another live check to save once', async () => {
+    const g = gate()
+    const t = await setup({ holdGrants: g.hold })
+    const id = await pending(t)
+    t.runs[0].finish()
+    const abort = new AbortController()
+    const a = t.call('check_browser_login', { login_id: id }, abort.signal).catch(e => e)
+    await t.checking()
+    const b = t.call('check_browser_login', { login_id: id })
+    await t.flush()
+    abort.abort()
+    await a
+    // The live check doesn't wait on the cancelled one's attempt: it checks the access itself.
+    await t.checking(2)
+    g.open()
+    const rb = await b
+    expect(rb.structuredContent).toMatchObject({ status: 'signed_in' })
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(1)
+  })
+
+  it('an answer that can\'t be prepared ends the sign-in once: no file, no retry, no orphan', async () => {
+    const t = await setup()
+    const id = await pending(t)
+    t.runs[0].finish()
+    await t.flush()
+    redactFails.on = true
+    try {
+      const [a, b] = await Promise.all([
+        t.call('check_browser_login', { login_id: id }),
+        t.call('check_browser_login', { login_id: id }),
+      ])
+      expect(a.structuredContent).toMatchObject({ status: 'failed', reason: 'session_error' })
+      expect(b.structuredContent).toEqual(a.structuredContent)
+      await vi.advanceTimersByTimeAsync(10_000)
+      const c = await t.call('check_browser_login', { login_id: id })
+      expect(c.structuredContent).toEqual(a.structuredContent)
+    } finally { redactFails.on = false }
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0)
+    expect(t.checks()).toBe(1) // never tried again
+  })
+
+  it('a password that can\'t be URL-encoded (a lone surrogate) still gives the session', async () => {
+    const t = await setup({ oddSecret: true })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish()
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'signed_in' })
     expect(t.files()).toHaveLength(1)
   })
 
@@ -313,6 +465,38 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
     expect(t.files()).toHaveLength(0)
     expect(t.uses).toEqual([{ item_id: t.item.id, action: 'login_attempt', detail: 'app.example · the access changed during sign-in' }])
+  })
+
+  it.each([
+    ['missing in the open', { revisions: { open: null } }],
+    ['missing in the check before saving', { revisions: { check: null } }],
+    ['missing everywhere', { revisions: { list: null, open: null, check: null } }],
+    ['changed between the list and the open (the check matches the list)', { revisions: { list: 7, open: 8, check: 7 } }],
+  ] as const)('a grant revision %s: no file, grant_changed', async (_name, opts) => {
+    const t = await setup(opts)
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish()
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
+    expect(t.files()).toHaveLength(0)
+  })
+
+  it('a change only in the provider\'s grant ("Sign in with Google") stops the export too', async () => {
+    const t = await setup({ provider: { revisionAtExport: 12 } })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish({ provider: 'google' })
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
+    expect(t.files()).toHaveLength(0)
+    // The same provider unchanged: saved.
+    const u = await setup({ provider: {} })
+    const ok = u.call('browser_login', { account: 'Acme' })
+    await u.started()
+    u.runs[0].finish({ provider: 'google' })
+    expect((await ok).structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(u.opens[0].item_ids).toHaveLength(2) // the login and its provider: one open, one use
   })
 
   it('opens the account once per sign-in, however many checks', async () => {
@@ -336,7 +520,10 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const id = await pending(t)
     const busy = await t.call('browser_login', { account: 'Acme' })
     expect(busy.isError).toBe(true)
-    expect(busy.structuredContent).toMatchObject({ status: 'busy', login_id: id })
+    expect(busy.structuredContent).toEqual({ status: 'busy', login_id: id }) // same account, its id already handed out
+    const other = await t.call('browser_login', { account: 'Other' })
+    expect(other.structuredContent).toEqual({ status: 'busy' }) // another account: never this sign-in's id
+    expect(other.content[0].text).not.toContain(id)
     expect(t.opens).toHaveLength(1)
     t.runs[0].finish()
     await t.call('check_browser_login', { login_id: id })
@@ -344,6 +531,199 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     await t.started(2)
     t.runs[1].finish()
     expect((await next).structuredContent).toMatchObject({ status: 'signed_in' })
+  })
+
+  it('busy before the first answer: no login_id, and cancelling the first call stops only its own sign-in', async () => {
+    const t = await setup()
+    const first = new AbortController()
+    const call1 = t.call('browser_login', { account: 'Acme' }, first.signal).catch(e => e)
+    await t.started()
+    await vi.advanceTimersByTimeAsync(5_000)
+    const same = await t.call('browser_login', { account: 'Acme' })
+    const other = await t.call('browser_login', { account: 'Other' })
+    // Before the first call handed out its id: no id to anyone, whatever the account.
+    expect(same.structuredContent).toEqual({ status: 'busy' })
+    expect(other.structuredContent).toEqual({ status: 'busy' })
+    first.abort()
+    await call1
+    await t.flush()
+    expect(t.runs[0].closed).toBe(true)
+    await whenIdle(t.server)
+    // The other account's sign-in starts on its own, and gets its own session.
+    const next = t.call('browser_login', { account: 'Other' })
+    await t.started(2)
+    expect(t.runs[1].title).toBe('Other')
+    t.runs[1].finish()
+    const r = await next
+    expect(r.structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(t.opens.map(o => o.item_ids)).toEqual([[t.item.id], [t.other.id]])
+  })
+
+  it('a sign-in whose login_id a check already holds isn\'t stopped by its first call', async () => {
+    const t = await setup()
+    const id = await pending(t)
+    const abort = new AbortController()
+    // The first call got pending; a later browser_login for the same account gets the id and is cancelled.
+    const again = t.call('browser_login', { account: 'Acme' }, abort.signal).catch(e => e)
+    await t.flush()
+    abort.abort()
+    await again
+    await t.flush()
+    expect(t.runs[0].closed).toBe(false)
+    t.runs[0].finish()
+    expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: 'signed_in' })
+  })
+
+  it('keeps the slot until the browser has closed', async () => {
+    const t = await setup({ closeMs: 4_000 })
+    const id = await pending(t)
+    await t.call('cancel_browser_login', { login_id: id })
+    await t.flush()
+    expect(t.runs[0].closed).toBe(false) // still closing
+    const meanwhile = await t.call('browser_login', { account: 'Acme' })
+    expect(meanwhile.structuredContent).toEqual({ status: 'busy' })
+    expect(t.runs).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(4_000)
+    await whenIdle(t.server)
+    expect(t.runs[0].closed).toBe(true)
+    const next = t.call('browser_login', { account: 'Acme' })
+    await t.started(2)
+    t.runs[1].finish()
+    expect((await next).structuredContent).toMatchObject({ status: 'signed_in' })
+  })
+
+  it('the 10-minute cap holds during a held access check, even if its timer is late', async () => {
+    const g = gate()
+    const t = await setup({ holdGrants: g.hold })
+    const id = await pending(t)
+    // Kept alive by checks until just before the cap.
+    for (let left = jobTimes.capMs - jobTimes.answerMs - 1_000; left > jobTimes.answerMs; left -= jobTimes.answerMs) {
+      const c = t.call('check_browser_login', { login_id: id })
+      await t.flush()
+      await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+      expect((await c).structuredContent.status).toBe('pending')
+    }
+    t.runs[0].finish()
+    const c = t.call('check_browser_login', { login_id: id })
+    await t.checking()
+    // The clock passes the cap without its timer running (a stalled event loop).
+    vi.setSystemTime(Date.now() + jobTimes.answerMs)
+    g.open()
+    const r = await c
+    expect(r.structuredContent).toMatchObject({ status: 'expired' })
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0)
+  })
+
+  it('a grant that expires while the access check is under way is not used to save', async () => {
+    const g = gate()
+    let expiry = ''
+    const t = await setup({ holdGrants: g.hold, expiresAtExport: () => expiry })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish()
+    await t.checking()
+    expiry = new Date(Date.now() + 1_000).toISOString() // listed as still valid…
+    g.release()
+    await t.until(() => true, '')
+    vi.setSystemTime(Date.now() + 2_000) // …and past by the time the answer is ready to write
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
+    expect(t.files()).toHaveLength(0)
+  })
+
+  it('the job list: a publisher that throws ends the result once (no retry loop)', async () => {
+    let calls = 0
+    const jobs = new LoginJobs<string, string>(async () => { calls++; throw new Error('broken') }, () => 'crashed')
+    const job = jobs.start(async () => ({ ready: 'r' }))
+    await job.done
+    const live = new AbortController().signal
+    expect(await jobs.wait(job.id, live, 10_000)).toEqual({ kind: 'answer', answer: 'crashed' })
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(await jobs.wait(job.id, live, 10_000)).toEqual({ kind: 'answer', answer: 'crashed' })
+    expect(calls).toBe(1)
+  })
+
+  it('the job list: a sign-in whose login_id was handed out is not abandoned', () => {
+    const jobs = new LoginJobs<string, string>(async () => {}, () => 'crashed')
+    const job = jobs.start(() => new Promise(() => {}))
+    job.delivered = true
+    jobs.abandon(job.id)
+    expect(job.state).toBe('running')
+    const fresh = new LoginJobs<string, string>(async () => {}, () => 'crashed')
+    const j2 = fresh.start(() => new Promise(() => {}))
+    fresh.abandon(j2.id)
+    expect(j2.state).toBe('cancelled')
+  })
+
+  it('the job list: closing while a ready result is being published writes nothing, even if that call stays live', async () => {
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    const written: string[] = []
+    const jobs = new LoginJobs<string, string>(async (ready, _signal, step) => {
+      await held
+      if (step.wanted()) { written.push(ready); step.commit('saved') }
+    }, () => 'crashed')
+    const job = jobs.start(async () => ({ ready: 'r' }))
+    await job.done
+    const live = new AbortController().signal // the waiting call itself stays live
+    const waiting = jobs.wait(job.id, live, 30_000)
+    await vi.advanceTimersByTimeAsync(0)
+    jobs.closeAll()
+    release()
+    await Promise.allSettled(jobs.running())
+    expect((await waiting).kind).toBe('cancelled')
+    expect(written).toEqual([])
+  })
+
+  it('credentials opened after the sign-in was cancelled start no cap and report nothing', () => {
+    const jobs = new LoginJobs<string, string>(async () => {}, () => 'crashed')
+    const job = jobs.start(() => new Promise(() => {}))
+    jobs.cancel(job.id)
+    const ended = vi.fn()
+    job.opened(ended)
+    expect(job.cap).toBeUndefined()
+    expect(job.onEnd).toBeUndefined()
+    jobs.expire(job)
+    expect(ended).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['running, nobody waiting', false],
+    ['ready, a check saving', true],
+  ] as const)('the server closing (%s) writes nothing, even when the held check answers later', async (_name, saving) => {
+    const g = gate()
+    const t = await setup({ holdGrants: g.hold })
+    const id = await pending(t)
+    let c: Promise<unknown> | undefined
+    if (saving) {
+      t.runs[0].finish()
+      c = t.call('check_browser_login', { login_id: id }).catch(e => e)
+      await t.checking()
+    }
+    await t.client.close()
+    await t.flush()
+    g.open()
+    await c
+    await whenIdle(t.server)
+    expect(t.runs[0].closed).toBe(true)
+    expect(t.files()).toHaveLength(0)
+  })
+
+  it('an answer no longer kept is "forgotten", not "expired"', async () => {
+    const t = await setup()
+    const ids: string[] = []
+    for (let i = 0; i < 12; i++) {
+      const id = await pending(t)
+      t.runs[i].finish()
+      expect((await t.call('check_browser_login', { login_id: id })).structuredContent.status).toBe('signed_in')
+      await whenIdle(t.server)
+      ids.push(id)
+    }
+    const old = await t.call('check_browser_login', { login_id: ids[0] })
+    expect(old.structuredContent).toEqual({ status: 'forgotten', login_id: ids[0] })
+    expect(old.content[0].text).not.toMatch(/no session was saved/)
+    expect((await t.call('check_browser_login', { login_id: ids[11] })).structuredContent.status).toBe('signed_in')
   })
 
   it('a login_id it never gave (or from before a restart) is unknown', async () => {
