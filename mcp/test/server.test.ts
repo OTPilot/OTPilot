@@ -366,6 +366,35 @@ describe('MCP server', () => {
     expect(opens).toHaveLength(1)
   })
 
+  it.skipIf(process.platform === 'win32')('a sign-in that ends on a site the login does not cover is recorded with its fixed reason', async ctx => {
+    try { await (await chromium.launch({ channel: 'chrome', headless: true })).close() } catch { ctx.skip() }
+    const site = createServer(async (req, res) => {
+      for await (const _ of req) { /* drain */ }
+      const port = (site.address() as { port: number }).port
+      res.setHeader('content-type', 'text/html')
+      if (req.url === '/login' && req.method === 'POST') {
+        res.writeHead(302, { location: `http://localhost:${port}/home`, 'set-cookie': 'session=1; Path=/' }); return res.end()
+      }
+      if (req.url === '/home') return res.end('<title>Home</title><h1>Dashboard</h1><a href="/logout">Sign out</a>')
+      res.end('<title>Acme</title><form method="post" action="/login"><input name="email" type="email" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"><button>Sign in</button></form>')
+    })
+    await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
+    const home = mkdtempSync(join(tmpdir(), 'otpilot-export-'))
+    vi.stubEnv('HOME', home)
+    try {
+      const port = (site.address() as { port: number }).port
+      const { call, uses } = await connect([{ item: loginItem({ title: 'Acme', urls: [`127.0.0.1:${port}/`] }) }])
+      const r = await call('browser_login', { account: 'Acme', show_browser: false })
+      expect(r.isError).toBe(true)
+      expect(uses).toMatchObject([{ action: 'login_attempt', detail: '127.0.0.1 · sign-in ended on an uncovered host' }])
+    } finally {
+      site.closeAllConnections()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   it.skipIf(process.platform === 'win32')('returns local diagnostics and progress through the MCP transport', async ctx => {
     try { await (await chromium.launch({ channel: 'chrome', headless: true })).close() } catch { ctx.skip() }
     const secretMarker = 'PRIVATE_FIXTURE_MARKER'

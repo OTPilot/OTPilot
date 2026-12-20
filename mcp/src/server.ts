@@ -54,7 +54,12 @@ function describe(g: Grant): string {
   return `- "${g.title}"${g.urls.length ? ` (${g.urls.join(', ')})` : ''}: ${bits.join('; ')}`
 }
 
-/** Why a sign-in didn't finish, as the extension's activity log shows it after the host (never a value). */
+/**
+ * Why a sign-in didn't finish, as the extension's activity log shows it after
+ * the host (never a value). Fixed sentences: the API counts each under a code
+ * (agent_use_reason in api/migrations), so a new one needs a migration too
+ * (test/loginWhy.test.ts fails without it), deployed before the MCP sends it.
+ */
 export const LOGIN_WHY: Record<LoginWhy, string> = {
   no_answer: 'the site didn\'t answer in time',
   no_form: 'no sign-in form',
@@ -71,6 +76,9 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   wrong_password: 'the site said the password is wrong',
   site_error: 'the site answered with an error',
   export_refused: 'sign-in ended on an uncovered host',
+  cancelled: 'cancelled before it finished',
+  expired: 'the agent didn\'t check back in time',
+  grant_changed: 'the access changed during sign-in',
 }
 
 /** How long browser_login waits for its use to be recorded before answering. */

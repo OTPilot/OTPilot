@@ -7,6 +7,7 @@
 <!-- Add upcoming extension changes here until 2.1.20 is published. -->
 
 - **Agent sign-in help in Activity**: when an agent can't finish a sign-in, Agents → Activity says what to do for that reason, and the page shows a generic reminder to open OTPilot (it names no site, agent or account).
+- **More sign-in reasons in Activity**: Agents → Activity explains a sign-in that ended on a site the login doesn't cover (add it to the login's websites), a recovery code the site asks for (where to save one), and a sign-in the agent cancelled, stopped waiting for, or whose access changed meanwhile (try again). Only a step the person must take on the site raises the page reminder.
 - **Agent account requests**: suggestions recognize domains inside free-text requests and match the start of meaningful words instead of arbitrary substrings. Search the vault from the request to choose another account, even when there are no suggestions.
 
 - **Recovery code button**: the login editor’s `+ Recovery code` button now matches the neighboring custom-field controls, including theme colors, hover, and keyboard focus.
@@ -35,6 +36,7 @@
 
 ### API
 
+- **Agent sign-in reasons**: daily agent usage counts (`agent_usage_daily`) get fixed codes for five more reasons a sign-in didn't finish: `recovery_code_required` (until now counted as `other`), `export_refused`, `cancelled`, `expired` and `grant_changed` (migration `0036_agent_use_reasons.sql`; uses still in the activity log that were counted as `other` move to their code). The MCP's matching sentences (`LOGIN_WHY`) ship in a later `@otpilot/mcp` release, after this API is deployed.
 - **Agent uses ran out**: a Free account that reaches its 10 agent uses in a month gets one email saying so, when they come back (the 1st, UTC) and where to upgrade (queued after the 10th use commits, at most once per UTC month).
 
 
