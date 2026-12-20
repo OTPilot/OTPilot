@@ -1,11 +1,12 @@
 # Changelog
 
+## Unreleased — v2.1.20
 
-## Unreleased
+### Extension
 
-- **TOTP veto — alternative controls**: the nearby-text check that guards against writing a TOTP into a recovery or delivery field now correctly distinguishes standalone navigation alternatives from field instructions. A link or button is skipped only when (a) it is not in an active/selected state (`aria-pressed="true"`, `aria-selected="true"`, `aria-current`, `aria-checked="true"`, or `checked`), and (b) its entire visible text exactly matches a closed, anchored list of known method-switching phrases (e.g. "Use a recovery code instead", "Text me a code", "Try another way", "Use your passkey", "More options"). Recovery/backup phrases only qualify with an explicit "instead" suffix; other-channel phrases (passkey, text, try another way…) do not require it. The match requires the full normalised text (lowercase, collapsed spaces, no trailing punctuation, ≤ 7 words) to satisfy an anchored regex; any longer, unrecognised, or active control is preserved so the downstream veto can still fire (fail closed). When a sibling contains any static (non-interactive) text node ("Enter your `<a>recovery code</a>`") the full text is returned unchanged. Siblings hidden with CSS (`display:none` / `visibility:hidden`) are skipped before reading via a `getComputedStyle` guard. The `name="sms"` identifier is also recognised as a delivery-channel signal even when no `code`/`otp`/`pin` keyword appears elsewhere in the field's hints, closing a gap where `autocomplete="one-time-code"` with `name="sms"` was incorrectly passed through.
+<!-- Add upcoming extension changes here until 2.1.20 is published. -->
 
-- **Agent sign-in feedback**: `browser_login` keeps its text and adds local structured failure diagnostics and MCP progress. OTPilot does not reopen a blocked sign-in. When the account already allows TOTP, it may open the verification options and select the authenticator app. Other verification methods remain manual. Agents → Activity gives next steps and recent interventions can show a generic reminder. Browser sessions are saved only in the private home session folder.
+- **Agent sign-in help in Activity**: when an agent can't finish a sign-in, Agents → Activity says what to do for that reason, and the page shows a generic reminder to open OTPilot (it names no site, agent or account).
 - **Agent account requests**: suggestions recognize domains inside free-text requests and match the start of meaningful words instead of arbitrary substrings. Search the vault from the request to choose another account, even when there are no suggestions.
 
 - **Recovery code button**: the login editor’s `+ Recovery code` button now matches the neighboring custom-field controls, including theme colors, hover, and keyboard focus.
@@ -56,6 +57,13 @@
 ### Web
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
+
+### MCP (`@otpilot/mcp` 0.3.17)
+
+- **Clearer sign-in results.** When `browser_login` can't finish, it returns structured details next to its text (`stage`, `reason`, `duration_ms`, `visible_state`, `suggestion`) and sends MCP progress notifications during long waits. Steps that need a person (a code sent by email or SMS, a passkey, a captcha, a provider consent screen) are reported right away instead of after a long wait.
+- **Authenticator app.** When the account allows its 2FA code, OTPilot may open the site's verification options and pick the authenticator app, also on a sign-in provider's pages and again on the site's own 2FA step after it. It never picks SMS, email, push, recovery codes or passkeys, and never types the 2FA code into a field meant for a code sent elsewhere or for a recovery code. A link such as "Use a recovery code instead" next to the code field doesn't stop it.
+- **Local sites and username fields.** A saved `localhost:<port>` address without a scheme opens over http (other hosts stay https). The username is never typed into a button or a hidden field.
+- **Sessions stay contained.** Sessions are saved only in a private per-agent folder under `~/.otpilot/sessions` (with a `.gitignore`), never in the working folder, and expire after 1 hour. A call that is cancelled, or whose client goes away, saves nothing. The saved session holds only the cookies and storage of the sites the login covers; a sign-in that ends on a site the login doesn't cover saves nothing and says which site to add. `disconnect` removes that agent's sessions. Deleting a session file doesn't sign out of the site.
 
 ### MCP (`@otpilot/mcp` 0.3.16)
 
