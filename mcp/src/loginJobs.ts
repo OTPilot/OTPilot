@@ -200,6 +200,12 @@ export class LoginJobs<A, R> {
     const call = anySignal(signal, budget.signal)
     /** No time left for this call: by its signal, or by the clock (a late timer doesn't extend it). */
     const over = (needMs = 0) => call.aborted || Date.now() + needMs >= deadline
+    /**
+     * When this call stops waiting for a result it doesn't have yet: a write
+     * (its own or another call's) may block everything for `writeMs`, so the
+     * call answers pending before any write could hold it past its deadline.
+     */
+    const giveUpAt = deadline - jobTimes.writeMs
     job.waiters++
     this.schedule(job)
     if (watch) { job.watchers.add(watch); watch(job.stage, job.step) }
@@ -217,23 +223,27 @@ export class LoginJobs<A, R> {
     }).finally(() => { clearTimeout(timer); timer = undefined; wake = () => {} })
     try {
       for (;;) {
+        // The deadline first: an answer that came after it (a write that ran
+        // long) is the next check's.
+        if (over()) return { kind: 'pending', id }
         if (job.overdue()) this.expire(job)
         if (job.state === 'done') return { kind: 'answer', answer: job.answer as A }
         if (job.state === 'cancelled' || job.state === 'expired') return { kind: job.state, id }
-        if (over()) return { kind: 'pending', id }
+        // Not enough time left for any write to end before the deadline.
+        if (over(jobTimes.writeMs)) return { kind: 'pending', id }
         if (job.state === 'ready' && job.retryAt <= Date.now()) {
-          // Join the attempt under way while its call is live; otherwise this
-          // call publishes, if it has time left to write.
+          // Join the attempt under way while its call has time left to write;
+          // otherwise this call publishes.
           let attempt = job.attempt
           if (!attempt || attempt.signal.aborted || Date.now() + jobTimes.writeMs >= attempt.deadline) {
-            if (over(jobTimes.writeMs)) return { kind: 'pending', id }
             attempt = this.attemptFor(job, call, deadline)
           }
           const settled = attempt.promise.then(() => {})
-          await Promise.race([settled, nap(Number.POSITIVE_INFINITY, attempt.signal)])
+          // Joined or its own, this call still gives up on time.
+          await Promise.race([settled, nap(giveUpAt, attempt.signal)])
           continue
         }
-        await nap(job.state === 'ready' ? job.retryAt : deadline)
+        await nap(job.state === 'ready' ? Math.min(job.retryAt, giveUpAt) : giveUpAt)
       }
     } finally {
       // This call's attempt, if any, stops now (its GET too); a waiter joining it starts its own.

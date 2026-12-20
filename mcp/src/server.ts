@@ -53,6 +53,8 @@ type Ctx = {
   signIn?: typeof browserLogin
   /** Replaces the session folder lookup (tests only; on Windows it runs PowerShell, synchronously). */
   sessionDir?: typeof agentSessionDir
+  /** Replaces the session write (tests only; on Windows it runs PowerShell, synchronously). */
+  writeSession?: typeof writeSessionAtomic
 }
 
 /**
@@ -432,11 +434,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     let body: (path: string) => Answer
     try {
       const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString()
-      const [head, middle, tail] = [
-        'Signed in to the website.\nSession: ',
-        '\nThe session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.\nLoad it with Playwright: browser.newContext({ storageState: ',
-        ` })${ready.note ? `\n${ready.note}` : ''}`,
-      ].map(part => redact(part, ready.secrets))
+      // OTPilot's own text holds no value; only the site's note is redacted.
+      const head = 'Signed in to the website.\nSession: '
+      const middle = '\nThe session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.\nLoad it with Playwright: browser.newContext({ storageState: '
+      const tail = ` })${ready.note ? `\n${redact(ready.note, ready.secrets)}` : ''}`
       body = path => ({ ...text(`${head}${path}${middle}${JSON.stringify(path)}${tail}`),
         structuredContent: { status: 'signed_in', storage_state: path, expires_at: expiresAt } })
       body('')
@@ -451,7 +452,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     if (!step.wanted(jobTimes.writeMs)) return
     if (!unchanged()) return changed()
     let sessionPath: string
-    try { sessionPath = writeSessionAtomic(ready.outDir, ready.session) } catch {
+    try { sessionPath = (ctx.writeSession ?? writeSessionAtomic)(ready.outDir, ready.session) } catch {
       step.commit(status({ ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))
       return
     }

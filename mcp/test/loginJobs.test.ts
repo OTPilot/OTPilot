@@ -14,7 +14,7 @@ import type { LoginResult } from '../src/browser.js'
 import { generateKeyPair } from '../src/ecies.js'
 import { jobTimes, LoginJobs } from '../src/loginJobs.js'
 import { buildServer, whenIdle } from '../src/server.js'
-import { agentSessionDir } from '../src/sessionStore.js'
+import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 
 /** Makes preparing the answer fail (a formatting error), for one test. */
@@ -79,6 +79,10 @@ type SetupOpts = {
   slowDirMs?: number
   /** Sees every access-check request's signal before saving. */
   onCheckSignal?: (s: AbortSignal | undefined) => void
+  /** Holds the n-th access check before saving (0-based) until its gate opens; the others answer at once. */
+  holdCheck?: (n: number) => Promise<void> | undefined
+  /** Runs right before each session write, synchronously (a blocking write: PowerShell on Windows). */
+  onWrite?: () => void
 }
 
 async function setup(opts: SetupOpts = {}) {
@@ -111,6 +115,7 @@ async function setup(opts: SetupOpts = {}) {
       if (!exporting) return { body: { grants: [withRev(row, opts.revisions?.list), otherRow, ...(googleRow ? [googleRow] : [])] } }
       exportChecks++
       opts.onCheckSignal?.(signal)
+      await opts.holdCheck?.(exportChecks - 1)
       await opts.holdGrants?.()
       if (opts.revokedAtExport) return { body: { grants: [] } }
       const app = withRev({ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
@@ -144,6 +149,7 @@ async function setup(opts: SetupOpts = {}) {
     }, { once: true })
   })
   const server = buildServer({ api, creds: { apiUrl: '', agentId, name: 'Claude', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk }, sessionHome: home, signIn: signIn as any,
+    ...(opts.onWrite ? { writeSession: (d: string, st: unknown) => { opts.onWrite!(); return writeSessionAtomic(d, st) } } : {}),
     ...(opts.slowDirMs ? { sessionDir: (id: string, h?: string) => { vi.setSystemTime(Date.now() + opts.slowDirMs!); return agentSessionDir(id, h) } } : {}) })
   const [a, b] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'test', version: '1' })
@@ -434,7 +440,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
   it('an answer that can\'t be prepared ends the sign-in once: no file, no retry, no orphan', async () => {
     const t = await setup()
     const id = await pending(t)
-    t.runs[0].finish()
+    t.runs[0].finish({ note: 'The site showed a notice.' }) // a note: redacted while the answer is prepared
     await t.flush()
     redactFails.on = true
     try {
@@ -457,7 +463,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const t = await setup({ oddSecret: true })
     const call = t.call('browser_login', { account: 'Acme' })
     await t.started()
-    t.runs[0].finish()
+    t.runs[0].finish({ note: 'The site showed a notice.' }) // the note is redacted with that password
     const r = await call
     expect(r.structuredContent).toMatchObject({ status: 'signed_in' })
     expect(t.files()).toHaveLength(1)
@@ -603,8 +609,9 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     t.runs[0].finish()
     const c = t.call('check_browser_login', { login_id: id })
     await t.checking()
-    // The clock passes the cap without its timer running (a stalled event loop).
-    vi.setSystemTime(Date.now() + jobTimes.answerMs)
+    // The clock passes the cap without its timer running (a stalled event
+    // loop), still within this check's own 45 s.
+    vi.setSystemTime(Date.now() + 20_000)
     g.open()
     const r = await c
     expect(r.structuredContent).toMatchObject({ status: 'expired' })
@@ -618,7 +625,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const t = await setup({ holdGrants: g.hold, expiresAtExport: () => expiry })
     const call = t.call('browser_login', { account: 'Acme' })
     await t.started()
-    t.runs[0].finish()
+    t.runs[0].finish({ note: 'The site showed a notice.' })
     await t.checking()
     expiry = new Date(Date.now() + 1_000).toISOString() // listed as still valid…
     // …and past by the time the file would be written: the clock moves while
@@ -701,6 +708,72 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
       expect(r.content[0].text).toContain(`storageState: ${JSON.stringify(path)} })`)
       expect(r.content[0].text).not.toContain('\u0000')
     }
+  })
+
+  it('a check taking over another\'s save never holds the earlier one past its 45 s (a blocking write)', async () => {
+    const writeMs = jobTimes.writeMs
+    jobTimes.writeMs = 15_000 // as on Windows, where the write blocks everything
+    const g = gate()
+    const answered: { who: string; at: number; status: string }[] = []
+    let writeAt = -1
+    const t = await setup({
+      holdCheck: n => (n === 0 ? g.hold() : undefined), // A's access check hangs; B's answers at once
+      onWrite: () => { writeAt = Date.now(); vi.setSystemTime(Date.now() + 2_000) }, // a 2 s synchronous write
+    })
+    try {
+      const id = await pending(t)
+      t.runs[0].finish()
+      const start = Date.now()
+      const a = t.call('check_browser_login', { login_id: id }).then(r => { answered.push({ who: 'A', at: Date.now(), status: r.structuredContent.status }); return r })
+      await t.checking()
+      await vi.advanceTimersByTimeAsync(31_000) // A has 14 s left: less than a write may take, so B takes over the save
+      const b = t.call('check_browser_login', { login_id: id }).then(r => { answered.push({ who: 'B', at: Date.now(), status: r.structuredContent.status }); return r })
+      // Time goes on (in steps, as timers fire) until both have answered.
+      for (let i = 0; i < 60 && answered.length < 2; i++) { await t.flush(); await vi.advanceTimersByTimeAsync(1_000) }
+      const rb = await b
+      const ra = await a
+      expect(ra.structuredContent.status).toBe('pending')
+      const atA = answered.find(x => x.who === 'A')!.at
+      expect(atA - start).toBeLessThanOrEqual(jobTimes.answerMs) // within its own 45 s…
+      expect(writeAt).toBeGreaterThanOrEqual(0)
+      expect(atA).toBeLessThanOrEqual(writeAt) // …answered before B's write started
+      expect(rb.structuredContent).toMatchObject({ status: 'signed_in' })
+      expect(t.files()).toHaveLength(1)
+      const uses = t.uses.length
+      g.open() // A's access check answers late: nothing more is written or recorded
+      await whenIdle(t.server)
+      expect(t.files()).toHaveLength(1)
+      expect(t.uses).toHaveLength(uses)
+      expect((await t.call('check_browser_login', { login_id: id })).structuredContent.storage_state).toBe(rb.structuredContent.storage_state)
+    } finally { jobTimes.writeMs = writeMs }
+  })
+
+  it('the job list: an answer that arrives after the call\'s deadline is the next check\'s', async () => {
+    let finish!: () => void
+    const jobs = new LoginJobs<string, string>(async () => {}, () => 'crashed')
+    const job = jobs.start(() => new Promise(r => { finish = () => r({ answer: 'done' }) }))
+    const waiting = jobs.wait(job.id, new AbortController().signal, Date.now() + 10_000)
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(Date.now() + 11_000) // past this call's deadline, its timer not run yet
+    finish()
+    expect(await waiting).toEqual({ kind: 'pending', id: job.id })
+    expect(await jobs.wait(job.id, new AbortController().signal, Date.now() + 10_000)).toEqual({ kind: 'answer', answer: 'done' })
+  })
+
+  it('a short secret (a one-letter username) never alters OTPilot\'s own text', async () => {
+    const t = await setup({ username: 'a' })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish({ note: 'Note: a page asked again.' })
+    const r = await call
+    const path = r.structuredContent.storage_state as string
+    expect(r.content[0].text).toBe([
+      'Signed in to the website.',
+      `Session: ${path}`,
+      'The session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.',
+      `Load it with Playwright: browser.newContext({ storageState: ${JSON.stringify(path)} })`,
+      'Note: [REDACTED] p[REDACTED]ge [REDACTED]sked [REDACTED]g[REDACTED]in.', // only the site's note is redacted
+    ].join('\n'))
   })
 
   it('cancel_browser_login cuts the access check a save is waiting on', async () => {
