@@ -1,14 +1,17 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Api } from '../src/api.js'
 import { generateKeyPair } from '../src/ecies.js'
-import { loadGrants, MAX_OPEN_ITEMS, MAX_PENDING_REQUESTS, openGrants, openRetry, PendingApproval, pollEvery, type Grant } from '../src/grants.js'
+import { loadGrants, MAX_OPEN_ITEMS, MAX_PENDING_REQUESTS, openGrants, openRetry, PendingApproval, pollEvery, type Approvals, type Grant } from '../src/grants.js'
 import { FakeApi, grantRow, loginItem, openFrom } from './helpers.js'
 
 beforeAll(() => { openRetry.ms = 1; pollEvery.ms = 1 })
 
+/** One server's approvals still waiting (each server keeps its own). */
+const waiting: Approvals = new Map()
+
 /** One account's values for one tool call (what browser_login does). */
 const openItem = (api: Api, jwk: JsonWebKey, grant: Grant, tool: 'run' | 'browser_login', reason: string, waitMs: number) =>
-  openGrants(api, jwk, [grant], tool, reason, undefined, waitMs).then(r => r.items.get(grant.itemId)!)
+  openGrants(api, jwk, [grant], tool, reason, undefined, waitMs, undefined, waiting).then(r => r.items.get(grant.itemId)!)
 
 describe('ask every time', () => {
   it('an approval given after the wait timed out is used once by the retry, then asked again', async () => {
@@ -179,7 +182,7 @@ describe('opening copies', () => {
 
   it('opens every account of a call in one request, exactly those', async () => {
     const { keys, api, grants, opens } = await setup()
-    const { items } = await openGrants(api, keys.privateJwk, [grants[1], grants[0], grants[1]], 'run', 'deploy', 'u-1')
+    const { items } = await openGrants(api, keys.privateJwk, [grants[1], grants[0], grants[1]], 'run', 'deploy', 'u-1', undefined, undefined, waiting)
     expect(opens).toEqual([{ use_id: 'u-1', tool: 'run', item_ids: [grants[1].itemId, grants[0].itemId] }])
     expect([...items.values()].map(i => i.title).sort()).toEqual(['Prod', 'Staging'])
   })
@@ -193,7 +196,7 @@ describe('opening copies', () => {
       if (n === 2) return { status: 503, body: { error: 'unavailable' } }
       return openFrom(rows, b)
     })
-    const { items } = await openGrants(api, keys.privateJwk, [grants[0]], 'browser_login', '')
+    const { items } = await openGrants(api, keys.privateJwk, [grants[0]], 'browser_login', '', undefined, undefined, undefined, waiting)
     expect(items.get(grants[0].itemId)?.title).toBe('Staging')
     expect(opens).toHaveLength(3)
     expect(new Set(opens.map(o => o.use_id)).size).toBe(1)
@@ -202,12 +205,12 @@ describe('opening copies', () => {
   it('a refusal is not retried, and names the account', async () => {
     const { keys, api, grants, opens, answer } = await setup()
     answer(b => ({ status: 404, body: { error: 'not allowed', code: 'not_granted', item_ids: [b.item_ids[1]] } }))
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', '')).rejects.toThrow(/^"Prod" is no longer allowed/)
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', '', undefined, undefined, undefined, waiting)).rejects.toThrow(/^"Prod" is no longer allowed/)
     // An API without the endpoint yet.
     answer(() => ({ status: 404, body: { error: 'not found' } }))
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', '')).rejects.toThrow(/doesn't support this version of the MCP yet/)
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', '', undefined, undefined, undefined, waiting)).rejects.toThrow(/doesn't support this version of the MCP yet/)
     answer(() => ({ status: 402, body: { error: 'used up', code: 'agent_uses_exhausted' } }))
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', '')).rejects.toMatchObject({ status: 402, code: 'agent_uses_exhausted' })
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', '', undefined, undefined, undefined, waiting)).rejects.toMatchObject({ status: 402, code: 'agent_uses_exhausted' })
     expect(opens).toHaveLength(3)
   })
 
@@ -226,7 +229,7 @@ describe('opening copies', () => {
       return undefined
     })
     const grants = await loadGrants(api, keys.privateJwk)
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', undefined, 50)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', undefined, 50, undefined, waiting)
     expect(asked).toEqual(grants.map(g => g.itemId))
     expect(opens).toHaveLength(1)
     expect(r.items.size).toBe(2)
@@ -292,7 +295,7 @@ describe('ask every time, several accounts in one call', () => {
     const { keys, api, grants, s } = await setup()
     s.answerAfter = { [grants[0].itemId]: 1, [grants[1].itemId]: 3, [grants[2].itemId]: 5 }
     api.calls.length = 0
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-1', 5_000)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-1', 5_000, undefined, waiting)
     // The three requests before any check of one.
     expect(api.calls.slice(0, 3)).toEqual(Array(3).fill('POST /agent/requests'))
     expect(api.calls.slice(3).every(c => c !== 'POST /agent/requests')).toBe(true)
@@ -305,7 +308,7 @@ describe('ask every time, several accounts in one call', () => {
   it('an approval that ran out before the open: only that one is asked again, the others kept, one use', async () => {
     const { keys, api, grants, s, expire } = await setup()
     s.beforeOpen = n => { if (n === 1) expire(grants[0].itemId) }
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-2', 5_000)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-2', 5_000, undefined, waiting)
     expect(s.asked).toEqual([...grants.map(g => g.itemId), grants[0].itemId])
     expect(s.opens).toHaveLength(2)
     expect(s.opens.every(o => o.use_id === 'u-2')).toBe(true)
@@ -313,7 +316,7 @@ describe('ask every time, several accounts in one call', () => {
     expect(r.items.size).toBe(3)
     // Spent: the next call asks for all three again.
     s.beforeOpen = () => {}
-    await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-3', 5_000)
+    await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-3', 5_000, undefined, waiting)
     expect(s.asked).toHaveLength(7)
     expect(s.uses).toBe(2)
   })
@@ -321,11 +324,11 @@ describe('ask every time, several accounts in one call', () => {
   it('runs out again: fails, keeps the valid approvals, and the retry asks only for the expired one', async () => {
     const { keys, api, grants, s, expire } = await setup()
     s.beforeOpen = n => { if (n <= 2) expire(grants[0].itemId) }
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-4', 5_000))
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-4', 5_000, undefined, waiting))
       .rejects.toThrow(/approval to use "Bank" expired before it was used\. Try again\./)
     expect(s.asked).toEqual([...grants.map(g => g.itemId), grants[0].itemId])
     expect(s.uses).toBe(0)
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-5', 5_000)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-5', 5_000, undefined, waiting)
     expect(s.asked).toEqual([...grants.map(g => g.itemId), grants[0].itemId, grants[0].itemId])
     expect(r.items.size).toBe(3)
     expect(s.uses).toBe(1)
@@ -334,10 +337,10 @@ describe('ask every time, several accounts in one call', () => {
   it('nothing answered in time: PendingApproval, and the retry finishes the same requests', async () => {
     const { keys, api, grants, s } = await setup()
     s.answerAfter = Object.fromEntries(grants.map(g => [g.itemId, Infinity]))
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-6', 30)).rejects.toBeInstanceOf(PendingApproval)
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-6', 30, undefined, waiting)).rejects.toBeInstanceOf(PendingApproval)
     expect(s.asked).toHaveLength(3)
     for (const r of s.requests.values()) { r.status = 'allowed'; r.released = true }
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-7', 30)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-7', 30, undefined, waiting)
     expect(r.items.size).toBe(3)
     expect(s.asked).toHaveLength(3)
     expect(s.opens).toHaveLength(1)
@@ -347,12 +350,12 @@ describe('ask every time, several accounts in one call', () => {
     const { keys, api, grants, s } = await setup()
     s.answerAfter = { [grants[1].itemId]: Infinity }
     const broker = () => [...s.requests.values()].find(r => r.item === grants[1].itemId && r.status === 'pending')!
-    const run = openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-8', 5_000)
+    const run = openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-8', 5_000, undefined, waiting)
     await new Promise(r => setTimeout(r, 20))
     broker().status = 'denied'
     await expect(run).rejects.toThrow(/denied using "Broker"/)
     s.answerAfter = {}
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-9', 5_000)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-9', 5_000, undefined, waiting)
     expect(r.items.size).toBe(3)
     expect(s.asked.filter(id => id === grants[1].itemId)).toHaveLength(2)
     expect(s.asked.filter(id => id !== grants[1].itemId)).toHaveLength(2)
@@ -361,7 +364,7 @@ describe('ask every time, several accounts in one call', () => {
   it('more accounts than the server lets wait at once: refused before asking anyone or opening', async () => {
     const { keys, api, grants, s } = await setup(MAX_PENDING_REQUESTS + 1)
     api.calls.length = 0
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-10', 5_000))
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-10', 5_000, undefined, waiting))
       .rejects.toThrow(`This command needs approval for 11 "ask every time" accounts; the most one call can ask for is 10. Split it into smaller commands`)
     expect(s.asked).toHaveLength(0)
     expect(api.calls.filter(c => c === 'POST /agent/requests')).toHaveLength(0)
@@ -377,7 +380,7 @@ describe('ask every time, several accounts in one call', () => {
     const { keys, api, grants: all, s } = await setup(MAX_OPEN_ITEMS + 1, true)
     const grants = all
     api.calls.length = 0
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-20', 5_000))
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-20', 5_000, undefined, waiting))
       .rejects.toThrow('This command uses 21 accounts; one call can use at most 20. Split it into smaller commands.')
     expect(api.calls.filter(c => c === 'POST /agent/requests')).toHaveLength(0)
     expect(s.asked).toHaveLength(0)
@@ -392,7 +395,7 @@ describe('ask every time, several accounts in one call', () => {
     const { keys, api, grants, s } = await setup()
     s.onAsk = n => (n === 3 ? 429 : undefined)
     s.answerAfter = Object.fromEntries(grants.map(g => [g.itemId, Infinity]))
-    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-12', 5_000))
+    await expect(openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-12', 5_000, undefined, waiting))
       .rejects.toThrow(/Too many approval requests from this agent are already waiting for the user \(at most 10 at a time\)/)
     expect(s.asked).toEqual([grants[0].itemId, grants[1].itemId])
     expect(s.opens).toHaveLength(0)
@@ -400,7 +403,7 @@ describe('ask every time, several accounts in one call', () => {
     // Released, not left busy: the retry claims the two waiting requests and asks only for the third.
     s.onAsk = () => {}
     s.answerAfter = {}
-    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-13', 5_000)
+    const r = await openGrants(api, keys.privateJwk, grants, 'run', 'pay', 'u-13', 5_000, undefined, waiting)
     expect(s.asked).toEqual(grants.map(g => g.itemId))
     expect(r.items.size).toBe(3)
     expect(s.opens).toHaveLength(1)

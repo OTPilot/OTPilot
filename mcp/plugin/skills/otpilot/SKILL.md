@@ -35,7 +35,7 @@ You don't have to check first: `browser_login` and `run` ask the user themselves
 ## Test or use a website
 
 1. `browser_login` with the account's name (and `url` if you need a specific page of that site). OTPilot signs in itself: username, password and the 2FA code.
-2. It returns the path of a Playwright **storageState** file (under `~/.otpilot/sessions/`). Continue signed in with it:
+2. It returns the path of a Playwright **storageState** file (under `~/.otpilot/sessions/`). If the sign-in takes longer than 45 s (the user approving on their phone, a visible window), it answers `pending` with a `login_id` instead: call `check_browser_login` with it, and again while it says pending (within 90 s each time while it runs; a finished sign-in waits 2 minutes), or it ends without a session. That check returns the path; checking again returns the same file. Call `cancel_browser_login` if you no longer need it. One sign-in runs at a time. Continue signed in with the path:
 
 ```ts
 const context = await browser.newContext({ storageState: '/path/returned/by/browser_login.json' })
@@ -70,7 +70,7 @@ Recipes:
 
 When a tool answers **"Waiting for approval"**, tell the user plainly: *"I need access to X — approve it in the OTPilot extension (Agents)."* Then call the tool again, or `check_request` with the request id. If the user denies, don't ask again for the same thing.
 
-On the Free plan each `browser_login` or `run` call is one of 10 uses a month; when a tool says they're used up, give the user its message as is, with the link, and don't call those tools again before the date it names.
+On the Free plan each `browser_login` or `run` call is one of 10 uses a month (checking or cancelling a sign-in is free); when a tool says they're used up, give the user its message as is, with the link, and don't call those tools again before the date it names.
 
 A `run` with a wrong field name still counts as a use (it can only be checked once the account is open), so use the field names the user gave you.
 
