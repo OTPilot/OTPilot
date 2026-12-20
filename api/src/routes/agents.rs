@@ -2496,6 +2496,135 @@ mod tests {
         assert_eq!(grants["mcp_latest"], json!("0.3.11"));
     }
 
+    /// Each fixed sentence of the MCP's LOGIN_WHY (mcp/src/server.ts) and its code.
+    const LOGIN_WHY_CODES: &[(&str, &str)] = &[
+        ("the site didn't answer in time", "no_answer"),
+        ("no sign-in form", "no_form"),
+        ("bot check", "bot_check"),
+        ("2FA step it can't fill", "2fa_step"),
+        ("no 2FA code allowed", "no_2fa_code"),
+        ("only the 2FA code allowed", "password_not_allowed"),
+        ("still asking (wrong password?)", "still_asking"),
+        ("window closed", "window_closed"),
+        ("stopped at the sign-in provider", "sso_step"),
+        ("the site sent a code by email or SMS", "code_sent"),
+        ("the site limited sign-ins for now", "limited"),
+        ("the site said the password is wrong", "wrong_password"),
+        ("the site answered with an error", "site_error"),
+        (
+            "the site asks for a recovery code",
+            "recovery_code_required",
+        ),
+        ("sign-in ended on an uncovered host", "export_refused"),
+        ("cancelled before it finished", "cancelled"),
+        ("the agent didn't check back in time", "expired"),
+        ("the access changed during sign-in", "grant_changed"),
+    ];
+
+    #[tokio::test]
+    async fn every_login_why_sentence_is_counted_under_its_code() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        let unknown = [
+            "a.example · a sentence no MCP sends",
+            // Only the exact sentence counts, never a variant of it.
+            "a.example · The site asks for a recovery code",
+            "a.example · cancelled",
+        ];
+        let details = LOGIN_WHY_CODES
+            .iter()
+            .map(|(s, _)| format!("a.example · {s}"))
+            .chain(unknown.iter().map(|s| s.to_string()))
+            .chain(["a.example".to_string()]);
+        for detail in details {
+            let (s, _) = mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/uses",
+                Some(json!({ "action": "login_attempt", "detail": detail })),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{detail}");
+        }
+        let rows: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT reason, uses FROM agent_usage_daily WHERE agent_id = $1 AND action = 'login_attempt' ORDER BY reason",
+        )
+        .bind(agent)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        let mut expected: Vec<(String, i32)> = LOGIN_WHY_CODES
+            .iter()
+            .map(|(_, code)| (code.to_string(), 1))
+            .chain([
+                ("other".into(), unknown.len() as i32),
+                ("unknown".into(), 1),
+            ])
+            .collect();
+        expected.sort();
+        assert_eq!(rows, expected);
+    }
+
+    #[tokio::test]
+    async fn uses_counted_as_other_before_their_code_existed_are_moved_to_it() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        for detail in [
+            "a.example · the site asks for a recovery code",
+            "a.example · the site asks for a recovery code",
+            "a.example · sign-in ended on an uncovered host",
+            "a.example · a sentence no MCP sends",
+        ] {
+            let (s, _) = mcp(
+                &app,
+                &token,
+                Method::POST,
+                "/agent/uses",
+                Some(json!({ "action": "login_attempt", "detail": detail })),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK);
+        }
+        // As an API without these codes counted them: all four under 'other'.
+        sqlx::query("DELETE FROM agent_usage_daily WHERE agent_id = $1")
+            .bind(agent)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO agent_usage_daily (agent_id, day, action, reason, uses) VALUES ($1, (NOW() AT TIME ZONE 'UTC')::date, 'login_attempt', 'other', 4)")
+            .bind(agent)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        // The migration again, on that state: it moves them to their codes.
+        let mut tx = db.pool.begin().await.unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0036_agent_use_reasons.sql"))
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let rows: Vec<(String, i32)> = sqlx::query_as(
+            "SELECT reason, uses FROM agent_usage_daily WHERE agent_id = $1 ORDER BY reason",
+        )
+        .bind(agent)
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("export_refused".into(), 1),
+                ("other".into(), 1),
+                ("recovery_code_required".into(), 2),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn a_session_and_its_errors_are_kept_for_support() {
         let db = test_db().await;
