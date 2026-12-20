@@ -299,6 +299,9 @@ describe('MCP server', () => {
     const first: any = await c.callTool({ name: 'run', arguments: { command: 'echo "$T"', env: { T: 'github/password' } } }).finally(() => { wait.ms = 90_000 })
     expect(first.isError).toBe(true)
     expect(first.content[0].text).toMatch(/Waiting for approval: access to "github"/)
+    // What to do next: check the request, not call the tool again.
+    expect(first.content[0].text).toMatch(/Call check_request with request_id 00000000-0000-4000-8000-00000000000b to see the answer; don't call this tool again until it says allowed\./)
+    expect(first.content[0].text).not.toMatch(/then try again/)
     expect(asked).toEqual([{ query: 'github', tool: 'run', reason: 'run: needs the password of "github", which it isn\'t allowed to use.' }])
     status = 'allowed'
     const again: any = await c.callTool({ name: 'run', arguments: { command: 'echo "$T"', env: { T: 'github/password' } } })
@@ -498,8 +501,8 @@ describe('MCP server', () => {
         } else {
           const browserFailed = origin === 'browser'
           expect(r).toMatchObject({ isError: true, content: [{ type: 'text', text: browserFailed
-            ? 'Could not finish signing in: the browser encountered an error.'
-            : 'Could not finish signing in: OTPilot encountered an unexpected error before opening the browser.' }],
+            ? 'Could not finish signing in: the browser encountered an error.\n[stage=open_page reason=browser_error visible_state=unknown] Next: Check the browser and the saved site. Do not retry automatically.'
+            : 'Could not finish signing in: OTPilot encountered an unexpected error before opening the browser.\n[stage=approval reason=approval_not_completed visible_state=unknown] Next: Check the account and any pending permission in OTPilot. Only proceed with the user’s approval.' }],
           structuredContent: { stage: browserFailed ? 'open_page' : 'approval', reason: browserFailed ? 'browser_error' : 'approval_not_completed' } })
           await expect.poll(() => events).toEqual([{ kind: 'error', tool: 'browser_login', detail: browserFailed ? 'page.goto' : 'TypeError' }])
         }

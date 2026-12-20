@@ -42,7 +42,7 @@ type GrantRow = {
 /** Thrown while the user hasn't answered: the agent tells them to. */
 export class PendingApproval extends Error {
   constructor(public requestId: string, what: string) {
-    super(`Waiting for approval: ${what}. Ask the user to open the OTPilot extension (Agents) and approve it, then try again.`)
+    super(`Waiting for approval: ${what}. Ask the user to open the OTPilot extension (Agents) and approve it.`)
   }
 }
 
