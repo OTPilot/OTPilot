@@ -14,11 +14,7 @@
  *   - every SESSION_CLEANUP_INTERVAL_MS (10 min) while serve() runs
  *   - before each write (purgeExpired)
  *
- * Security invariant: every mutable operation (write, purge, retire) first
- * revalidates the directory chain from the home root to the target directory,
- * refusing any symlink in any component. This prevents an adversary who
- * replaces one directory component with a symlink from redirecting operations
- * to a directory outside the store.
+ * Validate the session directory chain before writes and cleanup.
  */
 
 import {
@@ -38,7 +34,7 @@ import {
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { windowsSessionFiles } from './windowsSessionFiles.js'
 
 export { NoSessionDir } from './sessionFiles.js'
@@ -113,15 +109,39 @@ function homeFromDir(dir: string): string | null {
 }
 
 /**
- * Revalidate the chain for a directory, deriving home from the path structure.
- * On POSIX only. Returns false if the path structure doesn't match the store layout.
+ * Windows: every component from the home root to `dir` must be an ordinary
+ * directory (no junction, symlink or other reparse point) whose real path is
+ * the expected one.
  */
-function revalidateChainFromDir(dir: string): boolean {
-  if (process.platform === 'win32') return true // Windows: PS handles validation
+function windowsChain(dir: string, home: string): void {
+  const parts = relative(resolve(home), resolve(dir)).split(sep).filter(Boolean)
+  if (!parts.length || parts.includes('..')) throw new NoSessionDir()
+  // The trust root is the home folder as the system resolves it; below it,
+  // each component must be an ordinary directory that resolves to itself.
+  let real = realpathSync.native(home)
+  if (!lstatSync(real).isDirectory()) throw new NoSessionDir()
+  for (const part of parts) {
+    const path = join(real, part)
+    const st = lstatSync(path)
+    if (!st.isDirectory() || st.isSymbolicLink()) throw new NoSessionDir()
+    if (realpathSync.native(path).toLowerCase() !== path.toLowerCase()) throw new NoSessionDir()
+    real = path
+  }
+}
+
+/**
+ * Validate the chain from the home root to `dir` (`sessions/` or
+ * `sessions/<agentId>/`), on every platform. False when the path doesn't have
+ * the store's layout or a component isn't what it should be.
+ */
+function validStoreChain(dir: string): boolean {
   const home = homeFromDir(dir)
   if (!home) return false
-  revalidateChain(dir, home)
-  return true
+  try {
+    if (process.platform === 'win32') windowsChain(dir, home)
+    else revalidateChain(dir, home)
+    return true
+  } catch { return false }
 }
 
 /**
@@ -211,8 +231,7 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
     return join(dir, name)
   }
   try {
-    // Revalidate the chain before writing.
-    if (!revalidateChainFromDir(dir)) throw new NoSessionDir()
+    if (!validStoreChain(dir)) throw new NoSessionDir()
     // Also check the leaf dir itself.
     const st = lstatSync(dir)
     if (!st.isDirectory() || st.isSymbolicLink()) throw new NoSessionDir()
@@ -242,20 +261,8 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
  */
 export function retireSession(file: string): void {
   if (!/^[0-9a-f-]{36}\.json$/.test(basename(file))) return
-  try {
-    // Revalidate the chain of the containing directory.
-    const dir = dirname(file)
-    if (process.platform === 'win32') {
-      // Reject reparse points (junctions/symlinks) on the agent dir before unlinking.
-      try {
-        const st = lstatSync(dir)
-        if (!st.isDirectory() || st.isSymbolicLink()) return
-      } catch { return }
-    } else {
-      if (!revalidateChainFromDir(dir)) return
-    }
-    unlinkSync(file)
-  } catch { /* already gone or chain invalid */ }
+  if (!validStoreChain(dirname(file))) return
+  try { unlinkSync(file) } catch { /* already gone */ }
 }
 
 /**
@@ -265,17 +272,7 @@ export function retireSession(file: string): void {
  * Does not read file contents. Only removes names that look like session files.
  */
 export function purgeExpired(dir: string, now = Date.now()): void {
-  if (process.platform === 'win32') {
-    // Reject reparse points on the agent dir before reading it.
-    // The periodic cleanup runs outside PowerShell, so we guard with lstatSync.
-    try {
-      const st = lstatSync(dir)
-      if (!st.isDirectory() || st.isSymbolicLink()) return
-    } catch { return }
-  } else {
-    // Revalidate the full chain before sweeping.
-    try { if (!revalidateChainFromDir(dir)) return } catch { return }
-  }
+  if (!validStoreChain(dir)) return
 
   let entries: string[]
   try { entries = readdirSync(dir) } catch { return }
@@ -302,9 +299,7 @@ export function purgeExpired(dir: string, now = Date.now()): void {
  * Revalidates the chain before deleting.
  */
 export function purgeAgentSessions(dir: string): void {
-  if (process.platform !== 'win32') {
-    try { if (!revalidateChainFromDir(dir)) return } catch { return }
-  }
+  if (!validStoreChain(dir)) return
 
   let entries: string[]
   try { entries = readdirSync(dir) } catch { return }

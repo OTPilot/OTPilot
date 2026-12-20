@@ -10,9 +10,8 @@ import { loginDiagnostic, loginProgress, type DiagnosticReason, type LoginStage 
 import { Api, ApiError, VERSION } from './api.js'
 import { browserLogin, loginUrl, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Grant, type Need } from './grants.js'
-import { agentSessionDir, purgeExpired, retireSession, startCleanupTimer, SESSION_SAFETY_CAP_MS } from './sessionStore.js'
+import { agentSessionDir, purgeExpired, startCleanupTimer, writeSessionAtomic, SESSION_SAFETY_CAP_MS } from './sessionStore.js'
 import { anySignal, abortAfter } from './signals.js'
-import { sessionPolicy } from './sessionPolicy.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -74,8 +73,11 @@ export const LOGIN_WHY: Record<LoginWhy, string> = {
   export_refused: 'sign-in ended on an uncovered host',
 }
 
-async function report(ctx: Ctx, itemId: string, action: string, detail: string) {
-  await ctx.api.post('/agent/uses', { item_id: itemId, action, detail: detail.slice(0, 200) }).catch(() => {})
+/** How long browser_login waits for its use to be recorded before answering. */
+const REPORT_MS = 10_000
+
+async function report(ctx: Ctx, itemId: string, action: string, detail: string, signal?: AbortSignal, timeoutMs = 30_000) {
+  await ctx.api.call('POST', '/agent/uses', { item_id: itemId, action, detail: detail.slice(0, 200) }, timeoutMs, signal).catch(() => {})
 }
 
 /**
@@ -247,21 +249,40 @@ function browserErrorKind(e: unknown): string {
   return 'Unexpected error'
 }
 
-/** Counter of active browser_login calls; drains to 0 after server.close() aborts them. */
-let activeBrowserLogins = 0
-let drainResolve: (() => void) | undefined
-function openBrowsersDrained(): Promise<void> {
-  if (activeBrowserLogins === 0) return Promise.resolve()
-  return new Promise(r => { drainResolve = r })
+/**
+ * The browser_login calls still running on a server, and whether it is
+ * shutting down: a call that hasn't saved its session by then never does.
+ */
+type Lifecycle = { closing: boolean; running: Set<Promise<unknown>> }
+const lifecycles = new WeakMap<McpServer, Lifecycle>()
+
+/** Resolves once `server` has no browser_login call running (tests). */
+export async function whenIdle(server: McpServer): Promise<void> {
+  const life = lifecycles.get(server)
+  while (life?.running.size) await Promise.allSettled([...life.running])
 }
-function browserStarted() { activeBrowserLogins++ }
-function browserDone() {
-  activeBrowserLogins = Math.max(0, activeBrowserLogins - 1)
-  if (activeBrowserLogins === 0 && drainResolve) { drainResolve(); drainResolve = undefined }
+
+/**
+ * Stops `server`: from now on no browser_login saves a session, the pending
+ * calls are cancelled, and this waits for them up to `ms`.
+ */
+export async function shutdownServer(server: McpServer, ms: number): Promise<void> {
+  const life = lifecycles.get(server)
+  if (life) life.closing = true
+  try { await server.close() } catch { /* already closed */ }
+  if (!life?.running.size) return
+  let timer: NodeJS.Timeout | undefined
+  await Promise.race([
+    Promise.allSettled([...life.running]),
+    new Promise<void>(r => { timer = setTimeout(r, ms); timer.unref() }),
+  ])
+  clearTimeout(timer)
 }
 
 export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional override for agentSessionDir (tests only)
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
+  const life: Lifecycle = { closing: false, running: new Set() }
+  lifecycles.set(server, life)
   // Which client this session runs in (its MCP clientInfo, e.g. claude-code):
   // the extension shows it, so the user can tell agents apart. Best effort.
   server.server.oninitialized = () => {
@@ -396,50 +417,34 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       } : undefined
       stage = 'open_page'
       failure = 'browser_error'
-      // Purge expired sessions right before writing a new one (at export time, after approvals).
-      try { purgeExpired(outDir) } catch { /* non-fatal */ }
       let result
-      browserStarted()
       try {
-        result = await browserLogin(item, { url, outDir, show: show_browser, sso, npmRecovery, signal: combinedSignal, progress: (next, step) => {
+        // Returns the session in memory: nothing is written while the browser runs.
+        result = await browserLogin(item, { url, show: show_browser, sso, npmRecovery, signal: combinedSignal, progress: (next, step) => {
           stage = next
           updates?.update(next, step)
         } })
       } catch (e) {
-        if (e instanceof NoSessionDir) {
-          browserDone()
-          return { ...fail(e.message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
-        }
-        browserDone()
+        if (combinedSignal.aborted) return { ...fail('Cancelled.'), structuredContent: loginDiagnostic(stage, failure, duration()) }
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
-      // Check signal again after Chrome closed. If the client disconnected
-      // during the sign-in, retire the session file and return nothing.
-      if (combinedSignal.aborted && result?.status === 'signed_in' && result.storageState) {
-        retireSession(result.storageState)
-        browserDone()
-        return fail('Cancelled after the sign-in completed.')
-      }
+      // The browser is closed by now.
+      if (result.cancelled || combinedSignal.aborted) return { ...fail('Cancelled.'), structuredContent: loginDiagnostic(stage, failure, duration()) }
       const howLong = duration()
       const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
-      // Report the use: defer browserDone() until after report() so that
-      // shutdown (openBrowsersDrained) cannot exit before retireSession runs.
-      // If the signal fires during the POST, we still retire the file
-      // before yielding the drain.
       let caption = 'Sign-in'
       try { if (item.urls[0]) caption = new URL(loginUrl(item.urls[0])).hostname } catch { /* use the generic label */ }
-      await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption)
-      // Check once more after report() — the POST may have been slow.
-      if (combinedSignal.aborted && result.status === 'signed_in' && result.storageState) {
-        retireSession(result.storageState)
-        browserDone()
-        return fail('Cancelled after the sign-in completed.')
-      }
-      browserDone()
-      const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
-        ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
+      await report(ctx, grant.itemId, result.status === 'signed_in' ? 'browser_login' : 'login_attempt',
+        result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption, combinedSignal, REPORT_MS)
       if (result.status === 'signed_in') {
-        const sessionPath = result.storageState!
+        try { purgeExpired(outDir) } catch { /* non-fatal */ }
+        // The session is saved only for a call that is still wanted: checked
+        // here, with no await between this check and the write (synchronous).
+        if (combinedSignal.aborted || life.closing) return { ...fail('Cancelled.'), structuredContent: loginDiagnostic('save_session', failure, duration()) }
+        let sessionPath: string
+        try { sessionPath = writeSessionAtomic(outDir, result.session) } catch {
+          return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
+        }
         const lines = [
           'Signed in to the website.',
           `Session: ${sessionPath}`,
@@ -449,16 +454,21 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         if (result.note) lines.push(result.note)
         return text(redact(lines.join('\n'), secrets))
       }
+      const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
+        ? await reportMissing(ctx, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
       return { ...fail(redact(`Could not finish signing in: ${result.note}${more}`, secrets)),
         structuredContent: loginDiagnostic(stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }
     }
-    try {
+    const run = (async () => {
       const answer = await tool('browser_login', () => fail(stage === 'approval'
         ? 'Could not finish signing in: OTPilot encountered an unexpected error before opening the browser.'
         : 'Could not finish signing in: the browser encountered an error.'))(execute)
       return 'isError' in answer && !('structuredContent' in answer)
         ? { ...answer, structuredContent: loginDiagnostic(stage, failure, duration()) } : answer
-    } finally {
+    })()
+    life.running.add(run)
+    try { return await run } finally {
+      life.running.delete(run)
       stopProgress()
       extra.signal.removeEventListener('abort', stopProgress)
     }
@@ -548,21 +558,16 @@ export async function serve(ctx: Ctx) {
   const transport = new StdioServerTransport()
   await server.connect(transport)
 
-  // Shut down cleanly on stdin end/close (client disconnected), SIGTERM or SIGINT.
-  // Closing the MCP server aborts every pending handler's signal, which causes
-  // browserLogin to close its browser (via onAbort). We wait for the browser
-  // closes with a hard cap; after that, process.exit(0) lets the OS clean up.
-  const SHUTDOWN_BROWSER_WAIT_MS = 8_000
+  // The client is gone (stdin ended or closed) or the process is asked to
+  // stop: pending calls are cancelled (their browsers close) and waited for,
+  // up to a limit; none saves a session after this point.
+  let stopping = false
   const shutdown = async (reason: string) => {
+    if (stopping) return
+    stopping = true
     cleanup.stop()
-    debug_serve(`${reason} — closing MCP server`)
-    try { await server.close() } catch { /* already closed */ }
-    // Wait for open browsers to close (they receive the abort signal from server.close()),
-    // then exit with a hard cap so a frozen browser can't stall shutdown.
-    await Promise.race([
-      openBrowsersDrained(),
-      new Promise<void>(r => setTimeout(r, SHUTDOWN_BROWSER_WAIT_MS).unref()),
-    ])
+    debug_serve(`${reason}: closing`)
+    await shutdownServer(server, SHUTDOWN_WAIT_MS)
     process.exit(0)
   }
   process.stdin.once('end', () => void shutdown('stdin closed'))
@@ -570,5 +575,8 @@ export async function serve(ctx: Ctx) {
   process.once('SIGTERM', () => void shutdown('SIGTERM'))
   process.once('SIGINT', () => void shutdown('SIGINT'))
 }
+
+/** How long serve() waits for pending calls when it stops. */
+export const SHUTDOWN_WAIT_MS = 8_000
 
 const debug_serve = (m: string) => { if (process.env.OTPILOT_DEBUG) process.stderr.write(`[otpilot-serve] ${m}\n`) }

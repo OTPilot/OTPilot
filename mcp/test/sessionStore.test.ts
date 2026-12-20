@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { mkdtempSync, writeFileSync, lstatSync, unlinkSync, symlinkSync, readdirSync, readFileSync, utimesSync, realpathSync, rmdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, lstatSync, symlinkSync, readdirSync, readFileSync, utimesSync, realpathSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import {
   agentSessionDir,
   writeSessionAtomic,
@@ -215,66 +215,44 @@ describeSkipWin('purgeAgentSessions', () => {
   })
 })
 
-// --- chain revalidation prevents symlink traversal --------------------------
+// --- the store's directory chain ---------------------------------------------
 
-describeSkipWin('chain revalidation', () => {
-  it('replaces sessions/ with a symlink: writeSessionAtomic refuses; external witness untouched', () => {
-    const fakeHome = makeFakeHome()
-    const agentId = 'chain-test'
-    // Create the agent dir (and sessions/ and .gitignore).
-    agentSessionDir(agentId, fakeHome)
-    const realHome = realpathSync(fakeHome)
-    const sessionsPath = join(realHome, '.otpilot', 'sessions')
+/**
+ * A store whose `sessions` folder is now a link to `target`, where an expired
+ * file sits under the same agent id. Returns the paths the store would use.
+ */
+function linkedStore(agentId: string) {
+  const home = makeFakeHome()
+  agentSessionDir(agentId, home)
+  const sessions = join(realpathSync(home), '.otpilot', 'sessions')
+  const target = mkdtempSync(join(tmpdir(), 'ots-target-'))
+  mkdirSync(join(target, agentId), { mode: 0o700 })
+  const kept = join(target, agentId, `${randomUUID()}.json`)
+  writeFileSync(kept, '{}')
+  const old = (Date.now() - SESSION_TTL_MS - 60_000) / 1_000
+  utimesSync(kept, old, old)
+  rmSync(sessions, { recursive: true, force: true })
+  symlinkSync(target, sessions)
+  const cleanup = () => { rmSync(target, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }) }
+  return { dir: join(sessions, agentId), kept, cleanup }
+}
 
-    // External witness dir with a known file.
-    const externalDir = mkdtempSync(join(tmpdir(), 'ots-external-'))
-    const witnessName = `${randomUUID()}.json`
-    writeFileSync(join(externalDir, witnessName), 'witness')
-
-    // Remove sessions/ entirely and replace with a symlink to externalDir.
-    rmSync(sessionsPath, { recursive: true, force: true })
-    symlinkSync(externalDir, sessionsPath)
-
-    // All write operations via the symlinked path must fail.
-    const fakeAgentDir = join(sessionsPath, agentId)
-    expect(() => writeSessionAtomic(fakeAgentDir, {})).toThrow()
-
-    // purgeExpired is best-effort (doesn't throw), but must not write to externalDir.
-    expect(() => purgeExpired(fakeAgentDir)).not.toThrow()
-
-    // The external dir must still have only the witness file.
-    const extFiles = readdirSync(externalDir).filter(n => n.endsWith('.json'))
-    expect(extFiles).toEqual([witnessName])
-
-    rmSync(externalDir, { recursive: true, force: true })
-    rmSync(fakeHome, { recursive: true, force: true })
+describeSkipWin('the session directory chain', () => {
+  it('Cleanup preserves files outside the session store.', () => {
+    const { dir, kept, cleanup } = linkedStore('chain-purge')
+    try {
+      purgeExpired(dir)
+      purgeAgentSessions(dir)
+      retireSession(kept.replace(dirname(kept), dir))
+      expect(existsSync(kept)).toBe(true)
+    } finally { cleanup() }
   })
 
-  it('retireSession skips a file under a symlinked sessions/ ancestor', () => {
-    const fakeHome = makeFakeHome()
-    const agentId = 'retire-chain'
-    const { dir } = { dir: agentSessionDir(agentId, fakeHome) }
-    const realHome = realpathSync(fakeHome)
-    const sessionsPath = join(realHome, '.otpilot', 'sessions')
-
-    // Write a real file, then move it out before replacing sessions/.
-    const realFile = writeSessionAtomic(dir, {})
-    const externalDir = mkdtempSync(join(tmpdir(), 'ots-retire-ext-'))
-    const movedName = basename(realFile)
-    // Move the file out to external dir.
-    renameSync(realFile, join(externalDir, movedName))
-    // Now replace sessions/ with a symlink.
-    rmSync(sessionsPath, { recursive: true, force: true })
-    symlinkSync(externalDir, sessionsPath)
-
-    // retireSession on a file through the symlink must not delete it.
-    const fakeFile = join(sessionsPath, agentId, movedName)
-    expect(() => retireSession(fakeFile)).not.toThrow()
-
-    // The moved file must still exist.
-    expect(() => lstatSync(join(externalDir, movedName))).not.toThrow()
-
-    rmSync(externalDir, { recursive: true, force: true })
-    rmSync(fakeHome, { recursive: true, force: true })
+  it('Writes are refused when the chain is not the private store.', () => {
+    const { dir, kept, cleanup } = linkedStore('chain-write')
+    try {
+      expect(() => writeSessionAtomic(dir, {})).toThrow(NoSessionDir)
+      expect(readdirSync(dirname(kept))).toEqual([basename(kept)])
+    } finally { cleanup() }
   })
 })
