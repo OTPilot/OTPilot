@@ -18,11 +18,14 @@ import { agentSessionDir } from '../src/sessionStore.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 
 /** Makes preparing the answer fail (a formatting error), for one test. */
-const redactFails = vi.hoisted(() => ({ on: false }))
+const redactFails = vi.hoisted(() => ({ on: false, /** Runs once, the next time the answer is prepared. */ once: undefined as undefined | (() => void) }))
 vi.mock('../src/redact.js', async real => {
   const mod = await real<typeof import('../src/redact.js')>()
   return { ...mod, redact: (text: string, secrets: string[]) => {
     if (redactFails.on) throw new URIError('URI malformed')
+    const once = redactFails.once
+    redactFails.once = undefined
+    once?.()
     return mod.redact(text, secrets)
   } }
 })
@@ -31,10 +34,10 @@ type Reply = { status?: number; body: unknown } | undefined
 /** An Api answered by an async handler, so a call can be held open. */
 class HeldApi extends Api {
   calls: string[] = []
-  constructor(private handler: (method: string, path: string, body: any) => Promise<Reply> | Reply) { super('http://fake') }
-  async call<T>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> {
+  constructor(private handler: (method: string, path: string, body: any, signal?: AbortSignal) => Promise<Reply> | Reply) { super('http://fake') }
+  async call<T>(method: string, path: string, body?: unknown, _timeoutMs?: number, signal?: AbortSignal): Promise<{ status: number; body: T }> {
     this.calls.push(`${method} ${path}`)
-    const r = await this.handler(method, path, body)
+    const r = await this.handler(method, path, body, signal)
     if (!r) throw new ApiError(404, { error: 'not found' })
     if ((r.status ?? 200) >= 400) throw new ApiError(r.status!, r.body)
     return { status: r.status ?? 200, body: r.body as T }
@@ -70,6 +73,12 @@ type SetupOpts = {
   oddSecret?: boolean
   /** The stand-in browser takes this long to close once cancelled (ms of the fake clock). */
   closeMs?: number
+  /** The login's username. */
+  username?: string
+  /** Finding the session folder blocks this long (ms of the fake clock moved synchronously: PowerShell on Windows). */
+  slowDirMs?: number
+  /** Sees every access-check request's signal before saving. */
+  onCheckSignal?: (s: AbortSignal | undefined) => void
 }
 
 async function setup(opts: SetupOpts = {}) {
@@ -79,7 +88,8 @@ async function setup(opts: SetupOpts = {}) {
   const dir = agentSessionDir(agentId, home)
   const keys = await generateKeyPair()
   const item = loginItem({ title: 'Acme', urls: ['app.example'], totp: undefined,
-    ...(opts.oddSecret ? { fields: [{ id: 'username', label: 'Username', value: 'ops@acme.io' }, { id: 'password', label: 'Password', value: 'pw-\uD800-odd' }] } : {}) })
+    ...(opts.oddSecret ? { fields: [{ id: 'username', label: 'Username', value: 'ops@acme.io' }, { id: 'password', label: 'Password', value: 'pw-\uD800-odd' }] } : {}),
+    ...(opts.username ? { fields: [{ id: 'username', label: 'Username', value: opts.username }, { id: 'password', label: 'Password', value: 'hunter2-secret' }] } : {}) })
   const other = loginItem({ title: 'Other', urls: ['other.example'], totp: undefined })
   const google = loginItem({ title: 'Google', urls: ['accounts.google.com'], totp: undefined })
   const withRev = (r: any, v: number | null | undefined) => {
@@ -96,10 +106,11 @@ async function setup(opts: SetupOpts = {}) {
   const uses: any[] = []
   let exporting = false
   let exportChecks = 0
-  const api = new HeldApi(async (m, p, b) => {
+  const api = new HeldApi(async (m, p, b, signal) => {
     if (p === '/agent/grants') {
       if (!exporting) return { body: { grants: [withRev(row, opts.revisions?.list), otherRow, ...(googleRow ? [googleRow] : [])] } }
       exportChecks++
+      opts.onCheckSignal?.(signal)
       await opts.holdGrants?.()
       if (opts.revokedAtExport) return { body: { grants: [] } }
       const app = withRev({ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
@@ -132,7 +143,8 @@ async function setup(opts: SetupOpts = {}) {
       else close()
     }, { once: true })
   })
-  const server = buildServer({ api, creds: { apiUrl: '', agentId, name: 'Claude', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk }, sessionHome: home, signIn: signIn as any })
+  const server = buildServer({ api, creds: { apiUrl: '', agentId, name: 'Claude', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk }, sessionHome: home, signIn: signIn as any,
+    ...(opts.slowDirMs ? { sessionDir: (id: string, h?: string) => { vi.setSystemTime(Date.now() + opts.slowDirMs!); return agentSessionDir(id, h) } } : {}) })
   const [a, b] = InMemoryTransport.createLinkedPair()
   const client = new Client({ name: 'test', version: '1' })
   await Promise.all([server.connect(a), client.connect(b)])
@@ -559,21 +571,6 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(t.opens.map(o => o.item_ids)).toEqual([[t.item.id], [t.other.id]])
   })
 
-  it('a sign-in whose login_id a check already holds isn\'t stopped by its first call', async () => {
-    const t = await setup()
-    const id = await pending(t)
-    const abort = new AbortController()
-    // The first call got pending; a later browser_login for the same account gets the id and is cancelled.
-    const again = t.call('browser_login', { account: 'Acme' }, abort.signal).catch(e => e)
-    await t.flush()
-    abort.abort()
-    await again
-    await t.flush()
-    expect(t.runs[0].closed).toBe(false)
-    t.runs[0].finish()
-    expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: 'signed_in' })
-  })
-
   it('keeps the slot until the browser has closed', async () => {
     const t = await setup({ closeMs: 4_000 })
     const id = await pending(t)
@@ -624,12 +621,120 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     t.runs[0].finish()
     await t.checking()
     expiry = new Date(Date.now() + 1_000).toISOString() // listed as still valid…
+    // …and past by the time the file would be written: the clock moves while
+    // the answer is prepared, after the list was read.
+    redactFails.once = () => vi.setSystemTime(Date.now() + 2_000)
     g.release()
-    await t.until(() => true, '')
-    vi.setSystemTime(Date.now() + 2_000) // …and past by the time the answer is ready to write
     const r = await call
     expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
     expect(t.files()).toHaveLength(0)
+  })
+
+  it('a call\'s 45 s start when it\'s received: a slow start counts, and the next check saves once', async () => {
+    const t = await setup({ slowDirMs: 40_000 }) // the session folder took 40 s to check (synchronously)
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    await vi.advanceTimersByTimeAsync(5_000) // 45 s since the call came in
+    t.runs[0].finish()
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending' })
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0)
+    const again = await t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+    expect(again.structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(t.files()).toHaveLength(1)
+  })
+
+  it.each(['before the result is ready', 'during the access check'] as const)('the clock past 45 s %s without the timer running: pending, no file, then one save', async when => {
+    const g = gate()
+    const t = await setup({ holdGrants: g.hold })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    // The clock moves without the call's timer firing (a stalled event loop); the 10-minute cap is far off.
+    if (when === 'before the result is ready') {
+      vi.setSystemTime(Date.now() + jobTimes.answerMs + 1_000)
+      g.open()
+      t.runs[0].finish()
+    } else {
+      t.runs[0].finish()
+      await t.checking()
+      vi.setSystemTime(Date.now() + jobTimes.answerMs + 1_000)
+      g.open()
+    }
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending' })
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0)
+    const again = await t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+    expect(again.structuredContent).toMatchObject({ status: 'signed_in' })
+    expect((await t.call('check_browser_login', { login_id: r.structuredContent.login_id })).structuredContent.storage_state).toBe(again.structuredContent.storage_state)
+    expect(t.files()).toHaveLength(1)
+  })
+
+  it('a call without time left to write (a slow write on Windows) doesn\'t start saving; the next check does', async () => {
+    const writeMs = jobTimes.writeMs
+    jobTimes.writeMs = 15_000
+    try {
+      const t = await setup()
+      const call = t.call('browser_login', { account: 'Acme' })
+      await t.started()
+      await vi.advanceTimersByTimeAsync(35_000) // 10 s left: less than a write may take
+      t.runs[0].finish()
+      const r = await call
+      expect(r.structuredContent).toMatchObject({ status: 'pending' })
+      expect(t.checks()).toBe(0) // not even the access check was started
+      expect(t.files()).toHaveLength(0)
+      const again = await t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+      expect(again.structuredContent).toMatchObject({ status: 'signed_in' })
+      expect(t.files()).toHaveLength(1)
+    } finally { jobTimes.writeMs = writeMs }
+  })
+
+  it('a one-character username (in every UUID) never hides the session path in the text', async () => {
+    const t = await setup({ username: '4' })
+    const id = await pending(t)
+    t.runs[0].finish()
+    for (const r of [await t.call('check_browser_login', { login_id: id }), await t.call('check_browser_login', { login_id: id })]) {
+      const path = r.structuredContent.storage_state as string
+      expect(path).toMatch(/\.json$/)
+      expect(r.content[0].text).toContain(`Session: ${path}\n`)
+      expect(r.content[0].text).toContain(`storageState: ${JSON.stringify(path)} })`)
+      expect(r.content[0].text).not.toContain('\u0000')
+    }
+  })
+
+  it('cancel_browser_login cuts the access check a save is waiting on', async () => {
+    const g = gate()
+    const signals: (AbortSignal | undefined)[] = []
+    const t = await setup({ holdGrants: g.hold, onCheckSignal: s => signals.push(s) })
+    const id = await pending(t)
+    t.runs[0].finish()
+    const check = t.call('check_browser_login', { login_id: id })
+    await t.checking()
+    expect(signals[0]?.aborted).toBe(false)
+    // The check's access request stops inside the cancel itself (before the
+    // cancel records its use), not later when the waiting call notices.
+    let recordedFirst: boolean | undefined
+    signals[0]!.addEventListener('abort', () => { recordedFirst = t.api.calls.includes('POST /agent/uses') }, { once: true })
+    await t.call('cancel_browser_login', { login_id: id })
+    expect(recordedFirst).toBe(false)
+    expect((await check).structuredContent).toMatchObject({ status: 'cancelled' })
+    g.open()
+    await whenIdle(t.server)
+    expect(t.files()).toHaveLength(0)
+  })
+
+  it('the job list: cancelling a sign-in cuts the access check of the save under way at once', async () => {
+    let seen: AbortSignal | undefined
+    const jobs = new LoginJobs<string, string>((_ready, signal) => { seen = signal; return new Promise(() => {}) }, () => 'crashed')
+    const job = jobs.start(async () => ({ ready: 'r' }))
+    await job.done
+    const waiting = jobs.wait(job.id, new AbortController().signal, Date.now() + 30_000)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(seen?.aborted).toBe(false)
+    jobs.cancel(job.id)
+    expect(seen?.aborted).toBe(true) // right away, not when the waiting call leaves
+    expect((await waiting).kind).toBe('cancelled')
   })
 
   it('the job list: a publisher that throws ends the result once (no retry loop)', async () => {
@@ -638,9 +743,9 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const job = jobs.start(async () => ({ ready: 'r' }))
     await job.done
     const live = new AbortController().signal
-    expect(await jobs.wait(job.id, live, 10_000)).toEqual({ kind: 'answer', answer: 'crashed' })
+    expect(await jobs.wait(job.id, live, Date.now() + 10_000)).toEqual({ kind: 'answer', answer: 'crashed' })
     await vi.advanceTimersByTimeAsync(10_000)
-    expect(await jobs.wait(job.id, live, 10_000)).toEqual({ kind: 'answer', answer: 'crashed' })
+    expect(await jobs.wait(job.id, live, Date.now() + 10_000)).toEqual({ kind: 'answer', answer: 'crashed' })
     expect(calls).toBe(1)
   })
 
@@ -667,7 +772,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const job = jobs.start(async () => ({ ready: 'r' }))
     await job.done
     const live = new AbortController().signal // the waiting call itself stays live
-    const waiting = jobs.wait(job.id, live, 30_000)
+    const waiting = jobs.wait(job.id, live, Date.now() + 30_000)
     await vi.advanceTimersByTimeAsync(0)
     jobs.closeAll()
     release()

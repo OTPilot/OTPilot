@@ -51,6 +51,8 @@ type Ctx = {
   sessionHome?: string
   /** Replaces the browser (tests only). */
   signIn?: typeof browserLogin
+  /** Replaces the session folder lookup (tests only; on Windows it runs PowerShell, synchronously). */
+  sessionDir?: typeof agentSessionDir
 }
 
 /**
@@ -412,7 +414,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       if (!(e instanceof ApiError) || e.status >= 500 || e.status === 429) throw new TryAgain()
       current = []
     }
-    if (!step.wanted()) return
+    if (!step.wanted(jobTimes.writeMs)) return
     const unchanged = () => ready.used.every(u => {
       const g = current.find(x => x.itemId === u.itemId)
       return !!g && Number.isSafeInteger(u.revision) && g.revision === u.revision
@@ -424,31 +426,29 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       void report(ctx, ready.itemId, 'login_attempt', `${ready.caption} · ${LOGIN_WHY.grant_changed}`)
     }
     try { purgeExpired(ready.outDir) } catch { /* non-fatal */ }
-    // Everything the answer needs, before the file exists: nothing can fail after the write.
+    // Everything the answer needs, before the file exists: nothing can fail
+    // after the write. Only OTPilot's own text is redacted; the path (random,
+    // no value in it) is put in after, so no secret can rewrite it.
     let body: (path: string) => Answer
     try {
-      const marker = `\u0000${randomUUID()}\u0000`
       const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString()
-      const lines = [
-        'Signed in to the website.',
-        `Session: ${marker}`,
-        'The session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.',
-        `Load it with Playwright: browser.newContext({ storageState: ${marker}json })`,
-      ]
-      if (ready.note) lines.push(ready.note)
-      const template = redact(lines.join('\n'), ready.secrets)
-      body = path => ({ ...text(template.split(`${marker}json`).join(JSON.stringify(path)).split(marker).join(path)),
+      const [head, middle, tail] = [
+        'Signed in to the website.\nSession: ',
+        '\nThe session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.\nLoad it with Playwright: browser.newContext({ storageState: ',
+        ` })${ready.note ? `\n${ready.note}` : ''}`,
+      ].map(part => redact(part, ready.secrets))
+      body = path => ({ ...text(`${head}${path}${middle}${JSON.stringify(path)}${tail}`),
         structuredContent: { status: 'signed_in', storage_state: path, expires_at: expiresAt } })
       body('')
-    } catch (e) {
+    } catch {
       step.commit(status({ ...fail('Could not finish signing in: OTPilot could not prepare the session\'s answer, so the session was not saved.'),
         structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))
-      void e
       return
     }
     // Synchronous from here to the commit: the last checks (this call still
-    // live, the cap and the grants' expiry by the clock now), the write, the answer.
-    if (!step.wanted()) return
+    // live with time left to write, the cap and the grants' expiry by the
+    // clock now), the write, the answer.
+    if (!step.wanted(jobTimes.writeMs)) return
     if (!unchanged()) return changed()
     let sessionPath: string
     try { sessionPath = writeSessionAtomic(ready.outDir, ready.session) } catch {
@@ -477,7 +477,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // Use per-agent subdirectory so disconnect can purge exactly this agent's sessions.
       // A storage failure is reported but doesn't block other tools (run, list, etc.).
       let outDir: string
-      try { outDir = agentSessionDir(ctx.creds.agentId, ctx.sessionHome) } catch {
+      try { outDir = (ctx.sessionDir ?? agentSessionDir)(ctx.creds.agentId, ctx.sessionHome) } catch {
         return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
       }
       if (signal.aborted) return cancelled().answer
@@ -598,6 +598,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       request_npm_recovery: z.boolean().optional().describe('Only if the user explicitly asks for npm recovery: request one code approval in the extension if www.npmjs.com asks for a recovery code. The approved code is reserved even if the outcome is uncertain; never retry automatically.'),
     },
   }, async (args, extra) => {
+    // The call's 45 s start now: what comes before the wait (starting the sign-in) counts too.
+    const deadline = Date.now() + jobTimes.answerMs
     const busy = jobs.active()
     if (busy) {
       // Its login_id only to a call for the same account, once it was handed
@@ -612,7 +614,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     const job = jobs.start(signIn(args), accountKey(args.account))
     const progress = progressFor(extra)
     try {
-      const r = await jobs.wait(job.id, extra.signal, jobTimes.answerMs, progress.watch)
+      const r = await jobs.wait(job.id, extra.signal, deadline, progress.watch)
       // Cancelled before this call could hand out its login_id: nobody can
       // check the sign-in, so it stops now (and isn't recorded as an attempt).
       if (extra.signal.aborted && r.kind !== 'answer') { jobs.abandon(job.id); return present({ kind: 'cancelled', id: job.id }, job) }
@@ -627,11 +629,12 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     description: 'The result of a browser_login that answered "pending" (by its login_id): waits up to 45 s, then answers pending (call it again within 90 s), needs_user, failed, cancelled, expired, or the signed-in session (saved once; checking again gives the same file). Cancelling this call doesn\'t stop the sign-in. Never counts as a use.',
     inputSchema: { login_id: z.string().uuid() },
   }, async ({ login_id }, extra) => {
+    const deadline = Date.now() + jobTimes.answerMs
     const progress = progressFor(extra)
     // Whoever checks it has its login_id: from now on its first call can't cancel it.
     const known = jobs.get(login_id)
     if (known) known.delivered = true
-    try { return present(await jobs.wait(login_id, extra.signal, jobTimes.answerMs, progress.watch), known) } finally { progress.stop() }
+    try { return present(await jobs.wait(login_id, extra.signal, deadline, progress.watch), known) } finally { progress.stop() }
   })
 
   server.registerTool('cancel_browser_login', {
