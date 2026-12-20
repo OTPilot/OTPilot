@@ -27,21 +27,21 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(async () => { if (site) await new Promise<void>(r => site.server.close(() => r())) })
 
-/** A local OTPilot API whose POST /agent/uses for a sign-in is held until released. */
-async function fakeApi(grant: object, onUse: () => void) {
+/** A local OTPilot API whose access check before saving a session (GET /agent/grants after the open) is held until released. */
+async function fakeApi(grant: object, onExport: () => void) {
   let release!: () => void
   const released = new Promise<void>(r => { release = r })
+  let opened = false
   const server = createServer(async (req, res) => {
     let data = ''
     for await (const c of req) data += c
     const body = data ? JSON.parse(data) : {}
     const send = (r: { status?: number; body: unknown }) => { res.writeHead(r.status ?? 200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.body)) }
-    if (req.url === '/agent/grants') return send({ body: { grants: [grant] } })
-    if (req.url === '/agent/grants/open') return send(openFrom([grant as never], body))
-    if (req.url === '/agent/uses') {
-      if (body.action === 'browser_login') { onUse(); await released }
-      return send({ body: {} })
+    if (req.url === '/agent/grants') {
+      if (opened) { onExport(); await released }
+      return send({ body: { grants: [grant] } })
     }
+    if (req.url === '/agent/grants/open') { opened = true; return send(openFrom([grant as never], body)) }
     send({ body: {} })
   })
   await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
@@ -79,7 +79,7 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: stdin closed', () => {
   let cleanup: (() => void)[] = []
   afterAll(() => { child?.kill('SIGKILL'); cleanup.forEach(f => f()) })
 
-  it('No session is saved when stdin closes while the sign-in is being recorded.', async () => {
+  it('No session is saved when stdin closes while the access is checked before saving.', async () => {
     const keys = await generateKeyPair()
     let used!: () => void
     const use = new Promise<void>(r => { used = r })
@@ -90,7 +90,7 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: stdin closed', () => {
     cli.send({ id: 2, method: 'tools/call', params: { name: 'browser_login', arguments: { account: 'Staging', url: site.base } } })
     await within(use, 60_000)
     cli.child.stdin!.end()
-    // The use stays unanswered well past the CLI's shutdown limit (8 s).
+    // The check stays unanswered well past the CLI's shutdown limit (8 s).
     const code = await within(cli.exited, 12_000)
     expect(code).toBe(0)
     api.release()

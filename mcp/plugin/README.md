@@ -8,7 +8,9 @@ Lets Claude sign in to websites and run commands with the accounts you allow in 
   - `list_accounts`: the accounts you allowed, by name and site (never a value).
   - `request_access`: asks you, in the extension, for an account Claude doesn't have yet.
   - `check_request`: whether you answered a request.
-  - `browser_login`: OTPilot signs in to the account's own site (username, password, 2FA code) in its own browser and returns the path of a Playwright session file.
+  - `browser_login`: OTPilot signs in to the account's own site (username, password, 2FA code) in its own browser and returns the path of a Playwright session file. A sign-in longer than 45 s answers `pending` with a `login_id`.
+  - `check_browser_login`: the result of a pending sign-in (the session file, saved once), checked again within 90 s while it's still running.
+  - `cancel_browser_login`: stops a pending sign-in; nothing is saved.
   - `run`: runs a command with the account's values as environment variables for that one process, and scrubs the values it knows from the output.
 - **A skill** (`skills/otpilot`) that tells Claude when and how to use those tools.
 

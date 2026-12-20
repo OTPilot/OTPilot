@@ -69,7 +69,7 @@ describe('MCP server', () => {
     const { client, call } = await connect([{ item: loginItem({ title: 'GitHub', urls: ['github.com'] }), scope: { kind: '2fa' } }])
     expect(client.getInstructions()).toBe(INSTRUCTIONS)
     const tools = (await client.listTools()).tools.map(t => t.name).sort()
-    expect(tools).toEqual(['browser_login', 'check_request', 'list_accounts', 'request_access', 'run'])
+    expect(tools).toEqual(['browser_login', 'cancel_browser_login', 'check_browser_login', 'check_request', 'list_accounts', 'request_access', 'run'])
     const r = await call('list_accounts')
     expect(r.text).toContain('"GitHub" (github.com): 2FA code')
     expect(r.text).not.toContain('JBSWY3DPEHPK3PXP')
@@ -307,6 +307,45 @@ describe('MCP server', () => {
     expect(asked).toHaveLength(1) // the same request, not a second one
   })
 
+  it('each server keeps its own requests: another server asks anew', async () => {
+    const asked: any[] = []
+    const answer = (m: string, p: string, b: any) => {
+      if (m === 'POST' && p === '/agent/requests') { asked.push(b); return { body: { id: `00000000-0000-4000-8000-00000000020${asked.length}` } } }
+      if (p.startsWith('/agent/requests/')) return { body: { status: 'pending' } }
+      return undefined
+    }
+    const one = await connect([], answer)
+    const two = await connect([], answer)
+    wait.ms = 20
+    try {
+      await one.call('run', { command: 'true', env: { T: 'github/password' } })
+      await one.call('run', { command: 'true', env: { T: 'github/password' } })
+      expect(asked).toHaveLength(1) // the same server waits for its request
+      await two.call('run', { command: 'true', env: { T: 'github/password' } })
+      expect(asked).toHaveLength(2) // another server doesn't see it
+    } finally { wait.ms = 90_000 }
+  })
+
+  it('each server keeps its own "ask every time" approvals waiting', async () => {
+    const item = loginItem({ title: 'Bank' })
+    const asked: any[] = []
+    const answer = (m: string, p: string, b: any) => {
+      if (m === 'POST' && p === '/agent/requests') { asked.push(b); return { body: { id: `00000000-0000-4000-8000-00000000030${asked.length}` } } }
+      if (p.startsWith('/agent/requests/')) return { body: { status: 'pending' } }
+      return undefined
+    }
+    const one = await connect([{ item, askEveryTime: true, withheld: true }], answer)
+    const two = await connect([{ item, askEveryTime: true, withheld: true }], answer)
+    wait.ms = 20
+    try {
+      await one.call('run', { command: 'true', env: { P: 'Bank/password' } })
+      await one.call('run', { command: 'true', env: { P: 'Bank/password' } })
+      expect(asked).toHaveLength(1)
+      await two.call('run', { command: 'true', env: { P: 'Bank/password' } })
+      expect(asked).toHaveLength(2)
+    } finally { wait.ms = 90_000 }
+  })
+
   it('a custom field labelled "Password" in a fields grant is used as such, not asked for', async () => {
     const item = loginItem({ title: 'Router', fields: [{ id: 'c1', label: 'Password', value: 'router-pw-9', custom: true }] })
     const { call, opens } = await connect([{ item, scope: { kind: 'fields', parts: ['f:c1'] } }])
@@ -527,13 +566,13 @@ describe('MCP server', () => {
 
   it('tells the agent what counts on the Free plan', async () => {
     expect(INSTRUCTIONS).toMatch(/browser_login or run call is one of 10 uses a month/)
-    expect(INSTRUCTIONS).toMatch(/list_accounts, request_access and check_request are free/)
+    expect(INSTRUCTIONS).toMatch(/list_accounts, request_access, check_request, check_browser_login and cancel_browser_login are free/)
     expect(INSTRUCTIONS).toMatch(/relay its message to the user as is/)
     const { client } = await connect([])
     const tools = Object.fromEntries((await client.listTools()).tools.map(t => [t.name, t.description || '']))
     expect(tools.run).toMatch(/one of 10 uses a month/)
     expect(tools.browser_login).toMatch(/one of 10 uses a month/)
-    for (const free of ['list_accounts', 'request_access', 'check_request']) expect(tools[free]).toMatch(/Never counts as a use/)
+    for (const free of ['list_accounts', 'request_access', 'check_request', 'check_browser_login', 'cancel_browser_login']) expect(tools[free]).toMatch(/Never counts as a use/)
   })
 
   it('request_access waits for the answer and lists the new account', async () => {
