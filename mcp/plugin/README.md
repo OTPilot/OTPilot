@@ -8,9 +8,9 @@ Lets Claude sign in to websites and run commands with the accounts you allow in 
   - `list_accounts`: the accounts you allowed, by name and site (never a value).
   - `request_access`: asks you, in the extension, for an account Claude doesn't have yet.
   - `check_request`: whether you answered a request.
-  - `browser_login`: OTPilot signs in to the account's own site (username, password, 2FA code) in its own browser and returns the path of a Playwright session file. From the next `@otpilot/mcp` release (not in the version this plugin pins yet), a sign-in longer than 45 s answers `pending` with a `login_id`.
-  - `check_browser_login` (next release): the result of a pending sign-in: the session file, saved once. While the sign-in runs it must be checked again within 90 s; once it finished, its result waits 2 minutes for a check. Otherwise it ends and nothing is saved.
-  - `cancel_browser_login` (next release): stops a pending sign-in; nothing is saved.
+  - `browser_login`: OTPilot signs in to the account's own site (username, password, 2FA code) in its own browser and returns the path of a Playwright session file. A sign-in longer than 45 s answers `pending` with a `login_id`.
+  - `check_browser_login`: the result of a pending sign-in: the session file, saved once. While the sign-in runs it must be checked again within 90 s; once it finished, its result waits 2 minutes for a check. Otherwise it ends and nothing is saved.
+  - `cancel_browser_login`: stops a pending sign-in; nothing is saved.
   - `run`: runs a command with the account's values as environment variables for that one process, and scrubs the values it knows from the output.
 - **A skill** (`skills/otpilot`) that tells Claude when and how to use those tools.
 
@@ -25,7 +25,7 @@ In Claude Code:
 ## Before you use it
 
 1. Install the OTPilot extension for Chrome or Edge and sign in to an OTPilot account (the free plan works).
-2. Connect this agent once: `npx -y @otpilot/mcp@0.3.17 connect --name "Claude Code"`. It shows a short code and opens a page on otpilot.app: check the code, click Codes match · Continue, then approve the agent in the extension (OTPilot → Agents). It starts with no accounts.
+2. Connect this agent once: `npx -y @otpilot/mcp@0.3.18 connect --name "Claude Code"`. It shows a short code and opens a page on otpilot.app: check the code, click Codes match · Continue, then approve the agent in the extension (OTPilot → Agents). It starts with no accounts.
 3. Allow accounts one by one in the extension, with what each can use (the whole sign-in, only the 2FA code, or chosen fields), for how long, and whether to ask every time.
 
 ## What it runs, stores and sends
