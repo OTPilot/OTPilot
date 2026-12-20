@@ -19,13 +19,14 @@ export function loginItem(over: Partial<VaultItem> = {}): VaultItem {
 }
 
 /** A grant row as the API returns it, made the way the extension makes them (agents.js). */
-export async function grantRow(item: VaultItem, agentPub: string, opts: { scope?: object; askEveryTime?: boolean; commands?: string[]; withheld?: boolean } = {}) {
+export async function grantRow(item: VaultItem, agentPub: string, opts: { scope?: object; askEveryTime?: boolean; commands?: string[]; withheld?: boolean; revision?: number; expiresAt?: string | null } = {}) {
   const sk = VaultCrypto.generateKey()
   const k = VaultCrypto.b64e(sk)
   return {
     item_id: item.id,
     scope: opts.scope ?? { kind: 'login' },
-    expires_at: null,
+    expires_at: opts.expiresAt ?? null,
+    revision: opts.revision ?? 1,
     ask_every_time: !!opts.askEveryTime,
     commands: opts.commands ?? [],
     record: opts.withheld ? null : await VaultCrypto.encryptItem(item, k),

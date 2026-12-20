@@ -20,6 +20,8 @@ export type Grant = {
   expiresAt: string | null
   askEveryTime: boolean
   commands: string[]
+  /** The grant's revision on the server (changes whenever the user edits or renews it). */
+  revision?: number
 }
 
 /** The Free plan's agent uses this month (null on a paid plan); `notice` is the server's line for the user. */
@@ -31,6 +33,7 @@ type GrantRow = {
   expires_at: string | null
   ask_every_time: boolean
   commands: string[]
+  revision?: number
   record: EncryptedRecord | null
   label: EncryptedRecord | null
   wrapped_key: string
@@ -44,8 +47,8 @@ export class PendingApproval extends Error {
 }
 
 /** The grants (labels only: a listed copy is never opened) and the Free plan's uses. */
-export async function listGrants(api: Api, privateJwk: JsonWebKey): Promise<{ grants: Grant[]; usage: Usage | null; mcpLatest: string | null }> {
-  const { grants, usage, mcp_latest } = await api.get<{ grants: GrantRow[]; usage?: Usage | null; mcp_latest?: string | null }>('/agent/grants')
+export async function listGrants(api: Api, privateJwk: JsonWebKey, signal?: AbortSignal): Promise<{ grants: Grant[]; usage: Usage | null; mcpLatest: string | null }> {
+  const { grants, usage, mcp_latest } = await api.get<{ grants: GrantRow[]; usage?: Usage | null; mcp_latest?: string | null }>('/agent/grants', undefined, signal)
   const out: Grant[] = []
   for (const g of grants) {
     try {
@@ -60,6 +63,7 @@ export async function listGrants(api: Api, privateJwk: JsonWebKey): Promise<{ gr
         expiresAt: g.expires_at,
         askEveryTime: g.ask_every_time,
         commands: g.commands || [],
+        ...(Number.isSafeInteger(g.revision) ? { revision: g.revision } : {}),
       })
     } catch {
       // Not for this key (re-keyed elsewhere): skipped, the user sees it in the extension.
@@ -182,8 +186,9 @@ export async function waitForAnswer(api: Api, requestId: string, waitMs: number,
 
 /** Requests that timed out waiting (item id → request id): a retry finishes that one instead of asking again. */
 type Waiting = { id: string; tool: string; reason: string; busy: boolean }
-const waiting = new Map<string, Waiting[]>()
-const forget = (itemId: string, w: Waiting) => {
+/** One server's approval requests still waiting (kept per server instance, never shared between servers). */
+export type Approvals = Map<string, Waiting[]>
+const forget = (waiting: Approvals, itemId: string, w: Waiting) => {
   const left = (waiting.get(itemId) || []).filter(x => x !== w)
   if (left.length) waiting.set(itemId, left)
   else waiting.delete(itemId)
@@ -219,7 +224,7 @@ const definite = (e: unknown) => e instanceof ApiError && e.status >= 400 && e.s
  * null. Claimed before any wait, so two calls in parallel can't both spend
  * one; one in use by another call (busy) is left to it.
  */
-async function reuse(api: Api, grant: Grant, tool: string, reason: string, signal?: AbortSignal): Promise<Claim | null> {
+async function reuse(waiting: Approvals, api: Api, grant: Grant, tool: string, reason: string, signal?: AbortSignal): Promise<Claim | null> {
   let pending: Waiting | null = null
   for (const earlier of [...(waiting.get(grant.itemId) || [])]) {
     if (earlier.busy || earlier.tool !== tool || earlier.reason !== reason) continue
@@ -229,7 +234,7 @@ async function reuse(api: Api, grant: Grant, tool: string, reason: string, signa
       r = await api.get(`/agent/requests/${earlier.id}`, 15_000, signal)
     } catch (e) {
       // Gone (answered requests are forgotten after a day): ask anew.
-      if (e instanceof ApiError && e.status === 404) { forget(grant.itemId, earlier); continue }
+      if (e instanceof ApiError && e.status === 404) { forget(waiting, grant.itemId, earlier); continue }
       if (definite(e)) { earlier.busy = false; if (pending) pending.busy = false; throw e }
       // A passing failure: still waiting, as the wait treats one.
       r = { status: 'pending' }
@@ -245,13 +250,13 @@ async function reuse(api: Api, grant: Grant, tool: string, reason: string, signa
       if (pending) pending.busy = false
       return { grant, w: earlier, ready: true }
     }
-    forget(grant.itemId, earlier) // denied, or its approval expired
+    forget(waiting, grant.itemId, earlier) // denied, or its approval expired
   }
   return pending && { grant, w: pending, ready: false }
 }
 
 /** A new request for one use of `grant`, kept (claimed) at once: a retry finds it. */
-async function ask(api: Api, grant: Grant, tool: string, reason: string, signal?: AbortSignal): Promise<Claim> {
+async function ask(waiting: Approvals, api: Api, grant: Grant, tool: string, reason: string, signal?: AbortSignal): Promise<Claim> {
   let req: { id: string }
   try {
     req = await api.post<{ id: string }>('/agent/requests', { item_id: grant.itemId, tool, reason }, signal)
@@ -274,7 +279,7 @@ async function ask(api: Api, grant: Grant, tool: string, reason: string, signal?
  * `waitMs` passes (PendingApproval). A denial ends the call at once; the
  * other requests stay for a retry.
  */
-async function waitAll(api: Api, claims: Claim[], waitMs: number, signal?: AbortSignal): Promise<void> {
+async function waitAll(waiting: Approvals, api: Api, claims: Claim[], waitMs: number, signal?: AbortSignal): Promise<void> {
   const until = Date.now() + waitMs
   // Each one is asked at least once (a retry checks an earlier request even with no wait left).
   for (let first = true; ; first = false) {
@@ -300,7 +305,7 @@ async function waitAll(api: Api, claims: Claim[], waitMs: number, signal?: Abort
     open.forEach((c, i) => { if (answers[i].status === 'allowed') c.ready = true })
     const denied = open.find((c, i) => answers[i].status === 'denied')
     if (denied) {
-      forget(denied.grant.itemId, denied.w)
+      forget(waiting, denied.grant.itemId, denied.w)
       throw new Error(`The user denied using "${denied.grant.title}" this time.`)
     }
     if (open.every(c => c.ready)) return
@@ -341,8 +346,8 @@ async function postOpen(api: Api, body: { use_id: string; tool: string; item_ids
  */
 export async function openGrants(
   api: Api, privateJwk: JsonWebKey, grants: Grant[], tool: 'browser_login' | 'run', reason: string,
-  useId: string = randomUUID(), waitMs = 90_000, signal?: AbortSignal,
-): Promise<{ items: Map<string, VaultItem>; usage: Usage | null }> {
+  useId: string = randomUUID(), waitMs = 90_000, signal?: AbortSignal, waiting: Approvals = new Map(),
+): Promise<{ items: Map<string, VaultItem>; usage: Usage | null; revisions: Map<string, number | undefined> }> {
   const unique = [...new Map(grants.map(g => [g.itemId, g])).values()]
   // Before any approval is asked for: the server would refuse the open after the user answered.
   if (unique.length > MAX_OPEN_ITEMS) {
@@ -351,7 +356,7 @@ export async function openGrants(
   // Approvals are spent only by a successful open; on any failure they're kept for a retry.
   let claims: Claim[] = []
   const keep = () => { for (const c of claims) c.w.busy = false }
-  const spend = () => { for (const c of claims) forget(c.grant.itemId, c.w) }
+  const spend = () => { for (const c of claims) forget(waiting, c.grant.itemId, c.w) }
   const approveAll = async (gs: Grant[]) => {
     try {
       // Every request first, then one wait for all: an approval given early
@@ -359,7 +364,7 @@ export async function openGrants(
       // requests are claimed first, so only the accounts left need a new one.
       const toAsk: Grant[] = []
       for (const g of gs) {
-        const c = await reuse(api, g, tool, reason, signal)
+        const c = await reuse(waiting, api, g, tool, reason, signal)
         if (c) claims.push(c)
         else toAsk.push(g)
       }
@@ -369,8 +374,8 @@ export async function openGrants(
       if (needed > MAX_PENDING_REQUESTS) {
         throw new Error(`This command needs approval for ${needed} "ask every time" accounts; the most one call can ask for is ${MAX_PENDING_REQUESTS}. Split it into smaller commands, or turn off "ask every time" for some of them in the OTPilot extension (Agents).`)
       }
-      for (const g of toAsk) claims.push(await ask(api, g, tool, reason, signal))
-      await waitAll(api, claims, waitMs, signal)
+      for (const g of toAsk) claims.push(await ask(waiting, api, g, tool, reason, signal))
+      await waitAll(waiting, api, claims, waitMs, signal)
     } catch (e) { keep(); throw e }
   }
   await approveAll(unique.filter(g => g.askEveryTime))
@@ -387,7 +392,7 @@ export async function openGrants(
       if (e instanceof ApiError && e.status === 409) {
         // Those approvals ran out: gone. The others still release their copies: kept.
         const held = named(e)
-        for (const c of claims) if (held.includes(c.grant)) forget(c.grant.itemId, c.w)
+        for (const c of claims) if (held.includes(c.grant)) forget(waiting, c.grant.itemId, c.w)
         claims = claims.filter(c => !held.includes(c.grant))
         if (!asked && held.length) {
           asked = true
@@ -409,9 +414,12 @@ export async function openGrants(
   }
   spend()
   const items = new Map<string, VaultItem>()
+  const revisions = new Map<string, number | undefined>()
   for (const row of res.grants) {
     const grant = unique.find(g => g.itemId === row.item_id)
     if (!grant) continue
+    // Only the revision of the copy opened: never the one listed earlier (it may have changed in between).
+    revisions.set(row.item_id, Number.isSafeInteger(row.revision) ? row.revision : undefined)
     try {
       if (!row.record) throw new Error('no copy')
       const sk = VaultCrypto.b64e(await unwrap(row.wrapped_key, privateJwk))
@@ -423,7 +431,7 @@ export async function openGrants(
     }
   }
   for (const g of unique) if (!items.has(g.itemId)) throw new Error(`"${g.title}" can't be opened by this agent. Ask the user to allow it again in the OTPilot extension (Agents).`)
-  return { items, usage: res.usage ?? null }
+  return { items, usage: res.usage ?? null, revisions }
 }
 
 /**

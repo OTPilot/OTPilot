@@ -31,6 +31,8 @@ export type LoginResult = {
   why?: LoginWhy
   intervention?: HumanStep
   appVisible?: boolean
+  /** Signed in through this provider ("Sign in with Google"): its grant is checked again before the session is saved. */
+  provider?: SsoProvider
 }
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
@@ -1422,7 +1424,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     let pageTitle = ''
     try { pageTitle = await page.title() } catch { /* no title */ }
     if (opts.signal?.aborted) return cancelled(page.url())
-    return { status: 'signed_in', url: bare(page.url()), title: pageTitle, session: policy.state, sent, ...(policy.providerWarning ? { note: policy.providerWarning } : {}) }
+    const via = ssoUsed as SsoAccount | null
+    return { status: 'signed_in', url: bare(page.url()), title: pageTitle, session: policy.state, sent, ...(via ? { provider: via.provider } : {}), ...(policy.providerWarning ? { note: policy.providerWarning } : {}) }
   } catch (e) {
     // Cancelled: whatever failed after the browser was closed is no reason.
     if (opts.signal?.aborted) return cancelled(start)

@@ -60,6 +60,10 @@
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
 
+### MCP (unreleased)
+
+- **Long sign-ins reach the agent.** A `browser_login` that takes longer than 45 s (a phone approval, a visible window waiting for the user) answers `pending` with a `login_id` instead of timing out. The agent calls the new `check_browser_login` (each call waits at most 45 s, saving included) to get the session, or `cancel_browser_login` to stop it. The session is saved only when a check collects it, and only if the login's access is unchanged since the sign-in started; checking again returns the same file. A sign-in nobody checks for 90 s, or a finished one nobody collects within 2 minutes, ends without saving anything; a sign-in runs at most 10 minutes. One sign-in runs at a time per MCP process (a call for another account is told to wait), and nothing is kept across restarts. Checking and cancelling are free; the sign-in is still one use. Activity records a sign-in the agent cancelled, stopped checking or whose access changed meanwhile.
+
 ### MCP (`@otpilot/mcp` 0.3.17)
 
 - **Clearer sign-in results.** When `browser_login` can't finish, it returns structured details next to its text (`stage`, `reason`, `duration_ms`, `visible_state`, `suggestion`) and sends MCP progress notifications during long waits. Steps that need a person (a code sent by email or SMS, a passkey, a captcha, a provider consent screen) are reported right away instead of after a long wait.
