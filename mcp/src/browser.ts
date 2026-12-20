@@ -7,8 +7,8 @@
 import { noteSecrets } from './secrets.js'
 import { humanSuggestion, type HumanStep, type LoginProgress, type LoginWhy } from './loginFeedback.js'
 export type { LoginWhy } from './loginFeedback.js'
-import { writeSession } from './sessionFiles.js'
 export { NoSessionDir, sessionDir } from './sessionFiles.js'
+import { sessionPolicy, type StorageState } from './sessionPolicy.js'
 import type { Browser, Page, Locator } from 'playwright-core'
 import { Vault, generateTOTP, type VaultItem } from './extension.js'
 
@@ -16,8 +16,11 @@ export type LoginResult = {
   status: 'signed_in' | 'needs_user'
   url: string
   title: string
-  storageState?: string
+  /** The signed-in session, filtered to the login's sites, in memory only: the caller decides whether to save it. */
+  session?: StorageState
   note?: string
+  /** The call was cancelled (client gone, shutdown or the safety cap): nothing to report as a sign-in reason. */
+  cancelled?: boolean
   /** Stopped by a bot check before anything was sent: a visible window may get through. */
   blocked?: boolean
   /** The 2FA codes it sent (for the caller to scrub from what it returns; never shown). */
@@ -137,7 +140,9 @@ async function codeField(page: Page): Promise<Locator | null> {
   return shown.length === 1 && (await challenge(page)) ? shown[0] : null
 }
 
-async function launch(headless: boolean): Promise<Browser> {
+type BrowserHandle = { browser: Browser; pid?: number }
+
+async function launch(headless: boolean): Promise<BrowserHandle> {
   const { chromium } = await import('playwright-core')
   const tries = [
     () => chromium.launch({ channel: 'chrome', headless }),
@@ -146,7 +151,18 @@ async function launch(headless: boolean): Promise<Browser> {
   ]
   let failure: 'missing system dependencies' | 'sandbox or permissions' | 'other launch failure' | undefined
   for (const t of tries) {
-    try { return await t() } catch (e) {
+    try {
+      const browser = await t()
+      // The browser's process id, so a browser that doesn't close can be ended.
+      let pid: number | undefined
+      try {
+        const cdp = await browser.newBrowserCDPSession()
+        const info = await cdp.send('SystemInfo.getProcessInfo') as { processInfo: { type: string; id: number }[] }
+        pid = info.processInfo.find(p => p.type === 'browser')?.id
+        await cdp.detach().catch(() => {})
+      } catch { /* not available: close() only */ }
+      return { browser, pid }
+    } catch (e) {
       const message = e instanceof Error ? e.message : ''
       // Only treat explicit Playwright installation errors as absent. The
       // bundled browser being absent must not hide a failure in Chrome/Edge.
@@ -532,15 +548,34 @@ const canShow = () => process.platform !== 'linux' || !!(process.env.DISPLAY || 
 const HUMAN_MS = 35_000
 
 /**
- * Signs in to `item`'s site and saves the session under `outDir`. Headless by
- * default. An explicitly visible call can pause for the person, never retry.
+ * Signs in to `item`'s site and returns the session (filtered, in memory).
+ * Nothing is written here. Headless by default. An explicitly visible call
+ * can pause for the person, never retry.
  */
-type BrowserOptions = { url?: string; outDir: string; show?: boolean | 'auto'; sso?: SsoAccount[]; npmRecovery?: () => Promise<string | null>; progress?: LoginProgress }
+type BrowserOptions = { url?: string; show?: boolean | 'auto'; sso?: SsoAccount[]; npmRecovery?: () => Promise<string | null>; signal?: AbortSignal; progress?: LoginProgress }
 
 export async function browserLogin(item: VaultItem, opts: BrowserOptions): Promise<LoginResult> {
+  if (opts.signal?.aborted) return cancelled(item.urls[0] ?? '')
   const result = await attempt(item, opts, opts.show !== true || !canShow())
+  if (opts.signal?.aborted) return cancelled(result.url)
   if (opts.show === true && !canShow() && result.status === 'needs_user') result.note += ' This machine has no display; complete the step yourself in your browser.'
   return result
+}
+
+const cancelled = (url: string): LoginResult => ({ status: 'needs_user', url: bare(url), title: '', cancelled: true, note: 'Cancelled.' })
+
+/** Closes the browser; one that hasn't closed after 5 s is ended. */
+async function closeBrowser(handle: BrowserHandle | undefined): Promise<void> {
+  if (!handle) return
+  let timer: NodeJS.Timeout | undefined
+  const closed = await Promise.race([
+    handle.browser.close().then(() => true, () => true),
+    new Promise<false>(r => { timer = setTimeout(() => r(false), 5_000); timer.unref() }),
+  ])
+  clearTimeout(timer)
+  if (!closed && handle.pid) {
+    try { process.kill(handle.pid, 'SIGKILL') } catch { /* already gone */ }
+  }
 }
 
 async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean): Promise<LoginResult> {
@@ -616,15 +651,45 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
-  const browser = await launch(headless)
+  // Check if already aborted before launching.
+  if (opts.signal?.aborted) return cancelled(start)
+  let handle: BrowserHandle | undefined
   let closed = false
+  let closing: Promise<void> | undefined
+  const close = () => (closing ??= closeBrowser(handle))
+  // Cancelled: the browser closes now (the sign-in's next step then fails).
+  const onAbort = () => { if (handle) void close() }
+  opts.signal?.addEventListener('abort', onAbort, { once: true })
   try {
+    handle = await launch(headless)
+    // A cancel that came while the browser was starting.
+    if (opts.signal?.aborted) return cancelled(start)
+    const { browser } = handle
     const context = await browser.newContext()
     // Playwright's locators wait without limit by default: a field the site
     // replaces mid-check (a bot check taking over the page) would hang here.
     context.setDefaultTimeout(10_000)
     const page = await context.newPage()
     page.on('close', () => { closed = true })
+    // Track visited main-frame navigations that covers() approves:
+    // - visitedHosts: hostnames for cookie matching (domain-match rules)
+    // - visitedOrigins: exact URL.origin for localStorage origin matching
+    const visitedHosts = new Set<string>()
+    const visitedOrigins = new Set<string>()
+    // coversHost: hostname-only predicate for sessionPolicy and cookie matching.
+    const coversHost = (host: string) => Vault.loginCoversHost(item.urls, host)
+    page.on('framenavigated', frame => {
+      if (frame !== page.mainFrame()) return
+      const raw = frame.url()
+      try {
+        const u = new URL(raw)
+        // Record only navigations that covers() admits (full-URL check: HTTPS, loopback, etc.)
+        if (covers(raw)) {
+          visitedHosts.add(u.hostname)
+          visitedOrigins.add(u.origin)
+        }
+      } catch { /* skip non-URL frames */ }
+    })
     const nav = (r: import('playwright-core').Request) => r.isNavigationRequest() && r.frame() === page.mainFrame()
     const call = (r: import('playwright-core').Request) => ['fetch', 'xhr'].includes(r.resourceType())
     page.on('request', r => {
@@ -1333,27 +1398,42 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
     }
     opts.progress?.('save_session')
+    if (opts.signal?.aborted) return cancelled(page.url())
     const state = await context.storageState()
+    if (opts.signal?.aborted) return cancelled(page.url())
     if (personFinished && (page.url() !== completionUrl || !covers(page.url()))) {
       return { status: 'needs_user', why: 'still_asking', url: bare(start), title: '', sent,
         note: 'The site moved again before OTPilot could save a confirmed session. Check the sign-in yourself.' }
     }
-    // Signed in with a provider: the session handed over is the site's only,
-    // never the provider's (a Google session opens far more than this site).
-    const usedSso = ssoUsed as SsoAccount | null
-    if (usedSso) {
-      const theirs = SSO_PROVIDERS[usedSso.provider].cookies
-      state.cookies = state.cookies.filter(c => !theirs.test(c.domain.replace(/^\./, '')))
-      state.origins = state.origins.filter(o => { try { return !theirs.test(new URL(o.origin).hostname) } catch { return false } })
+    // Only the cookies and origins of the login's sites that were visited;
+    // never an identity provider's, unless the sign-in started there.
+    const startHost = (() => { try { return new URL(start).hostname } catch { return '' } })()
+    if (!covers(page.url())) {
+      const fh = (() => { try { return new URL(page.url()).hostname } catch { return page.url() } })()
+      return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const,
+        note: `The sign-in ended on "${fh}", which this login does not cover. Add it to this login's saved sites in OTPilot if it belongs to the same app.` }
     }
-    const file = writeSession(opts.outDir, state)
-    return { status: 'signed_in', url: bare(page.url()), title: await page.title(), storageState: file, sent }
+    const finalHost = (() => { try { return new URL(page.url()).hostname } catch { return '' } })()
+    const coveredHosts = item.urls.map(u => { try { return new URL(loginUrl(u)).hostname } catch { return '' } }).filter(Boolean)
+    const policy = sessionPolicy(state as StorageState, coveredHosts, visitedHosts, visitedOrigins, startHost, finalHost, coversHost)
+    if (policy.refused) {
+      return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const, note: policy.note }
+    }
+    let pageTitle = ''
+    try { pageTitle = await page.title() } catch { /* no title */ }
+    if (opts.signal?.aborted) return cancelled(page.url())
+    return { status: 'signed_in', url: bare(page.url()), title: pageTitle, session: policy.state, sent, ...(policy.providerWarning ? { note: policy.providerWarning } : {}) }
   } catch (e) {
+    // Cancelled: whatever failed after the browser was closed is no reason.
+    if (opts.signal?.aborted) return cancelled(start)
     // The person closed the window OTPilot opened: nothing more to do there.
-    if (closed || !browser.isConnected()) return { status: 'needs_user', url: start, title: '', why: 'window_closed', note: 'The sign-in window was closed before the sign-in finished. Ask the user to sign in themselves.' }
+    // Only return window_closed when a browser was actually opened and later closed.
+    if (handle && (closed || !handle.browser.isConnected())) {
+      return { status: 'needs_user', url: start, title: '', why: 'window_closed', note: 'The sign-in window was closed before the sign-in finished. Ask the user to sign in themselves.' }
+    }
     throw e
   } finally {
-    // A close Chrome never answers mustn't hold up the result.
-    await Promise.race([browser.close().catch(() => {}), new Promise(r => setTimeout(r, 5000).unref())])
+    opts.signal?.removeEventListener('abort', onAbort)
+    await close()
   }
 }

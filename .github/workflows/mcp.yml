@@ -23,8 +23,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # browser_login's tests use the runner's Google Chrome (headless).
+      # browser_login's tests use the runner's Google Chrome (headless);
+      # REQUIRE_BROWSER makes a missing browser fail them instead of skipping.
       - name: Test
+        env:
+          REQUIRE_BROWSER: '1'
         run: npm test
 
       - name: Build
