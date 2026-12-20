@@ -183,6 +183,8 @@ beforeAll(async () => {
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
       <form method="post" action="/pass"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>`)
+    // A sign-in form that comes back as it was after a submit, without saying why (a rejected password).
+    if (url.pathname === '/again') return html('<form method="post" action="/again"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>')
     // A bot check that stays (headless never gets through it).
     if (url.pathname === '/bot') return html('<h1>Verify you are human</h1><p>Performing security verification</p>')
     // A bot check that clears by itself after a moment, then the sign-in form.
@@ -689,6 +691,36 @@ describe('browser_login', () => {
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}wrong-pass`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
+
+  it('a form that comes back unchanged after the password says the password was probably rejected', async ctx => {
+    if (!browserOk) ctx.skip()
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}again`, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'still_asking', still: 'password_form' })
+    expect(r.note).toMatch(/still shows the password form \(the password was probably rejected\)/)
+  }, 60_000)
+
+  it('a site that refuses the connection names the address tried (no query) and why', async ctx => {
+    if (!browserOk) ctx.skip()
+    const closed = createServer()
+    await new Promise<void>(r => closed.listen(0, '127.0.0.1', () => r()))
+    const port = (closed.address() as { port: number }).port
+    await new Promise<void>(r => closed.close(() => r()))
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `http://127.0.0.1:${port}/auth/login?next=%2Fsecret#frag`, show: false })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_answer', still: 'site_unreachable' })
+    expect(r.note).toBe(`Could not open http://127.0.0.1:${port}/auth/login (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.`)
+  }, 40_000)
+
+  // A sign-in grant's copy holds what the login holds: a login saved without a
+  // password (here on a wildcard site, as "*.example.com") has none to fill.
+  it('a login saved without a password (wildcard site) says the copy holds no password, not that the grant forbids it', async ctx => {
+    if (!browserOk) ctx.skip()
+    const item = loginItem({ urls: ['*.127.0.0.1'], totp: { secret: SECRET } })
+    item.fields[1].value = ''
+    const r = await browserLogin(item, { show: false, url: `${base}` })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'password_not_allowed' })
+    expect(r.note).toMatch(/this agent's copy of the login holds none/)
+    expect(r.note).not.toMatch(/may only use the 2FA code/)
+  }, 40_000)
 
   it('a site refusing the browser with an error status is a check a window may pass, not a crash', async ctx => {
     if (!browserOk) ctx.skip()

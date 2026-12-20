@@ -44,7 +44,7 @@ class HeldApi extends Api {
   }
 }
 
-type Run = { finish(r?: Partial<LoginResult>): void; closed: boolean; title: string }
+type Run = { finish(r?: Partial<LoginResult>): void; closed: boolean; title: string; progress?: (stage: any, step?: any) => void }
 
 const SESSION = { cookies: [{ name: 'session', value: 'signed-in', domain: 'app.example', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' as const }], origins: [] }
 
@@ -134,11 +134,12 @@ async function setup(opts: SetupOpts = {}) {
   })
   const runs: Run[] = []
   const recovery: (() => Promise<string | null>)[] = []
-  const signIn = (signed: { title: string }, o: { signal?: AbortSignal; npmRecovery?: () => Promise<string | null>; sso?: { provider: string }[] }) => new Promise<LoginResult>(resolve => {
+  const signIn = (signed: { title: string }, o: { signal?: AbortSignal; npmRecovery?: () => Promise<string | null>; sso?: { provider: string }[]; progress?: (stage: any, step?: any) => void }) => new Promise<LoginResult>(resolve => {
     if (o.npmRecovery) recovery.push(o.npmRecovery)
     const run: Run = {
       closed: false,
       title: signed.title,
+      progress: o.progress,
       finish: (r = {}) => { run.closed = true; resolve({ status: 'signed_in', url: 'https://app.example/', title: 'Acme', session: SESSION, ...r } as LoginResult) },
     }
     runs.push(run)
@@ -982,5 +983,81 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(posted[0]).toMatchObject({ tool: 'npm_recovery', recovery_use_id: t.opens[0].use_id })
     t.runs[0].finish()
     await call
+  })
+
+  // Some clients (Claude Code) show the agent only the text of a failed call:
+  // the diagnostic and the step the person must do are in the text too.
+  it('a pending sign-in waiting on the person says so, and the final answer names the step', async () => {
+    const t = await setup()
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].progress!('intervention', 'captcha')
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending', stage: 'intervention', intervention: 'captcha', user_action_needed: true })
+    expect(r.content[0].text).toMatch(/The user must act in the open browser window now: a bot check \(captcha\)\. Tell them right away/)
+    const check = t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+    await t.flush()
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'bot_check', intervention: 'captcha', note: 'The site showed a bot check (captcha).' })
+    const done = await check
+    expect(done.isError).toBe(true)
+    expect(done.structuredContent).toMatchObject({ status: 'needs_user', stage: 'intervention', reason: 'captcha', visible_state: 'captcha' })
+    const lines = done.content[0].text.split('\n')
+    expect(lines[0]).toMatch(/^Could not finish signing in: the page asks for a bot check \(captcha\), which the user must complete themselves\./)
+    expect(lines.at(-1)).toMatch(/^\[stage=intervention reason=captcha visible_state=captcha\] Next: Complete the human check yourself/)
+  })
+
+  it.each([
+    ['email', /a device verification: a code or link the site sent by email/],
+    ['sms', /a device verification: a code the site sent by text message/],
+    ['delivered_code', /a device verification: a code or approval the site sent/],
+    ['passkey', /a passkey or security key/],
+    ['oauth_consent', /the sign-in provider's consent screen/],
+  ] as const)('the final answer after a %s step names it, with the diagnostic line', async (step, named) => {
+    const t = await setup()
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].progress!('intervention', step)
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: step === 'passkey' ? '2fa_step' : step === 'oauth_consent' ? 'sso_step' : 'code_sent', intervention: step, note: 'Stopped.' })
+    const r = await call
+    expect(r.isError).toBe(true)
+    expect(r.content[0].text).toMatch(new RegExp(`^Could not finish signing in: the page asks for ${named.source}`))
+    expect(r.content[0].text).toMatch(new RegExp(`\\n\\[stage=intervention reason=${step} visible_state=${step}\\] Next: \\S`))
+  })
+
+  it('a form still asking for the password after the window waited says so (probably a wrong password), in the text', async () => {
+    const t = await setup()
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].progress!('intervention')
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'still_asking', still: 'password_form', note: 'The site still shows the password form (the password was probably rejected) after the window OTPilot opened waited for the user.' })
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'needs_user', reason: 'still_asking', visible_state: 'password_form' })
+    expect(r.content[0].text).toMatch(/password was probably rejected/)
+    expect(r.content[0].text.split('\n').at(-1)).toMatch(/^\[stage=intervention reason=still_asking visible_state=password_form\] Next: Ask the user to check the saved password/)
+  })
+
+  it('a failed check (cancelled, expired) carries the diagnostic line too; a signed-in answer has none', async () => {
+    const t = await setup()
+    const id = await pending(t)
+    await t.call('cancel_browser_login', { login_id: id })
+    const r = await t.call('check_browser_login', { login_id: id })
+    expect(r.content[0].text).toMatch(/\n\[stage=\w+ reason=cancelled visible_state=unknown\] Next: /)
+    const u = await setup()
+    const call = u.call('browser_login', { account: 'Acme' })
+    await u.started()
+    u.runs[0].finish()
+    expect((await call).content[0].text).not.toMatch(/\[stage=/)
+  })
+
+  it('a site the browser could not open: the address and the cause first, then the diagnostic line', async () => {
+    const t = await setup()
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'no_answer', still: 'site_unreachable', note: 'Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.' })
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'needs_user', reason: 'no_answer', visible_state: 'site_unreachable' })
+    expect(r.content[0].text).toBe('Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.\n'
+      + '[stage=open_page reason=no_answer visible_state=site_unreachable] Next: Check that the site is running and that the saved address is right. Do not retry automatically.')
   })
 })
