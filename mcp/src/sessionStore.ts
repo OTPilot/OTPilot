@@ -227,7 +227,8 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
     const homeRoot = isPerAgent ? resolve(dir, '..', '..', '..') : resolve(dir, '..', '..')
     const agentId = isPerAgent ? basename(dir) : undefined
     const name = `${randomUUID()}.json`
-    windowsSessionFiles(homeRoot, name, JSON.stringify(state), agentId)
+    if (!validStoreChain(dir)) throw new NoSessionDir()
+    try { windowsSessionFiles(homeRoot, name, JSON.stringify(state), agentId) } catch { throw new NoSessionDir() }
     return join(dir, name)
   }
   try {

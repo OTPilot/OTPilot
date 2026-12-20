@@ -1428,6 +1428,54 @@ describe('browser_login', () => {
     expect(r.session).toBeUndefined()
   }, 20_000)
 
+  it('A session exported after a sign-in through a gateway and a provider opens the app and holds only the app.', async ctx => {
+    if (!browserOk) ctx.skip()
+    const app = 'https://app.example', gateway = 'https://gateway.example', provider = 'https://accounts.google.com'
+    // Answers every request locally: the app's protected page needs the app's own cookie.
+    const site = async (context: import('playwright-core').BrowserContext) => context.route('**/*', async route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const send = (body: string, headers: Record<string, string> = {}, status = 200) => route.fulfill({ status, contentType: 'text/html', body: page(body), headers })
+      // A redirect the page makes itself (a fulfilled 3xx isn't followed), setting its cookie first.
+      const go = (to: string, cookie?: string) => send(`<script>location.replace(${JSON.stringify(to)})</script>`, cookie ? { 'set-cookie': cookie } : {})
+      const store = (key: string) => `<script>localStorage.setItem(${JSON.stringify(key)}, '1')</script>`
+      if (url.origin === app && url.pathname === '/login') return go(`${gateway}/auth`)
+      if (url.origin === gateway && url.pathname === '/auth') return go(`${provider}/signin`, 'gatewaySession=1; Path=/; Secure')
+      if (url.origin === provider && url.pathname === '/signin' && req.method() === 'GET') return send(`${store('providerKey')}<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>`)
+      if (url.origin === provider && url.pathname === '/signin') return go(`${gateway}/callback`, 'providerSession=1; Path=/; Secure')
+      if (url.origin === gateway && url.pathname === '/callback') return go(`${app}/callback`)
+      if (url.origin === app && url.pathname === '/callback') return go(`${app}/home`, 'appSession=1; Path=/; Secure')
+      if (url.origin === app && url.pathname === '/home') return send(`${store('appKey')}<h1>Dashboard</h1><a href="/logout">Sign out</a>`)
+      if (url.origin === app && url.pathname === '/protected') return /(^|;\s*)appSession=1/.test(req.headers().cookie || '')
+        ? send('<h1>Private</h1>') : send('denied', {}, 401)
+      return route.abort()
+    })
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async o => { const c = await newContext(o); await site(c); return c })
+      return browser
+    })
+    let r
+    try {
+      r = await browserLogin(loginItem({ urls: [app, provider], totp: null }), { url: `${app}/login` })
+    } finally { stub.mockRestore() }
+    expect(r.status).toBe('signed_in')
+    const state = r.session!
+    expect(state.cookies.map(c => c.name)).toEqual(['appSession'])
+    expect(state.origins.map(o => o.origin)).toEqual([app])
+    const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch())
+    try {
+      const blank = await browser.newContext()
+      await site(blank)
+      expect((await (await blank.newPage()).goto(`${app}/protected`))!.status()).toBe(401)
+      const signedIn = await browser.newContext({ storageState: state as never })
+      await site(signedIn)
+      expect((await (await signedIn.newPage()).goto(`${app}/protected`))!.status()).toBe(200)
+    } finally { await browser.close() }
+  }, 60_000)
+
   it.each([
     ['passkey', 'confirmed'], ['passkey', 'delayed sign-out'], ['passkey', 'no evidence'], ['passkey', 'outside grant'],
     ['oauth_consent', 'confirmed'], ['oauth_consent', 'delayed sign-out'], ['oauth_consent', 'no evidence'], ['oauth_consent', 'still at provider'],
