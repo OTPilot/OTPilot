@@ -544,7 +544,7 @@ describe('support reports', () => {
       throw new Error("browserType.launch: Executable doesn't exist at /private/bin")
     })
     try {
-      const error = await browserLogin(loginItem({ urls: ['example.com'] }), { outDir: '.', show: false }).catch(e => e)
+      const error = await browserLogin(loginItem({ urls: ['example.com'] }), { show: false }).catch(e => e)
       expect(error).toBeInstanceOf(Error)
       expect(launch).toHaveBeenCalledTimes(3)
       expect(error.message).toMatch(broken ? /missing system dependencies/ : /No browser to sign in with/)

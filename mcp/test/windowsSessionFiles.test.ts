@@ -1,9 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NoSessionDir, sessionDir, writeSession } from '../src/sessionFiles.js'
+import { agentSessionDir, purgeAgentSessions, purgeExpired, retireSession, SESSION_TTL_MS, writeSessionAtomic } from '../src/sessionStore.js'
 
 function ps(path: string, command: string) {
   const exe = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -64,5 +66,28 @@ describe.skipIf(process.platform !== 'win32')('Windows private session storage (
     expect(() => sessionDir(root)).toThrow(NoSessionDir)
     expect(() => writeSession(dir, {})).toThrow(NoSessionDir)
     expect(readdirSync(target)).toEqual([])
+  })
+
+  it('Cleanup preserves files outside the session store.', () => {
+    const agentId = 'acl-chain'
+    const dir = agentSessionDir(agentId, root)
+    const fresh = writeSessionAtomic(dir, { cookies: [] })
+    expect(readFileSync(fresh, 'utf8')).toBe('{"cookies":[]}')
+    const sessions = dirname(dir)
+    const target = mkdtempSync(join(root, 'target-'))
+    mkdirSync(join(target, agentId))
+    const kept = join(target, agentId, `${randomUUID()}.json`)
+    writeFileSync(kept, '{}')
+    const old = (Date.now() - SESSION_TTL_MS - 60_000) / 1_000
+    utimesSync(kept, old, old)
+    rmSync(sessions, { recursive: true })
+    symlinkSync(target, sessions, 'junction')
+    purgeExpired(dir)
+    retireSession(join(dir, `${randomUUID()}.json`))
+    retireSession(join(dir, basename(kept)))
+    purgeAgentSessions(dir)
+    expect(() => writeSessionAtomic(dir, {})).toThrow(NoSessionDir)
+    expect(existsSync(kept)).toBe(true)
+    expect(readdirSync(join(target, agentId))).toHaveLength(1)
   })
 })

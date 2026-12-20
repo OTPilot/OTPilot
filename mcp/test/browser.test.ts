@@ -4,7 +4,8 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
-import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, sessionDir, SSO_PROVIDERS, submitWait } from '../src/browser.js'
+import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait } from '../src/browser.js'
+import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
 import { generateTOTP } from '../src/extension.js'
 import { loginItem } from './helpers.js'
 
@@ -52,7 +53,7 @@ beforeAll(async () => {
   // Use the real private-session preflight and writer on every OS. A Windows
   // fixture must sit under a private profile directory, not a shared temp.
   fixtureHome = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'otpilot-browser-home-'))
-  outDir = sessionDir(fixtureHome)
+  outDir = agentSessionDir('browser-test', fixtureHome)
   server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://x')
     pathsVisited.add(url.pathname)
@@ -478,7 +479,7 @@ beforeAll(async () => {
     const b = await chromium.launch({ channel: 'chrome', timeout: 30_000 }).catch(() => chromium.launch({ timeout: 30_000 }))
     await b.close()
   } catch (e) {
-    if (process.env.OTPILOT_REQUIRE_TEST_BROWSER) throw e
+    if (process.env.REQUIRE_BROWSER || process.env.OTPILOT_REQUIRE_TEST_BROWSER) throw e
     browserOk = false
   }
 }, 90_000) // a cold browser start on a CI runner can take a while
@@ -490,33 +491,35 @@ afterAll(async () => {
 describe('browser_login', () => {
   it('signs in through username, password and 2FA, and saves the session', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: base, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: base })
     expect(r.status).toBe('signed_in')
-    expect(dirname(r.storageState!)).toBe(outDir)
     expect(r.title).toBe('Acme')
-    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    // browser_login's handler saves it in the agent's private folder.
+    const file = writeSessionAtomic(outDir, r.session)
+    expect(dirname(file)).toBe(outDir)
+    const state = JSON.parse(readFileSync(file, 'utf8'))
     expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=signed-in')
   })
 
   it('never sends a password over plain HTTP to a public site', async () => {
-    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: 'http://acme.example/login', outDir })).rejects.toThrow(/over HTTPS/)
+    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: 'http://acme.example/login' })).rejects.toThrow(/over HTTPS/)
   })
 
   it('a username the site doesn\'t take is not a sign-in', async ctx => {
     if (!browserOk) ctx.skip()
     const item = loginItem({ urls: ['127.0.0.1'] })
     item.fields[0].value = 'nobody@acme.io'
-    const r = await browserLogin(item, { url: base, outDir })
+    const r = await browserLogin(item, { url: base })
     expect(r.status).toBe('needs_user')
   })
 
   it('never starts on a site the account doesn\'t cover', async () => {
-    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: base, outDir })).rejects.toThrow(/only signs in there/)
+    await expect(browserLogin(loginItem({ urls: ['acme.example'] }), { url: base })).rejects.toThrow(/only signs in there/)
   })
 
   it('submits a password once, even when the site is slow to answer', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}spa`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}spa` })
     expect(r.status).toBe('needs_user')
     expect(spaLogins).toBe(1)
   }, 60_000)
@@ -524,21 +527,21 @@ describe('browser_login', () => {
   it('goes on when the password field shows under the username on the same page', async ctx => {
     if (!browserOk) ctx.skip()
     const started = Date.now()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal` })
     expect(r.status).toBe('signed_in')
     expect(Date.now() - started).toBeLessThan(15_000) // not after the 20 s wait
   }, 40_000)
 
   it('opens the password form hidden behind "Continue with email", never another provider', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}choice`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}choice` })
     expect(r.status).toBe('signed_in')
     expect(googleClicks).toBe(0)
   }, 40_000)
 
   it.each([null, { secret: SECRET }])('recognizes an emailed code even when no authenticator secret is granted (%j)', async (totp, ctx) => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}email-first`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}email-first` })
     expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: 'email' })
     expect(r.note).toMatch(/do not save it in the vault/)
     expect(r.sent).toEqual([])
@@ -547,7 +550,7 @@ describe('browser_login', () => {
 
   it('a recovery field explained by a lost authenticator never gets the TOTP', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery-help`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery-help`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
   }, 40_000)
 
@@ -558,14 +561,14 @@ describe('browser_login', () => {
     // Run the visible-mode state machine even on CI; the stub always launches headless.
     vi.stubEnv('DISPLAY', ':fixture')
     try {
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, outDir, show: true })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, show: true })
       expect(r.status).toBe('signed_in')
     } finally { stub.mockRestore(); vi.unstubAllEnvs() }
   }, 60_000)
 
   it('never puts a TOTP into a recovery-code prompt', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}recovery` })
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
     expect(emailedCodePosts).toBe(0)
   }, 40_000)
@@ -576,12 +579,12 @@ describe('browser_login', () => {
     const npmRecovery = vi.fn(async () => undefined)
     for (const totp of [{ secret: SECRET }, null]) {
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), {
-        url: `${base}masked-recovery`, outDir, npmRecovery,
+        url: `${base}masked-recovery`, npmRecovery,
       })
       expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
       expect(r.intervention).toBeUndefined()
       expect(r.needs).toBeUndefined()
-      expect(r.storageState).toBeUndefined()
+      expect(r.session).toBeUndefined()
     }
     expect(npmRecovery).not.toHaveBeenCalled()
     expect(maskedDeliveryWrites).toBe(writesBefore)
@@ -623,7 +626,7 @@ describe('browser_login', () => {
     if (manual) vi.stubEnv('DISPLAY', ':fixture')
     try {
       const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
-        url: `${host}/login`, outDir, show: manual, npmRecovery: manual || noOptIn ? undefined : getCode,
+        url: `${host}/login`, show: manual, npmRecovery: manual || noOptIn ? undefined : getCode,
       })
       if (outcome === 'wrong origin' || noOptIn) {
         expect(getCode).not.toHaveBeenCalled()
@@ -640,7 +643,7 @@ describe('browser_login', () => {
 
   it('with a provider allowed, uses it before filling a username-first form', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}choice`, outDir, sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: ['accounts.google.com'] }) }] })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}choice`, sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: ['accounts.google.com'] }) }] })
     // /choice shows "Continue with Google" (→ /google-sso, on the site): clicked, nothing filled.
     expect(googleClicks).toBe(1)
     expect(r.status).toBe('needs_user')
@@ -648,27 +651,27 @@ describe('browser_login', () => {
 
   it('finds a username field whose autocomplete lists several tokens (Google: "username webauthn")', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tokens`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tokens` })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('waits for a form the page draws a moment after loading', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}late`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}late` })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('finds the code field of a 2FA step by its being the step\'s only number field (Google: type=tel name=Pin)', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tel-pass`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}tel-pass` })
     expect(r.status).toBe('signed_in')
-    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    const state = r.session!
     expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=pin-ok')
   }, 40_000)
 
   it('a lone number field on a page that isn\'t a 2FA step gets no code', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bank`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}bank`, show: false })
     expect(r.status).toBe('needs_user')
     expect(bankPosts).toBe(0)
     expect(r.sent).toEqual([])
@@ -676,37 +679,37 @@ describe('browser_login', () => {
 
   it('follows a home page\'s "Log in" link, never "Sign up"', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}home`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}home` })
     expect(r.status).toBe('signed_in')
     expect(signups).toBe(0)
   }, 40_000)
 
   it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}wrong-pass`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}wrong-pass`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('a site refusing the browser with an error status is a check a window may pass, not a crash', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}refuse`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', blocked: true })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}refuse`, show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', blocked: true })
   }, 40_000)
 
   it('says a sign-in is stuck on a Turnstile check, not that the site is waking up', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}turnstile`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/Turnstile/) })
     expect(r.note).toMatch(/sign in themselves/)
   }, 60_000)
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}magic`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}magic` })
     expect(r).toMatchObject({ status: 'needs_user', why: 'no_form' })
   }, 40_000)
 
@@ -716,7 +719,7 @@ describe('browser_login', () => {
     site.fields = site.fields.filter(f => f.id !== 'password')
     // The Google account even covers that fake host: still not Google's sign-in host.
     const google = loginItem({ title: 'Google', urls: ['accounts.google.com', 'localhost'] })
-    const r = await browserLogin(site, { url: `${base}sso-only`, outDir, sso: [{ provider: 'google', item: google }] })
+    const r = await browserLogin(site, { url: `${base}sso-only`, sso: [{ provider: 'google', item: google }] })
     expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
     expect(ssoPages).toBe(1)
     expect(ssoPosts).toBe(0)
@@ -728,7 +731,7 @@ describe('browser_login', () => {
     site.fields = site.fields.filter(f => f.id !== 'password')
     const google = loginItem({ title: 'Google', urls: ['accounts.google.com', 'localhost'] })
     const pagesBefore = ssoPages
-    const r = await browserLogin(site, { url: `${base}cf-access`, outDir, sso: [{ provider: 'google', item: google }] })
+    const r = await browserLogin(site, { url: `${base}cf-access`, sso: [{ provider: 'google', item: google }] })
     // It got to the provider: the gateway's button was clicked, and nothing typed on a host that
     // isn't Google's sign-in, as on /sso-only.
     expect(ssoPages).toBe(pagesBefore + 1)
@@ -739,24 +742,24 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const site = loginItem({ urls: ['127.0.0.1'] })
     site.fields = site.fields.filter(f => f.id !== 'password')
-    await expect(browserLogin({ ...site, totp: undefined }, { url: `${base}sso-only`, outDir })).rejects.toThrow(/nothing to sign in with/)
+    await expect(browserLogin({ ...site, totp: undefined }, { url: `${base}sso-only` })).rejects.toThrow(/nothing to sign in with/)
   })
 
   it('skips a password field it can\'t type in (inert, as on x.com) for the real one', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}inert`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}inert` })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('fills the 2FA code when it shows beside the password field', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}both`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}both` })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('stops at a bot check without sending anything, and says so', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', blocked: true })
     expect(r.note).toMatch(/bot check/)
   })
@@ -765,7 +768,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const spy = vi.spyOn(chromium, 'launch')
     try {
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot` })
       expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' })
       expect(spy.mock.calls.filter(([o]) => o?.headless === false)).toHaveLength(0)
     } finally { spy.mockRestore() }
@@ -773,39 +776,39 @@ describe('browser_login', () => {
 
   it('in a visible window, waits for the person to get a turned-down submit through, then fills the code', async ctx => { // after the 20 s a submit gets
     if (!browserOk || !windows || process.platform === 'linux' && !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}turned-down`, outDir, show: true })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}turned-down`, show: true })
     expect(r.status).toBe('signed_in')
   }, 90_000)
 
   it('in a visible window, goes on to the password once the person gets a turned-down username through', async ctx => {
     if (!browserOk || !windows || process.platform === 'linux' && !(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}user-turned-down`, outDir, show: true })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}user-turned-down`, show: true })
     expect(r.status).toBe('signed_in')
   }, 90_000)
 
   it('types a 2FA code into one box per digit', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes` })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('puts each digit in its box when the page doesn\'t move the focus', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes-still`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}boxes-still` })
     expect(r.status).toBe('signed_in')
   }, 40_000)
 
   it('waits for a slow sign-in response before saving the session (its cookie included)', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}slow`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}slow` })
     expect(r.status).toBe('signed_in')
-    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    const state = r.session!
     expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=slow')
   }, 40_000)
 
   it('a code field that sends itself on the last digit gets the code once', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}auto`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}auto` })
     expect(r.status).toBe('signed_in')
     expect(autoSubmits).toBe(1)
   }, 40_000)
@@ -816,9 +819,9 @@ describe('browser_login', () => {
   ] as const)('switches to the authenticator app, never SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
     const app = appOptionVisits, other = otherFactorVisits
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
     expect(r.status).toBe('signed_in')
-    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    const state = r.session!
     expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
     expect(appOptionVisits - app).toBe(1)
     expect(otherFactorVisits).toBe(other)
@@ -842,14 +845,14 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const other = otherFactorVisits
     const before = new Set(pathsVisited)
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
     expect(r.status).toBe('needs_user')
     // The fixture page must have been reached (confirms the path was not truncated).
     expect(pathsVisited.has(`/${path}`)).toBe(true)
     // No click on a prohibited factor (/sessions/two-factor/sms or /alternate).
     expect(otherFactorVisits).toBe(other)
     // No session file saved.
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
     void before // used only to document test isolation intent
   }, 20_000)
 
@@ -858,11 +861,11 @@ describe('browser_login', () => {
   it('a methods menu with no authenticator is a pending 2FA step, not a sign-in', async ctx => {
     if (!browserOk) ctx.skip()
     const other = otherFactorVisits
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-menu-no-app`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-menu-no-app`, show: false })
     expect(r.status).toBe('needs_user')
     expect(r.why).toBe('2fa_step')
     expect(otherFactorVisits).toBe(other) // no click on /sessions/two-factor/sms
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // ALTA 2 cross-origin: the methods menu leads to a different origin (both
@@ -907,12 +910,12 @@ describe('browser_login', () => {
     try {
       const r = await browserLogin(
         loginItem({ urls: ['example.test', 'auth.example.test'], totp: { secret: SECRET } }),
-        { url: `${site}/login`, outDir, show: false },
+        { url: `${site}/login`, show: false },
       )
       expect(r.status).toBe('needs_user')
       expect(r.why).toBe('2fa_step')
       expect(smsVisits).toHaveLength(0) // no click on the SMS link
-      expect(r.storageState).toBeUndefined()
+      expect(r.session).toBeUndefined()
     } finally {
       stub.mockRestore()
     }
@@ -987,7 +990,7 @@ describe('browser_login', () => {
     if (debugOutput) vi.stubEnv('OTPILOT_DEBUG', '1')
     if (visible) vi.stubEnv('DISPLAY', ':fixture')
     try {
-      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, outDir, show: visible,
+      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, show: visible,
         sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
       expect(r).toMatchObject({ status: 'signed_in', url: `${app}/account` })
       expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
@@ -1012,10 +1015,10 @@ describe('browser_login', () => {
   it('fills the TOTP when a passkey button co-exists with a code field', async ctx => {
     if (!browserOk) ctx.skip()
     const app = appOptionVisits, other = otherFactorVisits
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-code-and-passkey`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-code-and-passkey`, show: false })
     expect(r.status).toBe('signed_in')
     expect(r.intervention).toBeUndefined()
-    const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+    const state = r.session!
     expect(state.cookies).toContainEqual(expect.objectContaining({ name: 'session', value: 'signed-in' }))
     expect(appOptionVisits).toBe(app)   // no click on the passkey button via switchToApp
     expect(otherFactorVisits).toBe(other)
@@ -1024,9 +1027,9 @@ describe('browser_login', () => {
   // A pure passkey prompt without a code field or an app option still needs the user.
   it('stops at a passkey-only 2FA page (no code field, no app option)', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-passkey-only`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-passkey-only`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 15_000)
 
   // Delivery/recovery fields must not receive TOTP. Each row tests one isolated
@@ -1049,14 +1052,14 @@ describe('browser_login', () => {
     for (const path of [withPk, withoutPk]) {
       const beforeChallenge = challengeDelivered
       const beforeOtp = otpPosts
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
       // The challenge page must have been served (password POST reached the fixture).
       expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
       // No TOTP code sent, no /otp POST.
       expect(r.sent).toHaveLength(0)
       expect(otpPosts).toBe(beforeOtp)
       // No session saved.
-      expect(r.storageState).toBeUndefined()
+      expect(r.session).toBeUndefined()
       expect(r.status).toBe('needs_user')
     }
   }, 30_000)
@@ -1083,7 +1086,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
     // The challenge page was served (password POST reached the fixture).
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     // A TOTP code was written and POSTed.
@@ -1091,7 +1094,7 @@ describe('browser_login', () => {
     expect(otpPosts).toBeGreaterThan(beforeOtp)
     // Session saved — signed in.
     expect(r.status).toBe('signed_in')
-    expect(r.storageState).toBeDefined()
+    expect(r.session).toBeDefined()
   }, 30_000)
 
   // name="sms" + autocomplete="one-time-code": no "code/otp/pin" keyword
@@ -1101,12 +1104,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-name-sms`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-name-sms`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
     expect(r.sent).toHaveLength(0)                              // no TOTP written
     expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
     expect(r.status).toBe('needs_user')
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // A nearby static <p> "Enter your recovery code" (no link, no ARIA) must
@@ -1116,12 +1119,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-nearby-recovery`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-nearby-recovery`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
     expect(r.sent).toHaveLength(0)                              // no TOTP written
     expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // aria-describedby pointing to an off-screen / outside-nearby recovery paragraph
@@ -1135,14 +1138,14 @@ describe('browser_login', () => {
     // (descText) sees the recovery text. Removing the reference would let it pass.
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-aria-recovery-deep`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-aria-recovery-deep`, show: false })
     // The challenge page was served.
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     // No TOTP code written, no /otp POST, no session — veto via aria-describedby.
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
 
@@ -1153,12 +1156,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-inline-link-recovery`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-inline-link-recovery`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // NEGATIVE: button that contains the full instruction "Enter your recovery code".
@@ -1168,12 +1171,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-instruction`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-instruction`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // NEGATIVE: button/link with phrasing "Please provide your recovery code".
@@ -1182,12 +1185,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-please-provide`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-btn-please-provide`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // Contrast: "Use the recovery code you saved when you set up 2FA" (12 words, > 7)
@@ -1200,24 +1203,24 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-neg`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-neg`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
     expect(r.sent).toHaveLength(0)                              // no TOTP written
     expect(otpPosts).toBe(beforeOtp)                           // no /otp POST
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   it('fills TOTP when a short "Use a recovery code instead" link is the only nearby text (alt phrase)', async ctx => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-pos`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-long-use-pos`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge) // challenge was served
     expect(r.sent).toHaveLength(1)                              // TOTP written
     expect(otpPosts).toBeGreaterThan(beforeOtp)                // /otp POST happened
     expect(r.status).toBe('signed_in')
-    expect(r.storageState).toBeDefined()
+    expect(r.session).toBeDefined()
   }, 20_000)
 
   // NEGATIVE: button with aria-pressed="true" and text "Use your backup code".
@@ -1229,12 +1232,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-active-backup`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-active-backup`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // NEGATIVE: short link "Use a recovery code you saved" — 6 words, passes the <=7
@@ -1245,12 +1248,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-short-recovery-no-instead`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-short-recovery-no-instead`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   // getComputedStyle guard: a sibling with display:none is skipped before nearbyText
@@ -1260,13 +1263,13 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-hidden-recovery-instr`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-hidden-recovery-instr`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     // No veto — hidden text not read by innerText.
     expect(r.sent).toHaveLength(1)
     expect(otpPosts).toBeGreaterThan(beforeOtp)
     expect(r.status).toBe('signed_in')
-    expect(r.storageState).toBeDefined()
+    expect(r.session).toBeDefined()
   }, 25_000)
 
   // innerText vs textContent: visible "recovery" and "code" in adjacent blocks
@@ -1280,12 +1283,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-visible-recovery-blocks`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-visible-recovery-blocks`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(0)
     expect(otpPosts).toBe(beforeOtp)
     expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 25_000)
 
   // POSITIVE: instruction text split across two <p> inside a <div>.
@@ -1295,12 +1298,12 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-multiline-instruction`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-multiline-instruction`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(1)
     expect(otpPosts).toBeGreaterThan(beforeOtp)
     expect(r.status).toBe('signed_in')
-    expect(r.storageState).toBeDefined()
+    expect(r.session).toBeDefined()
   }, 25_000)
   
   // POSITIVE: alternative link that is hidden (display:none).
@@ -1311,20 +1314,20 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const beforeChallenge = challengeDelivered
     const beforeOtp = otpPosts
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-hidden`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}2fa-alt-hidden`, show: false })
     expect(challengeDelivered).toBeGreaterThan(beforeChallenge)
     expect(r.sent).toHaveLength(1)
     expect(otpPosts).toBeGreaterThan(beforeOtp)
     expect(r.status).toBe('signed_in')
-    expect(r.storageState).toBeDefined()
+    expect(r.session).toBeDefined()
   }, 25_000)
 
   it.each(['passkey-without-methods', 'passkey-without-app'])('stops at a passkey when it cannot reach the app: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
     const app = appOptionVisits, other = otherFactorVisits
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', why: '2fa_step', sent: [] })
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
     expect(appOptionVisits).toBe(app)
     expect(otherFactorVisits).toBe(other)
   }, 15_000)
@@ -1332,7 +1335,7 @@ describe('browser_login', () => {
   it('stops after two authenticator choices without retrying a verification submission', async ctx => {
     if (!browserOk) ctx.skip()
     const before = appOptionLoopVisits
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}app-option-loop`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}app-option-loop` })
     expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
     expect(appOptionLoopVisits - before).toBe(2)
   }, 20_000)
@@ -1340,7 +1343,7 @@ describe('browser_login', () => {
   it('suggests a visible app and asks for its per-login permission without clicking it', async ctx => {
     if (!browserOk) ctx.skip()
     const before = appOptionVisits
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}visible-app`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}visible-app` })
     expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa', appVisible: true, sent: [] })
     expect(r.intervention).toBeUndefined()
     expect(appOptionVisits).toBe(before)
@@ -1348,10 +1351,10 @@ describe('browser_login', () => {
 
   it('leaves a passkey step and its hidden alternate methods to the user without permitted TOTP', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey', appVisible: false, sent: [] })
     expect(r.note).toMatch(/authenticator app/)
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   it.each([
@@ -1361,10 +1364,10 @@ describe('browser_login', () => {
     'never sends a TOTP or asks for one on %s', async (path, step, appVisible, ctx) => {
       if (!browserOk) ctx.skip()
       for (const totp of [{ secret: SECRET }, null]) {
-        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir })
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}` })
         expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, appVisible, sent: [] })
         expect(r.needs).toBeUndefined()
-        expect(r.storageState).toBeUndefined()
+        expect(r.session).toBeUndefined()
       }
     }, 20_000,
   )
@@ -1380,10 +1383,10 @@ describe('browser_login', () => {
       const usernamesBefore = usernameSteps
       for (const totp of [{ secret: SECRET }, null]) {
         const progress = vi.fn()
-        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir, progress })
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, progress })
         expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
         expect(r.needs).toBeUndefined()
-        expect(r.storageState).toBeUndefined()
+        expect(r.session).toBeUndefined()
         expect(progress.mock.calls.filter(([stage]) => stage === 'password')).toHaveLength(passwords)
         expect(progress.mock.calls.flat()).not.toContain('authenticator')
       }
@@ -1394,10 +1397,10 @@ describe('browser_login', () => {
 
   it.each(['phone-app', 'phone-app-label'])('recognizes an authenticator app on a phone as an authenticator, not SMS: %s', async (path, ctx) => {
     if (!browserOk) ctx.skip()
-    const opts = { url: `${base}${path}`, outDir }
+    const opts = { url: `${base}${path}` }
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), opts)
     expect(r.status).toBe('signed_in')
-    expect(r.storageState).toBeDefined()
+    expect(r.session).toBeDefined()
     const missing = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), opts)
     expect(missing).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa' })
     expect(missing.intervention).toBeUndefined()
@@ -1408,10 +1411,10 @@ describe('browser_login', () => {
       if (!browserOk) ctx.skip()
       const writesBefore = maskedDeliveryWrites
       for (const totp of [{ secret: SECRET }, null]) {
-        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}`, outDir })
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp }), { url: `${base}${path}` })
         expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: step, sent: [] })
         expect(r.needs).toBeUndefined()
-        expect(r.storageState).toBeUndefined()
+        expect(r.session).toBeUndefined()
       }
       expect(maskedDeliveryWrites).toBe(writesBefore)
     }, 20_000,
@@ -1419,11 +1422,59 @@ describe('browser_login', () => {
 
   it('does not request a TOTP permission for an ambiguous code field next to an authenticator alternative', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}verify-ambiguous`, outDir })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}verify-ambiguous` })
     expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', sent: [] })
     expect(r.needs).toBeUndefined()
-    expect(r.storageState).toBeUndefined()
+    expect(r.session).toBeUndefined()
   }, 20_000)
+
+  it('A session exported after a sign-in through a gateway and a provider opens the app and holds only the app.', async ctx => {
+    if (!browserOk) ctx.skip()
+    const app = 'https://app.example', gateway = 'https://gateway.example', provider = 'https://accounts.google.com'
+    // Answers every request locally: the app's protected page needs the app's own cookie.
+    const site = async (context: import('playwright-core').BrowserContext) => context.route('**/*', async route => {
+      const req = route.request()
+      const url = new URL(req.url())
+      const send = (body: string, headers: Record<string, string> = {}, status = 200) => route.fulfill({ status, contentType: 'text/html', body: page(body), headers })
+      // A redirect the page makes itself (a fulfilled 3xx isn't followed), setting its cookie first.
+      const go = (to: string, cookie?: string) => send(`<script>location.replace(${JSON.stringify(to)})</script>`, cookie ? { 'set-cookie': cookie } : {})
+      const store = (key: string) => `<script>localStorage.setItem(${JSON.stringify(key)}, '1')</script>`
+      if (url.origin === app && url.pathname === '/login') return go(`${gateway}/auth`)
+      if (url.origin === gateway && url.pathname === '/auth') return go(`${provider}/signin`, 'gatewaySession=1; Path=/; Secure')
+      if (url.origin === provider && url.pathname === '/signin' && req.method() === 'GET') return send(`${store('providerKey')}<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>`)
+      if (url.origin === provider && url.pathname === '/signin') return go(`${gateway}/callback`, 'providerSession=1; Path=/; Secure')
+      if (url.origin === gateway && url.pathname === '/callback') return go(`${app}/callback`)
+      if (url.origin === app && url.pathname === '/callback') return go(`${app}/home`, 'appSession=1; Path=/; Secure')
+      if (url.origin === app && url.pathname === '/home') return send(`${store('appKey')}<h1>Dashboard</h1><a href="/logout">Sign out</a>`)
+      if (url.origin === app && url.pathname === '/protected') return /(^|;\s*)appSession=1/.test(req.headers().cookie || '')
+        ? send('<h1>Private</h1>') : send('denied', {}, 401)
+      return route.abort()
+    })
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async o => { const c = await newContext(o); await site(c); return c })
+      return browser
+    })
+    let r
+    try {
+      r = await browserLogin(loginItem({ urls: [app, provider], totp: null }), { url: `${app}/login` })
+    } finally { stub.mockRestore() }
+    expect(r.status).toBe('signed_in')
+    const state = r.session!
+    expect(state.cookies.map(c => c.name)).toEqual(['appSession'])
+    expect(state.origins.map(o => o.origin)).toEqual([app])
+    const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch())
+    try {
+      const blank = await browser.newContext()
+      await site(blank)
+      expect((await (await blank.newPage()).goto(`${app}/protected`))!.status()).toBe(401)
+      const signedIn = await browser.newContext({ storageState: state as never })
+      await site(signedIn)
+      expect((await (await signedIn.newPage()).goto(`${app}/protected`))!.status()).toBe(200)
+    } finally { await browser.close() }
+  }, 60_000)
 
   it.each([
     ['passkey', 'confirmed'], ['passkey', 'delayed sign-out'], ['passkey', 'no evidence'], ['passkey', 'outside grant'],
@@ -1465,15 +1516,15 @@ describe('browser_login', () => {
     vi.stubEnv('DISPLAY', ':fixture')
     try {
       const r = await browserLogin(loginItem({ urls: [app] }), { url: `${app}/login`,
-        outDir, show: true, sso })
+        show: true, sso })
       if (outcome === 'confirmed' || outcome === 'delayed sign-out') {
         expect(r).toMatchObject({ status: 'signed_in', sent: [] })
         expect(r.why).toBeUndefined()
-        const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+        const state = r.session!
         expect(state.cookies.map((c: { name: string }) => c.name)).toEqual(['appFixture'])
       } else {
         expect(r).toMatchObject({ status: 'needs_user', intervention: step, sent: [] })
-        expect(r.storageState).toBeUndefined()
+        expect(r.session).toBeUndefined()
       }
     } finally { stub.mockRestore(); vi.unstubAllEnvs() }
   }, 30_000)
@@ -1494,19 +1545,19 @@ describe('browser_login', () => {
   it('signs in at a saved bare localhost address and ignores username-like buttons and hidden fields', async ctx => {
     if (!browserOk) ctx.skip()
     const saved = base.replace('http://127.0.0.1:', 'localhost:') + 'username-decoys'
-    const r = await browserLogin(loginItem({ urls: [saved], totp: { secret: SECRET } }), { outDir })
+    const r = await browserLogin(loginItem({ urls: [saved], totp: { secret: SECRET } }), {})
     expect(r.status).toBe('signed_in')
   }, 30_000)
 
   it('asks for permission only when the code field identifies the authenticator', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: base, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: base, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa' })
   }, 60_000)
 
   it('does not request a TOTP permission for a passkey prompt', async ctx => {
     if (!browserOk) ctx.skip()
-    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, outDir, show: false })
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}gh`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', intervention: 'passkey' })
     expect(r.needs).toBeUndefined()
   }, 20_000)
@@ -1515,7 +1566,7 @@ describe('browser_login', () => {
     if (!browserOk) ctx.skip()
     const item = loginItem({ urls: ['127.0.0.1'] })
     item.fields[1].value = 'wrong'
-    const r = await browserLogin(item, { url: base, outDir })
+    const r = await browserLogin(item, { url: base })
     expect(r).toMatchObject({ status: 'needs_user', why: 'still_asking' })
   })
 
@@ -1526,17 +1577,17 @@ describe('browser_login', () => {
 
     it('waits on while its sign-in request is under way, past the usual wait, and signs in', async ctx => {
       if (!browserOk) ctx.skip()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold`, outDir, show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold`, show: false })
       expect(r).toMatchObject({ status: 'signed_in', title: 'Acme' })
       expect(coldLogins).toBe(1)
-      const state = JSON.parse(readFileSync(r.storageState!, 'utf8'))
+      const state = r.session!
       expect(state.cookies.map((c: { name: string; value: string }) => `${c.name}=${c.value}`)).toContain('session=cold')
     }, 60_000)
 
     it('one that never answers is reported as such, submitted once, without an automatic retry', async ctx => {
       if (!browserOk) ctx.skip()
       const started = Date.now()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}hung`, outDir, show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}hung`, show: false })
       expect(r).toMatchObject({ status: 'needs_user', why: 'no_answer' })
       expect(r.note).toMatch(/didn't answer.*nothing was resubmitted/)
       expect(hungLogins).toBe(1)
@@ -1545,7 +1596,7 @@ describe('browser_login', () => {
 
     it('one that answers late with a rejection is a rejection, not a site that never answered', async ctx => {
       if (!browserOk) ctx.skip()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold-reject`, outDir, show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}cold-reject`, show: false })
       // The page says why: a wrong password (never "didn't answer").
       expect(r).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
     }, 60_000)
@@ -1553,7 +1604,7 @@ describe('browser_login', () => {
     it("never holds a 2FA code's Enter for a hidden form's disabled button (the code would expire)", async ctx => {
       if (!browserOk) ctx.skip()
       const started = Date.now()
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}code-hidden-signup`, outDir, show: false })
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}code-hidden-signup`, show: false })
       expect(r.status).toBe('signed_in')
       expect(Date.now() - started).toBeLessThan(submitWait.busyMs)
     }, 60_000)
@@ -1561,9 +1612,9 @@ describe('browser_login', () => {
 
   it('says why a sign-in didn\'t finish: no form, a bot check (before or after sending)', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, outDir, show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/complete it in their own browser/) })
-    const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, outDir, show: false })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}nothing`, show: false })).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot`, show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check', note: expect.stringMatching(/complete it in their own browser/) })
+    const after = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot-after`, show: false })
     expect(after).toMatchObject({ status: 'needs_user', why: 'bot_check' })
     expect(after.note).toMatch(/bot check.*once the sign-in was sent/)
   }, 60_000)
