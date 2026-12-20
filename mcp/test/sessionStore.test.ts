@@ -71,8 +71,8 @@ describeSkipWin('agentSessionDir', () => {
     expect(d1).toBe(d2)
   })
 
-  it('throws NoSessionDir for an invalid agentId (path traversal, spaces)', () => {
-    expect(() => agentSessionDir('../evil', fakeHome)).toThrow(NoSessionDir)
+  it('throws NoSessionDir for an invalid agentId (dots, slashes, spaces)', () => {
+    expect(() => agentSessionDir('../other', fakeHome)).toThrow(NoSessionDir)
     expect(() => agentSessionDir('has spaces', fakeHome)).toThrow(NoSessionDir)
     expect(() => agentSessionDir('', fakeHome)).toThrow(NoSessionDir)
     expect(() => agentSessionDir('a'.repeat(65), fakeHome)).toThrow(NoSessionDir)

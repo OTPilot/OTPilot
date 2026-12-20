@@ -75,13 +75,13 @@ describe('sessionPolicy — export_refused: final destination not covered', () =
       ['example.com'],
       ['https://example.com'],
       'example.com',
-      'evil.com',
+      'other.example',
       coversBase('example.com'),
     )
     expect(result.refused).toBe(true)
     if (result.refused) {
       expect(result.why).toBe('export_refused')
-      expect(result.note).toMatch(/evil\.com/)
+      expect(result.note).toMatch(/other\.example/)
     }
   })
 

@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { generateKeyPair } from '../src/ecies.js'
+import { SHUTDOWN_WAIT_MS } from '../src/server.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 import { browserAvailable } from './browserProbe.js'
 import { signInFixture } from './signInFixture.js'
@@ -110,7 +111,9 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: stdin closed', () => {
     expect(browsers.length).toBeGreaterThan(0)
     expect(browsers.every(stillRunning)).toBe(true)
     cli.child.stdin!.end()
-    expect(await within(cli.exited, 12_000)).toBe(0)
+    expect(SHUTDOWN_WAIT_MS).toBeGreaterThan(6_000)
+    // Before the shutdown limit (8 s): the cancelled sign-in closed its browser and ended.
+    expect(await within(cli.exited, 6_000)).toBe(0)
     await expect.poll(() => browsers.filter(stillRunning), { timeout: 5_000 }).toEqual([])
   }, 90_000)
 })

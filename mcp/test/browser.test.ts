@@ -479,7 +479,7 @@ beforeAll(async () => {
     const b = await chromium.launch({ channel: 'chrome', timeout: 30_000 }).catch(() => chromium.launch({ timeout: 30_000 }))
     await b.close()
   } catch (e) {
-    if (process.env.OTPILOT_REQUIRE_TEST_BROWSER) throw e
+    if (process.env.REQUIRE_BROWSER || process.env.OTPILOT_REQUIRE_TEST_BROWSER) throw e
     browserOk = false
   }
 }, 90_000) // a cold browser start on a CI runner can take a while
