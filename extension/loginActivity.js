@@ -12,10 +12,14 @@ const LoginActivity = (() => {
     'window closed': 'Open the site yourself if you still need to sign in.',
     'stopped at the sign-in provider': 'Check the provider’s page. Review any permissions yourself before consenting.',
     'the site sent a code by email or SMS': 'Check the destination shown by the site and complete the email or SMS step yourself. Never share the code or link in chat.',
-    'the site asks for a recovery code': 'Complete recovery yourself. Never share a recovery code in chat.',
+    'the site asks for a recovery code': 'Complete recovery yourself. To keep the site’s recovery codes, save them in this login (Edit, then + Recovery code). Never share a recovery code in chat.',
     'the site limited sign-ins for now': 'Wait until the site lifts the sign-in limit. Do not retry automatically.',
     'the site said the password is wrong': 'Check the saved login in Vault before trying again.',
     'the site answered with an error': 'Check the site in your own browser.',
+    'sign-in ended on an uncovered host': 'The sign-in ended on a site this login doesn’t cover. If it belongs to the same app, add it to the login’s websites, then try again.',
+    'cancelled before it finished': 'The sign-in was cancelled before it finished. Ask the agent to try again if you still need it.',
+    'the agent didn\'t check back in time': 'The agent stopped waiting for the sign-in. Ask it to try again if you still need it.',
+    'the access changed during sign-in': 'This agent’s access to the login changed while it was signing in. Check what it can use, then ask it to try again.',
   });
   const actionable = new Set([
     'bot check', '2FA step it can\'t fill', 'no 2FA code allowed', 'stopped at the sign-in provider',

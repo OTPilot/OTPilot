@@ -322,3 +322,30 @@ test('a new request never takes the Agents window away from the vault editor', a
   await expect(win.locator('#acc-detail .item-title')).toHaveValue('Unsaved note');
   await worker.evaluate(() => chrome.action.setBadgeText({ text: '' }));
 });
+
+test('each newer sign-in reason has Activity help; only a step the person must take raises a page card', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  const got = await page.evaluate(() => {
+    const now = new Date().toISOString();
+    const use = (why, i) => ({ id: `u${i}`, agent_id: 'ag1', item_id: `item${i}`, action: 'login_attempt', detail: `private.example · ${why}`, created_at: now });
+    const reasons = ['the site asks for a recovery code', 'sign-in ended on an uncovered host', 'cancelled before it finished',
+      'the agent didn\'t check back in time', 'the access changed during sign-in'];
+    const uses = reasons.map(use);
+    return {
+      help: uses.map(u => LoginActivity.help(u)),
+      keys: LoginActivity.recentKeys(uses),
+      unknown: LoginActivity.help(use('cancelled', 9)),
+    };
+  });
+  expect(got.help[0]).toMatch(/\+ Recovery code/);
+  expect(got.help[1]).toMatch(/doesn’t cover.*add it to the login’s websites/);
+  expect(got.help[2]).toMatch(/cancelled.*try again/);
+  expect(got.help[3]).toMatch(/stopped waiting.*try again/);
+  expect(got.help[4]).toMatch(/access to the login changed.*try again/);
+  // Never names the site, the agent or the account.
+  for (const h of got.help) expect(h).not.toMatch(/private\.example|ag1|item/);
+  // The agent stopping or its access changing needs nothing on the site: no card.
+  expect(got.keys).toEqual(['login:["ag1","item0"]:the site asks for a recovery code']);
+  expect(got.unknown).toBe('');
+});
