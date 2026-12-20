@@ -5,7 +5,7 @@
 // account's saved sites cover (Vault.loginCoversHost, as in the extension), so
 // a redirect or an injected link can't send the credentials anywhere else.
 import { noteSecrets } from './secrets.js'
-import { humanSuggestion, type HumanStep, type LoginProgress, type LoginWhy } from './loginFeedback.js'
+import { humanSuggestion, netFailure, stillNote, unreachableNote, type HumanStep, type LoginProgress, type LoginWhy, type StillShowing } from './loginFeedback.js'
 export type { LoginWhy } from './loginFeedback.js'
 export { NoSessionDir, sessionDir } from './sessionFiles.js'
 import { sessionPolicy, type StorageState } from './sessionPolicy.js'
@@ -31,6 +31,8 @@ export type LoginResult = {
   why?: LoginWhy
   intervention?: HumanStep
   appVisible?: boolean
+  /** What the page still showed when it stopped without a known human step (closed vocabulary). */
+  still?: StillShowing
   /** Signed in through this provider ("Sign in with Google"): its grant is checked again before the session is saved. */
   provider?: SsoProvider
 }
@@ -707,6 +709,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     try {
       await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 })
     } catch (e) {
+      // The site couldn't be reached (refused, unknown name, TLS…): said with the address tried.
+      const net = netFailure(e)
+      if (net) return { status: 'needs_user', url: bare(start), title: '', why: 'no_answer', still: 'site_unreachable', note: unreachableNote(bare(start), net, loopback(new URL(start).hostname)) }
       // An error status before anything was sent. Report it without retrying.
       if (!/ERR_HTTP_RESPONSE_CODE_FAILURE|ERR_BLOCKED/.test(String(e))) throw e
       return { status: 'needs_user', url: bare(start), title: '', blocked: true, why: 'site_error', note: 'The site answered with an error page before its sign-in (it may refuse automated browsers). Ask the user to check the site in their own browser.' }
@@ -1115,7 +1120,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         if (!password) {
           // No password for this site, but a provider it may sign in with.
           if (acct === item && !ssoClicked && (await useProvider(page))) { ssoClicked = true; await settled(page); await settle(page); continue }
-          note = 'This agent may only use the 2FA code: sign in with the password yourself first.'; why = 'password_not_allowed'; break
+          // A sign-in grant's copy holds what the login holds: a login saved without a password (2FA only) has none.
+          // What the copy holds (yes/no only, never a value), to tell a login saved without a password from a narrower grant.
+          debug(`password form, but the ${acct === item ? 'login' : 'provider'}'s copy has no password: username ${!!username}, 2FA ${!!acct.totp?.secret}, other fields ${acct.fields.filter(f => !['username', 'password'].includes(f.id) && !!f.value).length}, a password-like custom field ${acct.fields.some(f => f.id !== 'password' && /pass|pwd|clave|contrase/i.test(f.label || '') && !!f.value)}`)
+          note = 'The site asks for a password, but this agent\'s copy of the login holds none: the login has no password saved in OTPilot (only its username or 2FA code), or the copy predates it. Ask the user to save the password in this login in OTPilot (or review this agent\'s access to it), or to sign in themselves.'; why = 'password_not_allowed'; break
         }
         const user = await firstVisible(page, USER)
         if (user && username && (await user.inputValue()) !== username) await user.fill(username)
@@ -1241,6 +1249,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     const pending = async () => (await asking()) || (!!accountAt(page.url())
       && ((lastStepAt(page.url()) === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
+    const stillShowing = async (): Promise<StillShowing | undefined> => {
+      if (!accountAt(page.url())) return undefined
+      if ((await botCheck(page)) || (await unsolvedCheck(page))) return 'bot_check'
+      if (await firstVisible(page, PASSWORD)) return 'password_form'
+      if ((await firstVisible(page, MASKED_OTP)) || (await codeField(page))) return lastStepAt(page.url()) === 'otp' ? 'code_form' : 'second_step'
+      if (await secondStep()) return 'second_step'
+      if (lastStepAt(page.url()) === 'username' && (await firstVisible(page, USER))) return 'username_form'
+      return undefined
+    }
     // A vanished prompt or a redirect is not success. Require a newly
     // observed sign-out action on the granted app (not the provider), without
     // a remaining credential/verification prompt or a sign-in error.
@@ -1380,9 +1397,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         why = 'wrong_password'
         note = 'The site says the username or password is wrong. Ask the user to check that login in OTPilot (Edit).'
       }
+      // What the page still shows, when nothing more specific is known.
+      const still: StillShowing | undefined = filledSomething && !note && !slow ? (checked ? 'bot_check' : await stillShowing()) : undefined
       return {
         status: 'needs_user',
         sent,
+        ...(still ? { still } : {}),
         ...(why === 'no_2fa_code' && needsAuthenticator && !intervention ? { needs: '2fa' as const } : {}),
         intervention: intervention ?? (checked || unsolved ? 'captcha' : undefined), appVisible,
         url: bare(page.url()),
@@ -1392,6 +1412,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           ? 'The site showed a bot check (captcha) once the sign-in was sent. Ask the user to sign in themselves.'
           : slow
           ? `The site didn't answer the sign-in within ${Math.round(submitWait.busyMs / 1000)} s (it may be waking up). Check the site before trying again; nothing was resubmitted.`
+          : still
+          ? stillNote(still, !headless)
           : filledSomething
           ? (headless
             ? 'The site is still asking for credentials or a code (wrong password, a captcha, or a step OTPilot doesn\'t handle). Ask the user to sign in.'

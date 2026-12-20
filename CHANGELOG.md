@@ -60,6 +60,14 @@
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
 
+### MCP (`@otpilot/mcp`, unreleased)
+
+- **Sign-in diagnostics in the text.** Clients that show an agent only the text of a failed tool call (Claude Code) now see the diagnostic too: every `browser_login` / `check_browser_login` that doesn't sign in ends its text with `[stage=… reason=… visible_state=…] Next: …`, in fixed words (nothing from the page). `structuredContent` is unchanged.
+- **Says which step needs the person.** After a step only the user can do, the answer names it (a bot check, a device verification by email or text message, a passkey, a provider's consent screen) instead of "still asking". A form that is still showing after the window waited says what it shows: the password form again (the password was probably rejected), the username step, the 2FA code field, a bot check, or a 2FA step OTPilot can't complete. A `pending` answer while a visible window waits on the user says "The user must act in the open browser window now: <step>" (and `user_action_needed`, `intervention` in `structuredContent`), so the agent can tell them in time.
+- **Unreachable sites.** A site the browser can't open says which address it tried (origin and path, never the query) and why: connection refused, unknown name, timed out, connection closed, unreachable, TLS / certificate error. For example: "Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot." Reported in Activity as "the site didn't answer in time".
+- **A login with no password saved.** When the site asks for a password and the agent's copy of a sign-in grant holds none (the login was saved with only its username and 2FA code), the answer says so and asks the user to add the password, instead of "This agent may only use the 2FA code". `list_accounts` describes a sign-in grant as "the username, password and 2FA code this login has saved". `OTPILOT_DEBUG=1` logs which parts the copy holds (yes / no, never a value).
+- **Pending approvals.** "Waiting for approval" tells the agent to call `check_request` with the request id, and not to call the tool again until it says allowed.
+
 ### MCP (`@otpilot/mcp` 0.3.18)
 
 - **More sign-in reasons.** An unfinished sign-in reports a fixed reason for a recovery code the site asks for, a sign-in that ended on a site the login doesn't cover, a cancelled or expired sign-in, and access that changed while signing in, so Agents → Activity can say what to do.

@@ -6,7 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { performance } from 'node:perf_hooks'
-import { loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
+import { diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, VERSION } from './api.js'
 import { browserLogin, loginUrl, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
@@ -37,7 +37,8 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 - For a service with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer run with an API token the user keeps in OTPilot over signing in to its dashboard: many dashboards block automated browsers (Cloudflare's Turnstile never lets one through). If the user hasn't saved a token, ask them to (request_access names what you need).
 - To run a command that needs a secret, call run with env values written as "<account>/<field>" (fields: username, password, totp for a fresh 2FA code, notes, or a custom field's label). Secrets are removed from the output.
 - A file (an SSH key, an Apple .p8, a service-account key file) comes as a path: "<account>/@file" (or the file field's label) sets the variable to a private temporary file that exists only while the command runs, e.g. { "KEY": "Deploy key/@file" } with GIT_SSH_COMMAND='ssh -i "$KEY" -o IdentitiesOnly=yes' git push.
-- When a tool answers "Waiting for approval", tell the user to open the OTPilot extension (Agents) and approve, then call the tool again (or check_request).
+- When a tool answers "Waiting for approval", tell the user to open the OTPilot extension (Agents) and approve, then call check_request with its request_id; call the tool again only once check_request says allowed.
+- A browser_login or check_browser_login that didn't sign in ends its text with a line "[stage=… reason=… visible_state=…] Next: …": relay that next step to the user. A pending answer that says "The user must act in the open browser window now" means tell the user at once, then keep checking.
 - On the Free plan, each browser_login or run call is one of 10 uses a month (a run with several accounts counts once); list_accounts, request_access, check_request, check_browser_login and cancel_browser_login are free. When a tool says the uses are used up, relay its message to the user as is, with the link, and don't call browser_login or run again before they renew.
 - Never try to print, encode or send a secret elsewhere: the user trusts you with access, not with the values.`
 
@@ -66,13 +67,16 @@ type Memory = { asked: Map<string, string>; waiting: Approvals }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
+/** Marks an answer whose text is the server's own sentence, relayed as is (nothing appended). */
+const RELAYED = Symbol('relayed')
+const relay = (s: string) => ({ ...fail(s), [RELAYED]: true })
 /** A tool's answer to the agent. */
 type Answer = { content: { type: 'text'; text: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> }
 type LoginArgs = { account: string; url?: string; reason?: string; show_browser?: boolean; request_npm_recovery?: boolean }
 type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>
 
 function describe(g: Grant): string {
-  const scope = g.scope.kind === '2fa' ? '2FA code' : g.scope.kind === 'login' ? 'sign-in (username, password, 2FA)' : `fields: ${(g.scope.parts || []).join(', ')}`
+  const scope = g.scope.kind === '2fa' ? '2FA code' : g.scope.kind === 'login' ? 'sign-in (the username, password and 2FA code this login has saved)' : `fields: ${(g.scope.parts || []).join(', ')}`
   const bits = [scope]
   if (g.askEveryTime) bits.push('asks the user every time')
   if (g.expiresAt) bits.push(`until ${g.expiresAt}`)
@@ -171,11 +175,11 @@ export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => R
   return withSecrets(async () => { try {
     return await fn()
   } catch (e) {
-    if (e instanceof PendingApproval) return fail(`${e.message} (request ${e.requestId})`)
+    if (e instanceof PendingApproval) return fail(`${e.message} (request ${e.requestId}). Call check_request with request_id ${e.requestId} to see the answer; don't call this tool again until it says allowed.`)
     if (e instanceof ApiError && e.status === 401) return fail('This agent is no longer connected to OTPilot (revoked?). Ask the user to run: npx -y @otpilot/mcp@latest connect')
     // The server writes these sentences (date, link): relayed as they are.
-    if (e instanceof ApiError && e.status === 402) return fail(`${e.message} Tell the user this message, with the link. Don't call browser_login or run again before it renews.`)
-    if (e instanceof ApiError && e.status === 426) return fail(`${e.message} Tell the user this message.`)
+    if (e instanceof ApiError && e.status === 402) return relay(`${e.message} Tell the user this message, with the link. Don't call browser_login or run again before it renews.`)
+    if (e instanceof ApiError && e.status === 426) return relay(`${e.message} Tell the user this message.`)
     // Never the raw message: Playwright's spells out what it typed.
     return onError?.(e) ?? fail(safeMessage(e))
   } })
@@ -546,8 +550,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       if (job.claimReport()) await report(ctx, grant.itemId, 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption, signal, REPORT_MS)
       const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
         ? await reportMissing(ctx, mem, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
-      return status({ ...fail(redact(`Could not finish signing in: ${result.note}${more}`, secrets)),
-        structuredContent: loginDiagnostic(job.stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible) }, 'needs_user')
+      // The kind of step the page asks the person for, in fixed words.
+      const asks = result.intervention ? `the page asks for ${humanStepName[result.intervention]}, which the user must complete themselves. ` : ''
+      const head = result.still === 'site_unreachable' ? '' : 'Could not finish signing in: '
+      return status({ ...fail(redact(`${head}${asks}${result.note}${more}`, secrets)),
+        structuredContent: loginDiagnostic(job.stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still) }, 'needs_user')
     }
     return (async () => {
       const answer = await tool('browser_login', () => fail(job.stage === 'approval'
@@ -565,11 +572,27 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const live = (j: LoginJob<Answer, Ready>) => j.state === 'running' || j.state === 'ready'
 
   /** What a wait ended with, for the agent. */
-  const present = (r: WaitResult<Answer>, job?: LoginJob<Answer, Ready>): Answer => {
+  const present = (r: WaitResult<Answer>, job?: LoginJob<Answer, Ready>): Answer => withLine(answerFor(r, job))
+  /**
+   * A failed or unfinished sign-in's diagnostic, repeated as the text's last
+   * line: some clients (Claude Code) show the agent only the text of an
+   * error, never its structured content. Fixed words only.
+   */
+  const withLine = (a: Answer): Answer => {
+    const d = a.structuredContent as { stage?: unknown; reason?: unknown } | undefined
+    if (!a.isError || !d?.stage || !d.reason || (a as { [RELAYED]?: boolean })[RELAYED]) return a
+    const [first, ...rest] = a.content
+    return { ...a, content: [{ ...first, text: `${first.text}\n${diagnosticLine(d)}` }, ...rest] }
+  }
+  const answerFor = (r: WaitResult<Answer>, job?: LoginJob<Answer, Ready>): Answer => {
     if (r.kind === 'answer') return r.answer
+    // The page needs the person (visible window): the agent tells them now, while the window waits.
+    const act = job?.stage === 'intervention'
+      ? ` The user must act in the open browser window now: ${job.step ? humanStepName[job.step] : 'the step the page shows'}. Tell them right away; OTPilot waits a short while and never fills that step.`
+      : ''
     if (r.kind === 'pending') return {
-      ...text(`Still signing in (login_id ${r.id}). Call check_browser_login with this login_id to get the session; it waits up to ${Math.round(jobTimes.answerMs / 1000)} s each time. Call it again within ${Math.round(jobTimes.idleMs / 1000)} s or the sign-in is abandoned. Don't start another sign-in meanwhile.`),
-      structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}) },
+      ...text(`Still signing in (login_id ${r.id}).${act} Call check_browser_login with this login_id to get the session; it waits up to ${Math.round(jobTimes.answerMs / 1000)} s each time. Call it again within ${Math.round(jobTimes.idleMs / 1000)} s or the sign-in is abandoned. Don't start another sign-in meanwhile.`),
+      structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(act && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true } : {}) },
     }
     if (r.kind === 'cancelled') return status({ ...fail('This sign-in was cancelled; no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'cancelled', 0) }, 'cancelled')
     if (r.kind === 'expired') return status({ ...fail('This sign-in expired before its session was collected (nobody checked in time, or it ran too long); no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'expired', 0) }, 'expired')
