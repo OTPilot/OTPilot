@@ -1160,6 +1160,7 @@ function openGrantSheet(a, g) {
       <button type="button" class="ag-icbtn plain" data-act="close" aria-label="Close">${AG_I.x}</button></div>
     <div class="ag-sheet-b">
       ${expired ? '<div class="ag-banner"><i class="ag-dot"></i><div class="ag-grow ag-t2">Expired. Pick how long to renew it for.</div></div>' : ''}
+      ${item?.type === 'login' && !item._shared ? Vault.mixedProviders(item.urls || []).map(m => `<div class="ag-banner ps-agent-notice"><i class="ag-dot"></i><div class="ag-grow ag-t2">This login mixes ${esc(m.otherUrls.join(', '))} with ${esc(m.name)}. To let ${esc(a.name)} sign in with ${esc(m.name)}, open it in Vault and choose Separate…</div></div>`).join('') : ''}
       ${editable ? `<div class="ag-grant">${agentGrantFormHTML(item, g)}</div>`
         : `<div class="ag-note">${item ? 'Check this agent\'s code on this device to change what it can use.' : 'This account isn\'t on this device: you can only remove it here.'}</div>`}
     </div>

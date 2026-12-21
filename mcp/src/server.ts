@@ -540,7 +540,9 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       let result
       try {
         // Returns the session in memory: nothing is written while the browser runs.
-        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, npmRecovery, signal, progress: (next, step) => job.progress(next, step) })
+        // The providers this login signs in with (its scope), even without their account: never its own credentials there.
+        const ssoAllowed = (grant.scope.kind === 'login' ? grant.scope.sso || [] : []).filter((p): p is SsoProvider => Object.hasOwn(SSO_PROVIDERS, p))
+        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
         throw e // Let the tool's guard report unexpected errors once, without page evidence.

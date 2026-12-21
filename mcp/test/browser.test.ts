@@ -1556,7 +1556,8 @@ describe('browser_login', () => {
     })
     let r
     try {
-      r = await browserLogin(loginItem({ urls: [app, provider], totp: null }), { url: `${app}/login` })
+      // The app signs in with Google (its own login, and Google's apart).
+      r = await browserLogin(loginItem({ urls: [app], totp: null }), { url: `${app}/login`, sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: [provider], totp: null }) }] })
     } finally { stub.mockRestore() }
     expect(r.status).toBe('signed_in')
     const state = r.session!

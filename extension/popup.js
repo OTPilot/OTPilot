@@ -1723,6 +1723,10 @@ function renderAccDetailBody() {
       <textarea class="acc-urls" placeholder="*.example.com&#10;staging.myapp.io">
 ${esc(acc.urls || '')}</textarea>
     </div>`;
+  // A saved login mixing a site with a sign-in provider (accounts.google.com
+  // beside app.example.com): offered to separate, only from what's saved.
+  const savedAcc = acc._id ? accounts.find(a => a._id === acc._id) : null;
+  const providerNotice = savedAcc ? ProviderSplit.noticeHTML(savedAcc.urls) : '';
   const notesField = `
     <div class="acc-field">
       <label>Notes</label>
@@ -1746,8 +1750,8 @@ ${esc(acc.notes || '')}</textarea>
       </span>
     </div>
     ${compact
-      ? nameField + secretField + userField + urlsField + passwordField + advanced + tagFieldsHTML(acc) + extras
-      : nameField + userField + passwordField + secretField + urlsField + advanced + tagFieldsHTML(acc) + extras}`;
+      ? nameField + secretField + userField + urlsField + providerNotice + passwordField + advanced + tagFieldsHTML(acc) + extras
+      : nameField + userField + passwordField + secretField + urlsField + providerNotice + advanced + tagFieldsHTML(acc) + extras}`;
 
   body.querySelector('.btn-add-password')?.addEventListener('click', e => {
     acc._showPassword = true;
@@ -1773,6 +1777,27 @@ ${esc(acc.notes || '')}</textarea>
   });
 
   body.querySelector('.btn-merge')?.addEventListener('click', () => openMergePanel(body, openAccIdx));
+  // Separate… works on what's saved: off while this login has unsaved changes
+  // (they'd be lost), on again once they're saved or undone.
+  if (body.querySelector('.ps-notice')) {
+    const splitState = () => {
+      syncOpenAccToDraft();
+      const dirty = entryDirty(acc._id);
+      body.querySelectorAll('.ps-notice').forEach(n => {
+        n.querySelector('[data-act=split-provider]').disabled = dirty;
+        n.querySelector('.ps-dirty').hidden = !dirty;
+      });
+    };
+    body.addEventListener('input', splitState);
+    body.addEventListener('change', splitState);
+    queueMicrotask(splitState);
+  }
+  body.querySelectorAll('.ps-notice [data-act=split-provider]').forEach(b => b.addEventListener('click', () => {
+    syncOpenAccToDraft();
+    const id = acc._id;
+    if (entryDirty(id)) { setStatus('Save or discard your changes first', false); return; }
+    ProviderSplit.open(id, b.closest('.ps-notice').dataset.provider, { isDirty: entryDirty, onDone: built => providerSplitDone(id, built) });
+  }));
 
   body.querySelector('.btn-del:not(.btn-merge)').addEventListener('click', () => {
     syncOpenAccToDraft(); // pick up an in-progress name edit before naming it in the prompt
@@ -1805,6 +1830,33 @@ ${esc(acc.notes || '')}</textarea>
 
   container.innerHTML = '';
   container.appendChild(body);
+}
+
+// Whether the editor holds unsaved changes to the item `id` (its row differs
+// from what the editor started from).
+function entryDirty(id) {
+  const d = draft.find(e => e._id === id), b = _draftBase.find(e => e._id === id);
+  return !!d && !!b && JSON.stringify(remapId(d)) !== JSON.stringify(remapId(b));
+}
+
+// After a login was separated from its sign-in provider (providerSplit.js):
+// the two items it wrote are read again and replace their rows, every other
+// unsaved edit in the editor kept; the site's login stays open.
+async function providerSplitDone(appId, built) {
+  const key = await VaultKeys.getKey();
+  if (!key) return;
+  accounts = await VaultAccounts.load(key);
+  _loadedIds = new Set(accounts.map(a => a._id));
+  otherItems = await VaultAccounts.loadOthers(key);
+  const fresh = accounts.filter(a => a._id === built.app.id || a._id === built.provider.id).map(a => ({ ...a }));
+  patchEntries([built.app.id, built.provider.id], fresh);
+  openAccIdx = draft.findIndex(d => d._id === appId);
+  rebuildAccountsDOM();
+  renderAccDetail();
+  renderAccountBar();
+  await stampLocalChange();
+  silentPullSync();
+  refreshAgentCopies();
 }
 
 // ── Merging two logins ──

@@ -38,6 +38,10 @@ export type VaultFile = { name: string; mime: string; size: number; bytes: Uint8
 export const Vault = load<{
   getValue(item: VaultItem, id: string): string
   loginCoversHost(urls: string[] | string, hostname: string): boolean
+  SIGN_IN_PROVIDERS: Readonly<Record<string, { name: string; hosts: readonly string[]; domains: readonly string[] }>>
+  providerOfPattern(pattern: string): string | null
+  onProviderDomain(host: string, domain: string): boolean
+  mixedProviders(urls: string[] | string): { provider: string; name: string; providerUrls: string[]; otherUrls: string[] }[]
   fileOf(value: string | undefined): VaultFile | null
   fileText(file: VaultFile | null): string | null
   isWalletSecret(item: VaultItem, field: VaultField): boolean

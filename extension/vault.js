@@ -153,6 +153,55 @@ const Vault = (() => {
     return list.some(u => urlCoversHost(u, hostname));
   }
 
+  // ── Sign-in providers ───────────────────────────────────────────────────
+  // "Sign in with Google / GitHub": where each provider signs people in
+  // (`hosts`, exact) and the domains that are the provider's own (`domains`,
+  // with their subdomains; `name.*`: that name under a country or
+  // second-level public suffix — google.de, google.co.uk, google.com.ar).
+  // Kept equal to SSO_PROVIDERS in mcp/src/browser.ts (mcp/test/providers.test.ts
+  // compares them, and the matching: providerDomainAt there).
+  const SIGN_IN_PROVIDERS = Object.freeze({
+    google: Object.freeze({ name: 'Google', hosts: Object.freeze(['accounts.google.com']), domains: Object.freeze(['google.com', 'google.*', 'gmail.com', 'youtube.com']) }),
+    github: Object.freeze({ name: 'GitHub', hosts: Object.freeze(['github.com']), domains: Object.freeze(['github.com']) }),
+  });
+
+  const patternHost = pattern => String(pattern).trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0]
+    .replace(/:\d+$/, '').toLowerCase().replace(/^\*\./, '').replace(/^www\./, '');
+
+  // A host on a provider's domain `d` (or a subdomain of it, at a dot).
+  // `name.*`: the name followed by a public suffix of one label (de, com, fr)
+  // or a second-level one (co.uk, com.ar): never google.com.example.
+  const STAR_SUFFIX = '(?:[a-z]{2,3}|(?:com|co|net|org|edu|gov|gob|ac|ne|or|go)\\.[a-z]{2})';
+  function onProviderDomain(host, d) {
+    if (d.endsWith('.*')) return new RegExp(`(?:^|\\.)${d.slice(0, -2).replace(/[.]/g, '\\.')}\\.${STAR_SUFFIX}$`).test(host);
+    return host === d || host.endsWith('.' + d);
+  }
+
+  // The provider a saved site belongs to: one that covers its sign-in host,
+  // or a host on one of its own domains. Never a look-alike (exact host, or a
+  // subdomain at a dot).
+  function providerOfPattern(pattern) {
+    const host = patternHost(pattern);
+    if (!host) return null;
+    for (const [id, p] of Object.entries(SIGN_IN_PROVIDERS)) {
+      if (p.hosts.some(h => urlCoversHost(pattern, h))) return id;
+      if (p.domains.some(d => onProviderDomain(host, d))) return id;
+    }
+    return null;
+  }
+
+  // A login whose websites hold a sign-in provider beside another site
+  // ("app.example.com" and "accounts.google.com"): one entry per provider,
+  // with the provider's sites and the others. [] when it's only one or the other.
+  function mixedProviders(urls) {
+    const list = (Array.isArray(urls) ? urls : String(urls || '').split('\n')).map(u => String(u).trim()).filter(Boolean);
+    const of = list.map(u => [u, providerOfPattern(u)]);
+    const others = of.filter(([, p]) => !p).map(([u]) => u);
+    if (!others.length) return [];
+    const ids = [...new Set(of.map(([, p]) => p).filter(Boolean))];
+    return ids.map(provider => ({ provider, name: SIGN_IN_PROVIDERS[provider].name, providerUrls: of.filter(([, p]) => p === provider).map(([u]) => u), otherUrls: others }));
+  }
+
   // The `counts_for_limit` value sent with each item (/vault/items, convert):
   // a legacy wire field no limit reads any more (the Free plan has no item
   // limit). True for every item except logins that hold a 2FA secret and
@@ -316,6 +365,7 @@ const Vault = (() => {
     countsForLimit,
     fromV1Account, toV1Account,
     loginCoversHost,
+    SIGN_IN_PROVIDERS, providerOfPattern, mixedProviders, onProviderDomain,
     fileValue, fileOf, fileText, fileBytes, bytesToB64, b64ToBytes,
     isWalletSecret, hasWalletSecret, addressesOf, withAddresses,
     isSecurityQuestion, isRecoveryCode, withheldFromAgents,
