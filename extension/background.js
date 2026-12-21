@@ -2,7 +2,7 @@
 
 importScripts(
   // publicSuffix*.js before emailCodes.js: its registrableDomain uses the list.
-  'config.js', 'supabase.js', 'publicSuffixList.js', 'publicSuffix.js', 'emailCodes.js',
+  'config.js', 'supabase.js', 'publicSuffixList.js', 'publicSuffix.js', 'emailCodes.js', 'siteRelation.js',
   // 2.0 vault lock: the unlocked vault key lives in chrome.storage.session,
   // which content scripts can't read, so they ask this worker (vaultState /
   // vaultUnlock below).

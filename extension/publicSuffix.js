@@ -11,7 +11,11 @@
 // rules are parsed once, on first use.
 const PublicSuffix = (() => {
   let rules = null;
+  let privateRules = null;
   const load = () => (rules ||= new Set(PUBLIC_SUFFIX_RULES.split(',')));
+  // The list's private section (from PUBLIC_SUFFIX_PRIVATE_FROM on): suffixes
+  // a company registers for its customers (github.io, com.de, co.pl).
+  const loadPrivate = () => (privateRules ||= new Set(PUBLIC_SUFFIX_RULES.split(',').slice(PUBLIC_SUFFIX_PRIVATE_FROM)));
   const isIp = h => /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':') || h.startsWith('[');
 
   // How many labels the public suffix of `labels` has.
@@ -44,5 +48,16 @@ const PublicSuffix = (() => {
     return labels[labels.length - suffixLength(labels) - 1] || '';
   }
 
-  return { registrableDomain, registrableLabel, updated: PUBLIC_SUFFIX_UPDATED };
+  // Whether the public suffix `suffix` comes from the list's private section
+  // (by its own rule, or a private wildcard over its parent not excepted).
+  function isPrivate(suffix) {
+    const s = String(suffix || '').toLowerCase();
+    if (!s) return false;
+    const set = loadPrivate();
+    if (set.has(s)) return true;
+    const parent = s.split('.').slice(1).join('.');
+    return !!parent && set.has(`*.${parent}`) && !load().has(`!${s}`) && !load().has(s);
+  }
+
+  return { registrableDomain, registrableLabel, isPrivate, updated: PUBLIC_SUFFIX_UPDATED };
 })();

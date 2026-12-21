@@ -20,8 +20,8 @@ export type EncryptedRecord = { v: number; key: { iv: string; ct: string }; data
 
 const vendor = join(dirname(fileURLToPath(import.meta.url)), '..', 'vendor')
 
-function load<T>(file: string, expr: string): T {
-  const src = readFileSync(join(vendor, file), 'utf8')
+function load<T>(file: string | string[], expr: string): T {
+  const src = [file].flat().map(f => readFileSync(join(vendor, f), 'utf8')).join('\n')
   return new Function(`${src}\nreturn (${expr});`)() as T
 }
 
@@ -50,3 +50,14 @@ export const Vault = load<{
 }>('vault.js', 'Vault')
 
 export const generateTOTP = load<(secret: string, period?: number, digits?: number) => Promise<string>>('totp.js', 'generateTOTP')
+
+/**
+ * How the site a sign-in ended on relates to the saved site it came from
+ * (extension/siteRelation.js, with the Public Suffix List): 'same' registrable
+ * domain, 'other' domain, 'tenant' (another customer of the same shared host:
+ * never offered), or null.
+ */
+export const SiteRelation = load<{
+  relation(fromHost: string, toHost: string): 'same' | 'other' | 'tenant' | null
+  site(host: string): string
+}>(['publicSuffixList.js', 'publicSuffix.js', 'emailCodes.js', 'siteRelation.js'], 'SiteRelation')

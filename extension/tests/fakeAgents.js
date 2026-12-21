@@ -81,6 +81,12 @@ export function installFakeAgents(page, { free = false } = {}) {
         if (body.decision === 'deny') { r.status = 'denied'; return reply(200, { ok: true }); }
         const item = r.item_id || body.item_id;
         if (!S.agents.get(r.agent_id).grants.has(item)) return reply(400, { error: 'write the grant first' });
+        // As the API: an add_site is allowed only with the copy rewritten after it was asked.
+        if (r.tool === 'add_site') {
+          const rev = S.agents.get(r.agent_id).grants.get(item).revision;
+          if (body.revision == null || body.revision !== rev || rev === r.site_base_revision) return reply(400, { error: "rewrite the agent's copy with the site first" });
+          r.site_revision = rev;
+        }
         Object.assign(r, { status: 'allowed', item_id: item });
         return reply(200, { ok: true });
       }

@@ -79,6 +79,153 @@ test('approve a pending agent after its code, then let it use a 2FA code only', 
   expect((await page.evaluate(() => chrome.storage.local.get('agentPins'))).agentPins[agent.id].code).toBe(agent.code);
 });
 
+test('add site shows the actual domain warning and adds only the approved host to the vault and grant', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await page.evaluate(async () => {
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const req = fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query: 'workspace.example', reason: 'Read my account statement' });
+    Object.assign(req, { site_from: 'bank.example', site_same: true, site_base_revision: g.revision });
+    return { agent: agent.id, item: item.id, request: req.id };
+  });
+  await page.click('#nav-agents'); await page.click('.ag-tab[data-tab=requests]');
+  await page.click('#agents-detail .ag-row[data-kind=request]');
+  const detail = page.locator('#agents-detail');
+  await expect(detail.locator('.ag-site-warn')).toContainText('another service');
+  // A registrable domain covers every subdomain: said, as a warning.
+  await expect(detail.locator('.ag-warn.ag-site-wide')).toContainText('workspace.example and all of its subdomains');
+  await expect(detail).toContainText('Read my account statement');
+  await detail.getByRole('button', { name: 'Add site', exact: true }).click();
+  await expect.poll(() => page.evaluate(ids => fakeAgents.requests.get(ids.request).status, ids)).toBe('allowed');
+  const sites = await page.evaluate(async ids => {
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === ids.item);
+    return [item.urls, (await fakeAgents.openGrant(ids.agent, ids.item)).urls];
+  }, ids);
+  expect(sites).toEqual(Array(2).fill(['bank.example', 'workspace.example']));
+});
+
+test('add site: only a whole domain gets the subdomains warning; a failure after writing says the site was added', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const ask = query => Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query, reason: 'Statements' }),
+      { site_from: 'bank.example', site_base_revision: g.revision });
+    const wide = await Promise.all(['www.bank-online.example', 'app.bankmail.example'].map(async q => (await Agents.siteCheck(ask(q), key)).wholeSite));
+    const checks = await Promise.all(['mail.google.com', 'www.gmail.com', 'www.google.de', 'app.bankmail.example'].map(async q => Agents.siteCheck(ask(q), key)));
+    const mixed = checks.map(c => c.ok);
+    const mixedWhy = checks[0].why;
+    // The request ends between writing the login and answering it.
+    const req = ask('app.bankmail.example');
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => path === `/agents/requests/${req.id}` ? { status: 400, ok: false, json: async () => ({ error: 'this request has expired' }) } : api(path, opts);
+    const err = await Agents.addSite(agent, req).then(() => null, e => e.message);
+    const urls = (await Agents.vaultItems(key)).find(i => i.id === item.id).urls;
+    return { wide, err, urls, mixed, mixedWhy };
+  });
+  expect(out.wide).toEqual([true, false]);
+  // A host that would make the login a mixed one (its site beside a sign-in provider) is refused.
+  expect(out.mixed).toEqual([false, false, false, true]);
+  expect(out.mixedWhy).toMatch(/would mix Bank with Google/);
+  expect(out.err).toMatch(/^app\.bankmail\.example was added to Bank, but the agent's request ended/);
+  expect(out.urls).toEqual(['bank.example', 'app.bankmail.example']);
+});
+
+test('add site: a second provider or an already mixed login is refused, each with its own reason', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const items = await Agents.vaultItems(key);
+    const ask = (item, from, query) => Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query, reason: 'r' }), { site_from: from, site_base_revision: 1 });
+    const github = items.find(i => i.title === 'GitHub'), bank = items.find(i => i.title === 'Bank');
+    // GitHub (a provider) plus Google: two providers, no other site.
+    const second = await Agents.siteCheck(ask(github, 'github.com', 'accounts.google.com'), key);
+    // Bank already lists Google's sign-in beside its site.
+    await VaultAccounts.changeItem(bank.id, key, it => ({ ...it, urls: [...it.urls, 'accounts.google.com'] }));
+    const already = await Agents.siteCheck(ask(bank, 'bank.example', 'app.bankmail.example'), key);
+    return { second: [second.ok, second.why], already: [already.ok, already.why] };
+  });
+  expect(out.second).toEqual([false, expect.stringMatching(/^Adding accounts\.google\.com would mix GitHub with GitHub and Google/)]);
+  expect(out.already).toEqual([false, expect.stringMatching(/^Bank already mixes its sites with Google\. Separate it/)]);
+});
+
+test('add site: when answering the agent fails after the login was written, the popup shows and syncs it', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  await page.evaluate(async () => {
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const req = Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query: 'app.bankmail.example', reason: 'Statements' }),
+      { site_from: 'bank.example', site_base_revision: g.revision });
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => path === `/agents/requests/${req.id}` && opts?.method === 'POST'
+      ? { status: 400, ok: false, json: async () => ({ error: 'this request has expired' }) } : api(path, opts);
+    window.__calls = [];
+    const stamp = stampLocalChange, sync = silentPullSync;
+    window.stampLocalChange = async () => { __calls.push('stamp'); return stamp(); };
+    window.silentPullSync = async () => { __calls.push('sync'); return sync(); };
+  });
+  await page.click('#nav-agents'); await page.click('.ag-tab[data-tab=requests]');
+  await page.click('#agents-detail .ag-row[data-kind=request]');
+  const detail = page.locator('#agents-detail');
+  await detail.getByRole('button', { name: 'Add site', exact: true }).click();
+  await expect(detail.locator('.ag-err')).toContainText('app.bankmail.example was added to Bank');
+  expect(await page.evaluate(() => __calls)).toEqual(['stamp', 'sync']);
+  // The popup's own list was reloaded from the vault: it has the site.
+  expect(await page.evaluate(() => accounts.find(a => a.name === 'Bank').urls)).toContain('app.bankmail.example');
+});
+
+test('add site writes nothing for a sign-in that already ended', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const req = fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query: 'app.bank.example', reason: 'Statements' });
+    Object.assign(req, { site_from: 'bank.example', site_base_revision: g.revision, site_expires_at: new Date(Date.now() + 5_000).toISOString() });
+    const err = await Agents.addSite(agent, req).then(() => null, e => e.message);
+    const now = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === item.id);
+    return { err, urls: now.urls, revision: agent.grants.get(item.id).revision, before: g.revision };
+  });
+  expect(out.err).toMatch(/has ended/);
+  expect(out.urls).toEqual(['bank.example']);
+  expect(out.revision).toBe(out.before);
+});
+
+test('add site to an editable shared login checks the original grant and shared revision', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const s = await seedShared(page);
+  const out = await page.evaluate(async ({ share }) => {
+    const key = await VaultKeys.getKey();
+    const item = (await Agents.vaultItems(key)).find(i => i.id === share);
+    const a = await fakeAgents.addAgent({ status: 'active' }); await Agents.pin(a);
+    const g = await Agents.grant(a, item, { scope: { kind: 'login' } });
+    const req = fakeAgents.addRequest(a.id, { item_id: share, tool: 'add_site', query: 'portal.example', reason: 'Review my workspace' });
+    Object.assign(req, { site_from: 'acme.io', site_base_revision: g.revision });
+    if ((await Agents.siteCheck(req, key)).ok) throw Error('view-only allowed');
+    const { sharesWithMe } = await chrome.storage.local.get('sharesWithMe');
+    sharesWithMe.shares[0].role = 'edit'; await chrome.storage.local.set({ sharesWithMe });
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => {
+      if (path === `/shares/${share}` && opts?.method === 'PUT' && JSON.parse(opts.body).base_revision === 1)
+        return { status: 200, ok: true, json: async () => ({ revision: 2 }) };
+      return api(path, opts);
+    };
+    await Agents.addSite(a, req);
+    return [(await Agents.vaultItems(key)).find(i => i.id === share).urls, (await fakeAgents.openGrant(a.id, share)).urls, req.status];
+  }, s);
+  expect(out).toEqual([['acme.io', 'portal.example'], ['acme.io', 'portal.example'], 'allowed']);
+});
+
 test('denying a pending agent removes it', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   await page.evaluate(() => fakeAgents.addAgent({ name: 'Stranger' }));

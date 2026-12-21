@@ -110,9 +110,12 @@ pub fn router() -> Router<AppState> {
         .route("/agent/grants", get(agent_grants))
         .route("/agent/grants/open", post(open_grants))
         .route("/agent/requests", post(agent_request))
+        .route("/agent/requests/site", post(site_request))
         .route(
             "/agent/requests/{id}",
-            get(agent_request_status).post(take_recovery),
+            get(agent_request_status)
+                .post(take_recovery)
+                .delete(withdraw_site_request),
         )
         .route("/agent/uses", post(agent_use))
         .route("/agent/client", post(agent_client))
@@ -326,7 +329,7 @@ async fn expire(db: &sqlx::PgPool) -> Result<()> {
     .await?;
     sqlx::query(&format!(
         "UPDATE agent_requests SET status = 'denied', decided_at = NOW()
-         WHERE status = 'pending' AND (created_at < NOW() - INTERVAL '{REQUEST_MINUTES} minutes'
+         WHERE status = 'pending' AND (site_expires_at <= NOW() OR created_at < NOW() - INTERVAL '{REQUEST_MINUTES} minutes'
             OR (tool = '{RECOVERY_TOOL}' AND created_at < NOW() - INTERVAL '90 seconds'))"
     ))
     .execute(db)
@@ -617,6 +620,10 @@ struct RequestRow {
     item_id: Option<Uuid>,
     status: String,
     created_at: DateTime<Utc>,
+    site_from: Option<String>,
+    site_same: Option<bool>,
+    site_base_revision: Option<i64>,
+    site_expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -652,7 +659,8 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
     .fetch_all(&state.db)
     .await?;
     let requests = sqlx::query_as::<_, RequestRow>(
-        "SELECT r.id, r.agent_id, r.query, r.reason, r.tool, r.item_id, r.status, r.created_at
+        "SELECT r.id, r.agent_id, r.query, r.reason, r.tool, r.item_id, r.status, r.created_at,
+                r.site_from, r.site_same, r.site_base_revision, r.site_expires_at
          FROM agent_requests r JOIN agents a ON a.id = r.agent_id
          WHERE a.user_id = $1 AND a.status = 'active' AND r.status = 'pending'
          ORDER BY r.created_at",
@@ -693,6 +701,10 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
             "id": r.id, "agent_id": r.agent_id, "query": r.query, "reason": r.reason,
             "tool": r.tool, "item_id": r.item_id, "created_at": r.created_at,
             "status": r.status,
+            // An add_site request: the site (`query`) was reached from this one.
+            "site_from": r.site_from, "site_same": r.site_same,
+            "site_base_revision": r.site_base_revision,
+            "site_expires_at": r.site_expires_at,
         })).collect::<Vec<_>>(),
         "activity": uses.iter().map(|u| json!({
             "agent_id": u.agent_id, "item_id": u.item_id, "action": u.action,
@@ -970,6 +982,9 @@ struct DecideRequest {
     item_id: Option<Uuid>,
     #[serde(default)]
     recovery: Option<RecoveryApproval>,
+    /// add_site: the revision of the agent's copy rewritten with the site.
+    #[serde(default)]
+    revision: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -980,11 +995,20 @@ struct RecoveryApproval {
 }
 
 const RECOVERY_TOOL: &str = "npm_recovery";
+/// A sign-in that ended on a site its login doesn't cover: add it (`site_request`).
+const ADD_SITE_TOOL: &str = "add_site";
 const RECOVERY_GRANT: &str = "EXISTS (SELECT 1 FROM agent_grants g
     WHERE g.agent_id = r.agent_id AND g.item_id = r.item_id AND g.scope->>'kind' = 'login'
       AND (g.expires_at IS NULL OR g.expires_at > NOW()) AND g.updated_at <= r.created_at)";
 
-type RequestDecisionRow = (Uuid, Option<Uuid>, String, DateTime<Utc>, String);
+type RequestDecisionRow = (
+    Uuid,
+    Option<Uuid>,
+    String,
+    DateTime<Utc>,
+    String,
+    Option<DateTime<Utc>>,
+);
 
 async fn recovery_reservations(
     State(state): State<AppState>,
@@ -1009,7 +1033,7 @@ async fn decide_request(
 ) -> Result<Json<Value>> {
     let mut tx = state.db.begin().await?;
     let row: Option<RequestDecisionRow> = sqlx::query_as(
-        "SELECT r.agent_id, r.item_id, r.status, r.created_at, r.tool FROM agent_requests r
+        "SELECT r.agent_id, r.item_id, r.status, r.created_at, r.tool, r.site_expires_at FROM agent_requests r
          JOIN agents a ON a.id = r.agent_id
          WHERE r.id = $1 AND a.user_id = $2 FOR UPDATE OF r",
     )
@@ -1017,13 +1041,15 @@ async fn decide_request(
     .bind(auth.id)
     .fetch_optional(&mut *tx)
     .await?;
-    let (agent_id, requested_item, status, created_at, tool) = row.ok_or(ApiError::NotFound)?;
+    let (agent_id, requested_item, status, created_at, tool, site_expires_at) =
+        row.ok_or(ApiError::NotFound)?;
     if status != "pending" {
         return Err(ApiError::BadRequest("already answered".into()));
     }
     // Past its wait, a request is denied whether or not expire() ran yet.
     let age = Utc::now() - created_at;
-    if age > chrono::Duration::minutes(REQUEST_MINUTES.into())
+    if site_expires_at.is_some_and(|end| end <= Utc::now())
+        || age > chrono::Duration::minutes(REQUEST_MINUTES.into())
         || (tool == RECOVERY_TOOL && age > chrono::Duration::seconds(90))
     {
         return Err(ApiError::BadRequest("this request has expired".into()));
@@ -1084,6 +1110,47 @@ async fn decide_request(
             if approved.rows_affected() != 1 {
                 return Err(ApiError::NotFound);
             }
+        }
+        "allow" if tool == ADD_SITE_TOOL => {
+            // Only an extension that added the site and rewrote the agent's
+            // copy answers with its revision: an older one (which shows this
+            // like a one-time use) can't allow it by mistake.
+            let revision = body.revision.ok_or_else(|| {
+                ApiError::BadRequest(
+                    "Update the OTPilot extension to add this site to the login".into(),
+                )
+            })?;
+            let item = requested_item.ok_or(ApiError::NotFound)?;
+            if !can_change_item(&mut tx, auth.id, item).await? {
+                return Err(ApiError::Forbidden);
+            }
+            // The copy written by the extension (with the site), from the one
+            // the sign-in opened: `put_grant`'s base_revision made it so.
+            let rewritten: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent_grants g WHERE g.agent_id = $1 AND g.item_id = $2
+                   AND g.revision = $3 AND g.revision <> (SELECT site_base_revision FROM agent_requests WHERE id = $5)
+                   AND g.updated_at >= $4 AND (g.expires_at IS NULL OR g.expires_at > NOW()))",
+            )
+            .bind(agent_id)
+            .bind(item)
+            .bind(revision)
+            .bind(created_at)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if !rewritten {
+                return Err(ApiError::BadRequest(
+                    "rewrite the agent's copy with the site first".into(),
+                ));
+            }
+            sqlx::query(
+                "UPDATE agent_requests SET status = 'allowed', decided_at = NOW(), site_revision = $2
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(revision)
+            .execute(&mut *tx)
+            .await?;
         }
         "allow" => {
             // The grant this answers: the one asked for, or the one just written.
@@ -1417,6 +1484,11 @@ async fn agent_request(
         return Err(ApiError::BadRequest("query or item_id is required".into()));
     }
     let tool = text(&body.tool, 40);
+    if tool == ADD_SITE_TOOL {
+        return Err(ApiError::BadRequest(
+            "ask to add a site with /agent/requests/site".into(),
+        ));
+    }
     let recovery = tool == RECOVERY_TOOL;
     if recovery && (body.item_id.is_none() || body.recovery_use_id.is_none())
         || !recovery && body.recovery_use_id.is_some()
@@ -1502,6 +1574,221 @@ async fn agent_request(
     Ok(Json(json!({ "id": id, "status": "pending" })).into_response())
 }
 
+#[derive(Deserialize)]
+struct SiteRequestBody {
+    item_id: Uuid,
+    /// Where the sign-in ended (a host the login doesn't cover).
+    host: String,
+    /// The covered host the redirect came from.
+    from: String,
+    /// The revision of the copy the sign-in opened.
+    revision: i64,
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    check_only: bool,
+    expires_at: Option<DateTime<Utc>>,
+}
+
+/// How `host` relates to `from` by the Public Suffix List (the server's own
+/// view: never the client's word): `Some(true)` same registrable domain,
+/// `Some(false)` another site, `None` a public suffix or another customer of
+/// the same shared host (a private-section suffix: a.github.io → b.github.io),
+/// never a site to add. Only the Public Suffix List: the extension's
+/// SHARED_HOSTING floor (wordpress.com, glitch.me… not in the list) isn't
+/// here, so for those `site_same` may say true. It is informative only: the
+/// extension (siteRelation.js, with that floor) decides before anything is
+/// written, and never reads it.
+fn site_relation(from: &str, host: &str) -> Option<bool> {
+    let (a, b) = (psl::domain_str(from)?, psl::domain_str(host)?);
+    if a == b {
+        return Some(true);
+    }
+    let (sa, sb) = (psl::suffix(from.as_bytes())?, psl::suffix(host.as_bytes())?);
+    if sa.as_bytes() == sb.as_bytes() && sa.typ() == Some(psl::Type::Private) {
+        return None;
+    }
+    Some(false)
+}
+
+/// A lowercase hostname (letters, digits, `-`, dots; no port, no path).
+fn valid_host(h: &str) -> bool {
+    (1..=253).contains(&h.len())
+        && h.split('.').all(|l| {
+            (1..=63).contains(&l.len())
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+/// Whether `user` may change `item`: one of their own items (or one the
+/// server doesn't have, a Free vault's), a whole share they can edit, or a
+/// collection item where they edit or manage.
+async fn can_change_item(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: Uuid,
+    item: Uuid,
+) -> Result<bool> {
+    let share: Option<(Uuid, bool)> =
+        sqlx::query_as("SELECT owner_id, whole FROM shares WHERE id = $1")
+            .bind(item)
+            .fetch_optional(&mut **tx)
+            .await?;
+    if let Some((owner, whole)) = share {
+        if owner == user {
+            return Ok(true);
+        }
+        return Ok(whole
+            && sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM share_grants WHERE share_id = $1 AND user_id = $2 AND role = 'edit')
+                 OR EXISTS(SELECT 1 FROM share_grants g
+                   JOIN collection_members m ON m.collection_id = g.collection_id AND m.user_id = $2
+                   WHERE g.share_id = $1 AND g.role = 'edit' AND m.role IN ('edit', 'manage'))",
+            )
+            .bind(item)
+            .bind(user)
+            .fetch_one(&mut **tx)
+            .await?);
+    }
+    // A collection item, live or deleted (a tombstone is no login to change).
+    let in_collection: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT collection_id, deleted_at IS NOT NULL FROM vault_items WHERE id = $1 AND collection_id IS NOT NULL",
+    )
+    .bind(item)
+    .fetch_optional(&mut **tx)
+    .await?;
+    match in_collection {
+        Some((_, true)) => Ok(false),
+        Some((cid, false)) => Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM collection_members
+               WHERE collection_id = $1 AND user_id = $2 AND role IN ('edit', 'manage'))",
+        )
+        .bind(cid)
+        .bind(user)
+        .fetch_one(&mut **tx)
+        .await?),
+        None => Ok(true),
+    }
+}
+
+/// A sign-in ended on `host`, reached by a redirect from `from` (a site the
+/// login covers): the agent asks the user to add `host` to the login. Only
+/// for a live sign-in grant, and only when the user can edit the login (403
+/// `not_editable` otherwise: a shared login they only view). The same
+/// request still waiting is answered again instead of asking twice.
+async fn site_request(
+    State(state): State<AppState>,
+    agent: AgentAuth,
+    Json(body): Json<SiteRequestBody>,
+) -> Result<Response> {
+    if !state.rate_limiter.check(
+        &format!("agent-request:{}", agent.agent_id),
+        60,
+        Duration::from_secs(3600),
+    ) {
+        return Err(ApiError::TooManyRequests);
+    }
+    let host = body.host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let from = body.from.trim().trim_end_matches('.').to_ascii_lowercase();
+    if !valid_host(&host) || !valid_host(&from) || host == from {
+        return Err(ApiError::BadRequest(
+            "host and from must be two hostnames".into(),
+        ));
+    }
+    // A public suffix (github.io, com) or another customer of the same shared
+    // host is never a site to add.
+    let Some(same_site) = site_relation(&from, &host) else {
+        return Err(ApiError::BadRequest(
+            "this host can't be added to the login".into(),
+        ));
+    };
+    let user = agent_user(&state.db, agent.agent_id).await?;
+    expire(&state.db).await?;
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(agent.agent_id)
+        .execute(&mut *tx)
+        .await?;
+    // The grant as the sign-in opened it: one changed since isn't asked about.
+    let granted: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_grants WHERE agent_id = $1 AND item_id = $2 AND revision = $3
+           AND (expires_at IS NULL OR expires_at > NOW()) AND scope->>'kind' IN ('login', 'fields'))",
+    )
+    .bind(agent.agent_id)
+    .bind(body.item_id)
+    .bind(body.revision)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !granted {
+        return Err(ApiError::NotFound);
+    }
+    if !can_change_item(&mut tx, user, body.item_id).await? {
+        return Ok(coded(
+            StatusCode::FORBIDDEN,
+            "the user can't change this login (shared with them to view)",
+            "not_editable",
+            json!({}),
+        ));
+    }
+    if body.check_only {
+        return Ok(Json(json!({ "editable": true })).into_response());
+    }
+    if body.reason.trim().is_empty() {
+        return Err(ApiError::BadRequest(
+            "Explain why this sign-in needs this host".into(),
+        ));
+    }
+    let deadline = body
+        .expires_at
+        .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(10));
+    if deadline <= Utc::now() {
+        return Err(ApiError::BadRequest("This sign-in expired".into()));
+    }
+    let waiting: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT id FROM agent_requests WHERE agent_id = $1 AND item_id = $2 AND tool = '{ADD_SITE_TOOL}'
+           AND query = $3 AND site_from = $4 AND reason = $5 AND site_base_revision = $6 AND status = 'pending' ORDER BY created_at DESC LIMIT 1"
+    ))
+    .bind(agent.agent_id)
+    .bind(body.item_id)
+    .bind(&host)
+    .bind(&from)
+    .bind(text(&body.reason, 500))
+    .bind(body.revision)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(id) = waiting {
+        return Ok(Json(json!({ "id": id, "status": "pending" })).into_response());
+    }
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_requests WHERE agent_id = $1 AND status = 'pending'",
+    )
+    .bind(agent.agent_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if pending >= MAX_PENDING_REQUESTS {
+        return Err(ApiError::TooManyRequests);
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO agent_requests (id, agent_id, query, reason, tool, item_id, site_from, site_same, site_base_revision, site_expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, LEAST($10, NOW() + INTERVAL '10 minutes'))",
+    )
+    .bind(id)
+    .bind(agent.agent_id)
+    .bind(&host)
+    .bind(text(&body.reason, 500))
+    .bind(ADD_SITE_TOOL)
+    .bind(body.item_id)
+    .bind(&from)
+    .bind(same_site)
+    .bind(body.revision)
+    .bind(deadline)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "id": id, "status": "pending" })).into_response())
+}
+
 // Atomically remove the ciphertext before returning it. A retry or a
 // concurrent call never sees it, even if the first response was lost.
 async fn take_recovery(
@@ -1524,6 +1811,25 @@ async fn take_recovery(
     Ok(Json(payload))
 }
 
+/// The agent withdraws an add_site request it no longer waits for (its
+/// sign-in ended: cancelled, expired, the MCP stopped): the user isn't asked
+/// to add a site whose session nobody will collect. Only a pending one.
+async fn withdraw_site_request(
+    State(state): State<AppState>,
+    agent: AgentAuth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let done = sqlx::query(&format!(
+        "UPDATE agent_requests SET status = 'denied', decided_at = NOW()
+         WHERE id = $1 AND agent_id = $2 AND tool = '{ADD_SITE_TOOL}' AND status = 'pending'"
+    ))
+    .bind(id)
+    .bind(agent.agent_id)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(json!({ "withdrawn": done.rows_affected() == 1 })))
+}
+
 async fn agent_request_status(
     State(state): State<AppState>,
     agent: AgentAuth,
@@ -1532,18 +1838,21 @@ async fn agent_request_status(
     expire(&state.db).await?;
     // `released`: this request's approval still releases the copy now (an
     // allowed request whose window passed isn't one to use any more).
-    let row: Option<(String, Option<Uuid>, bool)> = sqlx::query_as(
-        "SELECT status, item_id, COALESCE(released_until > NOW(), false)
+    let row: Option<(String, Option<Uuid>, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT status, item_id, COALESCE(released_until > NOW(), false), site_revision
          FROM agent_requests WHERE id = $1 AND agent_id = $2",
     )
     .bind(id)
     .bind(agent.agent_id)
     .fetch_optional(&state.db)
     .await?;
-    let (status, item_id, released) = row.ok_or(ApiError::NotFound)?;
-    Ok(Json(
-        json!({ "id": id, "status": status, "item_id": item_id, "released": released }),
-    ))
+    let (status, item_id, released, site_revision) = row.ok_or(ApiError::NotFound)?;
+    let mut out = json!({ "id": id, "status": status, "item_id": item_id, "released": released });
+    // An allowed add_site request: the copy's revision with the site in it.
+    if let Some(r) = site_revision {
+        out["site_revision"] = json!(r);
+    }
+    Ok(Json(out))
 }
 
 #[derive(Deserialize)]
@@ -5211,5 +5520,423 @@ mod tests {
         let (s, b) = call(&app, owner, Method::DELETE, "/users/me", None).await;
         assert_eq!(s, StatusCode::NO_CONTENT, "{b}");
         assert!(copies(&app, &juan_token).await.is_empty());
+    }
+
+    // ── Adding a site to a login (add_site) ────────────────────────────────
+
+    async fn ask_site(
+        app: &Router,
+        token: &str,
+        item: Uuid,
+        rev: i64,
+        host: &str,
+    ) -> (StatusCode, Value) {
+        raw(
+            app,
+            Some(token),
+            Method::POST,
+            "/agent/requests/site",
+            Some(json!({ "item_id": item, "host": host, "from": "acme.slack.com", "same_site": true, "revision": rev, "reason": "to read the channel" })),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn adding_a_site_is_allowed_only_with_the_rewritten_copy() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        let item = Uuid::new_v4();
+        let (_, g) = grant(
+            &app,
+            ana,
+            agent,
+            item,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        let before = g["revision"].as_i64().unwrap();
+        // Not through the generic endpoint.
+        let (s, _) = raw(
+            &app,
+            Some(&token),
+            Method::POST,
+            "/agent/requests",
+            Some(json!({ "tool": "add_site", "item_id": item, "query": "app.slack.com" })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        // Not a hostname: refused.
+        let (s, _) = ask_site(&app, &token, item, before, "app.slack.com/x").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, r) = ask_site(&app, &token, item, before, "app.slack.com").await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        let rid = r["id"].as_str().unwrap().to_string();
+        // Asked again while it waits: the same request.
+        let (_, again) = ask_site(&app, &token, item, before, "App.Slack.com").await;
+        assert_eq!(again["id"], r["id"]);
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        let req = &list["requests"][0];
+        assert_eq!(req["tool"], "add_site");
+        assert_eq!(req["query"], "app.slack.com");
+        assert_eq!(req["site_from"], "acme.slack.com");
+        assert_eq!(req["site_same"], true);
+        assert_eq!(req["reason"], "to read the channel");
+        let uri = format!("/agents/requests/{rid}");
+        let decide = |body: Value| call(&app, ana, Method::POST, &uri, Some(body));
+        // An extension that doesn't know the request (no revision) can't allow it.
+        let (s, _) = decide(json!({ "decision": "allow", "item_id": item })).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        // Nor with the copy as it was before the request.
+        let (s, _) = decide(json!({ "decision": "allow", "revision": before })).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (_, g) = grant(
+            &app,
+            ana,
+            agent,
+            item,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        let after = g["revision"].as_i64().unwrap();
+        let (s, b) = decide(json!({ "decision": "allow", "revision": after })).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let (_, st) = raw(
+            &app,
+            Some(&token),
+            Method::GET,
+            &format!("/agent/requests/{rid}"),
+            None,
+        )
+        .await;
+        assert_eq!(st["status"], "allowed");
+        assert_eq!(st["site_revision"], after);
+        // An allowed one isn't reused: a new ask is a new request.
+        let (_, next) = ask_site(&app, &token, item, after, "app.slack.com").await;
+        assert_ne!(next["id"], r["id"]);
+    }
+
+    #[tokio::test]
+    async fn adding_a_site_needs_a_live_grant_and_can_be_denied() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        let item = Uuid::new_v4();
+        let (s, _) = ask_site(&app, &token, item, 1, "app.slack.com").await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (_, g) = grant(
+            &app,
+            ana,
+            agent,
+            item,
+            json!({ "scope": { "kind": "2fa" } }),
+        )
+        .await;
+        let (s, _) = ask_site(
+            &app,
+            &token,
+            item,
+            g["revision"].as_i64().unwrap(),
+            "app.slack.com",
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "a 2FA-only grant doesn't sign in");
+        let (_, g) = grant(
+            &app,
+            ana,
+            agent,
+            item,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        let rev = g["revision"].as_i64().unwrap();
+        // A revision other than the copy's (changed since the sign-in opened it): not asked.
+        let (s, _) = ask_site(&app, &token, item, rev - 1, "app.slack.com").await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (_, r) = ask_site(&app, &token, item, rev, "app.slack.com").await;
+        let rid = r["id"].as_str().unwrap();
+        ok(
+            &app,
+            ana,
+            Method::POST,
+            &format!("/agents/requests/{rid}"),
+            Some(json!({ "decision": "deny" })),
+        )
+        .await;
+        let (_, st) = raw(
+            &app,
+            Some(&token),
+            Method::GET,
+            &format!("/agent/requests/{rid}"),
+            None,
+        )
+        .await;
+        assert_eq!(st["status"], "denied");
+        assert!(st.get("site_revision").is_none());
+    }
+
+    #[tokio::test]
+    async fn adding_a_site_needs_a_reason_and_keeps_the_sign_in_deadline() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        let item = Uuid::new_v4();
+        let (_, g) = grant(
+            &app,
+            ana,
+            agent,
+            item,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        let rev = g["revision"].as_i64().unwrap();
+        let body = |extra: Value| {
+            let mut b = json!({ "item_id": item, "host": "app.slack.com", "from": "acme.slack.com", "revision": rev });
+            b.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            b
+        };
+        let post = |b: Value| {
+            raw(
+                &app,
+                Some(&token),
+                Method::POST,
+                "/agent/requests/site",
+                Some(b),
+            )
+        };
+        // A check asks nobody: no request is stored.
+        let (s, b) = post(body(json!({ "check_only": true }))).await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        assert_eq!(b["editable"], true);
+        // No reason: refused, nothing stored.
+        let (s, _) = post(body(json!({ "reason": "  " }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        // A sign-in already past its deadline: refused.
+        let past = (Utc::now() - chrono::Duration::seconds(1)).to_rfc3339();
+        let (s, _) = post(body(json!({ "reason": "why", "expires_at": past }))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let count = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agent_requests WHERE agent_id = $1")
+                .bind(agent)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap()
+        };
+        assert_eq!(count().await, 0);
+        // The request ends with the sign-in it belongs to, not 10 minutes later.
+        let soon = (Utc::now() + chrono::Duration::seconds(60)).to_rfc3339();
+        let (s, r) = post(body(json!({ "reason": "why", "expires_at": soon }))).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        let rid: Uuid = r["id"].as_str().unwrap().parse().unwrap();
+        sqlx::query(
+            "UPDATE agent_requests SET site_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1",
+        )
+        .bind(rid)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let (s, _) = call(
+            &app,
+            ana,
+            Method::POST,
+            &format!("/agents/requests/{rid}"),
+            Some(json!({ "decision": "allow", "revision": rev })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (_, st) = raw(
+            &app,
+            Some(&token),
+            Method::GET,
+            &format!("/agent/requests/{rid}"),
+            None,
+        )
+        .await;
+        assert_eq!(st["status"], "denied");
+        // A public suffix, or another customer of the same shared host, is never a site to add.
+        for (from, host) in [
+            ("acme.slack.com", "github.io"),
+            ("a.github.io", "b.github.io"),
+            ("a.com.de", "b.com.de"),
+        ] {
+            let (s, _) = post(json!({ "item_id": item, "host": host, "from": from, "revision": rev, "reason": "why" })).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{from} → {host}");
+        }
+        // Same site or not is the server's own reading, never the client's.
+        let (s, r) = post(json!({ "item_id": item, "host": "workspace.example", "from": "acme.slack.com", "same_site": true, "revision": rev, "reason": "why" })).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        let req = list["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == r["id"])
+            .unwrap()
+            .clone();
+        assert_eq!(req["site_same"], false);
+        let (_, r2) = post(json!({ "item_id": item, "host": "app.slack.com", "from": "acme.slack.com", "same_site": false, "revision": rev, "reason": "other" })).await;
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        let req2 = list["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == r2["id"])
+            .unwrap()
+            .clone();
+        assert_eq!(req2["site_same"], true);
+        for id in [&r["id"], &r2["id"]] {
+            raw(
+                &app,
+                Some(&token),
+                Method::DELETE,
+                &format!("/agent/requests/{}", id.as_str().unwrap()),
+                None,
+            )
+            .await;
+        }
+        // An add_site row always has its origin, base copy and end.
+        let bad = sqlx::query("INSERT INTO agent_requests (id, agent_id, query, reason, tool) VALUES ($1, $2, 'x.example', '', 'add_site')")
+            .bind(Uuid::new_v4())
+            .bind(agent)
+            .execute(&db.pool)
+            .await;
+        assert!(bad.is_err());
+        // The agent withdraws a request it no longer waits for; the user can't allow it any more.
+        let (_, r) = post(body(json!({ "reason": "again" }))).await;
+        let rid = r["id"].as_str().unwrap().to_string();
+        let (s, w) = raw(
+            &app,
+            Some(&token),
+            Method::DELETE,
+            &format!("/agent/requests/{rid}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        assert_eq!(w["withdrawn"], true);
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        assert!(list["requests"].as_array().unwrap().is_empty());
+        let (s, _) = call(
+            &app,
+            ana,
+            Method::POST,
+            &format!("/agents/requests/{rid}"),
+            Some(json!({ "decision": "allow", "revision": rev })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn adding_a_site_to_a_shared_login_needs_edit_access() {
+        let db = test_db().await;
+        let app = shared_app(db.pool.clone());
+        let (owner, ceci) = (
+            create_user(&db.pool, "team_lite").await,
+            create_user(&db.pool, "team_lite").await,
+        );
+        let t = team(&db.pool, owner, &[ceci]).await;
+        let view = collection(&db.pool, t, &[(owner, "manage"), (ceci, "view")]).await;
+        let edit = collection(&db.pool, t, &[(owner, "manage"), (ceci, "edit")]).await;
+        let in_view = collection_item(&db.pool, view).await;
+        let in_edit = collection_item(&db.pool, edit).await;
+        let viewed = share(
+            &app,
+            owner,
+            item(&db.pool, owner).await,
+            json!([{ "user_id": ceci, "role": "view", "wrapped_key": "k" }]),
+        )
+        .await;
+        let edited = share(&app, owner, item(&db.pool, owner).await, json!([to(ceci)])).await;
+        let (agent, token) = connect(&app, ceci).await;
+        let mut revs = std::collections::HashMap::new();
+        for id in [in_view, in_edit, viewed, edited] {
+            let (s, b) = grant(
+                &app,
+                ceci,
+                agent,
+                id,
+                json!({ "scope": { "kind": "login" } }),
+            )
+            .await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            revs.insert(id, b["revision"].as_i64().unwrap());
+        }
+        for id in [in_view, viewed] {
+            let (s, b) = ask_site(&app, &token, id, revs[&id], "app.slack.com").await;
+            assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+            assert_eq!(b["code"], "not_editable");
+        }
+        let mut asked = Vec::new();
+        for id in [in_edit, edited] {
+            let (s, b) = ask_site(&app, &token, id, revs[&id], "app.slack.com").await;
+            assert_eq!(s, StatusCode::OK, "{b}");
+            asked.push(b["id"].as_str().unwrap().to_string());
+        }
+        // Edit access lost after asking: the copy can still be rewritten, but
+        // the site can't be allowed.
+        sqlx::query(
+            "UPDATE collection_members SET role = 'view' WHERE collection_id = $1 AND user_id = $2",
+        )
+        .bind(edit)
+        .bind(ceci)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let (s, b) = grant(
+            &app,
+            ceci,
+            agent,
+            in_edit,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{b}");
+        let (s, _) = call(
+            &app,
+            ceci,
+            Method::POST,
+            &format!("/agents/requests/{}", asked[0]),
+            Some(json!({ "decision": "allow", "revision": b["revision"] })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN);
+        // A collection item deleted (a tombstone) is no login to change.
+        let gone_coll = collection(&db.pool, t, &[(owner, "manage"), (ceci, "edit")]).await;
+        let gone = collection_item(&db.pool, gone_coll).await;
+        let (_, g) = grant(
+            &app,
+            ceci,
+            agent,
+            gone,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        sqlx::query("UPDATE vault_items SET deleted_at = NOW(), encrypted_item = '' WHERE id = $1")
+            .bind(gone)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (s, b) = ask_site(
+            &app,
+            &token,
+            gone,
+            g["revision"].as_i64().unwrap(),
+            "app.slack.com",
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
+        let (n,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM agent_requests WHERE agent_id = $1")
+                .bind(agent)
+                .fetch_one(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(n, 2);
     }
 }
