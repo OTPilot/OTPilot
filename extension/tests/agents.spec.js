@@ -249,7 +249,7 @@ test('an agent asking for an account: the match is offered and allowed with its 
   await expect(detail.locator('.ag-banner')).toContainText('Something is waiting for you');
   await expect(waitingCount(page)).toHaveText('1');
   await detail.getByRole('button', { name: 'Review' }).click();
-  await expect(detail).toContainText('Asks for bank');
+  await expect(detail).toContainText('Claude Code asks to use bank');
   await expect(detail).toContainText('Claude Code');
   await expect(detail).toContainText('check the transfer');
   await detail.locator('.ag-pick button', { hasText: 'Bank' }).click();
@@ -358,7 +358,7 @@ test('Review on the agent page opens its request', async ({ context, extensionId
   });
   await openAgent(page, agentId);
   await page.locator('#agents-detail .ag-banner[data-req]').getByRole('button', { name: 'Review' }).click();
-  await expect(page.locator('#agents-detail')).toContainText('Asks for bank');
+  await expect(page.locator('#agents-detail')).toContainText('Claude Code asks to use bank');
   await expect(page.locator('.ag-tab[data-tab=requests]')).toHaveAttribute('aria-selected', 'true');
 });
 
@@ -1463,12 +1463,12 @@ test('a use of an "ask every time" account is answered in its Requests row', asy
   await expect(page.locator('#agents-detail .ag-banner')).toContainText('1 account request and 1 use to approve');
   await page.locator('#agents-detail .ag-banner').getByRole('button', { name: 'Review' }).click();
   const row = page.locator('#agents-detail .ag-row[data-req]');
-  await expect(row).toContainText('Use GitHub now');
+  await expect(row).toContainText('Claude Code asks to use GitHub now');
   await row.getByRole('button', { name: 'Allow once' }).click();
   await expect(waitingCount(page)).toHaveText('1');
   const statuses = await page.evaluate(() => [...fakeAgents.requests.values()].map(r => r.status));
   expect(statuses).toEqual(['allowed', 'pending']);
-  await expect(page.locator('#agents-detail .ag-row[data-kind=request]')).toContainText('Claude Code asks for bank');
+  await expect(page.locator('#agents-detail .ag-row[data-kind=request]')).toContainText('Claude Code asks to use bank');
 });
 
 test("the bell's Review opens the only thing waiting", async ({ context, extensionId }) => {
@@ -1481,7 +1481,7 @@ test("the bell's Review opens the only thing waiting", async ({ context, extensi
   await page.evaluate(() => renderNotices({ invites: [], notices: [], agents: { pending: 0, requests: 1 } }));
   await page.click('#btn-notices');
   await page.locator('#notices-menu .notice-btn', { hasText: 'Review' }).click();
-  await expect(page.locator('#agents-detail')).toContainText('Asks for bank');
+  await expect(page.locator('#agents-detail')).toContainText('Claude Code asks to use bank');
 });
 
 test('with two agents, Activity shows every use and filters by agent', async ({ context, extensionId }) => {
@@ -1527,7 +1527,7 @@ test('opened from the page card, the popup goes straight to what waits', async (
     fakeAgents.addRequest(a.id, { query: 'bank' });
     await renderAgentsPanel();
   });
-  await expect(page.locator('#agents-detail')).toContainText('Asks for bank');
+  await expect(page.locator('#agents-detail')).toContainText('Claude Code asks to use bank');
 });
 
 test('opened from the page card on a locked vault: a slow unlock still lands on Agents', async ({ context, extensionId }) => {
@@ -1800,4 +1800,269 @@ test('renewing or saving without touching the rc checkbox does not add a newly a
   const rcFieldIds = copy.fields.filter(f => f.format === 'recovery-code').map(f => f.id);
   expect(rcFieldIds).toContain('rc-a');
   expect(rcFieldIds).not.toContain('rc-b');
+});
+
+// ── Grants allowed on another device ─────────────────────────────────────
+// This device encrypts only to agents whose code was checked here, and only
+// what was allowed here. A grant another device allowed is adopted in one
+// flow (code, then "Allow here" with its scope), never on its own.
+
+// An active agent with a grant written on "another device": this device has
+// no pin, no approval and no receipt for it.
+async function fromAnotherDevice(page, { title = 'GitHub', scope = { kind: 'login' }, name = 'Claude Code' } = {}) {
+  return page.evaluate(async ({ title, scope, name }) => {
+    const a = await fakeAgents.addAgent({ name, status: 'active' });
+    await Agents.pin(a);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === title);
+    const g = await Agents.grant(a, item, { scope });
+    await chrome.storage.local.remove(['agentPins', 'agentsApproved', 'agentsPublished']);
+    return { agent: a.id, item: item.id, revision: g.revision, code: await Agents.code(a.public_key) };
+  }, { title, scope, name });
+}
+
+test('add site on a device that never checked the agent: check its code, allow the login here, then add the site', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await fromAnotherDevice(page, { title: 'Bank' });
+  const req = await page.evaluate(({ agent, item, revision }) => {
+    const r = fakeAgents.addRequest(agent, { item_id: item, tool: 'add_site', query: 'app.bankmail.example', reason: 'Statements' });
+    Object.assign(r, { site_from: 'bank.example', site_base_revision: revision, site_expires_at: new Date(Date.now() + 8 * 60e3).toISOString() });
+    return r.id;
+  }, ids);
+  await page.click('#nav-agents');
+  await page.click('.ag-tab[data-tab=requests]');
+  // Listed although the agent isn't checked here, with what it needs first.
+  const row = page.locator(`#agents-detail .ag-row[data-id="${req}"]`);
+  await expect(row).toContainText('Allow here first');
+  await row.click();
+  const detail = page.locator('#agents-detail');
+  const box = detail.locator('.ag-adopt-site');
+  const addSite = detail.getByRole('button', { name: 'Add site', exact: true });
+  await expect(box).toContainText(/Answer before it ends: \d min left/);
+  await expect(box.locator('.code')).toHaveText(ids.code);
+  await expect(box.locator('.ag-adopt-row')).toContainText('Username & password');
+  await expect(box.getByRole('button', { name: 'Allow Bank here' })).toBeDisabled();
+  await expect(addSite).toBeDisabled();
+  await box.getByRole('button', { name: 'Codes match' }).click();
+  await expect(detail.locator('.ag-adopt-site .code')).toHaveCount(0);
+  await expect(addSite).toBeDisabled();
+  await detail.getByRole('button', { name: 'Allow Bank here' }).click();
+  await expect(detail.locator('.ag-adopt-site')).toHaveCount(0);
+  // Recorded with the scope the server lists, nothing published yet: the
+  // copy stays the one the sign-in opened, even through a copy sync.
+  const mid = await page.evaluate(async ({ agent, item }) => {
+    const written = await Agents.syncCopies(await VaultKeys.getKey());
+    const { agentsApproved } = await chrome.storage.local.get('agentsApproved');
+    return { written, approved: agentsApproved[`${agent}:${item}`], revision: fakeAgents.agents.get(agent).grants.get(item).revision };
+  }, ids);
+  expect(mid).toEqual({ written: 0, approved: { kind: 'login' }, revision: ids.revision });
+  await expect(addSite).toBeEnabled();
+  await addSite.click();
+  await expect.poll(() => page.evaluate(r => fakeAgents.requests.get(r).status, req)).toBe('allowed');
+  const after = await page.evaluate(async ({ agent, item }) => [
+    (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === item).urls, (await fakeAgents.openGrant(agent, item)).urls,
+  ], ids);
+  expect(after).toEqual(Array(2).fill(['bank.example', 'app.bankmail.example']));
+});
+
+test("an agent's page adopts another device's grant with its own scope, only after its code and a click", async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await fromAnotherDevice(page, { scope: { kind: '2fa' } });
+  // Nothing happens on its own: a copy sync leaves it as the other device wrote it.
+  expect(await page.evaluate(async () => Agents.syncCopies(await VaultKeys.getKey()))).toBe(0);
+  await openAgent(page, ids.agent);
+  const detail = page.locator('#agents-detail');
+  const box = detail.locator('.ag-adopt');
+  await expect(box).toContainText('Approved on another device');
+  await expect(detail.locator('.ag-row[data-item]')).toContainText('Not allowed here');
+  const allowHere = box.getByRole('button', { name: 'Allow GitHub here' });
+  await expect(box.locator('.ag-adopt-row')).toContainText('2FA code only');
+  await expect(allowHere).toBeDisabled();
+  await box.getByRole('button', { name: 'Codes match' }).click();
+  await expect(detail.getByRole('button', { name: 'Allow GitHub here' })).toBeEnabled();
+  expect(await page.evaluate(a => fakeAgents.agents.get(a).grants.size && [...fakeAgents.agents.get(a).grants.values()][0].revision, ids.agent)).toBe(ids.revision);
+  await detail.getByRole('button', { name: 'Allow GitHub here' }).click();
+  await expect(detail.locator('.ag-adopt')).toHaveCount(0);
+  await expect(detail.locator('.ag-row[data-item]')).not.toContainText('Not allowed here');
+  const out = await page.evaluate(async ({ agent, item }) => {
+    const { agentsApproved } = await chrome.storage.local.get('agentsApproved');
+    const g = fakeAgents.agents.get(agent).grants.get(item);
+    return { approved: agentsApproved[`${agent}:${item}`], scope: g.scope, revision: g.revision, copy: await fakeAgents.openGrant(agent, item) };
+  }, ids);
+  // The 2FA code only: never widened to the sign-in.
+  expect(out.approved).toEqual({ kind: '2fa' });
+  expect(out.scope).toEqual({ kind: '2fa' });
+  expect(out.revision).toBeGreaterThan(ids.revision);
+  expect(out.copy.fields).toEqual([]);
+  expect(out.copy.totp.secret).toBe(TEST_SECRET);
+});
+
+test('editing a login another device allowed says the agent has an older copy; allowing it here publishes the new one', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await fromAnotherDevice(page);
+  await page.click('#nav-settings');
+  await page.locator('#accounts-list .acc-row, #accounts-list .lc-row', { hasText: 'GitHub' }).first().click();
+  await page.fill('#acc-detail .acc-password', 'edited-on-b');
+  await page.click('#btn-save-all');
+  const note = page.locator('#acc-detail .ag-outdated-note');
+  await expect(note).toContainText('Claude Code uses an older copy of GitHub: allow it on this device to update it.');
+  // This device didn't publish it: the agent still has the old password.
+  const pw = () => page.evaluate(async ({ agent, item }) => (await fakeAgents.openGrant(agent, item)).fields.find(f => f.id === 'password').value, ids);
+  expect(await pw()).toBe('gh-pass');
+  // The editor says it too.
+  await page.locator('#accounts-list .acc-row, #accounts-list .lc-row', { hasText: 'GitHub' }).first().click();
+  await expect(page.locator('#acc-detail .ag-editor .ag-elsewhere')).toContainText('Claude Code uses an older copy of this login');
+  await page.click('#nav-settings');
+  await expect(note).toHaveCount(0);
+  // Back to the notice: a new save shows it again, and leads to the agent.
+  await page.locator('#accounts-list .acc-row, #accounts-list .lc-row', { hasText: 'GitHub' }).first().click();
+  await page.fill('#acc-detail .acc-password', 'edited-on-b-2');
+  await page.click('#btn-save-all');
+  await note.getByRole('button', { name: 'Allow here…' }).click();
+  const detail = page.locator('#agents-detail');
+  await expect(detail.locator('.ag-adopt-row', { hasText: 'GitHub' })).toContainText('Copy out of date');
+  await detail.getByRole('button', { name: 'Codes match' }).click();
+  await detail.getByRole('button', { name: 'Allow GitHub here' }).click();
+  await expect(detail.locator('.ag-adopt')).toHaveCount(0);
+  expect(await pw()).toBe('edited-on-b-2');
+});
+
+test('a login edited here that only this device allowed is re-sent as before, with no notice', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'GitHub');
+    await Agents.grant(a, item, { scope: { kind: 'login' } });
+    return { agent: a.id, item: item.id };
+  });
+  await page.click('#nav-settings');
+  await page.locator('#accounts-list .acc-row, #accounts-list .lc-row', { hasText: 'GitHub' }).first().click();
+  await page.fill('#acc-detail .acc-password', 'edited-here');
+  await page.click('#btn-save-all');
+  await expect.poll(() => page.evaluate(async ({ agent, item }) => (await fakeAgents.openGrant(agent, item)).fields.find(f => f.id === 'password').value, ids)).toBe('edited-here');
+  await expect(page.locator('#acc-detail .ag-outdated-note')).toHaveCount(0);
+});
+
+test('asking to use an account and asking to add a site to one have their own titles and icons', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Codex', status: 'active' });
+    await Agents.pin(a);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(a, item, { scope: { kind: 'login' } });
+    fakeAgents.addRequest(a.id, { query: 'Bank', reason: 'Statements' });
+    Object.assign(fakeAgents.addRequest(a.id, { item_id: item.id, tool: 'add_site', query: 'app.bank.example', reason: 'Statements' }),
+      { site_from: 'bank.example', site_base_revision: g.revision });
+  });
+  await page.click('#nav-agents');
+  await page.click('.ag-tab[data-tab=requests]');
+  const use = page.locator('#agents-detail .ag-row[data-type=use]');
+  const site = page.locator('#agents-detail .ag-row[data-type=site]');
+  await expect(use.locator('.ag-t1')).toHaveText('Codex asks to use Bank');
+  await expect(use.locator('.ag-req-av')).toHaveAttribute('data-ico', 'use');
+  await expect(site.locator('.ag-t1')).toHaveText('Codex asks to add app.bank.example to Bank');
+  await expect(site.locator('.ag-req-av')).toHaveAttribute('data-ico', 'site');
+  await use.click();
+  await expect(page.locator('#agents-detail .ag-head .ag-t1')).toHaveText('Codex asks to use Bank');
+  await expect(page.locator('#agents-detail .ag-head .ag-req-av')).toHaveAttribute('data-ico', 'use');
+  await page.click('.ag-tab[data-tab=requests]');
+  await site.click();
+  await expect(page.locator('#agents-detail .ag-head .ag-t1')).toHaveText('Codex asks to add app.bank.example to Bank');
+  await expect(page.locator('#agents-detail .ag-head .ag-req-av')).toHaveAttribute('data-ico', 'site');
+});
+
+test('"Sign in with Google" is never offered on the Google login itself, and one saved there is dropped when published', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  await writeAccounts(page, [...ACCOUNTS, { name: 'Google', email: 'me@gmail.com', password: 'g-pass', urls: 'accounts.google.com' }]);
+  const ids = await page.evaluate(async () => {
+    await reloadFromVault(await VaultKeys.getKey());
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    const items = await Agents.vaultItems(await VaultKeys.getKey());
+    const google = items.find(i => i.title === 'Google');
+    // Saved by an older version.
+    await Agents.grant(a, google, { scope: { kind: 'login', sso: ['google', 'github'] }, keepScope: true });
+    return { agent: a.id, google: google.id, choices: [Agents.ssoChoices(google), Agents.ssoChoices(items.find(i => i.title === 'Bank'))] };
+  });
+  expect(ids.choices).toEqual([['github'], ['google', 'github']]);
+  // Publishing again drops it (GitHub stays: another provider).
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const items = await Agents.vaultItems(key);
+    const g = items.find(i => i.title === 'Google');
+    Vault.getField(g, 'password').value = 'g-pass-2';
+    await VaultStore.save([{ ...g, updatedAt: new Date().toISOString() }], key);
+    await Agents.syncCopies(key);
+  });
+  expect(await page.evaluate(({ agent, google }) => fakeAgents.agents.get(agent).grants.get(google).scope, ids)).toEqual({ kind: 'login', sso: ['github'] });
+  // The permissions form: GitHub only, on its account sheet and in a request.
+  await openAgent(page, ids.agent);
+  await page.locator('#agents-detail .ag-row[data-item]', { hasText: 'Google' }).click();
+  const providers = sheetOf(page).locator('.ag-sso-p');
+  await expect(providers).toHaveCount(1);
+  await expect(providers).toHaveValue('github');
+  await page.keyboard.press('Escape');
+  await page.evaluate(a => fakeAgents.addRequest(a, { query: 'google', reason: 'r' }), ids.agent);
+  await page.click('.ag-tab[data-tab=requests]');
+  await page.locator('#agents-detail .ag-row[data-kind=request]').click();
+  await page.locator('#agents-detail .ag-pick button', { hasText: 'Google' }).click();
+  await expect(page.locator('#agents-detail .ag-sso-p')).toHaveCount(1);
+  await page.locator('#agents-detail .ag-search').fill('Bank');
+  await page.locator('#agents-detail .ag-pick button', { hasText: 'Bank' }).click();
+  await expect(page.locator('#agents-detail .ag-sso-p')).toHaveCount(2);
+});
+
+test("a grant's label says whether the login has a password, and follows it", async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    const gh = (await Agents.vaultItems(key)).find(i => i.title === 'GitHub');
+    // 2FA only: the copy has no password, the label still says one is saved.
+    await Agents.grant(a, gh, { scope: { kind: '2fa' } });
+    const before = await fakeAgents.openLabel(a.id, gh.id);
+    const unchanged = await Agents.syncCopies(key);
+    Vault.getField(gh, 'password').value = '';
+    await VaultStore.save([{ ...gh, updatedAt: new Date().toISOString() }], key);
+    const written = await Agents.syncCopies(key);
+    const after = await fakeAgents.openLabel(a.id, gh.id);
+    return { before: before.hasPassword, unchanged, written, after: after.hasPassword, copy: (await fakeAgents.openGrant(a.id, gh.id)).fields };
+  });
+  expect(out).toEqual({ before: true, unchanged: 0, written: 1, after: false, copy: [] });
+});
+
+test('a request waiting while a sheet is open is counted at once, and an older list never replaces a newer one', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    return a.id;
+  });
+  await openAgent(page, agentId);
+  await page.locator('#agents-detail').getByRole('button', { name: 'Add account' }).click();
+  await expect(sheetOf(page)).toHaveCount(1);
+  await page.evaluate(a => fakeAgents.addRequest(a, { query: 'bank', reason: 'r' }), agentId);
+  await page.evaluate(() => refreshAgentsView());
+  await expect(waitingCount(page)).toHaveText('1');
+  await expect(page.locator('#nav-agents-dot')).toBeVisible();
+  await expect(sheetOf(page)).toHaveCount(1); // the sheet stays
+  await page.keyboard.press('Escape');
+  // Two redraws: the first one's list (from before a second request) comes last.
+  const shown = await page.evaluate(async a => {
+    const list = Agents.list;
+    let release, asked;
+    const old = await list();
+    const called = new Promise(r => { asked = r; });
+    Agents.list = () => { Agents.list = list; asked(); return new Promise(r => { release = () => r(old); }); };
+    const first = renderAgentsPanel();
+    await called;
+    fakeAgents.addRequest(a, { query: 'github', reason: 'r' });
+    _agentsSel = { kind: 'requests' };
+    await renderAgentsPanel();
+    release();
+    await first;
+    return document.querySelectorAll('#agents-detail .ag-row[data-kind=request]').length;
+  }, agentId);
+  expect(shown).toBe(2);
 });

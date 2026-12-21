@@ -62,6 +62,7 @@ export function installFakeAgents(page, { free = false } = {}) {
       S.calls.push(`${method} ${url.pathname}`);
       const grantsOf = a => [...a.grants.entries()].map(([item_id, g]) => ({
         item_id, scope: g.scope, expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands, revision: g.revision,
+        ...(g.updated_at ? { updated_at: g.updated_at } : {}),
       }));
       if (parts.length === 1 && method === 'GET') {
         return reply(200, {
@@ -120,7 +121,7 @@ export function installFakeAgents(page, { free = false } = {}) {
           if (!src || (body.base_revision != null && src.revision !== body.base_revision)) return reply(404, { error: 'not found' });
           a.grants.delete(body.move_from);
         } else if (body.base_revision != null && a.grants.get(itemId)?.revision !== body.base_revision) return reply(404, { error: 'not found' });
-        a.grants.set(itemId, { ...body, revision: ++S.rev });
+        a.grants.set(itemId, { ...body, revision: ++S.rev, updated_at: new Date().toISOString() });
         return reply(200, { item_id: itemId, revision: S.rev });
       }
       return reply(404, {});

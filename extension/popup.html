@@ -1352,6 +1352,15 @@
     .ag-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); flex-shrink: 0; box-shadow: 0 0 0 3px rgba(var(--warning-rgb),.2); }
     .ag-code { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
     .ag-code .code { font-family: var(--font-code); font-size: 16px; font-weight: 700; letter-spacing: .12em; color: var(--ink-0); white-space: nowrap; }
+    /* Allowing here what another device allowed: code check, then "Allow here" per account */
+    .ag-adopt { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: rgba(var(--warning-rgb),.09); border: 1px solid rgba(var(--warning-rgb),.35); }
+    .ag-adopt .ag-t2 { white-space: normal; }
+    .ag-adopt-step { display: flex; flex-direction: column; gap: 4px; }
+    .ag-adopt-step .ag-code { margin-top: 2px; }
+    .ag-adopt-row { display: flex; align-items: center; gap: 8px; padding: 7px 10px; }
+    .ag-adopt-row + .ag-adopt-row { border-top: 1px solid var(--border); }
+    .ag-av.ag-req-av[data-ico="site"] { background: rgba(var(--accent-2-rgb),.14); color: var(--accent-2); }
+    .ag-outdated-note { margin: 10px 12px 0; }
     .ag-codetile { display: flex; flex-direction: column; align-items: center; gap: 4px; background: var(--ink-0); color: var(--bg); border-radius: 12px; padding: 16px; }
     .ag-codetile .code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 28px; font-weight: 700; letter-spacing: .14em; }
     .ag-codetile .hint { font-size: 11px; opacity: .7; }

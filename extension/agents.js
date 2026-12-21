@@ -13,7 +13,10 @@
 // ever encrypted to it (`agentsApproved`: item + scope): a compromised server
 // can't widen a grant (2FA → sign-in) or add an item by editing its list.
 // Another device that didn't pin an agent or approve a grant leaves those
-// copies alone (the device that did keeps them current).
+// copies alone (the device that did keeps them current), and says so: the
+// user can adopt such a grant here (`adopt`), after checking the agent's
+// code, which records exactly the scope the server lists — never wider —
+// once they confirmed it.
 //
 // Items shared with the user (a teammate's share, `sr:<shareId>`, or a team
 // collection's item, `cr:<cid>:<id>`) can be given to an agent too: a viewer
@@ -222,8 +225,48 @@ const Agents = (() => {
     return copy;
   }
 
-  async function fingerprint(copy, grant) {
-    const bytes = new TextEncoder().encode(JSON.stringify({ copy: { ...copy, updatedAt: null }, grant }));
+  // "Sign in with <Provider>" is never offered on that provider's own login
+  // (its websites are the provider's sign-in: accounts.google.com, github.com),
+  // and one already saved there is dropped when the copy is published.
+  function ssoChoices(item) {
+    if (item?.type !== 'login') return [];
+    const own = new Set((item.urls || []).map(u => Vault.providerOfPattern(u)).filter(Boolean));
+    return Object.keys(SSO_LABELS).filter(p => !own.has(p));
+  }
+  function cleanScope(item, scope) {
+    if (!scope?.sso) return scope;
+    const allowed = new Set(ssoChoices(item));
+    const { sso, ...rest } = scope;
+    const kept = scope.kind === 'login' ? sso.filter(p => allowed.has(p)) : [];
+    return kept.length ? { ...rest, sso: kept } : rest;
+  }
+
+  const hasPassword = item => !!String(Vault.getField(item, 'password')?.value ?? '');
+  // The label every grant carries (title + sites, and for a login whether it
+  // has a password), readable by the agent before the copy is released.
+  // Older MCPs ignore the keys they don't know.
+  function labelOf(item) {
+    return {
+      id: item.id, type: item.type, title: item.title || '', urls: [...(item.urls || [])], fields: [], totp: null, notes: '', tags: [],
+      ...(item.type === 'login' ? { hasPassword: hasPassword(item) } : {}),
+    };
+  }
+  // What the label says that the copy doesn't (a 2FA-only copy has no
+  // password field; a "Choose fields" copy may have no sites): part of the
+  // fingerprint, so a change there is published too.
+  function labelExtra(item, copy) {
+    const out = {};
+    if (item.type === 'login' && !copy.fields.some(f => f.id === 'password')) out.hasPassword = hasPassword(item);
+    if (JSON.stringify(copy.urls) !== JSON.stringify(item.urls || [])) out.urls = [...(item.urls || [])];
+    return Object.keys(out).length ? out : null;
+  }
+
+  // The fingerprint of what a grant publishes for an item: its copy, the
+  // grant's settings and what the label adds.
+  async function fingerprint(item, meta) {
+    const copy = copyOf(item, meta.scope);
+    const label = labelExtra(item, copy);
+    const bytes = new TextEncoder().encode(JSON.stringify({ copy: { ...copy, updatedAt: null }, grant: meta, ...(label ? { label } : {}) }));
     return VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
   }
 
@@ -236,7 +279,9 @@ const Agents = (() => {
   async function grant(agent, item, opts) {
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
-    const scope = opts.scope || defaultScope(item);
+    // keepScope: an add_site rewrite, which the agent checks against the
+    // grant as its sign-in opened it.
+    const scope = opts.keepScope ? opts.scope : cleanScope(item, opts.scope || defaultScope(item));
     const meta = {
       scope,
       expires_at: opts.expiresAt || null,
@@ -247,7 +292,7 @@ const Agents = (() => {
     const sk = VaultCrypto.generateKey();
     // The label (title + sites) is always readable by the agent, so it can
     // name an "ask every time" account before its copy is released.
-    const label = { id: item.id, type: item.type, title: item.title || '', urls: [...(item.urls || [])], fields: [], totp: null, notes: '', tags: [] };
+    const label = labelOf(item);
     const body = {
       ...meta,
       record: await VaultCrypto.encryptItem(copy, VaultCrypto.b64e(sk)),
@@ -259,7 +304,7 @@ const Agents = (() => {
     };
     const written = await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
     await noteApproved(`${agent.id}:${item.id}`, item._shared ? { ...scope, from: item._shared } : scope);
-    await notePublished([[`${agent.id}:${item.id}`, { fp: await fingerprint(copy, meta), revision: written.revision }]]);
+    await notePublished([[`${agent.id}:${item.id}`, { fp: await fingerprint(item, meta), revision: written.revision }]]);
     if (opts.moveFrom) {
       await notePublished([[`${agent.id}:${opts.moveFrom}`, null]]);
       await noteApproved(`${agent.id}:${opts.moveFrom}`, null);
@@ -442,9 +487,12 @@ const Agents = (() => {
       if (!mine || !sameScope(mine, g.scope)) throw new Error('This login was allowed for the agent on another device. Allow it here first, or answer there.');
       const receipt = (await published())[`${agent.id}:${g.item_id}`];
       const meta = { scope: g.scope, expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
-      // A receipt from before this version has no revision: its fingerprint alone.
-      const unchanged = async it => (typeof receipt === 'string' || receipt?.revision === g.revision)
-        && fpOf(receipt) === await fingerprint(copyOf(it, g.scope), meta);
+      // A receipt from before this version has no revision: its fingerprint
+      // alone. None at all: adopted here (`adopt`) from another device, which
+      // published the copy; the agent then checks the rewrite against the
+      // grant its sign-in opened.
+      const unchanged = async it => !receipt || ((typeof receipt === 'string' || receipt?.revision === g.revision)
+        && fpOf(receipt) === await fingerprint(it, meta));
       if (!await unchanged(check.item) || Vault.loginCoversHost(check.item.urls || [], check.host))
         throw new Error('The saved login or the published copy changed. Deny this request and sign in again.');
       const item = await addUrl(check.item, check.host, check.where, key);
@@ -452,7 +500,7 @@ const Agents = (() => {
         throw new Error('The login changed while the site was added. The session was not approved.');
       // From here the login has the site: a failure must say so.
       try {
-        const written = await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+        const written = await grant(agent, item, { scope: g.scope, keepScope: true, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
         await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) });
       } catch (e) {
         throw Object.assign(new Error(`${check.host} was added to ${item.title || 'the login'}, but the agent's request ended before OTPilot could answer it (${e.message || 'no answer'}), so the agent got no session. It can sign in again; remove the site from the login if you don't want it.`), { siteAdded: true, shared: !!item._shared });
@@ -550,7 +598,10 @@ const Agents = (() => {
     // share or a changed password is seen here. A failed refresh changes no
     // list, so it never reads as lost access.
     if (Object.values(ok_).some(s => s?.from)) await refreshShared();
-    const { agents } = await ok('/agents');
+    const { agents, requests = [] } = await ok('/agents');
+    // A sign-in waiting for a site to be added needs the copy it opened:
+    // addSite rewrites it, or the request ends.
+    const waitingSite = new Set(requests.filter(r => r.tool === 'add_site').map(r => `${r.agent_id}:${r.item_id}`));
     const { items } = await VaultStore.readAll(key);
     const byId = new Map([...items, ...await sharedItems()].map(i => [i.id, i]));
     const deleted = new Set(Object.keys(await VaultStore.listTombstones()));
@@ -586,8 +637,9 @@ const Agents = (() => {
           }
           continue;
         }
-        const meta = { scope: g.scope, expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
-        if (fpOf(pub[`${agent.id}:${item.id}`]) === await fingerprint(copyOf(item, g.scope), meta)) continue;
+        if (waitingSite.has(`${agent.id}:${item.id}`)) continue;
+        const meta = { scope: cleanScope(item, g.scope), expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
+        if (fpOf(pub[`${agent.id}:${item.id}`]) === await fingerprint(item, meta)) continue;
         // Only the grant as read: one removed or narrowed meanwhile stays so.
         try {
           await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
@@ -596,6 +648,53 @@ const Agents = (() => {
       }
     }
     return written;
+  }
+
+  // ── Grants allowed on another device ───────────────────────────────────
+  // How each grant the server lists stands on this device (set on the grants
+  // of `agents`): `here` — allowed here with that scope, so this device keeps
+  // its copy current —, and `stale` when it isn't and the agent's copy is
+  // older than the item: this device's last upload of it differs, or (never
+  // uploaded here) the item changed after the copy was written.
+  async function grantStates(agents, items) {
+    const ok_ = await approved(), pub = await published();
+    const byId = new Map(items.map(i => [i.id, i]));
+    for (const a of agents) {
+      for (const g of a.grants || []) {
+        const k = `${a.id}:${g.item_id}`;
+        g.here = !!ok_[k] && sameScope(ok_[k], g.scope);
+        g.stale = false;
+        const item = byId.get(g.item_id);
+        if (g.here || !item) continue;
+        const receipt = pub[k];
+        if (receipt && typeof receipt !== 'string' && receipt.revision === g.revision) {
+          const meta = { scope: cleanScope(item, g.scope), expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
+          g.stale = fpOf(receipt) !== await fingerprint(item, meta);
+        } else {
+          g.stale = !!g.updated_at && !!item.updatedAt && Date.parse(item.updatedAt) > Date.parse(g.updated_at);
+        }
+      }
+    }
+    return agents;
+  }
+
+  // Allows on this device a grant another device allowed: exactly the scope
+  // the server lists (shown to the user, who confirmed it), never wider. Then
+  // publishes the copy from this device's item — unless `publish` is false:
+  // an add_site request, whose own rewrite publishes it. Never automatic.
+  async function adopt(agent, g, item, { publish = true } = {}) {
+    const p = (await pins())[agent.id];
+    if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
+    if (!item || item.id !== g.item_id) throw new Error('This account isn\'t on this device');
+    if (g.expires_at && Date.parse(g.expires_at) <= Date.now()) throw new Error('This access has expired. Renew it instead.');
+    if (publish) {
+      return copiesLock(() => grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision }));
+    }
+    const k = `${agent.id}:${item.id}`;
+    // What this device uploaded before (another scope) isn't the agent's copy any more.
+    await notePublished([[k, null]]);
+    await noteApproved(k, item._shared ? { ...g.scope, from: item._shared } : g.scope);
+    return null;
   }
 
   // ── Items shared with the user ─────────────────────────────────────────
@@ -668,7 +767,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, approvedScope, sameScope, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
+    code, list, approve, pin, remove, approvedScope, sameScope, grantStates, adopt, ssoChoices, labelOf, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
     searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };

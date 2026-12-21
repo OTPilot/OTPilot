@@ -3458,6 +3458,9 @@ async function saveAccounts(intended) {
 
   // Non-login items are written as items; the rest of this works on logins.
   const others = planOtherItems(draft);
+  // What this save changed: AI agents holding one through another device
+  // are told about below (noteOutdatedAgentCopies).
+  const savedIds = others.put.map(i => i.id);
   if (others.put.length || others.remove.length) {
     const key = await VaultKeys.getKey();
     if (!key) { setStatus('OTPilot is locked', false); return; }
@@ -3485,6 +3488,7 @@ async function saveAccounts(intended) {
       JSON.stringify(old.links || []) !== JSON.stringify(acc.links || []) ||
       (acc.extraPasswordHistory || []).length > 0; // a merge set passwords aside
     acc._updatedAt = changed ? now : (old._updatedAt ?? now);
+    if (changed && acc._id) savedIds.push(acc._id);
   }
 
   const newTombs = { ...tombstones };
@@ -3512,6 +3516,7 @@ async function saveAccounts(intended) {
   _justSavedMessage = true;
   showView('accounts', { openAccountIdx: -1, preserveSearch: true });
   setStatus('Saved');
+  void noteOutdatedAgentCopies(savedIds);
 }
 
 // ── View switching ────────────────────────────────────────────────────────────
