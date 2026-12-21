@@ -156,15 +156,26 @@ const Vault = (() => {
   // ── Sign-in providers ───────────────────────────────────────────────────
   // "Sign in with Google / GitHub": where each provider signs people in
   // (`hosts`, exact) and the domains that are the provider's own (`domains`,
-  // with their subdomains). Kept equal to SSO_PROVIDERS in mcp/src/browser.ts
-  // (mcp/test/providers.test.ts compares them).
+  // with their subdomains; `name.*`: that name under a country or
+  // second-level public suffix — google.de, google.co.uk, google.com.ar).
+  // Kept equal to SSO_PROVIDERS in mcp/src/browser.ts (mcp/test/providers.test.ts
+  // compares them, and the matching: providerDomainAt there).
   const SIGN_IN_PROVIDERS = Object.freeze({
-    google: Object.freeze({ name: 'Google', hosts: Object.freeze(['accounts.google.com']), domains: Object.freeze(['google.com', 'gmail.com', 'youtube.com']) }),
+    google: Object.freeze({ name: 'Google', hosts: Object.freeze(['accounts.google.com']), domains: Object.freeze(['google.com', 'google.*', 'gmail.com', 'youtube.com']) }),
     github: Object.freeze({ name: 'GitHub', hosts: Object.freeze(['github.com']), domains: Object.freeze(['github.com']) }),
   });
 
   const patternHost = pattern => String(pattern).trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0]
     .replace(/:\d+$/, '').toLowerCase().replace(/^\*\./, '').replace(/^www\./, '');
+
+  // A host on a provider's domain `d` (or a subdomain of it, at a dot).
+  // `name.*`: the name followed by a public suffix of one label (de, com, fr)
+  // or a second-level one (co.uk, com.ar): never google.com.example.
+  const STAR_SUFFIX = '(?:[a-z]{2,3}|(?:com|co|net|org|edu|gov|gob|ac|ne|or|go)\\.[a-z]{2})';
+  function onProviderDomain(host, d) {
+    if (d.endsWith('.*')) return new RegExp(`(?:^|\\.)${d.slice(0, -2).replace(/[.]/g, '\\.')}\\.${STAR_SUFFIX}$`).test(host);
+    return host === d || host.endsWith('.' + d);
+  }
 
   // The provider a saved site belongs to: one that covers its sign-in host,
   // or a host on one of its own domains. Never a look-alike (exact host, or a
@@ -174,7 +185,7 @@ const Vault = (() => {
     if (!host) return null;
     for (const [id, p] of Object.entries(SIGN_IN_PROVIDERS)) {
       if (p.hosts.some(h => urlCoversHost(pattern, h))) return id;
-      if (p.domains.some(d => host === d || host.endsWith('.' + d))) return id;
+      if (p.domains.some(d => onProviderDomain(host, d))) return id;
     }
     return null;
   }
@@ -354,7 +365,7 @@ const Vault = (() => {
     countsForLimit,
     fromV1Account, toV1Account,
     loginCoversHost,
-    SIGN_IN_PROVIDERS, providerOfPattern, mixedProviders,
+    SIGN_IN_PROVIDERS, providerOfPattern, mixedProviders, onProviderDomain,
     fileValue, fileOf, fileText, fileBytes, bytesToB64, b64ToBytes,
     isWalletSecret, hasWalletSecret, addressesOf, withAddresses,
     isSecurityQuestion, isRecoveryCode, withheldFromAgents,

@@ -268,3 +268,35 @@ test('with two Google logins to link, a choice made for one never counts for the
   expect(logins.find(l => l.title === 'Google A')).toMatchObject({ password: 'pass-a', urls: ['accounts.google.com'] });
   expect(logins.find(l => l.title === 'Acme')).toMatchObject({ password: 'google-pass' });
 });
+
+test('a new Google login gets Google\'s sign-in host when the login only held another Google site', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [{ ...MIXED, urls: 'app.example.com\nmail.google.com' }]);
+  await openLogin(page, 'Acme');
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  await sheet(page).getByRole('button', { name: 'Separate' }).click();
+  await expect(sheet(page)).toHaveCount(0);
+  const google = (await vaultLogins(page)).find(l => l.title === 'Google');
+  expect(google.urls).toEqual(['mail.google.com', 'accounts.google.com']);
+});
+
+test('the new scope is built on what this device approved, and a 2FA-only grant on the Google login is called out', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [MIXED, { name: 'Google', email: 'me@gmail.com', password: 'google-pass', urls: 'accounts.google.com' }]);
+  const agent = await page.evaluate(async () => {
+    const items = await Agents.vaultItems(await VaultKeys.getKey());
+    const acme = items.find(i => i.title === 'Acme'), google = items.find(i => i.title === 'Google');
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    await Agents.grant(a, acme, { scope: { kind: 'login' } });
+    await Agents.grant(a, google, { scope: { kind: '2fa' } });
+    // The server's copy of the scope carries something this device never approved.
+    a.grants.get(acme.id).scope = { kind: 'login', wider: true };
+    return a.id;
+  });
+  await openLogin(page, 'Acme');
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  await expect(sheet(page).locator('.ps-narrow-provider')).toContainText('Claude Code can use only part of Google (not its sign-in)');
+  await sheet(page).getByRole('button', { name: 'Separate' }).click();
+  await expect(sheet(page)).toHaveCount(0);
+  const acmeId = (await vaultLogins(page)).find(l => l.title === 'Acme').id;
+  expect(await page.evaluate(([id, item]) => fakeAgents.agents.get(id).grants.get(item).scope, [agent, acmeId])).toEqual({ kind: 'login', sso: ['google'] });
+});

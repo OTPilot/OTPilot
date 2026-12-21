@@ -6,9 +6,11 @@
 // one the vault already has for that provider with the same username), and
 // the site keeps its other websites and signs in with the provider. AI
 // agents that use the site's login (verified on this device) get "Sign in
-// with <provider>" in their access and the provider's login. Nothing changes
+// with <provider>" in their access and the provider's login (only those whose
+// key was checked and whose sign-in grant was approved on this device). Nothing changes
 // before the user confirms. Until it's split, the MCP doesn't fill such a
-// login on the provider (it answers that the user should Separate…).
+// login on the provider (it answers that the user should Separate…). Agents
+// are updated only when their sign-in grant was approved on this device.
 //
 // Needs vault.js, vaultAccounts.js, vaultKeys.js, agents.js, agentsView.js
 // (sheets) and popup.js (esc, setStatus, reloadFromVault…).
@@ -85,7 +87,10 @@ const ProviderSplit = (() => {
       // At the end of the list, as a login added in the popup (VaultAccounts.add).
       const logins = items.filter(i => i.type === 'login');
       const position = logins.length ? Math.max(...logins.map((l, i) => l.position ?? i)) + 1 : 0;
-      provider = Vault.newItem('login', { title: Vault.SIGN_IN_PROVIDERS[p.provider].name, urls: [...p.providerUrls], totp, position });
+      // Its sign-in host too, when the sites it gets don't cover it (mail.google.com alone).
+      const urls = [...p.providerUrls];
+      if (!providerHosts(p.provider).some(h => Vault.loginCoversHost(urls, h))) urls.push(providerHosts(p.provider)[0]);
+      provider = Vault.newItem('login', { title: Vault.SIGN_IN_PROVIDERS[p.provider].name, urls, totp, position });
       Vault.getField(provider, 'username').value = Vault.getValue(item, 'username');
       Vault.getField(provider, 'password').value = password;
     }
@@ -115,7 +120,7 @@ const ProviderSplit = (() => {
   // couldn't be read.
   async function agentsUsing(itemId, provider, items) {
     let data;
-    try { data = await Agents.list(); } catch { return { failed: true, agents: [], elsewhere: [], unverified: [], totpOnly: [], otherProvider: {} }; }
+    try { data = await Agents.list(); } catch { return { failed: true, agents: [], elsewhere: [], unverified: [], totpOnly: [], otherProvider: {}, narrowProvider: {} }; }
     const active = (data.agents || []).filter(a => a.status === 'active');
     const signIn = active.filter(a => a.grants.some(g => g.item_id === itemId && g.scope?.kind === 'login'));
     const agents = [], elsewhere = [];
@@ -125,6 +130,14 @@ const ProviderSplit = (() => {
       (mine?.kind === 'login' && Agents.sameScope(mine, g.scope) ? agents : elsewhere).push(a);
     }
     const byId = new Map(items.map(i => [i.id, i]));
+    // A grant on a provider login that isn't its sign-in (only its 2FA code,
+    // chosen fields): it doesn't let the agent "Sign in with" the provider.
+    const narrowProvider = {};
+    for (const a of agents) {
+      const titles = a.grants.filter(g => g.item_id !== itemId && g.scope?.kind !== 'login').map(g => byId.get(g.item_id))
+        .filter(i => i && providerHosts(provider).some(h => Vault.loginCoversHost(i.urls || [], h))).map(i => i.title || 'a login');
+      if (titles.length) narrowProvider[a.id] = titles;
+    }
     const otherProvider = {};
     for (const a of agents) {
       const titles = a.grants.filter(g => g.item_id !== itemId && g.scope?.kind === 'login').map(g => byId.get(g.item_id))
@@ -134,7 +147,7 @@ const ProviderSplit = (() => {
     return {
       failed: false, agents, elsewhere, unverified: signIn.filter(a => !a.pinned),
       totpOnly: active.filter(a => a.grants.some(g => g.item_id === itemId && g.scope?.kind !== 'login' && usesTotp(g.scope))),
-      otherProvider,
+      otherProvider, narrowProvider,
     };
   }
 
@@ -149,8 +162,10 @@ const ProviderSplit = (() => {
         const g = a.grants.find(x => x.item_id === appItem.id);
         const mine = g && await Agents.approvedScope(a.id, appItem.id);
         if (!a.pinned || !g || g.scope?.kind !== 'login' || mine?.kind !== 'login' || !Agents.sameScope(mine, g.scope)) { failed.push(a.name); continue; }
-        const sso = [...new Set([...(g.scope.sso || []), provider])];
-        await Agents.grant(a, appItem, { scope: { ...g.scope, sso }, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+        // Built on what this device approved (never on the server's word).
+        const { from: _from, ...approvedHere } = mine;
+        const sso = [...new Set([...(approvedHere.sso || []), provider])];
+        await Agents.grant(a, appItem, { scope: { ...approvedHere, sso }, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
         if (!a.grants.some(x => x.item_id === providerItem.id)) {
           await Agents.grant(a, providerItem, { scope: { kind: 'login' }, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, createOnly: true });
         }
@@ -205,6 +220,7 @@ const ProviderSplit = (() => {
         ${ag.failed ? `<div class="ag-note ps-agents-failed">Couldn't read your AI agents: their access won't change here. After separating, review it in Agents.</div>` : ''}
         ${ag.agents.length ? `<div class="ag-lbl">AI agents using ${q(title)}</div>
           ${ag.agents.map(a => `<label class="ag-checkline"><input type="checkbox" class="ps-agent" value="${q(a.id)}" checked> ${q(a.name)}: sign in with ${q(name)} (gets the ${q(name)} login)</label>
+            ${ag.narrowProvider[a.id] ? `<div class="ag-note ps-narrow-provider">${q(a.name)} can use only part of ${q(ag.narrowProvider[a.id].join(', '))} (not its sign-in): that isn't enough to sign in with ${q(name)}. Give it the sign-in in Agents.</div>` : ''}
             ${ag.otherProvider[a.id] ? `<div class="ag-note ps-other-provider">${q(a.name)} already has ${q(ag.otherProvider[a.id].join(', '))} for ${q(name)}: an agent signs in with ${q(name)} only with exactly one ${q(name)} login. Review it in Agents.</div>` : ''}`).join('')}` : ''}
         ${ag.elsewhere.length ? `<div class="ag-note ps-elsewhere">${names(ag.elsewhere)}: approved on another device: review it in Agents.</div>` : ''}
         ${ag.unverified.length ? `<div class="ag-note">${names(ag.unverified)}: check ${ag.unverified.length === 1 ? 'its' : 'their'} code in Agents on this device to let ${ag.unverified.length === 1 ? 'it' : 'them'} sign in with ${q(name)}.</div>` : ''}

@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Page, type Route } from 'playwright-core'
-import { browserLogin, fillHooks, methodsWait, providerAt, SSO_PROVIDERS } from '../src/browser.js'
+import { browserLogin, fillHooks, methodsWait, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
 import { generateTOTP, Vault, type VaultItem } from '../src/extension.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
@@ -66,6 +66,19 @@ describe('provider hosts', () => {
     // And the extension's mirror of the vendored file is the extension's own.
     const vendored = readFileSync(join(__dirname, '..', 'vendor', 'vault.js'), 'utf8')
     expect(vendored).toBe(readFileSync(join(__dirname, '..', '..', 'extension', 'vault.js'), 'utf8'))
+  })
+
+  it('Google\'s own domains include google.<public suffix>, never a look-alike', () => {
+    for (const h of ['google.co.uk', 'mail.google.co.uk', 'google.com.ar', 'google.de', 'myaccount.google.com', 'youtube.com', 'gmail.com']) {
+      expect(providerDomainAt(`https://${h}/`), h).toBe('google')
+      expect(Vault.providerOfPattern(h), h).toBe('google')
+    }
+    for (const h of ['google.com.example', 'notgoogle.co.uk', 'google-uk.com', 'google.co.uk.example', 'accounts.google.com.example']) {
+      expect(providerDomainAt(`https://${h}/`), h).toBeNull()
+      expect(Vault.providerOfPattern(h), h).toBeNull()
+    }
+    expect(Vault.mixedProviders(['accounts.google.com', 'google.co.uk'])).toEqual([])
+    expect(Vault.mixedProviders(['app.example', 'google.com.ar']).map(m => m.provider)).toEqual(['google'])
   })
 
   it('the extension tells a mixed login from a look-alike', () => {
@@ -211,14 +224,29 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(r.note).toBe('"App" mixes app.example with Google. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on Google.')
   }, 120_000)
 
-  it('a login that is only Google\'s (signing in on Google directly) still signs in there', async () => {
+  it('a mixed login sent to a Google page it doesn\'t list says what to change for Google\'s sign-in, not to separate it', async () => {
+    let posted = 0
+    withSite(async (route, url, method) => {
+      if (url.origin === APP && url.pathname === '/login') return route.fulfill(go(`${GOOGLE}/signin`))
+      if (url.origin === GOOGLE && method === 'GET') return send(route, GOOGLE_FORM)
+      if (url.origin === GOOGLE) { posted++; return send(route, 'posted') }
+    })
+    // Mixed through mail.google.com; the sign-in page is accounts.google.com, which it doesn't list.
+    const r = await browserLogin(app({ urls: ['app.example', 'mail.google.com'] }), { url: `${APP}/login`, show: false })
+    expect(posted).toBe(0)
+    expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
+    expect(r.note).toMatch(/allow "Sign in with Google"/)
+    expect(r.note).not.toMatch(/Separate/)
+  }, 120_000)
+
+  it.each([[['accounts.google.com']], [['accounts.google.com', 'google.co.uk']], [['accounts.google.com', 'youtube.com']], [['accounts.google.com', 'mail.google.com']]])('a login that is only Google\'s (%j) still signs in on Google directly', async urls => {
     const posts: string[] = []
     withSite(async (route, url, method, body) => {
       if (url.origin === GOOGLE && url.pathname === '/signin' && method === 'GET') return send(route, GOOGLE_FORM)
       if (url.origin === GOOGLE && url.pathname === '/signin') { posts.push(String(body.get('Passwd'))); return route.fulfill(go(`${GOOGLE}/home`)) }
       if (url.origin === GOOGLE && url.pathname === '/home') return send(route, '<h1>Welcome</h1><a href="/logout">Sign out</a>', 'SID=1; Path=/; Secure')
     })
-    const r = await browserLogin(google(), { url: `${GOOGLE}/signin`, show: false })
+    const r = await browserLogin(google({ urls }), { url: `${GOOGLE}/signin`, show: false })
     expect(posts).toEqual([GOOGLE_PW])
     expect(r).toMatchObject({ status: 'signed_in', url: `${GOOGLE}/home` })
   }, 120_000)
@@ -228,12 +256,14 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     withSite(async (route, url, method, body) => {
       if (url.origin === APP && url.pathname === '/login') return route.fulfill(go(`${GOOGLE}/signin`))
       if (url.origin === GOOGLE && method === 'GET') return send(route, GOOGLE_FORM)
-      if (url.origin === GOOGLE) { posts.push(String(body.get('Passwd'))); return route.fulfill(go(`${APP}/home`)) }
+      if (url.origin === GOOGLE) { posts.push(String(body.get('Passwd'))); return route.fulfill(go(`${APP}/home`, 'SID=google; Path=/; Secure')) }
       if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
     })
     const r = await browserLogin(app({ urls: ['app.example', 'accounts.google.com'] }), { url: `${APP}/login`, ssoAllowed: ['google'], sso: [{ provider: 'google', item: google() }], show: false })
     expect(posts).toEqual([GOOGLE_PW])
     expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home`, provider: 'google' })
+    // Google's cookie stays behind: only the app's.
+    expect(r.session!.cookies.map(c => c.name)).toEqual(['appSession'])
   }, 120_000)
 })
 

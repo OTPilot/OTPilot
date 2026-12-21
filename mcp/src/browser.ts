@@ -592,7 +592,7 @@ const LOGIN_LINK = /^(log ?in|sign ?in|login|signin|log ?in to [^\n]{1,30}|sign 
  * for a workspace login (Cloudflare Access: "Google Workspace ・ GSuite"; "GitHub Enterprise").
  */
 export const SSO_PROVIDERS = {
-  google: { name: 'Google', hosts: ['accounts.google.com'], domains: ['google.com', 'gmail.com', 'youtube.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google( workspace)?\b|^google( workspace)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i },
+  google: { name: 'Google', hosts: ['accounts.google.com'], domains: ['google.com', 'google.*', 'gmail.com', 'youtube.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google( workspace)?\b|^google( workspace)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i },
   github: { name: 'GitHub', hosts: ['github.com'], domains: ['github.com'], cookies: /(^|\.)github\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) github( enterprise)?\b|^github( enterprise)?$/i },
 } as const
 export type SsoProvider = keyof typeof SSO_PROVIDERS
@@ -631,7 +631,7 @@ export function providerDomainAt(url: string): SsoProvider | null {
   let host: string
   try { host = new URL(url).hostname.toLowerCase() } catch { return null }
   for (const [id, def] of Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]) {
-    if ((def.domains as readonly string[]).some(d => host === d || host.endsWith(`.${d}`))) return id
+    if ((def.domains as readonly string[]).some(d => Vault.onProviderDomain(host, d))) return id
   }
   return null
 }
@@ -767,8 +767,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   const mixedWith = new Set<SsoProvider>(mixed.map(m => m.provider as SsoProvider))
   // Each page's role, by its origin: the site (this login's credentials) or
   // the provider (the provider's account). Never anything elsewhere. A login
-  // that still lists the provider among its sites, and doesn't sign in with
-  // it, keeps filling there as before.
+  // that still lists the provider among its sites fills nothing on the
+  // provider's domains until the user separates them (or it signs in with it).
   const accountAt = (url: string): VaultItem | null => {
     const p = providerAt(url)
     if (p && ssoCovers(url)) return ssoUsed!.item
@@ -1035,7 +1035,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (!acct && adoptProvider(page.url())) { ssoClicked = true; acct = accountAt(page.url()) }
       if (!acct) {
         const own = providerDomainAt(page.url())
-        const m = own ? mixed.find(x => x.provider === own) : undefined
+        // "Separate it" only where the login lists that page; elsewhere on the
+        // provider, what to change for the provider's sign-in.
+        const m = own && covers(page.url()) ? mixed.find(x => x.provider === own) : undefined
         if (m) {
           why = 'sso_step'
           note = mixedNote(item.title, m.otherUrls, SSO_PROVIDERS[own!].name)
