@@ -75,6 +75,11 @@ const Agents = (() => {
   }
   const scopeKey = s => JSON.stringify({ kind: s?.kind, parts: [...(s?.parts || [])].sort(), sso: [...(s?.sso || [])].sort() });
   const sameScope = (a, b) => scopeKey(a) === scopeKey(b);
+  // The scope the user approved on this device for this agent and item (null
+  // when nothing was approved here): the server's list is never permission.
+  async function approvedScope(agentId, itemId) {
+    return (await approved())[`${agentId}:${itemId}`] || null;
+  }
   function notePublished(entries) {
     return locked(async () => {
       const all = await published();
@@ -521,7 +526,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies,
+    code, list, approve, pin, remove, approvedScope, sameScope, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies,
     searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };

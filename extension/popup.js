@@ -1777,10 +1777,26 @@ ${esc(acc.notes || '')}</textarea>
   });
 
   body.querySelector('.btn-merge')?.addEventListener('click', () => openMergePanel(body, openAccIdx));
+  // Separate… works on what's saved: off while this login has unsaved changes
+  // (they'd be lost), on again once they're saved or undone.
+  if (body.querySelector('.ps-notice')) {
+    const splitState = () => {
+      syncOpenAccToDraft();
+      const dirty = entryDirty(acc._id);
+      body.querySelectorAll('.ps-notice').forEach(n => {
+        n.querySelector('[data-act=split-provider]').disabled = dirty;
+        n.querySelector('.ps-dirty').hidden = !dirty;
+      });
+    };
+    body.addEventListener('input', splitState);
+    body.addEventListener('change', splitState);
+    queueMicrotask(splitState);
+  }
   body.querySelectorAll('.ps-notice [data-act=split-provider]').forEach(b => b.addEventListener('click', () => {
     syncOpenAccToDraft();
     const id = acc._id;
-    ProviderSplit.open(id, b.closest('.ps-notice').dataset.provider, { onDone: built => providerSplitDone(id, built) });
+    if (entryDirty(id)) { setStatus('Save or discard your changes first', false); return; }
+    ProviderSplit.open(id, b.closest('.ps-notice').dataset.provider, { isDirty: entryDirty, onDone: built => providerSplitDone(id, built) });
   }));
 
   body.querySelector('.btn-del:not(.btn-merge)').addEventListener('click', () => {
@@ -1814,6 +1830,13 @@ ${esc(acc.notes || '')}</textarea>
 
   container.innerHTML = '';
   container.appendChild(body);
+}
+
+// Whether the editor holds unsaved changes to the item `id` (its row differs
+// from what the editor started from).
+function entryDirty(id) {
+  const d = draft.find(e => e._id === id), b = _draftBase.find(e => e._id === id);
+  return !!d && !!b && JSON.stringify(remapId(d)) !== JSON.stringify(remapId(b));
 }
 
 // After a login was separated from its sign-in provider (providerSplit.js):

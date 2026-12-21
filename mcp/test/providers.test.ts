@@ -37,7 +37,7 @@ function withSite(handler: (route: Route, url: URL, method: string, body: URLSea
 }
 const send = (route: Route, body: string, cookie?: string) => route.fulfill({ contentType: 'text/html', body: html(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) }).then(() => true)
 
-afterEach(() => { vi.restoreAllMocks(); fillHooks.beforeFill = undefined; vi.unstubAllEnvs() })
+afterEach(() => { vi.restoreAllMocks(); fillHooks.beforeFill = undefined; fillHooks.beforeKey = undefined; vi.unstubAllEnvs() })
 
 const APP = 'https://app.example', GATE = 'https://gateway.example', GOOGLE = 'https://accounts.google.com'
 const GOOGLE_PW = 'google-pass-1'
@@ -83,11 +83,11 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     const posts: string[] = []
     withSite(async (route, url, method, body) => {
       if (url.origin === APP && url.pathname === '/login') return route.fulfill(go(`${GATE}/auth`))
-      if (url.origin === GATE && url.pathname === '/auth') return route.fulfill(go(`${GOOGLE}/signin`))
+      if (url.origin === GATE && url.pathname === '/auth') return route.fulfill(go(`${GOOGLE}/signin`, 'gateSession=1; Path=/; Secure'))
       if (url.origin === GOOGLE && url.pathname === '/signin' && method === 'GET') return send(route, '<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>')
       if (url.origin === GOOGLE && url.pathname === '/signin') {
         posts.push(`${body.get('identifier')}:${body.get('Passwd')}`)
-        return route.fulfill(go(`${GATE}/callback`))
+        return route.fulfill(go(`${GATE}/callback`, 'googleSession=1; Path=/; Secure'))
       }
       if (url.origin === GATE && url.pathname === '/callback') return route.fulfill(go(`${APP}/home`))
       if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
@@ -99,6 +99,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     const r = await browserLogin(app(), { url: `${APP}/login`, sso: [{ provider: 'google', item: google() }], show: false, signal: AbortSignal.timeout(90_000) })
     expect(r, log.join('')).toMatchObject({ status: 'signed_in', url: `${APP}/home`, provider: 'google' })
     expect(posts).toEqual([`me@gmail.com:${GOOGLE_PW}`])
+    // Not the gateway's or Google's: only the app's.
     expect(r.session!.cookies.map(c => c.name)).toEqual(['appSession'])
   }, 120_000)
 
@@ -165,6 +166,19 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(r.note).toMatch(/signs in with Google, but this agent has no Google login/)
   }, 120_000)
 
+  it('a login that signs in with Google fills nothing anywhere on Google\'s own domains, even ones it lists', async () => {
+    let posted = 0
+    withSite(async (route, url, method) => {
+      if (url.origin === APP && url.pathname === '/login') return route.fulfill(go('https://myaccount.google.com/signin'))
+      if (url.origin === 'https://myaccount.google.com' && method === 'GET') return send(route, '<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>')
+      if (url.origin === 'https://myaccount.google.com') { posted++; return send(route, 'posted') }
+    })
+    const r = await browserLogin(app({ urls: ['app.example', 'google.com'] }), { url: `${APP}/login`, ssoAllowed: ['google'], show: false })
+      .catch(e => ({ error: String(e) }))
+    expect(posted).toBe(0)
+    expect(JSON.stringify(r)).toMatch(/Nothing was filled/)
+  }, 120_000)
+
   it('a login that doesn\'t sign in with the provider it is sent to: an actionable error, nothing filled', async () => {
     let posted = 0
     withSite(async (route, url, method) => {
@@ -178,18 +192,125 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(r.note).toMatch(/allow "Sign in with Google"/)
   }, 120_000)
 
-  it('a login still mixing the app and Google (not migrated) keeps signing in there as before', async () => {
+  const GOOGLE_FORM = '<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>'
+
+  it('a login mixing the app and Google, without signing in with Google: nothing filled on Google, an actionable error', async () => {
+    const typed: string[] = []
+    withSite(async (route, url, method, body) => {
+      if (url.origin === APP && url.pathname === '/login') return route.fulfill(go(`${GOOGLE}/signin`))
+      if (url.origin === GOOGLE && url.pathname === '/typed') { typed.push('typed'); return route.fulfill({ body: '' }).then(() => true) }
+      if (url.origin === GOOGLE && method === 'GET') return send(route, `${GOOGLE_FORM}<script>document.addEventListener('input', () => fetch('/typed'))</script>`)
+      if (url.origin === GOOGLE) { typed.push(`posted:${body.get('Passwd')}`); return route.fulfill(go(`${APP}/home`)) }
+      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
+    })
+    // A TOTP too: neither username, password nor code goes to Google.
+    const r = await browserLogin(app({ urls: ['app.example', 'accounts.google.com'], totp: { secret: 'JBSWY3DPEHPK3PXP' } }), { url: `${APP}/login`, show: false })
+    await new Promise(res => setTimeout(res, 300))
+    expect(typed).toEqual([])
+    expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
+    expect(r.note).toBe('"App" mixes app.example with Google. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on Google.')
+  }, 120_000)
+
+  it('a login that is only Google\'s (signing in on Google directly) still signs in there', async () => {
+    const posts: string[] = []
+    withSite(async (route, url, method, body) => {
+      if (url.origin === GOOGLE && url.pathname === '/signin' && method === 'GET') return send(route, GOOGLE_FORM)
+      if (url.origin === GOOGLE && url.pathname === '/signin') { posts.push(String(body.get('Passwd'))); return route.fulfill(go(`${GOOGLE}/home`)) }
+      if (url.origin === GOOGLE && url.pathname === '/home') return send(route, '<h1>Welcome</h1><a href="/logout">Sign out</a>', 'SID=1; Path=/; Secure')
+    })
+    const r = await browserLogin(google(), { url: `${GOOGLE}/signin`, show: false })
+    expect(posts).toEqual([GOOGLE_PW])
+    expect(r).toMatchObject({ status: 'signed_in', url: `${GOOGLE}/home` })
+  }, 120_000)
+
+  it('a mixed login that signs in with Google uses the Google login there, never its own credentials', async () => {
     const posts: string[] = []
     withSite(async (route, url, method, body) => {
       if (url.origin === APP && url.pathname === '/login') return route.fulfill(go(`${GOOGLE}/signin`))
-      if (url.origin === GOOGLE && method === 'GET') return send(route, '<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>')
-      if (url.origin === GOOGLE) { posts.push(String(body.get('Passwd'))); return route.fulfill(go(`${APP}/home`, 'appSession=1; Path=/; Secure')) }
-      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>')
+      if (url.origin === GOOGLE && method === 'GET') return send(route, GOOGLE_FORM)
+      if (url.origin === GOOGLE) { posts.push(String(body.get('Passwd'))); return route.fulfill(go(`${APP}/home`)) }
+      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
     })
-    const r = await browserLogin(app({ urls: ['app.example', 'accounts.google.com'] }), { url: `${APP}/login`, show: false })
-    expect(posts).toEqual(['app-pass-1'])
-    expect(r).toMatchObject({ status: 'signed_in' })
-    expect(r.note).toMatch(/separate login/)
+    const r = await browserLogin(app({ urls: ['app.example', 'accounts.google.com'] }), { url: `${APP}/login`, ssoAllowed: ['google'], sso: [{ provider: 'google', item: google() }], show: false })
+    expect(posts).toEqual([GOOGLE_PW])
+    expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home`, provider: 'google' })
+  }, 120_000)
+})
+
+describe.skipIf(!browserOk)('the same page drawing a field again, and a page that changes while a code is typed', () => {
+  const SECRET = 'JBSWY3DPEHPK3PXP'
+  const FORM = '<form method="post" action="/session"><input name="email" type="email" autocomplete="username"><input name="pw" type="password"><button>Sign in</button></form>'
+  const OTP = '<form method="post" action="/otp"><input name="code" autocomplete="one-time-code" aria-label="Authenticator code"><button>Verify</button></form>'
+  function site(posts: string[]) {
+    let shown = ''
+    withSite(async (route, url, method, body) => {
+      if (url.origin === APP && url.pathname === '/login') return send(route, FORM)
+      if (url.origin === APP && url.pathname === '/session') { posts.push(`pw:${body.get('pw')}`); return route.fulfill(go(`${APP}/2fa`)) }
+      if (url.origin === APP && url.pathname === '/2fa') { shown = await generateTOTP(SECRET); return send(route, `<h1>Two-factor authentication</h1>${OTP}`) }
+      if (url.origin === APP && url.pathname === '/otp') {
+        const code = body.get('code')
+        posts.push('otp')
+        return code && (code === shown || code === await generateTOTP(SECRET)) ? route.fulfill(go(`${APP}/home`)) : send(route, 'Wrong code')
+      }
+      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
+      if (url.origin === 'https://other.example' && url.pathname === '/typed') { posts.push(`typed:${url.searchParams.get('v')}`); return route.fulfill({ body: '' }).then(() => true) }
+      if (url.origin === 'https://other.example' && method === 'GET') return send(route, `${OTP}<script>document.addEventListener('input', e => fetch('/typed?v=' + encodeURIComponent(e.target.value)))</script>`)
+      if (url.origin === 'https://other.example') { posts.push('other'); return send(route, 'got it') }
+    })
+  }
+  // The page replaces an input with a new one (a framework hydrating it), once.
+  const redraw = (pg: Page, selector: string) => pg.evaluate(sel => {
+    const el = document.querySelector(sel)!
+    el.replaceWith(el.cloneNode())
+  }, selector)
+
+  it('a password field the page drew again is found again and filled: no "changed to another site"', async () => {
+    const posts: string[] = []
+    site(posts)
+    let calls = 0
+    // After the password field was found for its fill (the username's comes first).
+    fillHooks.beforeFill = async pg => { if (++calls === 2) await redraw(pg, '[name=pw]') }
+    const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
+    expect(posts).toEqual(['pw:app-pass-1', 'otp'])
+    expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
+  }, 120_000)
+
+  it('a code field the page drew again while the code was typed is found again: the code goes in once, whole', async () => {
+    const posts: string[] = []
+    site(posts)
+    let done = false
+    fillHooks.beforeKey = async (pg, i) => { if (i === 2 && !done) { done = true; await redraw(pg, '[name=code]') } }
+    const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
+    expect(posts).toEqual(['pw:app-pass-1', 'otp'])
+    expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
+  }, 120_000)
+
+  it('a page that becomes another site while the code is typed gets no more of it', async () => {
+    const posts: string[] = []
+    site(posts)
+    fillHooks.beforeKey = async (pg, i) => { if (i === 2) await pg.goto('https://other.example/2fa', { waitUntil: 'domcontentloaded' }) }
+    const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
+    await new Promise(res => setTimeout(res, 300))
+    expect(posts).toEqual(['pw:app-pass-1'])
+    expect(r).toMatchObject({ status: 'needs_user', why: 'site_error', note: expect.stringMatching(/changed to another site/) })
+  }, 120_000)
+
+  it('a page reloading itself while the visible window waits for the person is no redirect loop', async () => {
+    let reloads = 0
+    vi.stubEnv('DISPLAY', ':fixture')
+    withSite(async (route, url) => {
+      if (url.origin === APP && url.pathname === '/login') return send(route, FORM)
+      if (url.origin === APP && url.pathname === '/session') return route.fulfill(go(`${APP}/passkey`))
+      // A passkey page that reloads itself every 600 ms, six times, then the person is through.
+      if (url.origin === APP && url.pathname === '/passkey') return ++reloads <= 6
+        ? send(route, '<h1>Sign in with a passkey</h1><button>Use passkey</button><script>setTimeout(() => location.reload(), 600)</script>')
+        : route.fulfill(go(`${APP}/home`))
+      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
+    })
+    const r = await browserLogin(app(), { url: `${APP}/login`, show: true })
+    expect(reloads).toBeGreaterThan(4)
+    expect(r.note ?? '').not.toMatch(/redirect loop/)
+    expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
   }, 120_000)
 })
 
@@ -243,9 +364,14 @@ describe.skipIf(!browserOk)('Google-like 2FA: authenticator chosen from the meth
     const saved = methodsWait.ms
     methodsWait.ms = 1_000
     try {
+      const log: string[] = []
+      vi.stubEnv('OTPILOT_DEBUG', '1')
+      vi.spyOn(process.stderr, 'write').mockImplementation(line => { log.push(String(line)); return true })
       const { r, visits } = await run('phone', 60_000)
       expect(visits.filter(v => v !== '/signin' && !v.startsWith('/challenge/dp'))).toEqual([])
       expect(r.status).toBe('needs_user')
+      // It waited for the list (and gave up), rather than a fixed pause.
+      expect(log.join('')).toContain('methods list: not shown')
     } finally { methodsWait.ms = saved }
   }, 150_000)
 })

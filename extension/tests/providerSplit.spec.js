@@ -72,6 +72,9 @@ test('a mixed login: the notice, Cancel changes nothing, Separate creates the Go
   // The app keeps its own site and username, signs in with Google: no password or 2FA of Google's here.
   expect(app).toMatchObject({ urls: ['app.example.com'], username: 'me@gmail.com', password: '', secret: '', links: [google.id] });
   await expect(notice(page)).toHaveCount(0);
+  // The new login goes at the end of the list, like one added in the popup.
+  const positions = await page.evaluate(async () => Object.fromEntries((await VaultStore.readAll(await VaultKeys.getKey())).items.map(i => [i.title, i.position])));
+  expect(positions.Google).toBe(Math.max(positions.Acme, positions.Bank) + 1);
   // The agent: "Sign in with Google" on the app, and the Google login.
   const grants = await page.evaluate(id => Object.fromEntries([...fakeAgents.agents.get(id).grants.entries()].map(([k, g]) => [k, g.scope])), agent);
   expect(grants).toEqual({ [app.id]: { kind: 'login', sso: ['google'] }, [google.id]: { kind: 'login' } });
@@ -96,7 +99,8 @@ test('the boxes keep the password and 2FA code in the app too', async ({ context
 
 test('an existing Google login with the same username is linked, not duplicated; differences are chosen, nothing lost', async ({ context, extensionId }) => {
   const OTHER = 'GEZDGNBVGY3TQOJQ';
-  const page = await setup(context, extensionId, [MIXED, { name: 'Google (personal)', email: 'ME@gmail.com', password: 'older-pass', secret: OTHER, urls: 'accounts.google.com' }]);
+  const page = await setup(context, extensionId, [{ ...MIXED, urls: 'app.example.com\nhttps://accounts.google.com/signin\nmail.google.com' },
+    { name: 'Google (personal)', email: 'ME@gmail.com', password: 'older-pass', secret: OTHER, urls: 'accounts.google.com' }]);
   await openLogin(page, 'Acme');
   await notice(page).getByRole('button', { name: 'Separate…' }).click();
   const s = sheet(page);
@@ -107,7 +111,7 @@ test('an existing Google login with the same username is linked, not duplicated;
   await expect(go).toBeDisabled();
   await s.getByLabel('The one from Acme').first().check(); // password
   await expect(go).toBeDisabled();
-  await s.locator('input[name=ps-totp][value=provider]').check(); // keeps its own 2FA
+  await s.locator('input[data-k=totp][value=provider]').check(); // keeps its own 2FA
   await expect(go).toBeEnabled();
   await go.click();
   await expect(s).toHaveCount(0);
@@ -116,6 +120,8 @@ test('an existing Google login with the same username is linked, not duplicated;
   const google = logins[1], app = logins[0];
   // The password from Acme, the older one kept in its history; its own 2FA kept.
   expect(google).toMatchObject({ password: 'google-pass', secret: OTHER, history: ['older-pass'] });
+  // Its sites gain what Acme held for Google, without repeating accounts.google.com.
+  expect(google.urls).toEqual(['accounts.google.com', 'mail.google.com']);
   // Acme keeps the 2FA code Google's login didn't take (not lost), its password went to Google.
   expect(app).toMatchObject({ urls: ['app.example.com'], password: '', secret: APP_SECRET, links: [google.id] });
 });
@@ -124,7 +130,7 @@ test('linking keeps the existing login\'s password when chosen, and the app keep
   const page = await setup(context, extensionId, [{ ...MIXED, secret: '' }, { name: 'Google', email: 'me@gmail.com', password: 'older-pass', urls: 'accounts.google.com' }]);
   await openLogin(page, 'Acme');
   await notice(page).getByRole('button', { name: 'Separate…' }).click();
-  await sheet(page).locator('input[name=ps-password][value=provider]').check();
+  await sheet(page).locator('input[data-k=password][value=provider]').check();
   await sheet(page).getByRole('button', { name: 'Separate' }).click();
   await expect(sheet(page)).toHaveCount(0);
   const [app, google] = await vaultLogins(page);
@@ -145,4 +151,97 @@ test("the agent's access sheet says a login mixes the site with Google", async (
   await page.click(`#agents-detail .ag-row[data-agent="${agent}"]`);
   await page.locator('#agents-detail').getByText('Acme').first().click();
   await expect(page.locator('#agents-layer .ps-agent-notice')).toContainText('This login mixes app.example.com with Google');
+});
+
+const grantPuts = page => page.evaluate(() => fakeAgents.calls.filter(c => c.startsWith('PUT ')));
+
+test('only agents whose sign-in grant was approved on this device with that scope are updated', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [MIXED]);
+  await page.evaluate(async () => {
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme');
+    // Listed by the server as a sign-in grant, never approved on this device.
+    const a = await fakeAgents.addAgent({ name: 'Server only', status: 'active' });
+    await Agents.pin(a);
+    a.grants.set(item.id, { scope: { kind: 'login' }, record: null, label: null, wrapped_key: 'wk', revision: ++fakeAgents.rev });
+    // Approved here for the 2FA code; the server reports a sign-in grant.
+    const b = await fakeAgents.addAgent({ name: 'Widened', status: 'active' });
+    await Agents.pin(b);
+    await Agents.grant(b, item, { scope: { kind: '2fa' } });
+    b.grants.get(item.id).scope = { kind: 'login' };
+    fakeAgents.calls.length = 0;
+  });
+  await openLogin(page, 'Acme');
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  await expect(sheet(page).locator('.ps-elsewhere')).toContainText('Server only, Widened: approved on another device: review it in Agents.');
+  await expect(sheet(page).locator('.ps-agent')).toHaveCount(0);
+  await sheet(page).getByRole('button', { name: 'Separate' }).click();
+  await expect(sheet(page)).toHaveCount(0);
+  expect(await grantPuts(page)).toEqual([]);
+  // updateAgents refuses them too, whatever the caller passes.
+  const failed = await page.evaluate(async () => {
+    const items = (await VaultStore.readAll(await VaultKeys.getKey())).items;
+    const app = items.find(i => i.title === 'Acme'), google = items.find(i => i.title === 'Google');
+    const agents = (await Agents.list()).agents;
+    return ProviderSplit.updateAgents(agents, app, google, 'google');
+  });
+  expect(failed.sort()).toEqual(['Server only', 'Widened']);
+  expect(await grantPuts(page)).toEqual([]);
+});
+
+test('Separate is off while the login has unsaved changes, and a linked login with unsaved changes can\'t be picked', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [MIXED, { name: 'Google', email: 'me@gmail.com', password: 'older-pass', urls: 'accounts.google.com' }]);
+  // Unsaved edit to the Google login first.
+  await openLogin(page, 'Google');
+  await page.locator('#acc-detail .acc-notes').fill('edited, not saved');
+  await page.locator('#accounts-list .acc-row, #accounts-list .lc-row', { hasText: 'Acme' }).first().click();
+  const button = notice(page).getByRole('button', { name: 'Separate…' });
+  await expect(button).toBeEnabled();
+  await button.click();
+  await expect(sheet(page).locator('input[name=ps-link]')).toBeDisabled();
+  await expect(sheet(page)).toContainText('Save or discard your changes first');
+  await expect(sheet(page).getByRole('button', { name: 'Separate' })).toBeDisabled();
+  await sheet(page).getByRole('button', { name: 'Cancel' }).click();
+  // Now an unsaved edit to Acme itself.
+  await page.locator('#acc-detail .acc-notes').fill('typed here');
+  await expect(button).toBeDisabled();
+  await expect(notice(page).locator('.ps-dirty')).toBeVisible();
+  await page.locator('#acc-detail .acc-notes').fill('');
+  await expect(button).toBeEnabled();
+});
+
+test('a login changed while the sheet is open is not separated', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [MIXED]);
+  await openLogin(page, 'Acme');
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  const before = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const id = (await VaultStore.readAll(key)).items.find(i => i.title === 'Acme').id;
+    await VaultAccounts.changeItem(id, key, item => ({ ...item, urls: [...item.urls, 'other.example'] }));
+  }).then(() => vaultLogins(page));
+  await sheet(page).getByRole('button', { name: 'Separate' }).click();
+  await expect(sheet(page).locator('.ag-err')).toHaveText('This login changed meanwhile. Close and try again.');
+  expect(await vaultLogins(page)).toEqual(before);
+});
+
+test('the sheet says when agents can\'t be read, who loses the 2FA code, and an agent with another Google login', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [MIXED, { name: 'Google work', email: 'work@gmail.com', password: 'w', urls: 'accounts.google.com' }]);
+  await page.evaluate(async () => {
+    const items = await Agents.vaultItems(await VaultKeys.getKey());
+    const acme = items.find(i => i.title === 'Acme'), work = items.find(i => i.title === 'Google work');
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    await Agents.grant(a, acme, { scope: { kind: 'login' } });
+    await Agents.grant(a, work, { scope: { kind: 'login' } });
+    const b = await fakeAgents.addAgent({ name: 'Codex', status: 'active' });
+    await Agents.pin(b);
+    await Agents.grant(b, acme, { scope: { kind: '2fa' } });
+  });
+  await openLogin(page, 'Acme');
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  await expect(sheet(page).locator('.ps-other-provider')).toContainText('Claude Code already has Google work for Google');
+  await expect(sheet(page).locator('.ps-totp-only')).toContainText('Codex uses this login\'s 2FA code');
+  await sheet(page).getByRole('button', { name: 'Cancel' }).click();
+  await page.evaluate(() => { Agents.list = async () => { throw new Error('offline'); }; });
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  await expect(sheet(page).locator('.ps-agents-failed')).toContainText("Couldn't read your AI agents");
 });
