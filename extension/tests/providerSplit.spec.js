@@ -245,3 +245,26 @@ test('the sheet says when agents can\'t be read, who loses the 2FA code, and an 
   await notice(page).getByRole('button', { name: 'Separate…' }).click();
   await expect(sheet(page).locator('.ps-agents-failed')).toContainText("Couldn't read your AI agents");
 });
+
+test('with two Google logins to link, a choice made for one never counts for the other', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [{ ...MIXED, secret: '' },
+    { name: 'Google A', email: 'me@gmail.com', password: 'pass-a', urls: 'accounts.google.com' },
+    { name: 'Google B', email: 'me@gmail.com', password: 'pass-b', urls: 'accounts.google.com' }]);
+  await openLogin(page, 'Acme');
+  await notice(page).getByRole('button', { name: 'Separate…' }).click();
+  const s = sheet(page), go = s.getByRole('button', { name: 'Separate' });
+  await expect(go).toBeDisabled();
+  await s.getByLabel('Link to Google A (no new login)').check();
+  await s.locator('.ps-conflict:not([hidden]) input[data-k=password][value=site]').check();
+  await expect(go).toBeEnabled();
+  await s.getByLabel('Link to Google B (no new login)').check();
+  await expect(go).toBeDisabled();
+  await s.locator('.ps-conflict:not([hidden]) input[data-k=password][value=provider]').check();
+  await expect(go).toBeEnabled();
+  await go.click();
+  await expect(s).toHaveCount(0);
+  const logins = await vaultLogins(page);
+  expect(logins.find(l => l.title === 'Google B')).toMatchObject({ password: 'pass-b' });
+  expect(logins.find(l => l.title === 'Google A')).toMatchObject({ password: 'pass-a', urls: ['accounts.google.com'] });
+  expect(logins.find(l => l.title === 'Acme')).toMatchObject({ password: 'google-pass' });
+});
