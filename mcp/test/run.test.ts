@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -97,11 +97,20 @@ describe('files', () => {
   })
 
   it('a write that fails halfway leaves no file behind', () => {
-    const before = new Set(readdirSync(tmpdir()).filter(n => n.startsWith('otpilot-')))
-    expect(() => writeTempFiles([
-      { name: 'id_ed25519', bytes: new TextEncoder().encode('secret key') },
-      { name: 'broken', bytes: 42 as unknown as Uint8Array },
-    ])).toThrow()
-    expect(readdirSync(tmpdir()).filter(n => n.startsWith('otpilot-') && !before.has(n))).toEqual([])
+    // A folder of its own: the system temp folder is shared with the other
+    // test files running at the same time (they create otpilot-… folders too).
+    const root = mkdtempSync(join(tmpdir(), 'otp-halfway-'))
+    try {
+      expect(() => writeTempFiles([
+        { name: 'id_ed25519', bytes: new TextEncoder().encode('secret key') },
+        { name: 'broken', bytes: 42 as unknown as Uint8Array },
+      ], root)).toThrow()
+      expect(readdirSync(root)).toEqual([])
+      // The same call that works writes where it was asked (so the check above looks in the right place).
+      const ok = writeTempFiles([{ name: 'id_ed25519', bytes: new TextEncoder().encode('secret key') }], root)
+      expect(readdirSync(root)).toHaveLength(1)
+      ok.cleanup()
+      expect(readdirSync(root)).toEqual([])
+    } finally { rmSync(root, { recursive: true, force: true }) }
   })
 })

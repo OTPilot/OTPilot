@@ -30,6 +30,8 @@ let maskedDeliveryWrites = 0
 let usernameSteps = 0
 let bankPosts = 0
 let signups = 0
+let ghTyped = 0
+let ghSignupPosts = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
@@ -170,6 +172,26 @@ beforeAll(async () => {
     // A home page: its sign-in behind a "Log in" link, beside "Sign up".
     if (url.pathname === '/home') return html('<nav><a href="/signup">Sign Up</a> <a href="/">Log In</a></nav><h1>Ship faster</h1>')
     if (url.pathname === '/signup') { signups++; return html('<form><input name="email" type="email"><button>Create account</button></form>') }
+    // GitHub's home page: a "Sign up for GitHub" email box (a registration
+    // form) and, in the header, a "Sign in" link to the real sign-in page.
+    if (url.pathname === '/gh-home') return html(`<header><a href="/gh-login">Sign in</a> <a href="/gh-join">Sign up</a></header>
+      <form method="post" action="/signup?source=home"><label for="user_email">Email address</label><input type="email" id="user_email" name="user_email" autocomplete="email"><button type="submit">Sign up for GitHub</button></form>
+      <script>user_email.addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // The same registration box, with no sign-in anywhere on the page (and its button only reads "Get started").
+    if (url.pathname === '/gh-only') return html(`<form method="post" action="/start"><input type="email" id="user_email" name="user_email"><button type="submit">Get started</button></form>
+      <script>user_email.addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // A newsletter box on a page without any sign-in.
+    if (url.pathname === '/news') return html(`<form method="post" action="/newsletter"><input type="email" name="email" placeholder="you@example.com"><button>Subscribe</button></form>
+      <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // Google's identifier step: "Create account" beside "Next"; a German sign-in: "Registrieren" beside "Anmelden".
+    if (url.pathname === '/next-create') return html('<form method="post" action="/user"><input name="email" type="email" autocomplete="username"><button type="button">Create account</button><button>Next</button></form>')
+    if (url.pathname === '/anmelden') return html('<form method="post" action="/user"><input name="email" type="email"><button type="button">Registrieren</button><button>Anmelden</button></form>')
+    if (url.pathname === '/gh-typed') { ghTyped++; res.writeHead(204); return res.end() }
+    if (url.pathname === '/signup' || url.pathname === '/start' || url.pathname === '/newsletter') { ghSignupPosts++; return html('thanks') }
+    if (url.pathname === '/gh-login' && req.method === 'GET') return html('<form method="post" action="/gh-login"><label for="login_field">Username or email address</label><input name="login" id="login_field" autocomplete="username"><input type="password" name="password"><input type="submit" value="Sign in"></form>')
+    if (url.pathname === '/gh-login') return form.get('login') === 'octocat' && form.get('password') === 'hunter2-secret'
+      ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=gh; Path=/' })
+      : html('<form method="post" action="/gh-login"><input name="login" autocomplete="username"><input type="password" name="password"><p>Incorrect username or password.</p><input type="submit" value="Sign in"></form>')
     // x.com when it limits sign-ins: the username step answers with a notice.
     if (url.pathname === '/limit-user') return html('<form method="post" action="/limit-user"><input name="email" type="email" autocomplete="username"><p>' + (data ? 'We’ve temporarily limited your login. Please try again later.' : '') + '</p><button>Next</button></form>')
     // A rejected password, said on the page.
@@ -687,6 +709,29 @@ describe('browser_login', () => {
     expect(r.status).toBe('signed_in')
     expect(signups).toBe(0)
   }, 40_000)
+
+  it('never fills a sign-up or newsletter form; a home page\'s "Sign in" link leads to the sign-in', async ctx => {
+    if (!browserOk) ctx.skip()
+    const octocat = loginItem({ urls: ['127.0.0.1'], totp: null, fields: [{ id: 'username', label: 'Username', value: 'octocat' }, { id: 'password', label: 'Password', value: 'hunter2-secret' }] })
+    ghTyped = 0; ghSignupPosts = 0
+    const r = await browserLogin(octocat, { url: `${base}gh-home` })
+    expect(r.status).toBe('signed_in')
+    expect(r.url).toBe(`${base}gh-login`)
+    expect(ghTyped).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    // No sign-in on the page at all: nothing typed, nothing sent, no sign-in form.
+    for (const path of ['gh-only', 'news']) {
+      const none = await browserLogin(octocat, { url: `${base}${path}`, show: false })
+      expect(none, path).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    }
+    expect(ghTyped).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    // A sign-in step whose form also offers to create an account is still a sign-in.
+    for (const path of ['next-create', 'anmelden']) {
+      const r2 = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
+      expect(r2.status, path).toBe('signed_in')
+    }
+  }, 120_000)
 
   it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {
     if (!browserOk) ctx.skip()
@@ -1543,12 +1588,13 @@ describe('browser_login', () => {
             else expect(r.addSite, between).toBeUndefined()
           }
           hop = undefined
-          // A direct sign-in on the provider (accounts.google.com → myaccount.google.com) is offered.
+          // A direct sign-in on the provider (accounts.google.com → myaccount.google.com) needs no site
+          // added: the session is delivered (see the test of direct provider sign-ins).
           const google = `https://accounts.google.com:${port}/login`
           target = `https://myaccount.google.com:${port}/home`
-          expect((await browserLogin(loginItem({ urls: [google], totp: null }), {})).addSite)
-            .toMatchObject({ host: 'myaccount.google.com', from: 'accounts.google.com', same: true })
-          // ... but not for a login that would hold two providers (it lists github.com too).
+          const direct = await browserLogin(loginItem({ urls: [google], totp: null }), {})
+          expect(direct.status).toBe('signed_in'); expect(direct.addSite).toBeUndefined()
+          // A login that would hold two providers (it lists github.com too) gets neither.
           expect((await browserLogin(loginItem({ urls: [google, 'github.com'], totp: null }), {})).addSite).toBeUndefined()
           target = `https://${dest}:${port}/home`
           // Never for a login already mixed (its site beside a provider's sign-in).
@@ -1558,6 +1604,86 @@ describe('browser_login', () => {
       }
     } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
   }, 90_000)
+
+  it('a direct sign-in on Google ending on myaccount.google.com (redirect or script) gives the session with Google\'s cookies only; an app, another provider or an address naming the end gets none', async ctx => {
+    if (!browserOk) ctx.skip()
+    const tmp = mkdtempSync(join(tmpdir(), 'direct-provider-'))
+    const key = join(tmp, 'key.pem'), cert = join(tmp, 'cert.pem')
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
+    let target = ''
+    let via: 'http' | 'script' = 'http'
+    const posts: string[] = []
+    const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (req, res) => {
+      const url = new URL(req.url!, `https://${req.headers.host}`)
+      let data = ''
+      for await (const c of req) data += c
+      const send = (body: string, headers: Record<string, string> = {}) => { res.writeHead(200, { 'content-type': 'text/html', ...headers }); res.end(page(body)) }
+      if (url.pathname.startsWith('/login') && req.method === 'POST') {
+        posts.push(`${url.hostname}:${new URLSearchParams(data).get('password')}`)
+        // Signing in on Google sets Google's cookie; the app's sets its own.
+        const cookie = url.hostname === 'accounts.google.com' ? 'SID=1; Domain=google.com; Path=/; Secure' : 'appSession=1; Path=/; Secure'
+        if (via === 'http') { res.writeHead(303, { location: target, 'set-cookie': cookie }); res.end(); return }
+        return send(`<p>One moment</p><script>setTimeout(() => { location.href = ${JSON.stringify(target)} }, 300)</script>`, { 'set-cookie': cookie })
+      }
+      if (url.pathname.startsWith('/login')) return send('<form method="post"><input name="username" autocomplete="username"><input type="password" name="password"><button>Sign in</button></form>')
+      if (url.pathname === '/px') return send('px', { 'set-cookie': 'track=1; Path=/; Secure; SameSite=None' })
+      // The page the sign-in ends on: its own cookie and storage, and a third party's frame setting one.
+      send(`<h1>Account</h1><a href="/logout">Sign out</a><iframe src="https://tracker.fixture.test:${(fixture.address() as { port: number }).port}/px"></iframe><script>localStorage.setItem("acct", "1")</script>`,
+        { 'set-cookie': 'MA=1; Path=/; Secure' })
+    })
+    await new Promise<void>(r => fixture.listen(0, '127.0.0.1', r))
+    const port = (fixture.address() as { port: number }).port
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.github.com 127.0.0.1'] })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
+      return browser
+    })
+    const googleStart = `https://accounts.google.com:${port}/login`
+    const myaccount = `https://myaccount.google.com:${port}/home`
+    const google = (urls = [googleStart]) => loginItem({ title: 'Google', urls, totp: null, fields: [{ id: 'username', label: 'Username', value: 'me@gmail.com' }, { id: 'password', label: 'Password', value: 'google-pw' }] })
+    try {
+      for (const how of ['http', 'script'] as const) {
+        via = how; target = myaccount; posts.length = 0
+        const r = await browserLogin(google(), {})
+        expect(posts, how).toEqual(['accounts.google.com:google-pw'])
+        expect(r, how).toMatchObject({ status: 'signed_in', url: myaccount })
+        expect(r.addSite, how).toBeUndefined()
+        // Google's cookies and storage only: never the third party's frame's.
+        expect([...new Set(r.session!.cookies.map(c => c.name))].sort(), how).toEqual(['MA', 'SID'])
+        expect(r.session!.cookies.every(c => /(^|\.)google\.com$/.test(c.domain)), how).toBe(true)
+        expect(r.session!.origins.map(o => o.origin), how).toEqual([`https://myaccount.google.com:${port}`])
+      }
+      via = 'http'
+      // "Sign in with Google" left in Google's own login's scope: it still signs in on Google itself.
+      posts.length = 0
+      expect(await browserLogin(google(), { ssoAllowed: ['google'] })).toMatchObject({ status: 'signed_in', url: myaccount })
+      expect(posts).toEqual(['accounts.google.com:google-pw'])
+      // An app's login ending on Google's domains: no session.
+      const app = loginItem({ urls: [`https://app.fixture.test:${port}/login`], totp: null })
+      const fromApp = await browserLogin(app, {})
+      expect(fromApp).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(fromApp.session).toBeUndefined()
+      // Google's own login ending on another provider's domain (GitHub): no session.
+      target = `https://gist.github.com:${port}/home`
+      const other = await browserLogin(google(), {})
+      expect(other).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(other.session).toBeUndefined()
+      // The agent's own start address naming the destination: no session.
+      target = myaccount
+      const named = await browserLogin(google(), { url: `${googleStart}?continue=${encodeURIComponent(myaccount)}` })
+      expect(named).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(named.session).toBeUndefined()
+      const inPath = await browserLogin(google(), { url: `${googleStart}/to/myaccount.google.com` })
+      expect(inPath).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(inPath.session).toBeUndefined()
+      // Its own start address without the destination in it: delivered.
+      expect(await browserLogin(google(), { url: `${googleStart}/again` })).toMatchObject({ status: 'signed_in', url: myaccount })
+      // Google's login that signs in with another provider (its access allows "Sign in with GitHub") is an app's: no session.
+      const withSso = await browserLogin(google(), { ssoAllowed: ['github'] })
+      expect(withSso).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(withSso.session).toBeUndefined()
+      // A Google login that also lists GitHub isn't Google's own login: no session either.
+      const two = await browserLogin(google([googleStart, 'github.com']), {})
+      expect(two).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(two.session).toBeUndefined()
+    } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
+  }, 120_000)
 
   it('A session exported after a sign-in through a gateway and a provider opens the app and holds only the app.', async ctx => {
     if (!browserOk) ctx.skip()

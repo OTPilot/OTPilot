@@ -567,6 +567,62 @@ describe('MCP server', () => {
     expect((await paid.call('list_accounts')).text).not.toContain('Free plan')
   })
 
+  it('list_accounts says when a login has no password saved (only when its label says so)', async () => {
+    const { call } = await connect([
+      { item: loginItem({ title: 'No password' }), label: { hasPassword: false } },
+      { item: loginItem({ title: 'With password' }), label: { hasPassword: true } },
+      { item: loginItem({ title: 'Older label' }) },
+    ])
+    const lines = (await call('list_accounts')).text.split('\n')
+    expect(lines.find(l => l.includes('"No password"'))).toContain('no password saved: browser_login can fill the username and 2FA only')
+    for (const t of ['With password', 'Older label']) {
+      const line = lines.find(l => l.includes(`"${t}"`))!
+      expect(line).toContain('sign-in (the username, password and 2FA code this login has saved)')
+      expect(line).not.toContain('no password')
+    }
+  })
+
+  it('a provider\'s own login never signs in "with" that provider, even with the box checked in its scope', async () => {
+    const google = loginItem({ title: 'Google', urls: ['accounts.google.com'], totp: null })
+    const app = loginItem({ title: 'App', urls: ['app.example'], totp: null })
+    const youtube = loginItem({ title: 'YouTube', urls: ['youtube.com'], totp: null })
+    const keys = await generateKeyPair()
+    const rows = await Promise.all([
+      grantRow(google, keys.publicKey, { scope: { kind: 'login', sso: ['google'] } }),
+      grantRow(app, keys.publicKey, { scope: { kind: 'login', sso: ['google'] } }),
+      grantRow(youtube, keys.publicKey, { scope: { kind: 'login', sso: ['google'] } }),
+    ])
+    const opened: string[][] = []
+    const seen: { title: string; ssoAllowed?: string[]; sso?: { provider: string }[] }[] = []
+    const api = new FakeApi((m, p, b) => {
+      if (p === '/agent/grants') return { body: { grants: rows } }
+      if (p === '/agent/grants/open') { opened.push(b.item_ids); return openFrom(rows, b) }
+      if (p === '/agent/uses' || p === '/agent/client') return { body: { ok: true } }
+    })
+    const signIn = async (item: { title: string }, o: { ssoAllowed?: string[]; sso?: { provider: string }[] }) => {
+      seen.push({ title: item.title, ssoAllowed: o.ssoAllowed, sso: o.sso })
+      return { status: 'needs_user', url: '', title: '', why: 'no_form', note: 'x' }
+    }
+    const home = mkdtempSync(join(tmpdir(), 'otpilot-own-'))
+    const server = buildServer({ api, creds: { apiUrl: '', agentId: 'a', name: 'C', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk }, sessionHome: home, signIn: signIn as never })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    const client = new Client({ name: 'test', version: '1' })
+    await Promise.all([server.connect(a), client.connect(b)])
+    try {
+      await client.callTool({ name: 'browser_login', arguments: { account: 'Google' } })
+      await client.callTool({ name: 'browser_login', arguments: { account: 'App' } })
+      await client.callTool({ name: 'browser_login', arguments: { account: 'YouTube' } })
+    } finally { await client.close(); rmSync(home, { recursive: true, force: true }) }
+    // Google's own login: no provider to sign in with.
+    expect(seen[0]).toMatchObject({ title: 'Google', ssoAllowed: [], sso: [] })
+    expect(opened[0]).toEqual([google.id])
+    // An app's login still signs in with Google.
+    expect(seen[1]).toMatchObject({ title: 'App', ssoAllowed: ['google'], sso: [{ provider: 'google' }] })
+    expect(opened[1]).toEqual([app.id, google.id])
+    // A login only of Google's other domains (it doesn't sign in on Google's sign-in) may still sign in with Google.
+    expect(seen[2]).toMatchObject({ title: 'YouTube', ssoAllowed: ['google'], sso: [{ provider: 'google' }] })
+  })
+
   it('tells the agent what counts on the Free plan', async () => {
     expect(INSTRUCTIONS).toMatch(/browser_login or run call is one of 10 uses a month/)
     expect(INSTRUCTIONS).toMatch(/list_accounts, request_access, check_request, check_browser_login and cancel_browser_login are free/)

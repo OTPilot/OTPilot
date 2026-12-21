@@ -77,3 +77,10 @@ export function missingMessage(profile: string, saved: Saved[]) {
   const list = saved.map(s => `${s.profile} ("${s.name}")`).join(', ')
   return `No agent connected here as profile ${profile}. Agents connected here: ${list}. Add --profile <one of them> to the command (or to your agent's server configuration), or connect this one: npx -y @otpilot/mcp@latest connect${again}`
 }
+
+/** `status`'s first lines: the MCP's version (from package.json), then which agent this profile is. */
+export function statusHeader(version: string, agent: { name: string; profile: string; asked: string; code: string } | null): string[] {
+  const lines = [`OTPilot MCP ${version}`]
+  if (agent) lines.push(`"${agent.name}" (profile ${agent.profile}${agent.profile === agent.asked ? '' : `, used for ${agent.asked}`}) — verification code ${agent.code}`)
+  return lines
+}

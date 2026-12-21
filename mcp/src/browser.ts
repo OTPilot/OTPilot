@@ -72,9 +72,61 @@ async function firstEditable(all: Locator): Promise<Locator | null> {
     // Not inside an inert subtree either (X keeps a hidden, inert password
     // field before the real one): Playwright can't type there.
     if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 2000 }).catch(() => false)
-      && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))) return el
+      && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))
+      && !(await registers(el))) return el
   }
   return null
+}
+
+/**
+ * A field of a form that creates an account or subscribes ("Sign up for
+ * GitHub", a newsletter box, "Create account", "Get started"): never a
+ * sign-in field, so nothing of the login goes in it. Read the way the
+ * extension reads one (forms.js: new-password, a form whose action / id /
+ * name says so, its controls' labels, a sign-up page), in this order:
+ * - the field asks for a new password: a sign-up;
+ * - a control next to it signs in ("Sign in", "Anmelden", "Iniciar sesión"…):
+ *   a sign-in, even beside "Create account" (a combined form);
+ * - its form's action / id / name says sign up, register, join, newsletter…,
+ *   or the form holds a new-password field: a sign-up;
+ * - a control moves on ("Next", "Continue", "Verify"… — Google's identifier
+ *   step beside "Create account"): a sign-in step;
+ * - otherwise a control that says sign up, create account, join, get
+ *   started, subscribe…, or a sign-up page: a sign-up.
+ * A 2FA code field is never one. Fails closed: a field that can't be read
+ * (gone, another document) is skipped.
+ */
+export const SIGN_UP_LABEL = /\b(?:sign\s*up|register|registr\w*|join|create\s+(?:an?\s+|your\s+|new\s+)?account|get\s+started|subscribe|suscri\w*|newsletter|start\s+(?:your\s+|a\s+)?free\s+trial)\b/i
+// The extension's sign-in words (forms.js SIGNS_IN_OUTRIGHT).
+const SIGN_IN_LABEL = /\b(?:sign\s*in|log\s*in|login|signin|log\s*on|iniciar|ingresar|acceder|entrar|connexion|se\s+connecter|anmelden|einloggen|accedi)\b/i
+const MOVES_ON_LABEL = /^\s*(?:next|continue|continuar|siguiente|weiter|suivant|continuer|avanti|verify|submit|confirm|proceed|go|ok)\b/i
+const SIGN_UP_FORM = /sign[-_ ]?up|register|registr|create[-_]?account|join|newsletter|subscri|wait[-_]?list/i
+const SIGN_UP_PATH = /(?:^|\/)(?:sign[-_]?up|register|registration|join|create[-_]?account)(?:[/.]|$)/i
+async function registers(field: Locator): Promise<boolean> {
+  return field.evaluate((el, [upSrc, inSrc, onSrc, formSrc, pathSrc]) => {
+    const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), movesOn = new RegExp(onSrc, 'i')
+    if (!(el instanceof HTMLInputElement)) return false
+    const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
+    if (ac.includes('one-time-code') || /otp|totp|2fa|mfa|code|pin/i.test(`${el.name} ${el.id}`)) return false
+    if (ac.includes('new-password')) return true
+    const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
+    const CONTROLS = 'button, input[type="submit" i], input[type="button" i], input[type="image" i], [role="button"]'
+    // Its form, else the nearest block around it holding a control.
+    let scope: Element | null = el.form
+    if (!scope) for (let n = el.parentElement, i = 0; n && i < 6; n = n.parentElement, i++) if (n.querySelector(CONTROLS)) { scope = n; break }
+    const labels = scope ? [...scope.querySelectorAll(CONTROLS)].filter(shown).slice(0, 20)
+      .map(b => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').trim()) : []
+    if (labels.some(l => signIn.test(l) && !up.test(l))) return false
+    if (el.form) {
+      let action = ''
+      try { action = new URL(el.form.getAttribute('action') || '', location.href).pathname } catch { /* none */ }
+      if (new RegExp(formSrc, 'i').test(`${action} ${el.form.id} ${el.form.getAttribute('name') || ''}`)) return true
+    }
+    if (scope && [...scope.querySelectorAll('input[autocomplete~="new-password" i]')].some(shown)) return true
+    if (labels.some(l => movesOn.test(l))) return false
+    if (labels.some(l => up.test(l))) return true
+    return new RegExp(pathSrc, 'i').test(location.pathname)
+  }, [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, MOVES_ON_LABEL.source, SIGN_UP_FORM.source, SIGN_UP_PATH.source] as const, { timeout: 2000 }).catch(() => true)
 }
 
 function recoveryNote(url: string): string {
@@ -638,6 +690,25 @@ export function providerDomainAt(url: string): SsoProvider | null {
   return null
 }
 
+/**
+ * The provider a login belongs to when every saved site of it is that
+ * provider's (its sign-in host, or its own domains) and it covers the
+ * provider's sign-in host: a direct Google or GitHub login. Null for an app's
+ * login, a mixed one, one holding two providers, or one only of the
+ * provider's other domains (youtube.com).
+ */
+export function ownProviderOf(urls: string[]): SsoProvider | null {
+  const list = (urls || []).map(u => String(u).trim()).filter(Boolean)
+  if (!list.length) return null
+  const of = new Set(list.map(u => Vault.providerOfPattern(u)))
+  if (of.size !== 1) return null
+  const [p] = [...of]
+  if (!p || !Object.hasOwn(SSO_PROVIDERS, p)) return null
+  // It signs in on the provider itself: it covers the provider's sign-in host
+  // (a YouTube- or Gmail-only login may still sign in "with Google").
+  return SSO_PROVIDERS[p as SsoProvider].hosts.some(h => Vault.loginCoversHost(list, h)) ? p as SsoProvider : null
+}
+
 /** A login holding both a site and a provider's sign-in reached the provider: what the user does. */
 export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
@@ -760,7 +831,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   // A login that signs in with this provider (the user allowed it for this
   // agent): its own credentials never go to the provider's sign-in page,
   // even while its saved sites still list it.
-  const ssoAllowed = new Set<SsoProvider>([...(opts.ssoAllowed || []), ...(opts.sso || []).map(s => s.provider)])
+  // A login that is the provider's own (Google's login) never signs in "with"
+  // that provider: a "Sign in with Google" left in its scope is ignored, so it
+  // fills its own sign-in.
+  const ownProvider = ownProviderOf(item.urls || [])
+  const ssoAccounts = (opts.sso || []).filter(s => s.provider !== ownProvider)
+  const ssoAllowed = new Set<SsoProvider>([...(opts.ssoAllowed || []), ...ssoAccounts.map(s => s.provider)].filter(p => p !== ownProvider))
   // A login holding a provider's sign-in beside another site (app.example.com
   // and accounts.google.com) without signing in with it: its credentials never
   // go to the provider (the user separates them in OTPilot first). A login
@@ -786,7 +862,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   const adoptProvider = (url: string): boolean => {
     if (ssoUsed) return false
     const p = providerAt(url)
-    const sso = p ? (opts.sso || []).find(s => s.provider === p) : undefined
+    const sso = p ? ssoAccounts.find(s => s.provider === p) : undefined
     if (!sso || !coveredBy(sso.item, url)) return false
     ssoUsed = sso
     debug(`signing in with ${sso.provider} (redirected there)`)
@@ -844,6 +920,33 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   let start: string
   try { start = loginUrl(input) } catch { throw new Error('The saved sign-in address is invalid.') }
   if (!covers(start)) throw new Error('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
+  // A start the agent chose (its url, unless it is one of the saved addresses as is).
+  const agentChose = opts.url !== undefined && !item.urls.some(u => { try { return loginUrl(u) === start } catch { return false } })
+  // A direct sign-in on a provider: the provider's own login (no app beside
+  // it, no "Sign in with" another provider), started on the provider's
+  // sign-in host. Once signed in, the provider sends the browser to another
+  // of its own domains (accounts.google.com → myaccount.google.com, by a
+  // redirect or by script): that is still the provider, and the session is
+  // delivered without asking to add the host — with only that provider's
+  // cookies and storage. Never on another provider, never for an app's
+  // login, and never when the agent's own start address names where to end.
+  const direct = !!ownProvider && providerAt(start) === ownProvider && !ssoAllowed.size && !ssoAccounts.length
+  const onOwnDomain = (url: string) => {
+    try {
+      const u = new URL(url)
+      return direct && u.protocol === 'https:' && !u.username && !u.password && providerDomainAt(url) === ownProvider
+    } catch { return false }
+  }
+  const namesEnd = (url: string) => {
+    if (!agentChose) return false
+    try {
+      const rest = start.slice(new URL(start).origin.length)
+      let decoded = rest
+      try { decoded = decodeURIComponent(rest) } catch { /* as is */ }
+      return /[?#]/.test(rest) || decoded.toLowerCase().includes(new URL(url).hostname.toLowerCase())
+    } catch { return true }
+  }
+  const directEnd = (url: string) => !covers(url) && onOwnDomain(url) && !namesEnd(url)
 
   const manualStep = async (pg: Page) => {
     const maskedOtp = await firstVisible(pg, MASKED_OTP)
@@ -856,7 +959,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return undefined
   }
   opts.progress?.('open_page')
-  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
+  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
   // Check if already aborted before launching.
@@ -884,6 +987,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // - visitedOrigins: exact URL.origin for localStorage origin matching
     const visitedHosts = new Set<string>()
     const visitedOrigins = new Set<string>()
+    // A direct provider sign-in: the provider's own pages it went through (exported only if it ends there).
+    const providerHosts = new Set<string>()
+    const providerOrigins = new Set<string>()
     // coversHost: hostname-only predicate for sessionPolicy and cookie matching.
     const coversHost = (host: string) => Vault.loginCoversHost(item.urls, host)
     page.on('framenavigated', frame => {
@@ -895,6 +1001,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         if (covers(raw)) {
           visitedHosts.add(u.hostname)
           visitedOrigins.add(u.origin)
+        } else if (onOwnDomain(raw)) {
+          providerHosts.add(u.hostname)
+          providerOrigins.add(u.origin)
         }
       } catch { /* skip non-URL frames */ }
     })
@@ -1025,7 +1134,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // "Sign in with Google / GitHub" for a site without a password form here,
     // when this grant allows that provider and its account was given too.
     const useProvider = async (pg: Page): Promise<boolean> => {
-      for (const sso of opts.sso || []) {
+      for (const sso of ssoAccounts) {
         const before = pg.url()
         if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null))) continue
         opts.progress?.('provider')
@@ -1392,7 +1501,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // it) gets the provider first, not its username (an emailed code next).
         // The user allowed a provider for this login: with no password field
         // here, that first (a username-first form often leads to an emailed code).
-        const viaProvider = acct === item && !!opts.sso?.length && !ssoClicked
+        const viaProvider = acct === item && !!ssoAccounts.length && !ssoClicked
         if (!user && (!filledSomething || lastStep === 'username' || acct !== item) && !waited.has(bare(page.url())) && (await fieldsShow(page, acct))) {
           // A step that draws its field a moment after loading (Google's
           // password and code pages): look again once it shows, before
@@ -1679,22 +1788,21 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     if (opts.signal?.aborted) return cancelled(page.url())
     const state = await context.storageState()
     if (opts.signal?.aborted) return cancelled(page.url())
-    if (personFinished && (page.url() !== completionUrl || !covers(page.url()))) {
+    if (personFinished && (page.url() !== completionUrl || !(covers(page.url()) || directEnd(page.url())))) {
       return { status: 'needs_user', why: 'still_asking', url: bare(start), title: '', sent,
         note: 'The site moved again before OTPilot could save a confirmed session. Check the sign-in yourself.' }
     }
     // Only the cookies and origins of the login's sites that were visited;
     // never an identity provider's, unless the sign-in started there.
     const startHost = (() => { try { return new URL(start).hostname } catch { return '' } })()
-    if (!covers(page.url())) {
+    const endedDirect = directEnd(page.url())
+    if (!covers(page.url()) && !endedDirect) {
       const fh = (() => { try { return new URL(page.url()).hostname } catch { return page.url() } })()
       let addSite: LoginResult['addSite']
       const dest = new URL(page.url())
       const relation = SiteRelation.relation(startHost, fh)
       const lastHop = landing && SiteRelation.relation(landing.from, fh)
-      // A start the agent chose (its url, unless it is one of the saved
-      // addresses as is) may name the destination (?next=…): never offered.
-      const agentChose = opts.url !== undefined && !item.urls.some(u => { try { return loginUrl(u) === start } catch { return false } })
+      // A start the agent chose (agentChose) may name the destination (?next=…): never offered.
       // Same origin, not the same URL: the app may pushState on load (a new
       // document resets `landing`).
       const sameOrigin = (u: string) => { try { return new URL(u).origin === dest.origin } catch { return false } }
@@ -1726,7 +1834,22 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     const finalHost = (() => { try { return new URL(page.url()).hostname } catch { return '' } })()
     const coveredHosts = item.urls.map(u => { try { return new URL(loginUrl(u)).hostname } catch { return '' } }).filter(Boolean)
-    const policy = sessionPolicy(state as StorageState, coveredHosts, visitedHosts, visitedOrigins, startHost, finalHost, coversHost)
+    // A direct provider sign-in that ended on another of the provider's own
+    // domains: the pages it went through there count as visited, and only the
+    // provider's cookies and storage go out (never a third party's or another
+    // provider's).
+    const directSession = (state: StorageState) => {
+      const own = SSO_PROVIDERS[ownProvider!]
+      const ownHost = (h: string) => own.cookies.test(h.replace(/^\./, '').toLowerCase())
+      const p = sessionPolicy(state, coveredHosts, new Set([...visitedHosts, ...providerHosts]), new Set([...visitedOrigins, ...providerOrigins]),
+        startHost, finalHost, h => coversHost(h) || onOwnDomain(`https://${h}/`))
+      if (p.refused) return p
+      return { ...p, state: {
+        cookies: p.state.cookies.filter(c => ownHost(c.domain)),
+        origins: p.state.origins.filter(o => { try { return ownHost(new URL(o.origin).hostname) } catch { return false } }),
+      } }
+    }
+    const policy = endedDirect ? directSession(state as StorageState) : sessionPolicy(state as StorageState, coveredHosts, visitedHosts, visitedOrigins, startHost, finalHost, coversHost)
     if (policy.refused) {
       return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const, note: policy.note }
     }
