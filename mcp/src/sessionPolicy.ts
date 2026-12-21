@@ -162,7 +162,7 @@ export function sessionPolicy(
   })
 
   const providerWarning = mixedProviders.length
-    ? `Note: this login includes ${mixedProviders.map(p => SSO_PROVIDERS[p].name).join(', ')} as a saved site. Those provider cookies and storage were not exported. Consider keeping ${mixedProviders.map(p => `"${SSO_PROVIDERS[p].name}"`).join(', ')} in its own separate login and using "Sign in with ${mixedProviders.map(p => SSO_PROVIDERS[p].name).join('/')}".`
+    ? `Note: this login includes ${mixedProviders.map(p => SSO_PROVIDERS[p].name).join(', ')} as a saved site. Those provider cookies and storage were not exported. Consider keeping ${mixedProviders.map(p => `"${SSO_PROVIDERS[p].name}"`).join(', ')} in its own separate login and using "Sign in with ${mixedProviders.map(p => SSO_PROVIDERS[p].name).join('/')}": in OTPilot, open this login in Vault and choose Separate….`
     : undefined
 
   return {
