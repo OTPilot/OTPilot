@@ -1822,7 +1822,7 @@ async function fromAnotherDevice(page, { title = 'GitHub', scope = { kind: 'logi
 
 test('add site on a device that never checked the agent: check its code, allow the login here, then add the site', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
-  const ids = await fromAnotherDevice(page, { title: 'Bank' });
+  const ids = await fromAnotherDevice(page, { title: 'Bank', scope: { kind: 'login', sso: ['github'] } });
   const req = await page.evaluate(({ agent, item, revision }) => {
     const r = fakeAgents.addRequest(agent, { item_id: item, tool: 'add_site', query: 'app.bankmail.example', reason: 'Statements' });
     Object.assign(r, { site_from: 'bank.example', site_base_revision: revision, site_expires_at: new Date(Date.now() + 8 * 60e3).toISOString() });
@@ -1839,7 +1839,7 @@ test('add site on a device that never checked the agent: check its code, allow t
   const addSite = detail.getByRole('button', { name: 'Add site', exact: true });
   await expect(box).toContainText(/Answer before it ends: \d min left/);
   await expect(box.locator('.code')).toHaveText(ids.code);
-  await expect(box.locator('.ag-adopt-row')).toContainText('Username & password');
+  await expect(box.locator('.ag-adopt-row')).toContainText('Username & password · or with GitHub');
   await expect(box.getByRole('button', { name: 'Allow Bank here' })).toBeDisabled();
   await expect(addSite).toBeDisabled();
   await box.getByRole('button', { name: 'Codes match' }).click();
@@ -1854,7 +1854,7 @@ test('add site on a device that never checked the agent: check its code, allow t
     const { agentsApproved } = await chrome.storage.local.get('agentsApproved');
     return { written, approved: agentsApproved[`${agent}:${item}`], revision: fakeAgents.agents.get(agent).grants.get(item).revision };
   }, ids);
-  expect(mid).toEqual({ written: 0, approved: { kind: 'login' }, revision: ids.revision });
+  expect(mid).toEqual({ written: 0, approved: { kind: 'login', sso: ['github'] }, revision: ids.revision });
   await expect(addSite).toBeEnabled();
   await addSite.click();
   await expect.poll(() => page.evaluate(r => fakeAgents.requests.get(r).status, req)).toBe('allowed');

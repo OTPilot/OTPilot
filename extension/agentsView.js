@@ -590,13 +590,13 @@ function mountAdoptBox(root, a, { publish = true } = {}) {
     const g = a.grants.find(x => x.item_id === id);
     void agentAct(box, async () => {
       await Agents.adopt(a, g, itemById(id), { publish });
-      if (publish) refreshEditorAfterAdopt();
+      if (publish) dropOutdatedNotes();
     });
   }));
 }
 
-// Something else on screen may say a copy is out of date: drawn again.
-function refreshEditorAfterAdopt() {
+// A notice saying a copy is out of date (after a save) no longer applies.
+function dropOutdatedNotes() {
   document.querySelectorAll('.ag-outdated-note').forEach(n => n.remove());
 }
 
