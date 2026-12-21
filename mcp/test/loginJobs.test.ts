@@ -58,6 +58,7 @@ afterEach(() => {
 
 type SetupOpts = {
   revisionAtExport?: number
+  siteAtExport?: string
   revokedAtExport?: boolean
   expiredAtExport?: boolean
   /** The grant's expiry, as the check before saving lists it. */
@@ -81,6 +82,8 @@ type SetupOpts = {
   onCheckSignal?: (s: AbortSignal | undefined) => void
   /** Holds the n-th access check before saving (0-based) until its gate opens; the others answer at once. */
   holdCheck?: (n: number) => Promise<void> | undefined
+  /** Each activity report waits for this (the browser is closed, only the report is left). */
+  holdUses?: () => Promise<void>
   /** Runs right before each session write, synchronously (a blocking write: PowerShell on Windows). */
   onWrite?: () => void
 }
@@ -103,6 +106,7 @@ async function setup(opts: SetupOpts = {}) {
     return out
   }
   const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login', ...(opts.provider ? { sso: ['google'] } : {}) } })
+  const amended = opts.siteAtExport ? await grantRow({ ...item, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: row.scope, revision: 8 }) : undefined
   const otherRow = await grantRow(other, keys.publicKey, { revision: 3 })
   const googleRow = opts.provider ? await grantRow(google, keys.publicKey, { revision: 11 }) : null
   const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
@@ -118,7 +122,7 @@ async function setup(opts: SetupOpts = {}) {
       await opts.holdCheck?.(exportChecks - 1)
       await opts.holdGrants?.()
       if (opts.revokedAtExport) return { body: { grants: [] } }
-      const app = withRev({ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
+      const app = withRev({ ...(amended ?? row), revision: opts.revisionAtExport ?? amended?.revision ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
       const prov = googleRow ? [{ ...googleRow, revision: opts.provider?.revisionAtExport ?? googleRow.revision }] : []
       return { body: { grants: [app, otherRow, ...prov] } }
     }
@@ -128,7 +132,7 @@ async function setup(opts: SetupOpts = {}) {
       if (!r.status) r.body.grants = r.body.grants.map((g: any) => g.item_id === row.item_id ? withRev(g, opts.revisions?.open) : g)
       return r
     }
-    if (m === 'POST' && p === '/agent/uses') { uses.push(b); return { body: {} } }
+    if (m === 'POST' && p === '/agent/uses') { await opts.holdUses?.(); uses.push(b); return { body: {} } }
     if (m === 'POST' && p === '/agent/client') return { body: {} }
     return opts.extra?.(m, p, b)
   })
@@ -968,6 +972,61 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     jobs.closeAll()
   })
 
+  const destination = 'workspace.example'
+  const redirect = { status: 'needs_user' as const, why: 'export_refused' as const, note: 'Not a saved site.', session: undefined,
+    addSite: { from: 'app.example', host: destination, same: false, state: SESSION } }
+  it('asks for a host-specific reason before the user sees a request; approval publishes one session via check', async () => {
+    const requests: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: (m, p, b) => {
+      if (p === '/agent/requests/site') {
+        if (b.check_only) return { body: { editable: true } }
+        requests.push(b); return { body: { id: 'request' } }
+      }
+      if (p === '/agent/requests/request') return { body: { status: 'allowed', site_revision: 8 } }
+    } })
+    const start = t.call('browser_login', { account: 'Acme' })
+    await t.started(); t.runs[0].finish(redirect)
+    const pending = await start
+    expect(pending.content[0].text).toContain(`why you need ${destination}`)
+    const login_id = pending.structuredContent.login_id
+    expect(requests).toEqual([]); expect(t.files()).toEqual([])
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+    const check = t.call('check_browser_login', { login_id, reason: 'Read my workspace' })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    const saved = await check
+    expect(requests).toMatchObject([{ host: destination, revision: 7, reason: 'Read my workspace' }])
+    expect(saved.structuredContent.status).toBe('signed_in')
+    expect((await t.call('check_browser_login', { login_id })).structuredContent).toEqual(saved.structuredContent)
+    expect(t.files()).toHaveLength(1); expect(t.opens).toHaveLength(1)
+  })
+
+  it.each(['denied', 'outdated', 'view_only', 'changed', 'relabeled', 'expired'] as const)('add-site %s never saves a session', async outcome => {
+    const posted: any[] = []
+    const t = await setup({ siteAtExport: outcome === 'relabeled' ? 'elsewhere.example' : destination, revisionAtExport: outcome === 'changed' ? 9 : 8, extra: (m, p, b) => {
+      if (p === '/agent/requests/site') {
+        if (outcome === 'outdated' || outcome === 'view_only') return { status: outcome === 'outdated' ? 404 : 403, body: {} }
+        if (b.check_only) return { body: { editable: true } }
+        posted.push(b); return { body: { id: 'request' } }
+      }
+      if (p === '/agent/requests/request') return { body: { status: outcome === 'denied' ? 'denied' : outcome === 'expired' ? 'pending' : 'allowed', site_revision: 8 } }
+    } })
+    const start = t.call('browser_login', { account: 'Acme', ...(outcome === 'denied' || outcome === 'changed' || outcome === 'relabeled' ? { reason: 'Read it' } : {}) })
+    await t.started(); t.runs[0].finish(redirect)
+    const initial = await start
+    if (outcome === 'outdated' || outcome === 'view_only') {
+      expect(initial.structuredContent.reason).toBe('export_refused'); expect(posted).toEqual([])
+    } else {
+      const login_id = initial.structuredContent.login_id
+      expect(initial.structuredContent.status).toBe('pending')
+      if (outcome === 'expired') await vi.advanceTimersByTimeAsync(jobTimes.capMs - 1000)
+      const check = t.call('check_browser_login', { login_id, reason: 'Read it' })
+      await t.flush(); await vi.advanceTimersByTimeAsync(2000)
+      expect((await check).structuredContent.reason).toBe(outcome === 'changed' || outcome === 'relabeled' ? 'grant_changed' : 'export_refused')
+      expect(posted).toHaveLength(1)
+    }
+    expect(t.files()).toEqual([])
+  })
+
   it('an npm recovery code is asked for at most once per sign-in', async () => {
     const posted: any[] = []
     const t = await setup({ extra: (m, p, b) => {
@@ -1005,6 +1064,24 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const lines = done.content[0].text.split('\n')
     expect(lines[0]).toMatch(/^Could not finish signing in: the page asks for a bot check \(captcha\), which the user must complete themselves\./)
     expect(lines.at(-1)).toMatch(/^\[stage=intervention reason=captcha visible_state=captcha\] Next: Complete the human check yourself/)
+  })
+
+  it('once the browser closed, a pending answer no longer asks the user to act in it', async () => {
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    const t = await setup({ holdUses: () => held })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].progress!('intervention', 'captcha')
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'bot_check', intervention: 'captcha', note: 'The site showed a bot check (captcha).' })
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending', stage: 'finishing' })
+    expect(r.structuredContent.user_action_needed).toBeUndefined()
+    expect(r.content[0].text).not.toMatch(/must act in the open browser window/)
+    release()
+    const done = await t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+    expect(done.structuredContent).toMatchObject({ status: 'needs_user', stage: 'intervention', reason: 'captcha' })
   })
 
   it.each([
@@ -1054,10 +1131,10 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const t = await setup()
     const call = t.call('browser_login', { account: 'Acme' })
     await t.started()
-    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'no_answer', still: 'site_unreachable', note: 'Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.' })
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'no_answer', still: 'site_unreachable', note: 'Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. OTPilot did not fill in credentials.' })
     const r = await call
     expect(r.structuredContent).toMatchObject({ status: 'needs_user', reason: 'no_answer', visible_state: 'site_unreachable' })
-    expect(r.content[0].text).toBe('Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.\n'
+    expect(r.content[0].text).toBe('Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. OTPilot did not fill in credentials.\n'
       + '[stage=open_page reason=no_answer visible_state=site_unreachable] Next: Check that the site is running and that the saved address is right. Do not retry automatically.')
   })
 })

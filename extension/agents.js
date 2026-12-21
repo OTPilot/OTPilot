@@ -64,6 +64,8 @@ const Agents = (() => {
     });
   }
 
+  // What this device last uploaded for a grant: { fp, revision }, or a bare fingerprint (older versions).
+  const fpOf = r => (typeof r === 'string' ? r : r?.fp);
   async function published() { return (await local.get(PUBLISHED))[PUBLISHED] || {}; }
   async function approved() { return (await local.get(APPROVED))[APPROVED] || {}; }
   function noteApproved(key, scope) {
@@ -250,13 +252,14 @@ const Agents = (() => {
       ...(opts.createOnly ? { create_only: true } : {}),
       ...(opts.moveFrom ? { move_from: opts.moveFrom } : {}),
     };
-    await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
+    const written = await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
     await noteApproved(`${agent.id}:${item.id}`, item._shared ? { ...scope, from: item._shared } : scope);
-    await notePublished([[`${agent.id}:${item.id}`, await fingerprint(copy, meta)]]);
+    await notePublished([[`${agent.id}:${item.id}`, { fp: await fingerprint(copy, meta), revision: written.revision }]]);
     if (opts.moveFrom) {
       await notePublished([[`${agent.id}:${opts.moveFrom}`, null]]);
       await noteApproved(`${agent.id}:${opts.moveFrom}`, null);
     }
+    return written;
   }
 
   async function ungrant(agentId, itemId) {
@@ -317,6 +320,109 @@ const Agents = (() => {
     await ok(`/agents/requests/${request.id}`, {
       method: 'POST',
       body: JSON.stringify({ decision, item_id: itemId ?? request.item_id ?? null }),
+    });
+  }
+
+
+  // ── Adding a site to a login (an agent's add_site request) ────────────
+  // An agent's sign-in ended on a site the login doesn't cover, reached by a
+  // redirect from one it does (app.slack.com from acme.slack.com). The
+  // agent's MCP keeps the session and asks; allowing adds the site to the
+  // login, rewrites the agent's copy from the revision the sign-in opened,
+  // and answers with the new revision (the only one the MCP accepts).
+
+  const bareHost = h => String(h || '').trim().toLowerCase().replace(/\.+$/, '');
+
+  // What allowing would do, checked here (never the MCP's word): the site's
+  // relation to the saved one ('same' / 'other'; a shared host's other
+  // tenant or anything else is refused), the login (own, or shared with
+  // edit access), the agent's grant as the sign-in opened it.
+  // → { ok, relation, site, item, where, why }
+  async function siteCheck(request, key) {
+    const host = bareHost(request.query), from = bareHost(request.site_from);
+    const relation = typeof SiteRelation !== 'undefined' ? SiteRelation.relation(from, host) : null;
+    const out = { host, from, relation, site: relation === 'same' ? SiteRelation.site(host) : '' };
+    if (relation !== 'same' && relation !== 'other') {
+      return { ...out, ok: false, why: relation === 'tenant'
+        ? `${host} is another customer's site on the same hosting service as ${from}, not part of this login's app. OTPilot doesn't add it.`
+        : `OTPilot can't add ${host || 'this site'} to a login.` };
+    }
+    const item = (await vaultItems(key)).find(i => i.id === request.item_id);
+    if (!item || item.type !== 'login') return { ...out, ok: false, why: 'This login is no longer in your vault.' };
+    if (!Vault.loginCoversHost(item.urls || [], from)) return { ...out, item, ok: false, why: `${item.title || 'This login'} no longer covers ${from}.` };
+    const where = await editTarget(item);
+    if (!where) return { ...out, item, ok: false, why: `${item.title || 'This login'} is shared with you to view only: ask its owner to add ${host}.` };
+    return { ...out, item, where, ok: true };
+  }
+
+  // Where a login is written: the vault, a whole share the user edits, or a
+  // collection they edit or manage. Null when they can't change it.
+  async function editTarget(item) {
+    if (!item._shared) return { kind: 'vault' };
+    if (item._shared.share) {
+      const id = item._shared.share;
+      const data = await local.get(['sharesWithMe', `sr:${id}`]);
+      const row = data.sharesWithMe?.shares?.find(s => s.id === id);
+      if (!row?.whole || row.role !== 'edit') return null;
+      const key = (await chrome.storage.session.get('shareKeys')).shareKeys?.[id];
+      const current = key && data[`sr:${id}`] && await VaultCrypto.decryptItem(data[`sr:${id}`], key);
+      return current && { kind: 'share', row, current };
+    }
+    if (typeof VaultCollections === 'undefined') return null;
+    const c = (await VaultCollections.list().catch(() => [])).find(x => x.id === item._shared.collection);
+    if (!c?.key || !['edit', 'manage'].includes(c.role)) return null;
+    const at = (await VaultCollections.snapshot(c)).find(s => s.item.id === item.id);
+    return at?.revision && { kind: 'collection', c, revision: at.revision, current: at.item };
+  }
+
+  // Writes `host` into the login's websites where it lives → the item as written.
+  async function addUrl(item, host, where, key) {
+    const { _shared, _sharedBy, ...plain } = item;
+    const matches = it => JSON.stringify(it) === JSON.stringify(plain);
+    const next = { ...plain, urls: [...(plain.urls || []), host] };
+    if (where.kind === 'vault') {
+      const r = await VaultAccounts.changeItem(item.id, key, it => matches(it) ? next : 'changed');
+      if (!r.ok) throw new Error('This login changed before the site could be added.');
+      await VaultAccounts.rebuildIndex(key).catch(() => {});
+      return (await VaultStore.readAll(key)).items.find(i => i.id === item.id);
+    }
+    if (!matches(where.current)) throw new Error('Someone changed the shared login. Open it again and retry.');
+    const res = where.kind === 'share' ? await VaultShares.saveCopy(where.row, next) : await VaultCollections.save(where.c, next, where.revision);
+    if (res.conflict) throw new Error('Someone changed this login meanwhile. Open it again and retry.');
+    return { ...next, _shared, _sharedBy };
+  }
+
+  // Allows an add_site request: the site added, the agent's copy rewritten
+  // from the revision the sign-in opened, then the answer with the new one.
+  function addSite(agent, request) {
+    return copiesLock(async () => {
+      if (request?.tool !== 'add_site' || request.agent_id !== agent?.id) throw new Error('Invalid request');
+      const p = (await pins())[agent.id];
+      if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
+      const key = await VaultKeys.getKey();
+      if (!key || await VaultLock.state() !== 'unlocked') throw new Error('Unlock your vault first');
+      const check = await siteCheck(request, key);
+      if (!check.ok) throw new Error(check.why);
+      const live = await ok('/agents');
+      if (!live.requests?.some(r => r.id === request.id && r.agent_id === agent.id && r.tool === 'add_site' && r.query === request.query && r.item_id === request.item_id))
+        throw new Error('This request is no longer waiting.');
+      const g = (live.agents.find(a => a.id === agent.id)?.grants || []).find(x => x.item_id === request.item_id);
+      if (!g || g.revision !== request.site_base_revision) throw new Error('This agent\'s access to the login changed since it asked. Deny this request; it can sign in again.');
+      const mine = (await approved())[`${agent.id}:${g.item_id}`];
+      if (!mine || !sameScope(mine, g.scope)) throw new Error('This login was allowed for the agent on another device. Allow it here first, or answer there.');
+      const receipt = (await published())[`${agent.id}:${g.item_id}`];
+      const meta = { scope: g.scope, expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
+      // A receipt from before this version has no revision: its fingerprint alone.
+      const unchanged = async it => (typeof receipt === 'string' || receipt?.revision === g.revision)
+        && fpOf(receipt) === await fingerprint(copyOf(it, g.scope), meta);
+      if (!await unchanged(check.item) || Vault.loginCoversHost(check.item.urls || [], check.host))
+        throw new Error('The saved login or the published copy changed. Deny this request and sign in again.');
+      const item = await addUrl(check.item, check.host, check.where, key);
+      if (item?.urls?.at(-1) !== check.host || !await unchanged({ ...item, urls: item.urls.slice(0, -1) }))
+        throw new Error('The login changed while the site was added. The session was not approved.');
+      const written = await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+      await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) });
+      return item;
     });
   }
 
@@ -393,7 +499,13 @@ const Agents = (() => {
   // the user approved here with the same scope: what the server lists is
   // never taken as permission to encrypt more. Returns how many copies were
   // written.
-  async function syncCopies(key) {
+  // Rewriting copies and adding a site to a login (addSite) one at a time:
+  // a copy rewritten in between would leave addSite's rewrite refused.
+  const copiesLock = fn => navigator.locks.request('otpilot-agent-copies', fn);
+
+  function syncCopies(key) { return copiesLock(() => syncCopiesNow(key)); }
+
+  async function syncCopiesNow(key) {
     if (!(await SupabaseAuth.getSession().catch(() => null))) return 0;
     const p = await pins();
     if (!Object.keys(p).length) return 0;
@@ -440,7 +552,7 @@ const Agents = (() => {
           continue;
         }
         const meta = { scope: g.scope, expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
-        if (pub[`${agent.id}:${item.id}`] === await fingerprint(copyOf(item, g.scope), meta)) continue;
+        if (fpOf(pub[`${agent.id}:${item.id}`]) === await fingerprint(copyOf(item, g.scope), meta)) continue;
         // Only the grant as read: one removed or narrowed meanwhile stays so.
         try {
           await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
@@ -521,7 +633,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies,
+    code, list, approve, pin, remove, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
     searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };

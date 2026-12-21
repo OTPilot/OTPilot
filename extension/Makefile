@@ -10,7 +10,7 @@ EXTENSION_FILES := \
   jsqr.js content.js forms.js saveOffer.css frameForms.js totp.js emailCodes.js email-reader.js googleAuthMigration.js \
   supabase.js cloudSync.js keys.js sharing.js vaultCollections.js vaultShares.js agents.js loginActivity.js agentsView.js shareView.js teamView.js \
   vault.js sshKeys.js fileKinds.js bip39.js qrcode.js cryptoAddresses.js seedGuard.js importers.js vaultAccounts.js apiKeys.js apiKeyOffer.js vaultCrypto.js vaultKeys.js vaultLock.js vaultMigration.js vaultStore.js vaultSync.js \
-  publicSuffixList.js publicSuffix.js \
+  publicSuffixList.js publicSuffix.js siteRelation.js \
   config.js links.js \
   icon16.png icon48.png icon128.png \
   LICENSE

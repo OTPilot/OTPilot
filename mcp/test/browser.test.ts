@@ -1,5 +1,7 @@
 import { createServer, type Server } from 'node:http'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer as httpsServer } from 'node:https'
+import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -707,7 +709,7 @@ describe('browser_login', () => {
     await new Promise<void>(r => closed.close(() => r()))
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `http://127.0.0.1:${port}/auth/login?next=%2Fsecret#frag`, show: false })
     expect(r).toMatchObject({ status: 'needs_user', why: 'no_answer', still: 'site_unreachable' })
-    expect(r.note).toBe(`Could not open http://127.0.0.1:${port}/auth/login (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.`)
+    expect(r.note).toBe(`Could not open http://127.0.0.1:${port}/auth/login (connection refused). Start the site, or check the saved address in OTPilot. OTPilot did not fill in credentials.`)
   }, 40_000)
 
   // A sign-in grant's copy holds what the login holds: a login saved without a
@@ -1459,6 +1461,44 @@ describe('browser_login', () => {
     expect(r.needs).toBeUndefined()
     expect(r.session).toBeUndefined()
   }, 20_000)
+
+  it('only a covered main-frame HTTP redirect can propose a new destination; it is not an exported session', async ctx => {
+    if (!browserOk) ctx.skip()
+    const tmp = mkdtempSync(join(tmpdir(), 'site-redirect-'))
+    const key = join(tmp, 'key.pem'), cert = join(tmp, 'cert.pem')
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
+    let target: string
+    const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+      if (req.url === '/login' && req.method === 'POST') { res.writeHead(303, { location: target }); res.end(); return }
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end(page(req.url === '/login' ? '<form method="post"><input name="username"><input type="password" name="password"><button>Sign in</button></form>'
+        : '<h1>Dashboard</h1><script>localStorage.setItem("fixture", "session")</script>'))
+    })
+    await new Promise<void>(r => fixture.listen(0, '127.0.0.1', r))
+    const port = (fixture.address() as { port: number }).port
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.github.io 127.0.0.1'] })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
+      return browser
+    })
+    try {
+      for (const [from, dest, tenant] of [['auth.fixture.test', 'app.fixture.test', false], ['a.github.io', 'b.github.io', true]] as const) {
+        const start = `https://${from}:${port}/login`
+        target = `https://${dest}:${port}/home`
+        const item = loginItem({ urls: [start], totp: null })
+        await expect(browserLogin(item, { url: target })).rejects.toThrow(/not one of the login/)
+        const result = await browserLogin(item, {})
+        expect(result.why).toBe('export_refused'); expect(result.session).toBeUndefined()
+        if (tenant) expect(result.addSite).toBeUndefined()
+        else {
+          expect(result.addSite).toMatchObject({ host: dest, from, same: true, state: { origins: [{ origin: new URL(target).origin }] } })
+          expect((await browserLogin({ ...item, urls: [start, dest] }, {})).status).toBe('signed_in')
+        }
+      }
+    } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
+  }, 90_000)
 
   it('A session exported after a sign-in through a gateway and a provider opens the app and holds only the app.', async ctx => {
     if (!browserOk) ctx.skip()

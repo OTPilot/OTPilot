@@ -10,7 +10,7 @@ export type { LoginWhy } from './loginFeedback.js'
 export { NoSessionDir, sessionDir } from './sessionFiles.js'
 import { sessionPolicy, type StorageState } from './sessionPolicy.js'
 import type { Browser, Page, Locator } from 'playwright-core'
-import { Vault, generateTOTP, type VaultItem } from './extension.js'
+import { SiteRelation, Vault, generateTOTP, type VaultItem } from './extension.js'
 
 export type LoginResult = {
   status: 'signed_in' | 'needs_user'
@@ -18,6 +18,8 @@ export type LoginResult = {
   title: string
   /** The signed-in session, filtered to the login's sites, in memory only: the caller decides whether to save it. */
   session?: StorageState
+  /** A filtered candidate, not an exportable session. */
+  addSite?: { from: string; host: string; state: StorageState; same: boolean }
   note?: string
   /** The call was cancelled (client gone, shutdown or the safety cap): nothing to report as a sign-in reason. */
   cancelled?: boolean
@@ -696,6 +698,16 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     })
     const nav = (r: import('playwright-core').Request) => r.isNavigationRequest() && r.frame() === page.mainFrame()
     const call = (r: import('playwright-core').Request) => ['fetch', 'xhr'].includes(r.resourceType())
+    // A main-document HTTP redirect from a covered URL, not a link, frame or tool argument.
+    let landing: { url: string; from: string } | undefined
+    page.on('response', response => {
+      const r = response.request()
+      if (!nav(r)) return
+      landing = undefined
+      const previous = r.redirectedFrom()
+      if (previous && covers(previous.url()) && visitedHosts.has(new URL(previous.url()).hostname) && response.ok())
+        landing = { url: r.url(), from: new URL(previous.url()).hostname }
+    })
     page.on('request', r => {
       if (nav(r)) { navs++; navsStarted++; debug('navigation started') }
       if (call(r)) calls.add(r)
@@ -1434,7 +1446,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const startHost = (() => { try { return new URL(start).hostname } catch { return '' } })()
     if (!covers(page.url())) {
       const fh = (() => { try { return new URL(page.url()).hostname } catch { return page.url() } })()
-      return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const,
+      let addSite: LoginResult['addSite']
+      const dest = new URL(page.url())
+      const relation = SiteRelation.relation(startHost, fh)
+      const lastHop = landing && SiteRelation.relation(landing.from, fh)
+      if (landing && (lastHop === 'same' || lastHop === 'other') && dest.protocol === 'https:' && !dest.username && !dest.password && landing.url === dest.href.split('#')[0]
+        && (relation === 'same' || relation === 'other') && completionUrl === page.url()
+        && !Object.values(SSO_PROVIDERS).some(def => def.cookies.test(fh) && !(def.hosts as readonly string[]).includes(startHost))) {
+        const proposed = sessionPolicy(state as StorageState, item.urls, new Set([...visitedHosts, fh]),
+          new Set([...visitedOrigins, dest.origin]), startHost, fh, h => h === fh || coversHost(h))
+        if (!proposed.refused) addSite = { from: startHost, host: fh, same: relation === 'same', state: proposed.state }
+      }
+      return { status: 'needs_user', url: bare(page.url()), title: '', sent, addSite, ...(used ? { provider: used.provider } : {}), why: 'export_refused' as const,
         note: `The sign-in ended on "${fh}", which this login does not cover. Add it to this login's saved sites in OTPilot if it belongs to the same app.` }
     }
     const finalHost = (() => { try { return new URL(page.url()).hostname } catch { return '' } })()

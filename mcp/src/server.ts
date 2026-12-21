@@ -5,6 +5,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as pause } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
 import { diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, VERSION } from './api.js'
@@ -33,6 +35,7 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 - browser_login may select the site's authenticator-app option when that account already allows its TOTP. If a site needs a person, relay the suggested action and stop. Never retry automatically, choose a different verification method yourself, attempt to use the user's mailbox or ask for a code or link in chat.
 - For npm, set request_npm_recovery only when the user explicitly wants to use a recovery code. A second approval in the extension is required; the code is reserved even if npm does not confirm success. Never retry recovery automatically or ask for a code in chat.
 - To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file path. The session is a credential: it expires in 1 hour and is deleted automatically; deleting the file does not close the session on the site. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
+- If a completed sign-in redirects to a new site, explain why you need that destination (pass reason to check_browser_login when asked). The user must approve adding it in OTPilot. Only a check after approval can collect the session; waiting never extends the original 10-minute limit.
 - A sign-in that takes longer than 45 s (a phone approval, a visible window waiting for the user) answers status "pending" with a login_id: call check_browser_login with that login_id (it waits up to 45 s) and again while it says pending, within 90 s each time (a finished sign-in waits 2 minutes), or it ends without a session. Only the check that gets the session saves it; checking again returns the same file. Call cancel_browser_login if you no longer need it. One sign-in runs at a time.
 - For a service with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer run with an API token the user keeps in OTPilot over signing in to its dashboard: many dashboards block automated browsers (Cloudflare's Turnstile never lets one through). If the user hasn't saved a token, ask them to (request_access names what you need).
 - To run a command that needs a secret, call run with env values written as "<account>/<field>" (fields: username, password, totp for a fresh 2FA code, notes, or a custom field's label). Secrets are removed from the output.
@@ -398,6 +401,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     /** The grants it used (the login's, the provider's) and their revision when opened. */
     used: { itemId: string; revision?: number }[]
     itemId: string
+    amended?: { original: Grant; host: string }
   }
   const status = (answer: Answer, s: string) => ({ ...answer, structuredContent: { status: s, ...(answer.structuredContent || {}) } })
 
@@ -423,6 +427,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     if (!step.wanted(jobTimes.writeMs)) return
     const unchanged = () => ready.used.every(u => {
       const g = current.find(x => x.itemId === u.itemId)
+      if (ready.amended && u.itemId === ready.itemId) {
+        const { original, host } = ready.amended
+        if (!g || !isDeepStrictEqual(g, { ...original, revision: u.revision, urls: [...original.urls, host] })) return false
+      }
       return !!g && Number.isSafeInteger(u.revision) && g.revision === u.revision
         && (!g.expiresAt || Date.parse(g.expiresAt) > Date.now())
     })
@@ -500,7 +508,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       try { if (items.get(grant.itemId)!.urls[0]) caption = new URL(loginUrl(items.get(grant.itemId)!.urls[0])).hostname } catch { /* use the generic label */ }
       // The credentials are open: the safety cap starts, and a sign-in the agent
       // cancels or stops checking from now on is recorded with its reason.
-      job.opened(why => { if (job.claimReport()) void report(ctx, grant.itemId, 'login_attempt', `${caption} · ${LOGIN_WHY[why]}`) })
+      job.opened(why => { if (job.claimReport()) void report(ctx, grant.itemId, 'login_attempt', `${caption} · ${LOGIN_WHY[why === 'expired' && job.site ? 'export_refused' : why]}`) })
       if (signal.aborted) return cancelled().answer
       const item = items.get(grant.itemId)!
       const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
@@ -541,12 +549,55 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       if (result.cancelled || signal.aborted) return cancelled().answer
       const howLong = duration()
       const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
-      if (result.status === 'signed_in' && result.session) {
+      const candidate = result.addSite
+      const base = revisions.get(grant.itemId)
+      if (candidate && result.why === 'export_refused' && Number.isSafeInteger(base) && grant.revision === base) {
+        const prompt = { host: candidate.host, title: grant.title, reason: reason?.trim() || '', requested: false }
+        const withinCap = () => !signal.aborted && !job.overdue()
+        try {
+          const proposal = { item_id: grant.itemId, host: candidate.host, from: candidate.from, same_site: candidate.same, revision: base, expires_at: new Date(job.capAt).toISOString() }
+          if (!prompt.reason) {
+            // No pending request or notice: probe editability and support on this API first.
+            const probe = await ctx.api.post<{ editable?: boolean }>('/agent/requests/site', { ...proposal, check_only: true }, signal)
+            if (!probe.editable || !withinCap()) throw new Error('Unavailable')
+            job.site = prompt; job.progress('approval'); job.notify()
+            await job.until(() => !!prompt.reason)
+          }
+          if (!withinCap()) return cancelled().answer
+          const req = await ctx.api.post<{ id: string }>('/agent/requests/site', { ...proposal, reason: prompt.reason }, signal)
+          if (!req.id) throw new Error('Unsupported request')
+          prompt.requested = true
+          job.site = prompt; job.progress('approval'); job.notify()
+          // Even an immediate approval is delivered by a check, never the starting call.
+          await job.until(() => job.delivered)
+          while (withinCap()) {
+            const decision = await ctx.api.get<{ status: string; site_revision?: number }>(`/agent/requests/${req.id}`, undefined, signal)
+            if (!withinCap()) return cancelled().answer
+            if (decision.status === 'allowed') {
+              const revision = decision.site_revision
+              if (!Number.isSafeInteger(revision) || revision === base) break
+              const via = result.provider ? providers.find(p => p.provider === result.provider) : undefined
+              const used = [{ itemId: grant.itemId, revision }, ...(via ? [{ itemId: via.grant.itemId, revision: revisions.get(via.grant.itemId) }] : [])]
+              job.site = undefined
+              job.progress('save_session')
+              return { ready: { session: candidate.state, caption, secrets, outDir, used, itemId: grant.itemId, amended: { original: grant, host: candidate.host } } }
+            }
+            if (decision.status !== 'pending') break
+            await pause(2000, undefined, { signal })
+          }
+        } catch { /* Missing route, lost permission, denial or network error: no session. */ }
+        if (!withinCap()) return cancelled().answer
+        if (prompt.requested) result.note = `The user did not add ${candidate.host} to ${grant.title} in OTPilot (denied, or the access changed), so no session was saved.`
+        job.site = undefined
+      }
+      if (result.status === 'signed_in' && result.session && !candidate) {
         const via = result.provider ? providers.find(p => p.provider === result.provider) : undefined
         const used = [grant, ...(via ? [via.grant] : [])].map(g => ({ itemId: g.itemId, revision: revisions.get(g.itemId) }))
         job.progress('save_session')
         return { ready: { session: result.session, note: result.note, secrets, caption, outDir, used, itemId: grant.itemId } }
       }
+      const finalStage = job.stage
+      job.progress('finishing')
       if (job.claimReport()) await report(ctx, grant.itemId, 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption, signal, REPORT_MS)
       const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
         ? await reportMissing(ctx, mem, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
@@ -554,7 +605,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const asks = result.intervention ? `the page asks for ${humanStepName[result.intervention]}, which the user must complete themselves. ` : ''
       const head = result.still === 'site_unreachable' ? '' : 'Could not finish signing in: '
       return status({ ...fail(redact(`${head}${asks}${result.note}${more}`, secrets)),
-        structuredContent: loginDiagnostic(job.stage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still) }, 'needs_user')
+        structuredContent: loginDiagnostic(finalStage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still) }, 'needs_user')
     }
     return (async () => {
       const answer = await tool('browser_login', () => fail(job.stage === 'approval'
@@ -590,11 +641,18 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     const act = job?.stage === 'intervention'
       ? ` The user must act in the open browser window now: ${job.step ? humanStepName[job.step] : 'the step the page shows'}. Tell them right away; OTPilot waits a short while and never fills that step.`
       : ''
+    if (r.kind === 'pending' && job?.site) {
+      const s = job.site
+      const note = s.requested ? `Waiting for the user to approve adding ${s.host} to ${s.title} in OTPilot; tell them why you need it.`
+        : `Call check_browser_login with reason explaining why you need ${s.host} added to ${s.title}. No approval request is sent without it.`
+      return { ...text(`${note} Call check_browser_login with login_id ${r.id}.`), structuredContent: { status: 'pending', login_id: r.id, note } }
+    }
     if (r.kind === 'pending') return {
       ...text(`Still signing in (login_id ${r.id}).${act} Call check_browser_login with this login_id to get the session; it waits up to ${Math.round(jobTimes.answerMs / 1000)} s each time. Call it again within ${Math.round(jobTimes.idleMs / 1000)} s or the sign-in is abandoned. Don't start another sign-in meanwhile.`),
       structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(act && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true } : {}) },
     }
     if (r.kind === 'cancelled') return status({ ...fail('This sign-in was cancelled; no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'cancelled', 0) }, 'cancelled')
+    if (r.kind === 'expired' && job?.site) return status({ ...fail(`The user didn't approve adding ${job.site.host} to ${job.site.title} before the sign-in's 10-minute limit; no session was saved.`), structuredContent: loginDiagnostic('approval', 'export_refused', 0) }, 'expired')
     if (r.kind === 'expired') return status({ ...fail('This sign-in expired before its session was collected (nobody checked in time, or it ran too long); no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'expired', 0) }, 'expired')
     if (r.kind === 'forgotten') return { ...fail(`The sign-in with login_id ${r.id} was answered earlier; OTPilot no longer keeps that answer. A session saved then stays valid until it expires (1 hour). Start a new sign-in only if the user still needs it.`), structuredContent: { status: 'forgotten', login_id: r.id } }
     return { ...fail(`No sign-in with login_id ${r.id} (OTPilot may have restarted). Start a new one only if the user still needs it.`), structuredContent: { status: 'unknown', login_id: r.id } }
@@ -644,7 +702,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // Cancelled before this call could hand out its login_id: nobody can
       // check the sign-in, so it stops now (and isn't recorded as an attempt).
       if (extra.signal.aborted && r.kind !== 'answer') { jobs.abandon(job.id); return present({ kind: 'cancelled', id: job.id }, job) }
-      if (r.kind === 'pending') job.delivered = true
+      if (r.kind === 'pending') { job.delivered = true; job.notify() }
       return present(r, job)
     } finally { progress.stop() }
   })
@@ -653,13 +711,17 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     title: 'Check a sign-in still running',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     description: 'The result of a browser_login that answered "pending" (by its login_id): waits up to 45 s, then answers pending (call it again within 90 s), needs_user, failed, cancelled, expired, or the signed-in session (saved once; checking again gives the same file). Cancelling this call doesn\'t stop the sign-in. Never counts as a use.',
-    inputSchema: { login_id: z.string().uuid() },
-  }, async ({ login_id }, extra) => {
+    inputSchema: { login_id: z.string().uuid(), reason: z.string().trim().min(1).max(500).optional().describe('When asked, explain why this sign-in needs the proposed destination host.') },
+  }, async ({ login_id, reason }, extra) => {
     const deadline = Date.now() + jobTimes.answerMs
     const progress = progressFor(extra)
     // Whoever checks it has its login_id: from now on its first call can't cancel it.
     const known = jobs.get(login_id)
-    if (known) known.delivered = true
+    if (known) {
+      known.delivered = true
+      if (known.site && !known.site.reason && reason && !known.overdue() && !known.signal.aborted) known.site.reason = reason
+      known.notify()
+    }
     try { return present(await jobs.wait(login_id, extra.signal, deadline, progress.watch), known) } finally { progress.stop() }
   })
 

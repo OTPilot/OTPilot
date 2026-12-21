@@ -91,6 +91,8 @@ export class LoginJob<A, R> {
   ready?: R
   stage: LoginStage = 'approval'
   step?: HumanStep
+  /** Browser closed; only the original credentials deadline applies while waiting. */
+  site?: { host: string; title: string; reason?: string; requested: boolean }
   /** What the sign-in is for (the account asked for), to tell a repeat call from another one. */
   account = ''
   /** Its login_id was handed to a client: from then on only the agent (cancel) or the clocks end it. */
@@ -139,6 +141,19 @@ export class LoginJob<A, R> {
   }
 
   notify(): void { for (const f of [...this.changed]) f() }
+
+  /** Wait for client input, or for this job to end (cancel, shutdown, original cap). */
+  until(ready: () => boolean): Promise<void> {
+    return new Promise(resolve => {
+      const wake = () => {
+        if (!this.signal.aborted && !ready()) return
+        this.changed.delete(wake)
+        resolve()
+      }
+      this.changed.add(wake)
+      wake()
+    })
+  }
 
   /** True once: whoever records this sign-in's outcome in the activity log (never twice). */
   claimReport(): boolean {
@@ -241,6 +256,8 @@ export class LoginJobs<A, R> {
         if (job.state === 'cancelled' || job.state === 'expired') return { kind: job.state, id }
         // Not enough time left for any write to end before the deadline.
         if (over(jobTimes.writeMs)) return { kind: 'pending', id }
+        if (job.site && !job.delivered) return { kind: 'pending', id }
+        if (job.site && !job.site.reason) return { kind: 'pending', id }
         if (job.state === 'ready' && job.retryAt <= Date.now()) {
           // Join the attempt under way while its call has time left to write;
           // otherwise this call publishes.
@@ -364,11 +381,11 @@ export class LoginJobs<A, R> {
   private schedule(job: LoginJob<A, R>) {
     clearTimeout(job.timer)
     job.timer = undefined
-    if (job.waiters > 0) return
+    if (job.waiters > 0 || job.site) return
     const ms = job.state === 'running' ? jobTimes.idleMs : job.state === 'ready' ? jobTimes.readyMs : 0
     if (!ms) return
     job.timer = setTimeout(() => {
-      if (job.waiters > 0) return
+      if (job.waiters > 0 || job.site) return
       this.expire(job)
     }, ms)
     job.timer.unref?.()

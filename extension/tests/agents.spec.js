@@ -79,6 +79,56 @@ test('approve a pending agent after its code, then let it use a 2FA code only', 
   expect((await page.evaluate(() => chrome.storage.local.get('agentPins'))).agentPins[agent.id].code).toBe(agent.code);
 });
 
+test('add site shows the actual domain warning and adds only the approved host to the vault and grant', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await page.evaluate(async () => {
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const req = fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query: 'workspace.example', reason: 'Read my account statement' });
+    Object.assign(req, { site_from: 'bank.example', site_same: true, site_base_revision: g.revision });
+    return { agent: agent.id, item: item.id, request: req.id };
+  });
+  await page.click('#nav-agents'); await page.click('.ag-tab[data-tab=requests]');
+  await page.click('#agents-detail .ag-row[data-kind=request]');
+  const detail = page.locator('#agents-detail');
+  await expect(detail.locator('.ag-site-warn')).toContainText('another service');
+  await expect(detail).toContainText('Read my account statement');
+  await detail.getByRole('button', { name: 'Add site', exact: true }).click();
+  await expect.poll(() => page.evaluate(ids => fakeAgents.requests.get(ids.request).status, ids)).toBe('allowed');
+  const sites = await page.evaluate(async ids => {
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === ids.item);
+    return [item.urls, (await fakeAgents.openGrant(ids.agent, ids.item)).urls];
+  }, ids);
+  expect(sites).toEqual(Array(2).fill(['bank.example', 'workspace.example']));
+});
+
+test('add site to an editable shared login checks the original grant and shared revision', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const s = await seedShared(page);
+  const out = await page.evaluate(async ({ share }) => {
+    const key = await VaultKeys.getKey();
+    const item = (await Agents.vaultItems(key)).find(i => i.id === share);
+    const a = await fakeAgents.addAgent({ status: 'active' }); await Agents.pin(a);
+    const g = await Agents.grant(a, item, { scope: { kind: 'login' } });
+    const req = fakeAgents.addRequest(a.id, { item_id: share, tool: 'add_site', query: 'portal.example', reason: 'Review my workspace' });
+    Object.assign(req, { site_from: 'acme.io', site_base_revision: g.revision });
+    if ((await Agents.siteCheck(req, key)).ok) throw Error('view-only allowed');
+    const { sharesWithMe } = await chrome.storage.local.get('sharesWithMe');
+    sharesWithMe.shares[0].role = 'edit'; await chrome.storage.local.set({ sharesWithMe });
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => {
+      if (path === `/shares/${share}` && opts?.method === 'PUT' && JSON.parse(opts.body).base_revision === 1)
+        return { status: 200, ok: true, json: async () => ({ revision: 2 }) };
+      return api(path, opts);
+    };
+    await Agents.addSite(a, req);
+    return [(await Agents.vaultItems(key)).find(i => i.id === share).urls, (await fakeAgents.openGrant(a.id, share)).urls, req.status];
+  }, s);
+  expect(out).toEqual([['acme.io', 'portal.example'], ['acme.io', 'portal.example'], 'allowed']);
+});
+
 test('denying a pending agent removes it', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   await page.evaluate(() => fakeAgents.addAgent({ name: 'Stranger' }));
