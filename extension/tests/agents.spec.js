@@ -2066,3 +2066,150 @@ test('a request waiting while a sheet is open is counted at once, and an older l
   }, agentId);
   expect(shown).toBe(2);
 });
+
+test('an account the server lists twice for one agent is never offered to adopt, and adopting it or adding a site to it is refused', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await fromAnotherDevice(page, { title: 'Bank', scope: { kind: 'fields', parts: ['f:username'] } });
+  // The same login again, with its whole sign-in.
+  await page.evaluate(({ agent, item, revision }) => fakeAgents.extraGrants.set(agent,
+    [{ item_id: item, scope: { kind: 'login' }, expires_at: null, ask_every_time: false, commands: [], revision }]), ids);
+  await openAgent(page, ids.agent);
+  const detail = page.locator('#agents-detail');
+  await detail.locator('.ag-adopt').getByRole('button', { name: 'Codes match' }).click();
+  const rows = detail.locator('.ag-adopt-row');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.locator('.ag-dup')).toHaveCount(2);
+  await expect(rows.first().locator('.ag-dup')).toContainText('lists Bank twice for Claude Code');
+  await expect(detail.locator('.ag-adopt [data-act=adopt]')).toHaveCount(0);
+  const out = await page.evaluate(async ({ agent, item, revision }) => {
+    const key = await VaultKeys.getKey();
+    const a = (await Agents.list()).agents.find(x => x.id === agent);
+    const login = (await Agents.vaultItems(key)).find(i => i.id === item);
+    const adopted = await Agents.adopt(a, a.grants[0], login, { publish: false }).then(() => null, e => e.message);
+    // Approved here anyway (an older version): adding a site still refuses.
+    await chrome.storage.local.set({ agentsApproved: { [`${agent}:${item}`]: { kind: 'fields', parts: ['f:username'] } } });
+    // Nor does a copy sync write either of them.
+    const written = await Agents.syncCopies(key);
+    const r = Object.assign(fakeAgents.addRequest(agent, { item_id: item, tool: 'add_site', query: 'app.bankmail.example', reason: 'r' }),
+      { site_from: 'bank.example', site_base_revision: revision });
+    const added = await Agents.addSite(a, r).then(() => null, e => e.message);
+    return { adopted, added, written, urls: (await Agents.vaultItems(key)).find(i => i.id === item).urls, revision: fakeAgents.agents.get(agent).grants.get(item).revision };
+  }, ids);
+  expect(out.written).toBe(0);
+  expect(out.adopted).toMatch(/lists this account twice/);
+  expect(out.added).toMatch(/lists this account twice/);
+  expect(out.urls).toEqual(['bank.example']);
+  expect(out.revision).toBe(ids.revision);
+});
+
+test('"Allow here" adopts the grant its row showed, even if the list changes before the click', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await fromAnotherDevice(page, { scope: { kind: '2fa' } });
+  await openAgent(page, ids.agent);
+  const detail = page.locator('#agents-detail');
+  await detail.locator('.ag-adopt').getByRole('button', { name: 'Codes match' }).click();
+  const allow = detail.getByRole('button', { name: 'Allow GitHub here' });
+  await expect(allow).toBeEnabled();
+  await expect(detail.locator('.ag-adopt-row')).toContainText('2FA code only');
+  await page.waitForTimeout(500); // every redraw done
+  // The list the view holds now says something else for that item; then the click.
+  await page.evaluate(a => {
+    const ag = agentById(a);
+    ag.grants[0] = { ...ag.grants[0], scope: { kind: 'login' } };
+    document.querySelector('#agents-detail .ag-adopt [data-act=adopt]').click();
+  }, ids.agent);
+  await expect(detail.locator('.ag-adopt')).toHaveCount(0);
+  const out = await page.evaluate(async ({ agent, item }) => ({
+    approved: (await chrome.storage.local.get('agentsApproved')).agentsApproved[`${agent}:${item}`],
+    scope: fakeAgents.agents.get(agent).grants.get(item).scope,
+  }), ids);
+  expect(out).toEqual({ approved: { kind: '2fa' }, scope: { kind: '2fa' } });
+});
+
+// Shared logins (a collection's item, a teammate's share) saved here, that
+// an agent holds through another device's approval.
+async function sharedFromAnotherDevice(page) {
+  const s = await seedShared(page);
+  const ids = await page.evaluate(async s => {
+    const { collectionsList, sharesWithMe } = await chrome.storage.local.get(['collectionsList', 'sharesWithMe']);
+    collectionsList.collections[0].role = 'edit';
+    sharesWithMe.shares[0].role = 'edit';
+    await chrome.storage.local.set({ collectionsList, sharesWithMe });
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    const items = await Agents.vaultItems(await VaultKeys.getKey());
+    for (const id of [s.colItem, s.share]) await Agents.grant(a, items.find(i => i.id === id), { scope: { kind: 'login' } });
+    await chrome.storage.local.remove(['agentPins', 'agentsApproved', 'agentsPublished']);
+    // The server accepts the writes.
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => (opts?.method === 'PUT' && /^\/(collections|shares)\//.test(path)
+      ? { status: 200, ok: true, json: async () => ({ revision: 9 }) } : api(path, opts));
+    return { agent: a.id };
+  }, s);
+  await page.click('#nav-settings');
+  return { ...s, ...ids };
+}
+
+const sharedPassword = (page, agent, item) => page.evaluate(async ({ agent, item }) =>
+  (await fakeAgents.openGrant(agent, item)).fields.find(f => f.id === 'password').value, { agent, item });
+
+for (const kind of ['collection', 'share']) {
+  test(`a shared login (${kind}) edited here that another device allowed: the notice, then allowing it publishes the new copy`, async ({ context, extensionId }) => {
+    const page = await setup(context, extensionId);
+    const s = await sharedFromAnotherDevice(page);
+    const [itemId, title] = kind === 'collection' ? [s.colItem, 'Ops console'] : [s.share, 'Acme admin'];
+    await page.evaluate(async ({ s, kind, itemId }) => {
+      const item = structuredClone((await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === itemId));
+      delete item._shared; delete item._sharedBy;
+      item.fields.find(f => f.id === 'password').value = 'edited-on-b';
+      let entry;
+      if (kind === 'collection') {
+        const c = { id: s.cid, key: s.ck, name: 'Ops', role: 'edit' };
+        collections = [c];
+        entry = sharedEntryOf({ collection: c, item, revision: 5 });
+      } else {
+        entry = sharedEntryOf({ share: { id: s.share, revision: 1, role: 'edit', whole: true, owner: { email: 'ana@acme.io' } }, item });
+      }
+      await saveSharedEntry(entry);
+    }, { s, kind, itemId });
+    const note = page.locator('#acc-detail .ag-outdated-note');
+    await expect(note).toContainText(`Claude Code uses an older copy of ${title}: allow it on this device to update it.`);
+    expect(await sharedPassword(page, s.agent, itemId)).not.toBe('edited-on-b');
+    await note.getByRole('button', { name: 'Allow here…' }).click();
+    const detail = page.locator('#agents-detail');
+    await detail.locator('.ag-adopt').getByRole('button', { name: 'Codes match' }).click();
+    await detail.getByRole('button', { name: `Allow ${title} here` }).click();
+    await expect(detail.locator('.ag-adopt-row', { hasText: title })).toHaveCount(0);
+    expect(await sharedPassword(page, s.agent, itemId)).toBe('edited-on-b');
+  });
+}
+
+test('two refreshes answered in reverse order: the later one asked for stays on screen', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    return a.id;
+  });
+  await page.click('#nav-agents');
+  await page.click('.ag-tab[data-tab=requests]');
+  await expect(page.locator('#agents-detail')).toContainText('Nothing is waiting for you');
+  const rows = await page.evaluate(async a => {
+    const list = Agents.list;
+    const old = await list();
+    fakeAgents.addRequest(a, { query: 'bank', reason: 'r' });
+    const fresh = await list();
+    const answers = [];
+    Agents.list = () => new Promise(r => answers.push(r));
+    const first = refreshAgentsView();
+    const second = refreshAgentsView();
+    await new Promise(r => setTimeout(r, 0));
+    Agents.list = list;
+    answers[1](fresh); // the newer list first
+    await second;
+    answers[0](old);   // then the older one
+    await first;
+    return document.querySelectorAll('#agents-detail .ag-row[data-kind=request]').length;
+  }, agentId);
+  expect(rows).toBe(1);
+});

@@ -481,7 +481,9 @@ const Agents = (() => {
       // Nothing is written for a sign-in about to end (it would get no session).
       if (waiting.site_expires_at && Date.parse(waiting.site_expires_at) < Date.now() + 15_000)
         throw new Error('This sign-in has ended. The agent can sign in again.');
-      const g = (live.agents.find(a => a.id === agent.id)?.grants || []).find(x => x.item_id === request.item_id);
+      const liveAgent = live.agents.find(a => a.id === agent.id);
+      if (listedTwice(liveAgent).has(request.item_id)) throw new Error(DUPLICATE);
+      const g = (liveAgent?.grants || []).find(x => x.item_id === request.item_id);
       if (!g || g.revision !== request.site_base_revision) throw new Error('This agent\'s access to the login changed since it asked. Deny this request; it can sign in again.');
       const mine = (await approved())[`${agent.id}:${g.item_id}`];
       if (!mine || !sameScope(mine, g.scope)) throw new Error('This login was allowed for the agent on another device. Allow it here first, or answer there.');
@@ -614,7 +616,9 @@ const Agents = (() => {
     let written = 0;
     for (const agent of agents) {
       if (agent.status !== 'active' || p[agent.id]?.key !== agent.public_key) continue;
+      const twice = listedTwice(agent);
       for (const g of agent.grants) {
+        if (twice.has(g.item_id)) continue;
         const mine = ok_[`${agent.id}:${g.item_id}`];
         if (!mine || !sameScope(mine, g.scope)) continue;
         const item = byId.get(g.item_id);
@@ -651,6 +655,14 @@ const Agents = (() => {
   }
 
   // ── Grants allowed on another device ───────────────────────────────────
+  // The items an agent's list holds more than once.
+  function listedTwice(agent) {
+    const seen = new Set(), twice = new Set();
+    for (const g of agent?.grants || []) (seen.has(g.item_id) ? twice : seen).add(g.item_id);
+    return twice;
+  }
+  const DUPLICATE = 'OTPilot\'s server lists this account twice for this agent, so it can\'t be allowed here. Remove its access, then add it again.';
+
   // How each grant the server lists stands on this device (set on the grants
   // of `agents`): `here` — allowed here with that scope, so this device keeps
   // its copy current —, and `stale` when it isn't and the agent's copy is
@@ -660,10 +672,15 @@ const Agents = (() => {
     const ok_ = await approved(), pub = await published();
     const byId = new Map(items.map(i => [i.id, i]));
     for (const a of agents) {
+      const twice = listedTwice(a);
       for (const g of a.grants || []) {
         const k = `${a.id}:${g.item_id}`;
-        g.here = !!ok_[k] && sameScope(ok_[k], g.scope);
+        // One item listed twice for an agent (the server keeps one grant per
+        // agent and item): neither is trusted, nor offered to adopt.
+        g.duplicate = twice.has(g.item_id);
+        g.here = !g.duplicate && !!ok_[k] && sameScope(ok_[k], g.scope);
         g.stale = false;
+        if (g.duplicate) continue;
         const item = byId.get(g.item_id);
         if (g.here || !item) continue;
         const receipt = pub[k];
@@ -683,6 +700,7 @@ const Agents = (() => {
   // publishes the copy from this device's item — unless `publish` is false:
   // an add_site request, whose own rewrite publishes it. Never automatic.
   async function adopt(agent, g, item, { publish = true } = {}) {
+    if (listedTwice(agent).has(g.item_id)) throw new Error(DUPLICATE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
     if (!item || item.id !== g.item_id) throw new Error('This account isn\'t on this device');
@@ -767,7 +785,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, approvedScope, sameScope, grantStates, adopt, ssoChoices, labelOf, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
+    code, list, approve, pin, remove, approvedScope, sameScope, grantStates, adopt, listedTwice, ssoChoices, labelOf, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
     searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };

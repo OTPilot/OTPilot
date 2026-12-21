@@ -5,7 +5,7 @@
 // that agent would decrypt).
 export function installFakeAgents(page, { free = false } = {}) {
   return page.evaluate(async ({ free }) => {
-    const S = window.fakeAgents = { agents: new Map(), requests: new Map(), uses: [], rev: 0, free, calls: [] };
+    const S = window.fakeAgents = { agents: new Map(), requests: new Map(), uses: [], rev: 0, free, calls: [], extraGrants: new Map() };
     // Settable from tests: `limits` / `usage` as GET /agents returns them
     // (usage null on paid; delete S.usage to simulate a server without it).
     S.limits = free ? { agents: 1, uses: 10 } : { agents: null, uses: null };
@@ -66,7 +66,9 @@ export function installFakeAgents(page, { free = false } = {}) {
       }));
       if (parts.length === 1 && method === 'GET') {
         return reply(200, {
-          agents: [...S.agents.values()].map(({ jwk, grants, ...a }) => ({ ...a, grants: grantsOf({ grants }) })),
+          // `S.extraGrants` (agentId → rows): what a server could add to the
+          // list, such as a second grant of the same item.
+          agents: [...S.agents.values()].map(({ jwk, grants, ...a }) => ({ ...a, grants: [...grantsOf({ grants }), ...(S.extraGrants.get(a.id) || [])] })),
           requests: [...S.requests.values()].filter(r => r.status === 'pending'),
           activity: S.uses,
           limits: S.limits,

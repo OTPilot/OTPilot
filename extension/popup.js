@@ -3208,6 +3208,14 @@ async function saveSharedEntry(entry) {
   sharedItems = await sharedItemsFromLocal();
   const fresh = sharedItems.filter(s => s.item.id === entry._id).map(sharedEntryOf);
   patchEntries([entry._id], fresh);
+  if (!res.conflict) sharedEntrySaved(entry._id);
+}
+
+// A shared login written: AI agents' copies follow it, and the agents
+// holding it through another device's approval are named, as for a personal save.
+function sharedEntrySaved(id) {
+  refreshAgentCopies();
+  void noteOutdatedAgentCopies([id]);
 }
 
 // An editor's save of an item shared with them: written to the share, which
@@ -3221,6 +3229,7 @@ async function saveShareCopy(entry) {
   else setStatus(`Saved — ${entry.collectionName} sees it too`);
   sharedItems = [...sharedItems.filter(s => !s.share), ...await sharedWithMe(true)];
   patchEntries([entry._id], sharedItems.filter(s => s.item.id === entry._id).map(sharedEntryOf));
+  if (!res.conflict) sharedEntrySaved(entry._id);
 }
 
 async function deleteSharedEntry(entry) {

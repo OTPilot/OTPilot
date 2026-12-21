@@ -257,11 +257,17 @@ document.addEventListener('keydown', e => {
 const AGENTS_WINDOW = new URLSearchParams(location.search).get('window') === '1';
 
 // Renders started one after the other may get their lists in another order:
-// only the latest one draws, so an older list (one fetched before a request
-// came in) never replaces a newer one.
+// only the latest one draws. And every list (a render's or a refresh's) is
+// numbered when it's asked for: a refresh whose list was asked for before
+// another one, or before the list on screen, draws nothing (a list fetched
+// before a request came in would hide it).
 let _agentsRender = 0;
+let _agentsFetch = 0;   // the number given to the latest list asked for
+let _agentsShown = 0;   // the number of the list on screen
 
+// `fresh`: { data, seq } a refresh already fetched (a bare list: numbered now).
 async function renderAgentsPanel(fresh = null) {
+  if (fresh && !('seq' in fresh && 'data' in fresh)) fresh = { data: fresh, seq: ++_agentsFetch };
   const seq = ++_agentsRender;
   const detail = document.getElementById('agents-detail');
   const bar = document.querySelector('#agents-panel .ag-bar');
@@ -280,12 +286,14 @@ async function renderAgentsPanel(fresh = null) {
   bar.hidden = false;
   try {
     const key = await VaultKeys.getKey();
-    const [data, items] = await Promise.all([fresh || Agents.list(), key ? Agents.vaultItems(key) : []]);
+    const asked = fresh ? fresh.seq : ++_agentsFetch;
+    const [data, items] = await Promise.all([fresh ? fresh.data : Agents.list(), key ? Agents.vaultItems(key) : []]);
     await Agents.grantStates(data.agents, items);
     if (seq !== _agentsRender) return;
     // A timer redraw: a form opened during those waits stays as it is.
     const panel = document.getElementById('agents-panel');
     if (fresh && panel && agentsBusy(panel)) return;
+    _agentsShown = Math.max(_agentsShown, asked);
     [_agentsData, _agentsItems] = [data, items];
   } catch (e) {
     if (seq !== _agentsRender) return;
@@ -553,17 +561,19 @@ function renderPendingAgent(detail, a) {
 // device (an add_site request publishes it itself, with the site).
 function adoptBoxHTML(a, grants, { site } = {}) {
   if (a.keyChanged) return `<div class="ag-banner bad ag-adopt"><div class="ag-grow ag-t2"><b>This agent's key changed</b> since you approved it on this device. Revoke it and connect it again.</div></div>`;
-  const rows = grants.map(g => {
+  const rows = grants.map((g, i) => {
     const item = itemById(g.item_id);
     const exp = agentExpiry(g.expires_at);
     const what = [item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
       exp, g.ask_every_time && 'asks every time', g.commands?.length && `only ${g.commands.join(', ')}`].filter(Boolean).join(' · ');
     const waits = !site && (_agentsData.requests || []).find(r => r.tool === 'add_site' && r.agent_id === a.id && r.item_id === g.item_id);
-    const action = waits ? `<button type="button" class="ag-btn sm" data-act="adopt-request" data-req="${esc(waits.id)}">Answer its request</button>`
+    const action = g.duplicate ? ''
+      : waits ? `<button type="button" class="ag-btn sm" data-act="adopt-request" data-req="${esc(waits.id)}">Answer its request</button>`
       : exp === 'expired' ? '<span class="ag-pill bad">Expired</span>'
       : `<button type="button" class="ag-btn sm primary" data-act="adopt"${a.pinned ? '' : ' disabled'} aria-label="${esc(`Allow ${itemTitle(g.item_id)} here`)}">Allow here</button>`;
-    return `<div class="ag-adopt-row" data-item="${esc(g.item_id)}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
-      <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span></span>
+    return `<div class="ag-adopt-row" data-item="${esc(g.item_id)}" data-idx="${i}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
+      <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span>
+        ${g.duplicate ? `<span class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${itemTitle(g.item_id)} twice for ${a.name}, so it can't be allowed here. Remove its access, then add it again.`)}</span>` : ''}</span>
       ${g.stale ? '<span class="ag-pill warn">Copy out of date</span>' : ''}${action}</div>`;
   }).join('');
   const intro = site
@@ -580,19 +590,22 @@ function adoptBoxHTML(a, grants, { site } = {}) {
   </div>`;
 }
 
-function mountAdoptBox(root, a, { publish = true } = {}) {
+// Each "Allow here" is bound to a frozen copy of the grant its row shows,
+// taken as it's drawn: never looked up again by item id.
+function mountAdoptBox(root, a, grants, { publish = true } = {}) {
   const box = root.querySelector('.ag-adopt');
   if (!box) return;
+  const shown = grants.map(g => Object.freeze({ ...structuredClone(g), scope: Object.freeze(structuredClone(g.scope)) }));
   box.querySelector('[data-act=pin]')?.addEventListener('click', () => agentAct(box, () => Agents.pin(a)));
   box.querySelectorAll('[data-act=adopt-request]').forEach(b => b.addEventListener('click', () => goAgents({ kind: 'request', id: b.dataset.req })));
-  box.querySelectorAll('.ag-adopt-row [data-act=adopt]').forEach(b => b.addEventListener('click', () => {
-    const id = b.closest('[data-item]').dataset.item;
-    const g = a.grants.find(x => x.item_id === id);
-    void agentAct(box, async () => {
-      await Agents.adopt(a, g, itemById(id), { publish });
+  box.querySelectorAll('.ag-adopt-row [data-act=adopt]').forEach(b => {
+    const g = shown[Number(b.closest('[data-idx]').dataset.idx)];
+    const item = itemById(g.item_id);
+    b.addEventListener('click', () => void agentAct(box, async () => {
+      await Agents.adopt(a, g, item, { publish });
       if (publish) dropOutdatedNotes();
-    });
-  }));
+    }));
+  });
 }
 
 // A notice saying a copy is out of date (after a save) no longer applies.
@@ -824,7 +837,7 @@ async function renderSiteRequest(detail, r, agent) {
       <button type="button" class="ag-btn primary" data-act="allow" disabled>Add site</button></div>`;
   detail.prepend(backLink('Requests', { kind: 'requests' }));
   const allow = detail.querySelector('[data-act=allow]');
-  if (!here) mountAdoptBox(detail, agent, { publish: false });
+  if (!here) mountAdoptBox(detail, agent, [g], { publish: false });
   // The time left, kept current while the request is on screen.
   const left = detail.querySelector('.ag-left');
   const tick = setInterval(() => {
@@ -1062,7 +1075,7 @@ function renderActiveAgent(detail, a) {
   detail.querySelector('[data-act=menu]').addEventListener('click', e => openAgentMenu(e.currentTarget, a));
   detail.querySelector('[data-act=revoke-stale]')?.addEventListener('click', () => openRevokeDialog(a));
   detail.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
-  mountAdoptBox(detail, a);
+  mountAdoptBox(detail, a, elsewhere);
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
     goAgents({ kind: 'request', id: b.closest('[data-req]').dataset.req, agent: a.id });
   }));
@@ -1323,7 +1336,8 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
     return;
   }
   if (agentsBusy(panel)) return;
-  Agents.list().then(fresh => renderAgentsPanel(fresh), () => {});
+  const seq = ++_agentsFetch;
+  Agents.list().then(data => renderAgentsPanel({ data, seq }), () => {});
 });
 
 // While the Agents view is open, new requests and agents waiting show up on
@@ -1354,15 +1368,20 @@ function countAgentsWaiting(d) {
 async function refreshAgentsView() {
   const panel = document.getElementById('agents-panel');
   if (!panel || panel.style.display === 'none' || document.visibilityState !== 'visible' || !_agentsData) return;
+  // Numbered before it's asked for: a refresh answered after a newer list
+  // (another refresh's, or a render's) was asked for draws nothing.
+  const seq = ++_agentsFetch;
   let fresh;
   try {
     fresh = await Agents.list();
+    if (seq !== _agentsFetch || seq < _agentsShown) return;
     await Agents.grantStates(fresh.agents, _agentsItems);
   } catch { return; }
-  // Checked again: a form may have opened while the list loaded.
+  // Checked again: a newer list, or a form, may have come meanwhile.
+  if (seq !== _agentsFetch || seq < _agentsShown) return;
   if (agentsShape(fresh) === agentsShape(_agentsData) || panel.style.display === 'none') return;
   if (agentsBusy(panel)) { countAgentsWaiting(fresh); return; }
-  renderAgentsPanel(fresh);
+  return renderAgentsPanel({ data: fresh, seq });
 }
 setInterval(refreshAgentsView, 10_000);
 // Back to the popup (a window that lost the focus): at once.
