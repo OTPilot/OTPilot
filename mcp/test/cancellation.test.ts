@@ -122,7 +122,14 @@ describe.skipIf(!browserOk)('the person acting in the visible window while the s
       const send = (body: string, headers: Record<string, string> = {}) => { res.writeHead(200, { 'content-type': 'text/html', ...headers }); res.end(`<!doctype html><html><body>${body}</body></html>`) }
       const path = new URL(req.url || '/', 'http://x').pathname
       if (path === '/stuck') return send('<form onsubmit="event.preventDefault()"><input name="email" type="email" autocomplete="username"><button>Next</button></form><p><a id="other" href="/real">Use your password instead</a></p>')
-      if (path === '/real' && req.method === 'GET') return send('<form method="post" action="/real"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>')
+      // A page drawn in two parts: committed first (no form yet), its form a moment later.
+      if (path === '/real' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.write(`<!doctype html><html><body><p>Loading${' '.repeat(2048)}</p>`)
+        await new Promise(r => setTimeout(r, 1500))
+        res.end('<form method="post" action="/real"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form></body></html>')
+        return
+      }
       if (path === '/real') return new URLSearchParams(data).get('pw') === 'hunter2-secret'
         ? send('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=signed-in; Path=/' })
         : send('wrong')

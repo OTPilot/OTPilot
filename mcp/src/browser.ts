@@ -1643,6 +1643,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // The person is at the page: what it does meanwhile (reloading
         // itself while it waits for them) is no redirect loop.
         resetLoop()
+        // A page the person opened (a click on a link) is read once it has
+        // loaded: half drawn, it would look like nothing is asked any more.
+        await settled(page)
         if (await resumeAuthenticator()) {
           appUntil = 0
           if (intervention) opts.progress?.('intervention', intervention)
