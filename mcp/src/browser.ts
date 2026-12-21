@@ -1698,13 +1698,25 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // Same origin, not the same URL: the app may pushState on load (a new
       // document resets `landing`).
       const sameOrigin = (u: string) => { try { return new URL(u).origin === dest.origin } catch { return false } }
-      const endProvider = providerDomainAt(page.url())
+      // The providers whose domains hold the destination: their own domains
+      // (google.<suffix>, gmail.com, youtube.com, github.com) and the ones
+      // whose cookies the session never carries (gstatic.com).
+      const endProviders = new Set<SsoProvider>([
+        ...[providerDomainAt(page.url())].filter((p): p is SsoProvider => !!p),
+        ...(Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]).filter(([, def]) => def.cookies.test(fh)).map(([id]) => id),
+      ])
+      // The same rule as the extension's siteCheck: never a host that would
+      // make the login a mixed one, or hold two providers.
+      const withHost = [...(item.urls || []), fh]
+      const makesMixed = Vault.mixedProviders(withHost).length > 0
+        || new Set(withHost.map(u => Vault.providerOfPattern(u)).filter(Boolean)).size > 1
       if (landing && !agentChose && (lastHop === 'same' || lastHop === 'other') && dest.protocol === 'https:' && !dest.username && !dest.password && sameOrigin(landing.url)
         && (relation === 'same' || relation === 'other') && sameOrigin(completionUrl)
         // Never a sign-in provider's domain (google.<suffix>, gmail.com,
         // youtube.com, github.com…), unless the sign-in started on that
         // provider's own sign-in (a direct Google login).
-        && !(endProvider && !(SSO_PROVIDERS[endProvider].hosts as readonly string[]).includes(startHost))) {
+        && ![...endProviders].some(p => !(SSO_PROVIDERS[p].hosts as readonly string[]).includes(startHost))
+        && !makesMixed) {
         const proposed = sessionPolicy(state as StorageState, item.urls, new Set([...visitedHosts, fh]),
           new Set([...visitedOrigins, dest.origin]), startHost, fh, h => h === fh || coversHost(h))
         if (!proposed.refused) addSite = { from: startHost, host: fh, same: relation === 'same', state: proposed.state }

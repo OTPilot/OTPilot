@@ -1032,6 +1032,28 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect((await next).structuredContent.status).not.toBe('busy')
   })
 
+  it('a site request that answers after its check ended still waits on the user, past 90 s without checks', async () => {
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, site: b => b.check_only ? undefined : held.then(() => { asked.push(b); return { body: { id: 'request' } } }) }) })
+    const { login_id } = (await redirected(t)).structuredContent
+    // The check bringing the reason ends (cancelled) before the request is created.
+    const abort = new AbortController()
+    const check = t.call('check_browser_login', { login_id, reason: 'Read it' }, abort.signal).catch(e => e)
+    await t.flush()
+    abort.abort(); await check; await t.flush()
+    release()
+    await t.until(() => asked.length === 1, 'request sent')
+    await t.flush()
+    // Nobody checks for longer than 90 s: the user may still be deciding.
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+    const r = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    expect((await r).structuredContent).toMatchObject({ status: 'pending' })
+    expect(t.files()).toEqual([])
+  })
+
   it('a passing failure of the poll is retried; a request no longer waited for is withdrawn', async () => {
     const deleted: string[] = []
     let polls = 0
@@ -1098,7 +1120,11 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     let done = await check
     if (outcome === 'expired') {
       expect(done.structuredContent.status).toBe('pending')
-      // Waiting on the user: no 90 s idle limit, only the original 10 minutes.
+      // Waiting on the user: no 90 s idle limit (nobody checks meanwhile), only the original 10 minutes.
+      await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+      const still = t.call('check_browser_login', { login_id })
+      await t.flush(); await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+      expect((await still).structuredContent).toMatchObject({ status: 'pending' })
       await vi.advanceTimersByTimeAsync(jobTimes.capMs)
       done = await t.call('check_browser_login', { login_id })
       expect(done.content[0].text).toMatch(/didn't approve adding workspace\.example/)

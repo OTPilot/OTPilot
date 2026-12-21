@@ -136,6 +136,53 @@ test('add site: only a whole domain gets the subdomains warning; a failure after
   expect(out.urls).toEqual(['bank.example', 'app.bankmail.example']);
 });
 
+test('add site: a second provider or an already mixed login is refused, each with its own reason', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const items = await Agents.vaultItems(key);
+    const ask = (item, from, query) => Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query, reason: 'r' }), { site_from: from, site_base_revision: 1 });
+    const github = items.find(i => i.title === 'GitHub'), bank = items.find(i => i.title === 'Bank');
+    // GitHub (a provider) plus Google: two providers, no other site.
+    const second = await Agents.siteCheck(ask(github, 'github.com', 'accounts.google.com'), key);
+    // Bank already lists Google's sign-in beside its site.
+    await VaultAccounts.changeItem(bank.id, key, it => ({ ...it, urls: [...it.urls, 'accounts.google.com'] }));
+    const already = await Agents.siteCheck(ask(bank, 'bank.example', 'app.bankmail.example'), key);
+    return { second: [second.ok, second.why], already: [already.ok, already.why] };
+  });
+  expect(out.second).toEqual([false, expect.stringMatching(/^Adding accounts\.google\.com would mix GitHub with GitHub and Google/)]);
+  expect(out.already).toEqual([false, expect.stringMatching(/^Bank already mixes its sites with Google\. Separate it/)]);
+});
+
+test('add site: when answering the agent fails after the login was written, the popup shows and syncs it', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  await page.evaluate(async () => {
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const req = Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query: 'app.bankmail.example', reason: 'Statements' }),
+      { site_from: 'bank.example', site_base_revision: g.revision });
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => path === `/agents/requests/${req.id}` && opts?.method === 'POST'
+      ? { status: 400, ok: false, json: async () => ({ error: 'this request has expired' }) } : api(path, opts);
+    window.__calls = [];
+    const stamp = stampLocalChange, sync = silentPullSync;
+    window.stampLocalChange = async () => { __calls.push('stamp'); return stamp(); };
+    window.silentPullSync = async () => { __calls.push('sync'); return sync(); };
+  });
+  await page.click('#nav-agents'); await page.click('.ag-tab[data-tab=requests]');
+  await page.click('#agents-detail .ag-row[data-kind=request]');
+  const detail = page.locator('#agents-detail');
+  await detail.getByRole('button', { name: 'Add site', exact: true }).click();
+  await expect(detail.locator('.ag-err')).toContainText('app.bankmail.example was added to Bank');
+  expect(await page.evaluate(() => __calls)).toEqual(['stamp', 'sync']);
+  // The popup's own list was reloaded from the vault: it has the site.
+  expect(await page.evaluate(() => accounts.find(a => a.name === 'Bank').urls)).toContain('app.bankmail.example');
+});
+
 test('add site writes nothing for a sign-in that already ended', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   const out = await page.evaluate(async () => {

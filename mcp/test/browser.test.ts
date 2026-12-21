@@ -1495,7 +1495,7 @@ describe('browser_login', () => {
     const port = (fixture.address() as { port: number }).port
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
-      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.github.io 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.gmail.com 127.0.0.1, MAP *.google.de 127.0.0.1'] })
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.github.io 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.gmail.com 127.0.0.1, MAP *.google.de 127.0.0.1, MAP *.gstatic.com 127.0.0.1, MAP github.com 127.0.0.1'] })
       const newContext = browser.newContext.bind(browser)
       vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
       return browser
@@ -1526,7 +1526,7 @@ describe('browser_login', () => {
           }
           via = 'http'
           // A sign-in provider's domain (gmail.com, google.<suffix>) is never offered.
-          for (const provider of ['www.gmail.com', 'www.google.de']) {
+          for (const provider of ['www.gmail.com', 'www.google.de', 'www.gstatic.com']) {
             target = `https://${provider}:${port}/home`
             const r = await browserLogin(item, {})
             expect(r.why, provider).toBe('export_refused'); expect(r.addSite, provider).toBeUndefined()
@@ -1548,7 +1548,12 @@ describe('browser_login', () => {
           target = `https://myaccount.google.com:${port}/home`
           expect((await browserLogin(loginItem({ urls: [google], totp: null }), {})).addSite)
             .toMatchObject({ host: 'myaccount.google.com', from: 'accounts.google.com', same: true })
+          // ... but not for a login that would hold two providers (it lists github.com too).
+          expect((await browserLogin(loginItem({ urls: [google, 'github.com'], totp: null }), {})).addSite).toBeUndefined()
           target = `https://${dest}:${port}/home`
+          // Never for a login already mixed (its site beside a provider's sign-in).
+          const mixedLogin = await browserLogin({ ...item, urls: [start, 'accounts.google.com'] }, {})
+          expect(mixedLogin.why).toBe('export_refused'); expect(mixedLogin.addSite).toBeUndefined()
         }
       }
     } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }

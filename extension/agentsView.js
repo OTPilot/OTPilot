@@ -84,6 +84,8 @@ function durationToIso(v) {
 // The agent's error, said plainly (the Free limit, mostly).
 function agentError(e) {
   const msg = e?.body?.error || e?.message || '';
+  // The site was added before the request failed: that's what the user must read.
+  if (e?.siteAdded) return msg;
   if (/free plan limit/.test(msg)) return 'The free plan allows one connected agent. Disconnect it first, or upgrade to Personal.';
   if (e?.status === 404) return 'This is no longer there. It may have expired, or been answered elsewhere.';
   if (/expired/.test(msg)) return 'This request has expired. Ask the agent to try again.';
@@ -730,9 +732,15 @@ async function renderSiteRequest(detail, r, agent) {
   detail.prepend(backLink('Requests', { kind: 'requests' }));
   const allow = detail.querySelector('[data-act=allow]');
   detail.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(detail, () => Agents.decide(r, 'deny')));
+  // An own login written: stamped, shown and synced, also when answering the agent failed afterwards.
+  const written = async () => { await stampLocalChange(); await reloadFromVault(await VaultKeys.getKey()); void silentPullSync(); };
   allow.addEventListener('click', () => agentAct(detail, async () => {
-    const item = await Agents.addSite(agent, r);
-    if (!item._shared) { await stampLocalChange(); await reloadFromVault(await VaultKeys.getKey()); void silentPullSync(); }
+    let item;
+    try { item = await Agents.addSite(agent, r); } catch (e) {
+      if (e.siteAdded && !e.shared) await written().catch(() => {});
+      throw e;
+    }
+    if (!item._shared) await written();
   }));
   const facts = detail.querySelector('.ag-site-facts');
   let check;

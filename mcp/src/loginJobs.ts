@@ -155,6 +155,9 @@ export class LoginJob<A, R> {
     })
   }
 
+  /** Its expiry clock again, after something it depends on changed (a site request sent). */
+  reschedule(): void { this.owner.schedule(this) }
+
   /** True once: whoever records this sign-in's outcome in the activity log (never twice). */
   claimReport(): boolean {
     if (this.reported) return false
@@ -383,14 +386,14 @@ export class LoginJobs<A, R> {
    * idleMs between checks until the agent gave its reason, then nothing but
    * the original safety cap while the user decides (nothing is saved meanwhile).
    */
-  private schedule(job: LoginJob<A, R>) {
+  schedule(job: LoginJob<A, R>) {
     clearTimeout(job.timer)
     job.timer = undefined
     if (job.waiters > 0 || job.site?.requested) return
     const ms = job.state === 'running' ? jobTimes.idleMs : job.state === 'ready' ? jobTimes.readyMs : 0
     if (!ms) return
     job.timer = setTimeout(() => {
-      if (job.waiters > 0 || job.site?.requested) return
+      if (job.waiters > 0) return
       this.expire(job)
     }, ms)
     job.timer.unref?.()

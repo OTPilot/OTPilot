@@ -1594,8 +1594,11 @@ struct SiteRequestBody {
 /// view: never the client's word): `Some(true)` same registrable domain,
 /// `Some(false)` another site, `None` a public suffix or another customer of
 /// the same shared host (a private-section suffix: a.github.io → b.github.io),
-/// never a site to add. The extension decides again (with its SHARED_HOSTING
-/// floor) before anything is written.
+/// never a site to add. Only the Public Suffix List: the extension's
+/// SHARED_HOSTING floor (wordpress.com, glitch.me… not in the list) isn't
+/// here, so for those `site_same` may say true. It is informative only: the
+/// extension (siteRelation.js, with that floor) decides before anything is
+/// written, and never reads it.
 fn site_relation(from: &str, host: &str) -> Option<bool> {
     let (a, b) = (psl::domain_str(from)?, psl::domain_str(host)?);
     if a == b {

@@ -591,6 +591,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           requestId = req.id
           prompt.requested = true
           job.site = prompt; job.progress('approval'); job.notify()
+          // Waiting on the user now: the 90 s between checks no longer applies (a timer set meanwhile goes).
+          job.reschedule()
           // Even an immediate approval is delivered by a check, never the starting call.
           await job.until(() => job.delivered)
           while (withinCap()) {

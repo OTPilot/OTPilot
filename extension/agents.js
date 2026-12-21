@@ -362,10 +362,21 @@ const Agents = (() => {
     if (!item || item.type !== 'login') return { ...out, ok: false, why: 'This login is no longer in your vault.' };
     if (!Vault.loginCoversHost(item.urls || [], from)) return { ...out, item, ok: false, why: `${item.title || 'This login'} no longer covers ${from}.` };
     // Never a host that would mix the login's site with a sign-in provider
-    // (accounts.google.com, gmail.com, github.com beside acme.com): its
-    // credentials would be offered on the provider's domain.
-    const mixed = Vault.mixedProviders([...(item.urls || []), host]);
-    if (mixed.length) return { ...out, item, ok: false, why: `Adding ${host} would mix ${item.title || 'this login'} with ${mixed.map(m => m.name).join(' and ')}. Keep ${mixed.map(m => m.name).join(' and ')} in its own login.` };
+    // (accounts.google.com, gmail.com, github.com beside acme.com), or give it
+    // a second provider: its credentials would be offered on the provider's
+    // domain. A login already mixed is separated first.
+    const title = item.title || 'This login';
+    const providersOf = urls => [...new Set(urls.map(u => Vault.providerOfPattern(u)).filter(Boolean))]
+      .map(p => Vault.SIGN_IN_PROVIDERS[p]?.name || p);
+    const before = item.urls || [];
+    if (Vault.mixedProviders(before).length || providersOf(before).length > 1) {
+      return { ...out, item, ok: false, why: `${title} already mixes its sites with ${providersOf(before).join(' and ')}. Separate it in Vault (Separate…) before adding sites to it.` };
+    }
+    const after = [...before, host];
+    if (Vault.mixedProviders(after).length || providersOf(after).length > 1) {
+      const names = providersOf(after).join(' and ');
+      return { ...out, item, ok: false, why: `Adding ${host} would mix ${title} with ${names}. Keep ${names} in its own login.` };
+    }
     const where = await editTarget(item);
     if (!where) return { ...out, item, ok: false, why: `${item.title || 'This login'} is shared with you to view only: ask its owner to add ${host}.` };
     return { ...out, item, where, ok: true };
@@ -444,7 +455,7 @@ const Agents = (() => {
         const written = await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
         await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) });
       } catch (e) {
-        throw Object.assign(new Error(`${check.host} was added to ${item.title || 'the login'}, but the agent's request ended before OTPilot could answer it (${e.message || 'no answer'}), so the agent got no session. It can sign in again; remove the site from the login if you don't want it.`), { siteAdded: true });
+        throw Object.assign(new Error(`${check.host} was added to ${item.title || 'the login'}, but the agent's request ended before OTPilot could answer it (${e.message || 'no answer'}), so the agent got no session. It can sign in again; remove the site from the login if you don't want it.`), { siteAdded: true, shared: !!item._shared });
       }
       return item;
     });
