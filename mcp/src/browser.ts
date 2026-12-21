@@ -907,7 +907,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (!nav(r)) return
       landing = undefined
       const previous = r.redirectedFrom()
-      if (previous && covers(previous.url()) && visitedHosts.has(new URL(previous.url()).hostname) && response.ok())
+      // From a page in this login's own role (accountAt): never a provider's
+      // domain the login lists beside its site, nor the provider's sign-in.
+      if (previous && accountAt(previous.url()) === item && visitedHosts.has(new URL(previous.url()).hostname) && response.ok())
         landing = { url: r.url(), from: new URL(previous.url()).hostname }
     })
     page.on('request', r => {
@@ -1696,9 +1698,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // Same origin, not the same URL: the app may pushState on load (a new
       // document resets `landing`).
       const sameOrigin = (u: string) => { try { return new URL(u).origin === dest.origin } catch { return false } }
+      const endProvider = providerDomainAt(page.url())
       if (landing && !agentChose && (lastHop === 'same' || lastHop === 'other') && dest.protocol === 'https:' && !dest.username && !dest.password && sameOrigin(landing.url)
         && (relation === 'same' || relation === 'other') && sameOrigin(completionUrl)
-        && !Object.values(SSO_PROVIDERS).some(def => def.cookies.test(fh) && !(def.hosts as readonly string[]).includes(startHost))) {
+        // Never a sign-in provider's domain (google.<suffix>, gmail.com,
+        // youtube.com, github.com…), unless the sign-in started on that
+        // provider's own sign-in (a direct Google login).
+        && !(endProvider && !(SSO_PROVIDERS[endProvider].hosts as readonly string[]).includes(startHost))) {
         const proposed = sessionPolicy(state as StorageState, item.urls, new Set([...visitedHosts, fh]),
           new Set([...visitedOrigins, dest.origin]), startHost, fh, h => h === fh || coversHost(h))
         if (!proposed.refused) addSite = { from: startHost, host: fh, same: relation === 'same', state: proposed.state }

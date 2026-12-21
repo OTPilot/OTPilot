@@ -117,15 +117,21 @@ test('add site: only a whole domain gets the subdomains warning; a failure after
     const ask = query => Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query, reason: 'Statements' }),
       { site_from: 'bank.example', site_base_revision: g.revision });
     const wide = await Promise.all(['www.bank-online.example', 'app.bankmail.example'].map(async q => (await Agents.siteCheck(ask(q), key)).wholeSite));
+    const checks = await Promise.all(['mail.google.com', 'www.gmail.com', 'www.google.de', 'app.bankmail.example'].map(async q => Agents.siteCheck(ask(q), key)));
+    const mixed = checks.map(c => c.ok);
+    const mixedWhy = checks[0].why;
     // The request ends between writing the login and answering it.
     const req = ask('app.bankmail.example');
     const api = CloudSync.api;
     CloudSync.api = async (path, opts) => path === `/agents/requests/${req.id}` ? { status: 400, ok: false, json: async () => ({ error: 'this request has expired' }) } : api(path, opts);
     const err = await Agents.addSite(agent, req).then(() => null, e => e.message);
     const urls = (await Agents.vaultItems(key)).find(i => i.id === item.id).urls;
-    return { wide, err, urls };
+    return { wide, err, urls, mixed, mixedWhy };
   });
   expect(out.wide).toEqual([true, false]);
+  // A host that would make the login a mixed one (its site beside a sign-in provider) is refused.
+  expect(out.mixed).toEqual([false, false, false, true]);
+  expect(out.mixedWhy).toMatch(/would mix Bank with Google/);
   expect(out.err).toMatch(/^app\.bankmail\.example was added to Bank, but the agent's request ended/);
   expect(out.urls).toEqual(['bank.example', 'app.bankmail.example']);
 });

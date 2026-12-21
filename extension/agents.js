@@ -361,6 +361,11 @@ const Agents = (() => {
     const item = (await vaultItems(key)).find(i => i.id === request.item_id);
     if (!item || item.type !== 'login') return { ...out, ok: false, why: 'This login is no longer in your vault.' };
     if (!Vault.loginCoversHost(item.urls || [], from)) return { ...out, item, ok: false, why: `${item.title || 'This login'} no longer covers ${from}.` };
+    // Never a host that would mix the login's site with a sign-in provider
+    // (accounts.google.com, gmail.com, github.com beside acme.com): its
+    // credentials would be offered on the provider's domain.
+    const mixed = Vault.mixedProviders([...(item.urls || []), host]);
+    if (mixed.length) return { ...out, item, ok: false, why: `Adding ${host} would mix ${item.title || 'this login'} with ${mixed.map(m => m.name).join(' and ')}. Keep ${mixed.map(m => m.name).join(' and ')} in its own login.` };
     const where = await editTarget(item);
     if (!where) return { ...out, item, ok: false, why: `${item.title || 'This login'} is shared with you to view only: ask its owner to add ${host}.` };
     return { ...out, item, where, ok: true };

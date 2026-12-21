@@ -1470,8 +1470,13 @@ describe('browser_login', () => {
     let target: string
     // How the signed-in page reaches the destination: an HTTP redirect, or the page itself (not proof).
     let via: 'http' | 'script' | 'link' | 'meta' = 'http'
+    // A page in between (another host): it posts itself, and that POST redirects to the destination.
+    let hop: string | undefined
     const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
       const path = new URL(req.url!, 'https://x').pathname
+      if (path === '/login' && req.method === 'POST' && hop) { res.writeHead(303, { location: hop }); res.end(); return }
+      if (path === '/hop' && req.method === 'POST') { res.writeHead(303, { location: target }); res.end(); return }
+      if (path === '/hop') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(page('<form method="post" action="/hop"></form><script>document.forms[0].submit()</script>')); return }
       if (path === '/login' && req.method === 'POST' && via === 'http') { res.writeHead(303, { location: target }); res.end(); return }
       if (path === '/login' && req.method === 'POST') {
         const to = JSON.stringify(target)
@@ -1490,7 +1495,7 @@ describe('browser_login', () => {
     const port = (fixture.address() as { port: number }).port
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
-      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.github.io 127.0.0.1'] })
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.github.io 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.gmail.com 127.0.0.1, MAP *.google.de 127.0.0.1'] })
       const newContext = browser.newContext.bind(browser)
       vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
       return browser
@@ -1520,6 +1525,30 @@ describe('browser_login', () => {
             expect(r.why, how).toBe('export_refused'); expect(r.addSite, how).toBeUndefined()
           }
           via = 'http'
+          // A sign-in provider's domain (gmail.com, google.<suffix>) is never offered.
+          for (const provider of ['www.gmail.com', 'www.google.de']) {
+            target = `https://${provider}:${port}/home`
+            const r = await browserLogin(item, {})
+            expect(r.why, provider).toBe('export_refused'); expect(r.addSite, provider).toBeUndefined()
+          }
+          target = `https://${dest}:${port}/home`
+          // Redirected from a page in between: offered when that page is this
+          // login's own (a site it covers), never from a provider's domain the
+          // login lists beside its site (a mixed login: not its role there).
+          for (const [between, offered] of [['hop.fixture.test', true], ['mail.google.com', false]] as const) {
+            hop = `https://${between}:${port}/hop`
+            const r = await browserLogin({ ...item, urls: [start, between] }, {})
+            expect(r.why, between).toBe('export_refused')
+            if (offered) expect(r.addSite, between).toMatchObject({ host: dest })
+            else expect(r.addSite, between).toBeUndefined()
+          }
+          hop = undefined
+          // A direct sign-in on the provider (accounts.google.com → myaccount.google.com) is offered.
+          const google = `https://accounts.google.com:${port}/login`
+          target = `https://myaccount.google.com:${port}/home`
+          expect((await browserLogin(loginItem({ urls: [google], totp: null }), {})).addSite)
+            .toMatchObject({ host: 'myaccount.google.com', from: 'accounts.google.com', same: true })
+          target = `https://${dest}:${port}/home`
         }
       }
     } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
