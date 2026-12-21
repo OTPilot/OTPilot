@@ -9,7 +9,7 @@ import { humanSuggestion, netFailure, stillNote, unreachableNote, type HumanStep
 export type { LoginWhy } from './loginFeedback.js'
 export { NoSessionDir, sessionDir } from './sessionFiles.js'
 import { sessionPolicy, type StorageState } from './sessionPolicy.js'
-import type { Browser, Page, Locator } from 'playwright-core'
+import type { Browser, ElementHandle, Page, Locator } from 'playwright-core'
 import { Vault, generateTOTP, type VaultItem } from './extension.js'
 
 export type LoginResult = {
@@ -245,8 +245,14 @@ async function moveOn(page: Page, field: Locator, next: string | null, ms = subm
  * pasted value. One box per digit gets each digit in its own box, whether or
  * not the page moves the focus; Enter only goes in if nothing happened.
  */
-async function typeCode(page: Page, field: Locator, code: string, navigations: () => number) {
+async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, stillOurs: (h: ElementHandle) => Promise<boolean>) {
   const before = navigations()
+  // Each key goes to an element of the page that was checked: a page that
+  // changed meanwhile (another document) detaches it, and nothing is typed.
+  const keyInto = async (h: ElementHandle | null, key: string) => {
+    if (!h || !(await stillOurs(h))) throw new RoleChanged()
+    await h.type(key, { delay: 60 })
+  }
   // The boxes from this one on, in page order, only the ones showing (the
   // same list the digits go into).
   const boxes = await field.evaluate(el => {
@@ -257,14 +263,12 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   }).catch(() => null)
   if (boxes && boxes.length >= code.length) {
     const all = page.locator('input[maxlength="1"]')
-    for (let i = 0; i < code.length; i++) {
-      const box = all.nth(boxes[i])
-      if (!(await box.evaluate(el => el === document.activeElement).catch(() => false))) await box.focus().catch(() => {})
-      await page.keyboard.type(code[i], { delay: 60 })
-    }
+    for (let i = 0; i < code.length; i++) await keyInto(await all.nth(boxes[i]).elementHandle({ timeout: 2000 }).catch(() => null), code[i])
   } else {
-    await field.fill('')
-    await field.pressSequentially(code, { delay: 60 })
+    const h = await field.elementHandle({ timeout: 2000 }).catch(() => null)
+    if (!h || !(await stillOurs(h))) throw new RoleChanged()
+    await h.fill('')
+    for (const c of code) await keyInto(h, c)
   }
   // Enter only if the page didn't take the code on the last digit (a field
   // gone, a new page): never a second submit.
@@ -277,8 +281,14 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
     if (await moveOn(page, field, null, 200)) return
   }
   if (navigations() > before) return
-  await page.keyboard.press('Enter').catch(() => {})
+  const h = await field.elementHandle({ timeout: 1000 }).catch(() => null)
+  if (h && (await stillOurs(h))) await h.press('Enter').catch(() => {})
 }
+
+/** The page changed role (another site, or another document) between OTPilot's check and a fill: nothing goes in. */
+export class RoleChanged extends Error { constructor() { super('The page changed before OTPilot filled it.'); this.name = 'RoleChanged' } }
+/** The sign-in kept sending the browser around the same pages. */
+export class RedirectLoop extends Error { constructor() { super('The sign-in kept redirecting.'); this.name = 'RedirectLoop' } }
 
 /** A bot check (Cloudflare, reCAPTCHA, hCaptcha…) standing in front of the page. */
 const botCheck = (page: Page) => page.evaluate(() =>
@@ -380,6 +390,23 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
 async function clickOption(page: Page, re: RegExp, not: RegExp | null, notFull: RegExp | null = null): Promise<boolean> {
   if (!(await findOption(page, re, not, true, notFull))) return false
   return page.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
+}
+
+/**
+ * After "Try another way": waits (up to 5 s) for the list of methods to show
+ * an authenticator choice, a code field, or another page to finish loading.
+ * Never clicks anything.
+ */
+export const methodsWait = { ms: 5_000 }
+async function methodsShown(page: Page): Promise<boolean> {
+  const url = page.url()
+  const until = Date.now() + methodsWait.ms
+  while (Date.now() < until) {
+    if (page.url() !== url) await page.waitForLoadState('domcontentloaded', { timeout: 5_000 }).catch(() => {})
+    if ((await findOption(page, APP_OPTION, NOT_APP)) || (await codeField(page).catch(() => null))) return true
+    await page.waitForTimeout(150)
+  }
+  return false
 }
 
 // One click per iteration. After opening options, the caller rechecks the
@@ -526,11 +553,45 @@ const LOGIN_LINK = /^(log ?in|sign ?in|login|signin|log ?in to [^\n]{1,30}|sign 
  * for a workspace login (Cloudflare Access: "Google Workspace ・ GSuite"; "GitHub Enterprise").
  */
 export const SSO_PROVIDERS = {
-  google: { name: 'Google', hosts: ['accounts.google.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google( workspace)?\b|^google( workspace)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i },
-  github: { name: 'GitHub', hosts: ['github.com'], cookies: /(^|\.)github\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) github( enterprise)?\b|^github( enterprise)?$/i },
+  google: { name: 'Google', hosts: ['accounts.google.com'], domains: ['google.com', 'gmail.com', 'youtube.com'], cookies: /(^|\.)google\.[a-z.]+$|(^|\.)youtube\.com$|(^|\.)gstatic\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) google( workspace)?\b|^google( workspace)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i },
+  github: { name: 'GitHub', hosts: ['github.com'], domains: ['github.com'], cookies: /(^|\.)github\.com$/, button: /(continue|sign ?in|log ?in|sign ?up) (with|using|via) github( enterprise)?\b|^github( enterprise)?$/i },
 } as const
 export type SsoProvider = keyof typeof SSO_PROVIDERS
 export type SsoAccount = { provider: SsoProvider; item: VaultItem }
+
+/**
+ * The provider whose sign-in page this is: its host exactly one of the
+ * provider's sign-in hosts, over HTTPS. Never a look-alike
+ * (accounts.google.com.example, accounts-google.com, a subdomain of it).
+ */
+export function providerAt(url: string): SsoProvider | null {
+  let u: URL
+  try { u = new URL(url) } catch { return null }
+  if (u.protocol !== 'https:' || u.username || u.password) return null
+  const host = u.hostname.toLowerCase()
+  for (const [id, def] of Object.entries(SSO_PROVIDERS) as [SsoProvider, (typeof SSO_PROVIDERS)[SsoProvider]][]) {
+    if ((def.hosts as readonly string[]).includes(host)) return id
+  }
+  return null
+}
+
+/**
+ * A sign-in that reached a provider's page where none of the accounts it
+ * holds may sign in: what the user changes in OTPilot. `allowed`: the login
+ * signs in with that provider (no provider account came with it).
+ */
+export function providerNote(p: SsoProvider, allowed: boolean): string {
+  const name = SSO_PROVIDERS[p].name
+  return allowed
+    ? `This login signs in with ${name}, but this agent has no ${name} login it may use. Ask the user to give this agent access to their ${name} login in OTPilot (Agents → this agent → + Add account), then try again. Nothing was filled on ${name}.`
+    : `The site sent the sign-in to ${name}, and this login doesn't sign in there. Ask the user, in OTPilot, to allow "Sign in with ${name}" in this agent's access to this login (More options) and to give it their ${name} login, then try again. Nothing was filled on ${name}.`
+}
+
+/** Test seam: runs after a field's page was checked and before it is filled (never set outside tests). */
+export const fillHooks: { beforeFill?: (page: Page) => Promise<void> } = {}
+
+/** How many times a page may come back, and how many pages may go by, before it is a redirect loop. */
+export const loopLimits = { sameUrl: 4, pages: 40 }
 
 const loopback = (hostname: string) => /^(localhost|127(\.\d+){3}|\[::1\])$/i.test(hostname) || /\.localhost$/i.test(hostname)
 
@@ -556,7 +617,10 @@ const HUMAN_MS = 35_000
  * Nothing is written here. Headless by default. An explicitly visible call
  * can pause for the person, never retry.
  */
-type BrowserOptions = { url?: string; show?: boolean | 'auto'; sso?: SsoAccount[]; npmRecovery?: () => Promise<string | null>; signal?: AbortSignal; progress?: LoginProgress }
+type BrowserOptions = { url?: string; show?: boolean | 'auto'; sso?: SsoAccount[]
+  /** Providers this login signs in with (its grant's scope.sso), even when no provider account came with it. */
+  ssoAllowed?: SsoProvider[]
+  npmRecovery?: () => Promise<string | null>; signal?: AbortSignal; progress?: LoginProgress }
 
 export async function browserLogin(item: VaultItem, opts: BrowserOptions): Promise<LoginResult> {
   if (opts.signal?.aborted) return cancelled(item.urls[0] ?? '')
@@ -600,9 +664,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   const calls = new Set<import('playwright-core').Request>()
   // The last submit gave up while the site was still working on it.
   const wait: { slow?: boolean } = {}
+  let looping = false
+  let loopSeen: () => void = () => {}
+  const loopDetected = new Promise<void>(r => { loopSeen = r })
   const settled = async (page: Page) => {
     const until = Date.now() + 20_000
-    while (navs > 0 && Date.now() < until) await page.waitForTimeout(100)
+    while (navs > 0 && Date.now() < until && !looping) await page.waitForTimeout(100)
+    if (looping) throw new RedirectLoop()
     await page.waitForLoadState('load', { timeout: 10_000 }).catch(() => {})
   }
   const submitted = async (page: Page, field: Locator, next: string | null) => {
@@ -622,19 +690,62 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     } catch { return false }
   }
   const covers = (url: string) => coveredBy(item, url)
-  // "Sign in with Google / GitHub", once clicked: the provider's account fills
-  // only on the provider's own sign-in host, and only if it covers it too.
+  // "Sign in with Google / GitHub", once clicked (or once the site sent the
+  // browser there itself): the provider's account fills only on the
+  // provider's own sign-in host, and only if it covers it too.
   let ssoUsed: SsoAccount | null = null
-  const ssoCovers = (url: string) => {
-    if (!ssoUsed) return false
-    try {
-      const host = new URL(url).hostname
-      return (SSO_PROVIDERS[ssoUsed.provider].hosts as readonly string[]).includes(host) && coveredBy(ssoUsed.item, url)
-    } catch { return false }
+  const ssoCovers = (url: string) => !!ssoUsed && providerAt(url) === ssoUsed.provider && coveredBy(ssoUsed.item, url)
+  // A login that signs in with this provider (the user allowed it for this
+  // agent): its own credentials never go to the provider's sign-in page,
+  // even while its saved sites still list it.
+  const ssoAllowed = new Set<SsoProvider>([...(opts.ssoAllowed || []), ...(opts.sso || []).map(s => s.provider)])
+  // Each page's role, by its origin: the site (this login's credentials) or
+  // the provider (the provider's account). Never anything elsewhere. A login
+  // that still lists the provider among its sites, and doesn't sign in with
+  // it, keeps filling there as before.
+  const accountAt = (url: string): VaultItem | null => {
+    const p = providerAt(url)
+    if (p && ssoCovers(url)) return ssoUsed!.item
+    if (p && ssoAllowed.has(p)) return null
+    return covers(url) ? item : null
   }
-  // Whose credentials a page may get: the site's account on its sites, the
-  // provider's on the provider's sign-in. Never anything elsewhere.
-  const accountAt = (url: string): VaultItem | null => covers(url) ? item : ssoCovers(url) ? ssoUsed!.item : null
+  // The provider's sign-in this sign-in reached by itself (a redirect: the
+  // site, or a gateway in front of it, sends the browser there) is the one
+  // the user allowed: its account takes over there, as after a click.
+  const adoptProvider = (url: string): boolean => {
+    if (ssoUsed) return false
+    const p = providerAt(url)
+    const sso = p ? (opts.sso || []).find(s => s.provider === p) : undefined
+    if (!sso || !coveredBy(sso.item, url)) return false
+    ssoUsed = sso
+    debug(`signing in with ${sso.provider} (redirected there)`)
+    opts.progress?.('provider')
+    return true
+  }
+  // Right before a value goes in: the page still has the role it was given
+  // (its origin is still `acct`'s), and the field is still in that document.
+  // The element handle is bound to the document: a navigation after this
+  // check detaches it and the fill fails instead of reaching another page.
+  const stillFor = (pg: Page, acct: VaultItem) => async (h: ElementHandle): Promise<boolean> => {
+    if (looping) throw new RedirectLoop()
+    const url = pg.url()
+    if (accountAt(url) !== acct) return false
+    let origin: string
+    try { origin = new URL(url).origin } catch { return false }
+    return h.evaluate((el, o) => el.isConnected && location.origin === o, origin).catch(() => false)
+  }
+  const fillAs = async (pg: Page, field: Locator, acct: VaultItem, value: string, enter = false) => {
+    const h = await field.elementHandle({ timeout: 2000 }).catch(() => null)
+    if (!h || !(await stillFor(pg, acct)(h))) throw new RoleChanged()
+    await fillHooks.beforeFill?.(pg)
+    try {
+      await h.fill(value)
+      if (enter) await h.press('Enter')
+    } catch (e) {
+      if (!(await stillFor(pg, acct)(h))) throw new RoleChanged()
+      throw e
+    }
+  }
   const input = opts.url ?? item.urls[0]
   if (!input) throw new Error('This login has no website saved, so OTPilot does not know where to sign in.')
   let start: string
@@ -696,7 +807,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     })
     const nav = (r: import('playwright-core').Request) => r.isNavigationRequest() && r.frame() === page.mainFrame()
     const call = (r: import('playwright-core').Request) => ['fetch', 'xhr'].includes(r.resourceType())
+    // Redirect loops: the same page coming back again and again, or no end
+    // to the pages. Counted per main-frame navigation request.
+    const seenPages = new Map<string, number>()
+    let pagesSeen = 0
     page.on('request', r => {
+      if (nav(r)) {
+        // The whole address (never logged): a step that only changes its query is another page.
+        const at = r.url()
+        const n = (seenPages.get(at) ?? 0) + 1
+        seenPages.set(at, n)
+        if (n > loopLimits.sameUrl || ++pagesSeen > loopLimits.pages) { looping = true; loopSeen() }
+      }
       if (nav(r)) { navs++; navsStarted++; debug('navigation started') }
       if (call(r)) calls.add(r)
     })
@@ -707,8 +829,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     page.on('requestfinished', answered)
     page.on('requestfailed', answered)
     try {
-      await page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+      // A page that never loads because it keeps redirecting ends here too.
+      await Promise.race([page.goto(start, { waitUntil: 'domcontentloaded', timeout: 30_000 }), loopDetected.then(() => { throw new RedirectLoop() })])
     } catch (e) {
+      if (e instanceof RedirectLoop || looping) throw new RedirectLoop()
       // The site couldn't be reached (refused, unknown name, TLS…): said with the address tried.
       const net = netFailure(e)
       if (net) return { status: 'needs_user', url: bare(start), title: '', why: 'no_answer', still: 'site_unreachable', note: unreachableNote(bare(start), net, loopback(new URL(start).hostname)) }
@@ -817,8 +941,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       return false
     }
     const drive = async () => { for (let step = 0; step < 12; step++) {
-      const acct = accountAt(page.url())
+      if (looping) throw new RedirectLoop()
+      let acct = accountAt(page.url())
+      // The site sent the browser to the provider it signs in with: its account takes over there.
+      if (!acct && adoptProvider(page.url())) { ssoClicked = true; acct = accountAt(page.url()) }
       if (!acct) {
+        const p = providerAt(page.url())
+        if (p) {
+          // At a provider's sign-in nobody may fill: say what to change, not just that it stopped.
+          why = 'sso_step'
+          note = providerNote(p, ssoAllowed.has(p))
+          break
+        }
         if (!filledSomething && !ssoClicked) throw new Error('The site redirected outside the login’s saved sites. Nothing was filled.')
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
@@ -901,7 +1035,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           debug(`switchToApp: selected ${changed} at ${debugPage(stepUrl)}`)
           steps.appSwitches++
           steps.appMenuLanding = undefined
-          if (changed === 'menu') await page.waitForTimeout(800)
+          // The methods list a menu opens is drawn a moment later (Google's
+          // "Try another way"): wait for it rather than a fixed delay.
+          if (changed === 'menu') await methodsShown(page)
           await settled(page)
           await settle(page)
           if (changed === 'menu') {
@@ -1111,7 +1247,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
-        await typeCode(page, otp, code, () => navsStarted)
+        await typeCode(page, otp, code, () => navsStarted, stillFor(page, acct))
         filledSomething = true
         recordSubmission(steps, 'otp')
         if (!(await submitted(page, otp, null))) break
@@ -1126,13 +1262,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           note = 'The site asks for a password, but this agent\'s copy of the login holds none: the login has no password saved in OTPilot (only its username or 2FA code), or the copy predates it. Ask the user to save the password in this login in OTPilot (or review this agent\'s access to it), or to sign in themselves.'; why = 'password_not_allowed'; break
         }
         const user = await firstVisible(page, USER)
-        if (user && username && (await user.inputValue()) !== username) await user.fill(username)
+        if (user && username && (await user.inputValue()) !== username) await fillAs(page, user, acct, username)
         // Filling a username can reveal or relabel the masked input in place.
         const delivery = await fieldDelivery(pass, false)
         if (delivery) { await stopForHuman(delivery); break }
         opts.progress?.('password')
-        await pass.fill(password)
-        await pass.press('Enter')
+        await fillAs(page, pass, acct, password, true)
         filledSomething = true
         recordSubmission(steps, 'password')
         if (!(await submitted(page, pass, acct.totp?.secret ? OTP : null))) break
@@ -1155,8 +1290,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         } else if (user && username && (await user.inputValue()) !== username && !tried.has('username')) {
           // A username-first sign-in: the password page comes next.
           opts.progress?.('username')
-          await user.fill(username)
-          await user.press('Enter')
+          await fillAs(page, user, acct, username, true)
           filledSomething = true
           recordSubmission(steps, 'username')
           if (!(await submitted(page, user, PASSWORD))) break
@@ -1451,6 +1585,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   } catch (e) {
     // Cancelled: whatever failed after the browser was closed is no reason.
     if (opts.signal?.aborted) return cancelled(start)
+    if (e instanceof RedirectLoop) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
+      note: 'The sign-in kept redirecting between the same pages (a redirect loop), so OTPilot stopped. Ask the user to open the site in their own browser and check its sign-in.' }
+    if (e instanceof RoleChanged) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
+      note: 'The page changed to another site or page just before OTPilot filled it, so nothing was filled there. Try again once; if it happens again, ask the user to sign in themselves.' }
     // The person closed the window OTPilot opened: nothing more to do there.
     // Only return window_closed when a browser was actually opened and later closed.
     if (handle && (closed || !handle.browser.isConnected())) {

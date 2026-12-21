@@ -10,7 +10,7 @@ const LoginActivity = (() => {
     'only the 2FA code allowed': 'Sign in yourself or review the agent’s permission for this login in OTPilot.',
     'still asking (wrong password?)': 'Check the sign-in form and saved login before trying again.',
     'window closed': 'Open the site yourself if you still need to sign in.',
-    'stopped at the sign-in provider': 'Check the provider’s page. Review any permissions yourself before consenting.',
+    'stopped at the sign-in provider': 'Check the provider’s page. Review any permissions yourself before consenting. If the login holds the provider (Google, GitHub) beside the site, open it in Vault and choose Separate…, then let the agent sign in with that provider.',
     'the site sent a code by email or SMS': 'Check the destination shown by the site and complete the email or SMS step yourself. Never share the code or link in chat.',
     'the site asks for a recovery code': 'Complete recovery yourself. To keep the site’s recovery codes, save them in this login (Edit, then + Recovery code). Never share a recovery code in chat.',
     'the site limited sign-ins for now': 'Wait until the site lifts the sign-in limit. Do not retry automatically.',
