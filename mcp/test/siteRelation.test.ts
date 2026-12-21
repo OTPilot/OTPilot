@@ -10,6 +10,13 @@ describe('SiteRelation', () => {
     ['online.bbva.com.ar', 'www.bbva.com.ar', 'same'],
     ['login.acme.io', 'app.other.io', 'other'],
     ['a.co.uk', 'b.co.uk', 'other'],
+    ['a.com.ar', 'b.com.ar', 'other'],
+    ['a.com', 'b.com', 'other'],
+    // Private-section suffixes that look like a country's second level.
+    ['a.com.de', 'b.com.de', 'tenant'],
+    ['a.co.pl', 'b.co.pl', 'tenant'],
+    // A private wildcard (*.compute.amazonaws.com style).
+    ['a.eu-west-1.compute.amazonaws.com', 'b.eu-west-1.compute.amazonaws.com', 'tenant'],
     // Another customer of the same shared host (Public Suffix List, or the SHARED_HOSTING floor).
     ['a.github.io', 'b.github.io', 'tenant'],
     ['x.vercel.app', 'y.vercel.app', 'tenant'],

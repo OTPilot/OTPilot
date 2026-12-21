@@ -724,7 +724,7 @@ async function renderSiteRequest(detail, r, agent) {
     <div class="ag-t1 ag-lg ag-wrap">${who} wants to add <b>${esc(r.query)}</b> to the login <b>${esc(itemTitle(r.item_id))}</b></div></div></div>
     <div class="ag-site-facts"><div class="ag-note">Checking…</div></div>
     ${r.reason ? `<div class="ag-quote">“${esc(r.reason)}”<span>Why the agent needs it</span></div>` : ''}
-    <div class="ag-note">Adding it lets OTPilot fill this login on ${esc(r.query)} too, for you and for the agents you allow. The agent then gets the session it signed in to.</div>
+    <div class="ag-note">Adding it lets OTPilot fill this login on ${esc(r.query)} and its subdomains too, for you and for the agents you allow. The agent then gets the session it signed in to.</div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="deny">Deny</button><span class="ag-grow"></span>
       <button type="button" class="ag-btn primary" data-act="allow" disabled>Add site</button></div>`;
   detail.prepend(backLink('Requests', { kind: 'requests' }));
@@ -743,6 +743,7 @@ async function renderSiteRequest(detail, r, agent) {
       <div class="ag-fact"><span>Started on</span><b>${esc(check.from)}</b></div>
       <div class="ag-fact"><span>Ended on</span><b>${esc(check.host)}</b></div>
       <div class="ag-fact"><span>Same service</span><b>${check.relation === 'same' ? `Yes · ${esc(check.site)}` : 'No'}</b></div></div>
+    ${check.wholeSite ? `<div class="ag-warn ag-site-wide">This adds ${esc(check.host)} and all of its subdomains (any site ending in .${esc(check.domain)}): OTPilot will fill this login on every one of them.</div>` : ''}
     ${check.relation === 'other' ? `<div class="ag-warn ag-site-warn">${esc(check.host)} belongs to another service than ${esc(check.from)}. Add it only if you know it's part of the same app.</div>` : ''}
     ${check.ok ? '' : `<div class="ag-err">${esc(check.why)}</div>`}`;
   allow.disabled = !check.ok;

@@ -93,8 +93,6 @@ export class LoginJob<A, R> {
   step?: HumanStep
   /** Browser closed; only the original credentials deadline applies while waiting. */
   site?: { host: string; title: string; reason?: string; requested: boolean }
-  /** A reason a check sent before the site was known (kept for it). */
-  reasonSent?: string
   /** What the sign-in is for (the account asked for), to tell a repeat call from another one. */
   account = ''
   /** Its login_id was handed to a client: from then on only the agent (cancel) or the clocks end it. */
@@ -381,17 +379,18 @@ export class LoginJobs<A, R> {
 
   /**
    * The expiry clock: running with nobody waiting → idleMs; ready with nobody
-   * waiting → readyMs. Not while a sign-in waits on a site to add (`site`):
-   * only the original safety cap ends it then (nothing is saved meanwhile).
+   * waiting → readyMs. While a sign-in waits on a site to add (`site`):
+   * idleMs between checks until the agent gave its reason, then nothing but
+   * the original safety cap while the user decides (nothing is saved meanwhile).
    */
   private schedule(job: LoginJob<A, R>) {
     clearTimeout(job.timer)
     job.timer = undefined
-    if (job.waiters > 0 || job.site) return
+    if (job.waiters > 0 || job.site?.requested) return
     const ms = job.state === 'running' ? jobTimes.idleMs : job.state === 'ready' ? jobTimes.readyMs : 0
     if (!ms) return
     job.timer = setTimeout(() => {
-      if (job.waiters > 0 || job.site) return
+      if (job.waiters > 0 || job.site?.requested) return
       this.expire(job)
     }, ms)
     job.timer.unref?.()

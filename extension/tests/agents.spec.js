@@ -94,6 +94,8 @@ test('add site shows the actual domain warning and adds only the approved host t
   await page.click('#agents-detail .ag-row[data-kind=request]');
   const detail = page.locator('#agents-detail');
   await expect(detail.locator('.ag-site-warn')).toContainText('another service');
+  // A registrable domain covers every subdomain: said, as a warning.
+  await expect(detail.locator('.ag-warn.ag-site-wide')).toContainText('workspace.example and all of its subdomains');
   await expect(detail).toContainText('Read my account statement');
   await detail.getByRole('button', { name: 'Add site', exact: true }).click();
   await expect.poll(() => page.evaluate(ids => fakeAgents.requests.get(ids.request).status, ids)).toBe('allowed');
@@ -102,6 +104,30 @@ test('add site shows the actual domain warning and adds only the approved host t
     return [item.urls, (await fakeAgents.openGrant(ids.agent, ids.item)).urls];
   }, ids);
   expect(sites).toEqual(Array(2).fill(['bank.example', 'workspace.example']));
+});
+
+test('add site: only a whole domain gets the subdomains warning; a failure after writing says the site was added', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const ask = query => Object.assign(fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query, reason: 'Statements' }),
+      { site_from: 'bank.example', site_base_revision: g.revision });
+    const wide = await Promise.all(['www.bank-online.example', 'app.bankmail.example'].map(async q => (await Agents.siteCheck(ask(q), key)).wholeSite));
+    // The request ends between writing the login and answering it.
+    const req = ask('app.bankmail.example');
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => path === `/agents/requests/${req.id}` ? { status: 400, ok: false, json: async () => ({ error: 'this request has expired' }) } : api(path, opts);
+    const err = await Agents.addSite(agent, req).then(() => null, e => e.message);
+    const urls = (await Agents.vaultItems(key)).find(i => i.id === item.id).urls;
+    return { wide, err, urls };
+  });
+  expect(out.wide).toEqual([true, false]);
+  expect(out.err).toMatch(/^app\.bankmail\.example was added to Bank, but the agent's request ended/);
+  expect(out.urls).toEqual(['bank.example', 'app.bankmail.example']);
 });
 
 test('add site writes nothing for a sign-in that already ended', async ({ context, extensionId }) => {

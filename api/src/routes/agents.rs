@@ -1581,9 +1581,6 @@ struct SiteRequestBody {
     host: String,
     /// The covered host the redirect came from.
     from: String,
-    /// Same registrable domain, as the MCP sees it (the extension checks again).
-    #[serde(default)]
-    same_site: bool,
     /// The revision of the copy the sign-in opened.
     revision: i64,
     #[serde(default)]
@@ -1591,6 +1588,24 @@ struct SiteRequestBody {
     #[serde(default)]
     check_only: bool,
     expires_at: Option<DateTime<Utc>>,
+}
+
+/// How `host` relates to `from` by the Public Suffix List (the server's own
+/// view: never the client's word): `Some(true)` same registrable domain,
+/// `Some(false)` another site, `None` a public suffix or another customer of
+/// the same shared host (a private-section suffix: a.github.io → b.github.io),
+/// never a site to add. The extension decides again (with its SHARED_HOSTING
+/// floor) before anything is written.
+fn site_relation(from: &str, host: &str) -> Option<bool> {
+    let (a, b) = (psl::domain_str(from)?, psl::domain_str(host)?);
+    if a == b {
+        return Some(true);
+    }
+    let (sa, sb) = (psl::suffix(from.as_bytes())?, psl::suffix(host.as_bytes())?);
+    if sa.as_bytes() == sb.as_bytes() && sa.typ() == Some(psl::Type::Private) {
+        return None;
+    }
+    Some(false)
 }
 
 /// A lowercase hostname (letters, digits, `-`, dots; no port, no path).
@@ -1632,14 +1647,16 @@ async fn can_change_item(
             .fetch_one(&mut **tx)
             .await?);
     }
-    let in_collection: Option<Uuid> = sqlx::query_scalar(
-        "SELECT collection_id FROM vault_items WHERE id = $1 AND collection_id IS NOT NULL AND deleted_at IS NULL",
+    // A collection item, live or deleted (a tombstone is no login to change).
+    let in_collection: Option<(Uuid, bool)> = sqlx::query_as(
+        "SELECT collection_id, deleted_at IS NOT NULL FROM vault_items WHERE id = $1 AND collection_id IS NOT NULL",
     )
     .bind(item)
     .fetch_optional(&mut **tx)
     .await?;
     match in_collection {
-        Some(cid) => Ok(sqlx::query_scalar(
+        Some((_, true)) => Ok(false),
+        Some((cid, false)) => Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM collection_members
                WHERE collection_id = $1 AND user_id = $2 AND role IN ('edit', 'manage'))",
         )
@@ -1670,19 +1687,18 @@ async fn site_request(
     }
     let host = body.host.trim().trim_end_matches('.').to_ascii_lowercase();
     let from = body.from.trim().trim_end_matches('.').to_ascii_lowercase();
-    // A public suffix (github.io, com) is never a site to add: the extension
-    // refuses it too, this is the server's own floor.
-    let registrable = |h: &str| psl::domain_str(h).is_some();
-    if !valid_host(&host)
-        || !valid_host(&from)
-        || host == from
-        || !registrable(&host)
-        || !registrable(&from)
-    {
+    if !valid_host(&host) || !valid_host(&from) || host == from {
         return Err(ApiError::BadRequest(
             "host and from must be two hostnames".into(),
         ));
     }
+    // A public suffix (github.io, com) or another customer of the same shared
+    // host is never a site to add.
+    let Some(same_site) = site_relation(&from, &host) else {
+        return Err(ApiError::BadRequest(
+            "this host can't be added to the login".into(),
+        ));
+    };
     let user = agent_user(&state.db, agent.agent_id).await?;
     expire(&state.db).await?;
     let mut tx = state.db.begin().await?;
@@ -1761,7 +1777,7 @@ async fn site_request(
     .bind(ADD_SITE_TOOL)
     .bind(body.item_id)
     .bind(&from)
-    .bind(body.same_site)
+    .bind(same_site)
     .bind(body.revision)
     .bind(deadline)
     .execute(&mut *tx)
@@ -5739,9 +5755,54 @@ mod tests {
         )
         .await;
         assert_eq!(st["status"], "denied");
-        // A public suffix is never a site to add.
-        let (s, _) = post(json!({ "item_id": item, "host": "github.io", "from": "acme.slack.com", "revision": rev, "reason": "why" })).await;
-        assert_eq!(s, StatusCode::BAD_REQUEST);
+        // A public suffix, or another customer of the same shared host, is never a site to add.
+        for (from, host) in [
+            ("acme.slack.com", "github.io"),
+            ("a.github.io", "b.github.io"),
+            ("a.com.de", "b.com.de"),
+        ] {
+            let (s, _) = post(json!({ "item_id": item, "host": host, "from": from, "revision": rev, "reason": "why" })).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{from} → {host}");
+        }
+        // Same site or not is the server's own reading, never the client's.
+        let (s, r) = post(json!({ "item_id": item, "host": "workspace.example", "from": "acme.slack.com", "same_site": true, "revision": rev, "reason": "why" })).await;
+        assert_eq!(s, StatusCode::OK, "{r}");
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        let req = list["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == r["id"])
+            .unwrap()
+            .clone();
+        assert_eq!(req["site_same"], false);
+        let (_, r2) = post(json!({ "item_id": item, "host": "app.slack.com", "from": "acme.slack.com", "same_site": false, "revision": rev, "reason": "other" })).await;
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        let req2 = list["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == r2["id"])
+            .unwrap()
+            .clone();
+        assert_eq!(req2["site_same"], true);
+        for id in [&r["id"], &r2["id"]] {
+            raw(
+                &app,
+                Some(&token),
+                Method::DELETE,
+                &format!("/agent/requests/{}", id.as_str().unwrap()),
+                None,
+            )
+            .await;
+        }
+        // An add_site row always has its origin, base copy and end.
+        let bad = sqlx::query("INSERT INTO agent_requests (id, agent_id, query, reason, tool) VALUES ($1, $2, 'x.example', '', 'add_site')")
+            .bind(Uuid::new_v4())
+            .bind(agent)
+            .execute(&db.pool)
+            .await;
+        assert!(bad.is_err());
         // The agent withdraws a request it no longer waits for; the user can't allow it any more.
         let (_, r) = post(body(json!({ "reason": "again" }))).await;
         let rid = r["id"].as_str().unwrap().to_string();
@@ -5842,6 +5903,31 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::FORBIDDEN);
+        // A collection item deleted (a tombstone) is no login to change.
+        let gone_coll = collection(&db.pool, t, &[(owner, "manage"), (ceci, "edit")]).await;
+        let gone = collection_item(&db.pool, gone_coll).await;
+        let (_, g) = grant(
+            &app,
+            ceci,
+            agent,
+            gone,
+            json!({ "scope": { "kind": "login" } }),
+        )
+        .await;
+        sqlx::query("UPDATE vault_items SET deleted_at = NOW(), encrypted_item = '' WHERE id = $1")
+            .bind(gone)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (s, b) = ask_site(
+            &app,
+            &token,
+            gone,
+            g["revision"].as_i64().unwrap(),
+            "app.slack.com",
+        )
+        .await;
+        assert_eq!(s, StatusCode::FORBIDDEN, "{b}");
         let (n,): (i64,) =
             sqlx::query_as("SELECT COUNT(*) FROM agent_requests WHERE agent_id = $1")
                 .bind(agent)

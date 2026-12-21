@@ -143,5 +143,6 @@ const EmailCodes = (() => {
     return !!page && !!sender && registrableDomain(sender) === page;
   }
 
-  return { CODE_RE, OTP_KEYWORDS, pickBestCode, decodeEntities, htmlText, parseFeed, registrableDomain, fromSite };
+  const isSharedHosting = suffix => SHARED_HOSTING.has(String(suffix || '').toLowerCase());
+  return { CODE_RE, OTP_KEYWORDS, pickBestCode, decodeEntities, htmlText, parseFeed, registrableDomain, fromSite, isSharedHosting };
 })();

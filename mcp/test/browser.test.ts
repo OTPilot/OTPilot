@@ -1468,9 +1468,19 @@ describe('browser_login', () => {
     const key = join(tmp, 'key.pem'), cert = join(tmp, 'cert.pem')
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
     let target: string
+    // How the signed-in page reaches the destination: an HTTP redirect, or the page itself (not proof).
+    let via: 'http' | 'script' | 'link' | 'meta' = 'http'
     const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
       const path = new URL(req.url!, 'https://x').pathname
-      if (path === '/login' && req.method === 'POST') { res.writeHead(303, { location: target }); res.end(); return }
+      if (path === '/login' && req.method === 'POST' && via === 'http') { res.writeHead(303, { location: target }); res.end(); return }
+      if (path === '/login' && req.method === 'POST') {
+        const to = JSON.stringify(target)
+        res.writeHead(200, { 'content-type': 'text/html' })
+        res.end(page(via === 'script' ? `<p>Redirecting</p><script>location.href = ${to}</script>`
+          : via === 'link' ? `<a id="go" href=${to}>Open the app</a><script>document.getElementById('go').click()</script>`
+          : `<meta http-equiv="refresh" content="0; url=${target}"><p>Redirecting</p>`))
+        return
+      }
       res.writeHead(200, { 'content-type': 'text/html' })
       // The app rewrites its address on load (an SPA): the same document, still the redirect's.
       res.end(page(path === '/login' ? '<form method="post"><input name="username"><input type="password" name="password"><button>Sign in</button></form>'
@@ -1502,6 +1512,14 @@ describe('browser_login', () => {
           expect(steered.why).toBe('export_refused'); expect(steered.addSite).toBeUndefined()
           // Its url equal to a saved address is the saved one.
           expect((await browserLogin(item, { url: start })).addSite).toMatchObject({ host: dest })
+          // The covered page sending the browser there itself (location.href, a link, meta refresh): never offered.
+          for (const how of ['script', 'link', 'meta'] as const) {
+            via = how
+            const r = await browserLogin(item, {})
+            expect(r.url, how).toBe(`${new URL(target).origin}/home/ready`) // it got there
+            expect(r.why, how).toBe('export_refused'); expect(r.addSite, how).toBeUndefined()
+          }
+          via = 'http'
         }
       }
     } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }

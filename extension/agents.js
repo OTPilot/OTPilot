@@ -342,7 +342,12 @@ const Agents = (() => {
   async function siteCheck(request, key) {
     const host = bareHost(request.query), from = bareHost(request.site_from);
     const relation = typeof SiteRelation !== 'undefined' ? SiteRelation.relation(from, host) : null;
-    const out = { host, from, relation, site: relation === 'same' ? SiteRelation.site(host) : '' };
+    // A saved site covers its subdomains too (Vault.loginCoversHost, a
+    // leading www. ignored): adding a registrable domain (slack.com,
+    // www.slack.com) lets the login fill on every one of them.
+    const bare = host.replace(/^www\./, '');
+    const wholeSite = !!relation && SiteRelation.site(bare) === bare;
+    const out = { host, from, relation, site: relation === 'same' ? SiteRelation.site(host) : '', wholeSite, domain: bare };
     if (relation !== 'same' && relation !== 'other') {
       return { ...out, ok: false, why: relation === 'tenant'
         ? `${host} is another customer's site on the same hosting service as ${from}, not part of this login's app. OTPilot doesn't add it.`
@@ -424,8 +429,13 @@ const Agents = (() => {
       const item = await addUrl(check.item, check.host, check.where, key);
       if (item?.urls?.at(-1) !== check.host || !await unchanged({ ...item, urls: item.urls.slice(0, -1) }))
         throw new Error('The login changed while the site was added. The session was not approved.');
-      const written = await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
-      await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) });
+      // From here the login has the site: a failure must say so.
+      try {
+        const written = await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+        await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) });
+      } catch (e) {
+        throw Object.assign(new Error(`${check.host} was added to ${item.title || 'the login'}, but the agent's request ended before OTPilot could answer it (${e.message || 'no answer'}), so the agent got no session. It can sign in again; remove the site from the login if you don't want it.`), { siteAdded: true });
+      }
       return item;
     });
   }

@@ -975,108 +975,136 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
   const destination = 'workspace.example'
   const redirect = { status: 'needs_user' as const, why: 'export_refused' as const, note: 'Not a saved site.', session: undefined,
     addSite: { from: 'app.example', host: destination, same: false, state: SESSION } }
+  /** Answers /agent/requests/site and the request's status as given. */
+  const siteApi = (o: { status?: () => any; site?: (b: any) => any; deleted?: string[]; asked?: any[] }) => (m: string, p: string, b: any) => {
+    if (p === '/agent/requests/site') {
+      const r = o.site?.(b); if (r) return r
+      if (b.check_only) return { body: { editable: true } }
+      o.asked?.push(b); return { body: { id: 'request' } }
+    }
+    if (m === 'GET' && p === '/agent/requests/request') return o.status ? o.status() : { body: { status: 'pending' } }
+    if (m === 'DELETE') { o.deleted?.push(p); return { body: { withdrawn: true } } }
+  }
+  /** browser_login ending on the new site: its pending answer. */
+  const redirected = async (t: Awaited<ReturnType<typeof setup>>, args: object = {}) => {
+    const start = t.call('browser_login', { account: 'Acme', ...args })
+    await t.started(t.runs.length + 1); t.runs.at(-1)!.finish(redirect)
+    return start
+  }
+
   it('asks for a host-specific reason before the user sees a request; approval publishes one session via check', async () => {
-    const requests: any[] = []
-    const t = await setup({ siteAtExport: destination, extra: (m, p, b) => {
-      if (p === '/agent/requests/site') {
-        if (b.check_only) return { body: { editable: true } }
-        requests.push(b); return { body: { id: 'request' } }
-      }
-      if (p === '/agent/requests/request') return { body: { status: 'allowed', site_revision: 8 } }
-    } })
-    const start = t.call('browser_login', { account: 'Acme' })
-    await t.started(); t.runs[0].finish(redirect)
-    const pending = await start
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    // browser_login's reason was written before the destination was known: not used.
+    const pending = await redirected(t, { reason: 'Sign in to Acme' })
     expect(pending.content[0].text).toContain(`why you need ${destination}`)
     const login_id = pending.structuredContent.login_id
-    expect(requests).toEqual([]); expect(t.files()).toEqual([])
-    await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+    expect(asked).toEqual([]); expect(t.files()).toEqual([])
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs - 1000)
     const check = t.call('check_browser_login', { login_id, reason: 'Read my workspace' })
     await t.flush(); await vi.advanceTimersByTimeAsync(500)
     const saved = await check
-    expect(requests).toMatchObject([{ host: destination, revision: 7, reason: 'Read my workspace' }])
+    expect(asked).toMatchObject([{ host: destination, revision: 7, reason: 'Read my workspace' }])
     expect(saved.structuredContent.status).toBe('signed_in')
     expect((await t.call('check_browser_login', { login_id })).structuredContent).toEqual(saved.structuredContent)
     expect(t.files()).toHaveLength(1); expect(t.opens).toHaveLength(1)
   })
 
+  it('an agent that never explains the new site frees the slot after 90 s without checks', async () => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked }) })
+    const { login_id } = (await redirected(t)).structuredContent
+    // A check without a reason keeps it alive; it doesn't ask anybody.
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs - 1000)
+    await t.call('check_browser_login', { login_id })
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs - 1000)
+    expect(t.server && (await t.call('check_browser_login', { login_id })).structuredContent.status).toBe('pending')
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+    await whenIdle(t.server)
+    const r = await t.call('check_browser_login', { login_id })
+    expect(r.structuredContent).toMatchObject({ status: 'expired', reason: 'export_refused' })
+    expect(r.content[0].text).toMatch(/Nobody explained why workspace\.example is needed/)
+    expect(asked).toEqual([]); expect(t.files()).toEqual([])
+    expect(t.uses).toMatchObject([{ action: 'login_attempt', detail: expect.stringMatching(/^app\.example · /) }])
+    // The slot is free again: a new sign-in starts.
+    const next = t.call('browser_login', { account: 'Acme' })
+    await t.started(2); t.runs[1].finish()
+    expect((await next).structuredContent.status).not.toBe('busy')
+  })
+
   it('a passing failure of the poll is retried; a request no longer waited for is withdrawn', async () => {
     const deleted: string[] = []
     let polls = 0
-    const t = await setup({ siteAtExport: destination, extra: (m, p, b) => {
-      if (p === '/agent/requests/site') return b.check_only ? { body: { editable: true } } : { body: { id: 'request' } }
-      if (m === 'GET' && p === '/agent/requests/request') return ++polls === 1 ? { status: 503, body: {} } : { body: { status: 'allowed', site_revision: 8 } }
-      if (m === 'DELETE') { deleted.push(p); return { body: { withdrawn: true } } }
-    } })
-    const start = t.call('browser_login', { account: 'Acme', reason: 'Read it' })
-    await t.started(); t.runs[0].finish(redirect)
-    const { login_id } = (await start).structuredContent
-    const check = t.call('check_browser_login', { login_id })
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ deleted, status: () => ++polls === 1 ? { status: 503, body: {} } : { body: { status: 'allowed', site_revision: 8 } } }) })
+    const { login_id } = (await redirected(t)).structuredContent
+    const check = t.call('check_browser_login', { login_id, reason: 'Read it' })
     await t.flush(); await vi.advanceTimersByTimeAsync(6000)
     expect((await check).structuredContent.status).toBe('signed_in')
     expect(polls).toBe(2); expect(deleted).toEqual([])
 
     // Cancelled while the user hasn't answered: withdrawn, nothing saved.
-    const u = await setup({ siteAtExport: destination, extra: (m, p, b) => {
-      if (p === '/agent/requests/site') return b.check_only ? { body: { editable: true } } : { body: { id: 'request' } }
-      if (m === 'GET' && p === '/agent/requests/request') return { body: { status: 'pending' } }
-      if (m === 'DELETE') { deleted.push(p); return { body: { withdrawn: true } } }
-    } })
-    const again = u.call('browser_login', { account: 'Acme', reason: 'Read it' })
-    await u.started(); u.runs[0].finish(redirect)
-    const id = (await again).structuredContent.login_id
-    const c = u.call('check_browser_login', { login_id: id })
+    const u = await setup({ siteAtExport: destination, extra: siteApi({ deleted }) })
+    const id = (await redirected(u)).structuredContent.login_id
+    const c = u.call('check_browser_login', { login_id: id, reason: 'Read it' })
     await u.flush(); await vi.advanceTimersByTimeAsync(3000)
     await u.call('cancel_browser_login', { login_id: id })
     await c; await u.flush()
     expect(deleted).toEqual(['/agent/requests/request']); expect(u.files()).toEqual([])
   })
 
-  it('a reason sent before the sign-in reached the new site is kept for the request', async () => {
+  it('a reason sent before the destination was known is not used for the request', async () => {
     const asked: any[] = []
-    const t = await setup({ siteAtExport: destination, extra: (m, p, b) => {
-      if (p === '/agent/requests/site') {
-        if (b.check_only) return { body: { editable: true } }
-        asked.push(b); return { body: { id: 'request' } }
-      }
-      if (p === '/agent/requests/request') return { body: { status: 'pending' } }
-    } })
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked }) })
     const id = await pending(t)
-    const check = t.call('check_browser_login', { login_id: id, reason: 'Open my workspace' })
+    const early = t.call('check_browser_login', { login_id: id, reason: 'Open Acme' })
     await t.flush()
     t.runs[0].finish(redirect)
-    await t.flush(); await vi.advanceTimersByTimeAsync(1000)
+    await t.flush(); await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    expect((await early).structuredContent.note).toMatch(/why you need workspace\.example/)
+    expect(asked).toEqual([])
+    const later = t.call('check_browser_login', { login_id: id, reason: 'Open my workspace' })
     await t.until(() => asked.length === 1, 'request sent')
     expect(asked[0]).toMatchObject({ host: destination, reason: 'Open my workspace' })
     await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
-    expect((await check).structuredContent.note).toMatch(/Waiting for the user to approve adding workspace\.example/)
+    expect((await later).structuredContent.note).toMatch(/Waiting for the user to approve adding workspace\.example/)
     expect(t.files()).toEqual([])
   })
 
-  it.each(['denied', 'outdated', 'view_only', 'changed', 'relabeled', 'expired'] as const)('add-site %s never saves a session', async outcome => {
+  it.each([
+    // The API says the grant isn't the one opened any more.
+    ['gone', 404, 'grant_changed'],
+    ['view_only', 403, 'export_refused'],
+    // An API without this request: /agent/requests/{uuid} answers 400, a missing method 405.
+    ['old_api', 400, 'export_refused'],
+    ['old_api_method', 405, 'export_refused'],
+  ] as const)('the request refused (%s, %i) ends with %s and nothing saved', async (_, code, why) => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, site: () => ({ status: code, body: {} }) }) })
+    const r = await redirected(t)
+    expect(r.structuredContent.reason).toBe(why)
+    expect(asked).toEqual([]); expect(t.files()).toEqual([])
+    expect(t.uses).toMatchObject([{ action: 'login_attempt', detail: expect.stringContaining(why === 'grant_changed' ? 'access changed' : 'app.example') }])
+  })
+
+  it.each(['denied', 'changed', 'relabeled', 'expired'] as const)('add-site %s never saves a session', async outcome => {
     const posted: any[] = []
-    const t = await setup({ siteAtExport: outcome === 'relabeled' ? 'elsewhere.example' : destination, revisionAtExport: outcome === 'changed' ? 9 : 8, extra: (m, p, b) => {
-      if (p === '/agent/requests/site') {
-        if (outcome === 'outdated' || outcome === 'view_only') return { status: outcome === 'outdated' ? 404 : 403, body: {} }
-        if (b.check_only) return { body: { editable: true } }
-        posted.push(b); return { body: { id: 'request' } }
-      }
-      if (p === '/agent/requests/request') return { body: { status: outcome === 'denied' ? 'denied' : outcome === 'expired' ? 'pending' : 'allowed', site_revision: 8 } }
-    } })
-    const start = t.call('browser_login', { account: 'Acme', ...(outcome === 'denied' || outcome === 'changed' || outcome === 'relabeled' ? { reason: 'Read it' } : {}) })
-    await t.started(); t.runs[0].finish(redirect)
-    const initial = await start
-    if (outcome === 'outdated' || outcome === 'view_only') {
-      expect(initial.structuredContent.reason).toBe('export_refused'); expect(posted).toEqual([])
-    } else {
-      const login_id = initial.structuredContent.login_id
-      expect(initial.structuredContent.status).toBe('pending')
-      if (outcome === 'expired') await vi.advanceTimersByTimeAsync(jobTimes.capMs - 1000)
-      const check = t.call('check_browser_login', { login_id, reason: 'Read it' })
-      await t.flush(); await vi.advanceTimersByTimeAsync(2000)
-      expect((await check).structuredContent.reason).toBe(outcome === 'changed' || outcome === 'relabeled' ? 'grant_changed' : 'export_refused')
-      expect(posted).toHaveLength(1)
+    const t = await setup({ siteAtExport: outcome === 'relabeled' ? 'elsewhere.example' : destination, revisionAtExport: outcome === 'changed' ? 9 : 8,
+      extra: siteApi({ asked: posted, status: () => ({ body: { status: outcome === 'denied' ? 'denied' : outcome === 'expired' ? 'pending' : 'allowed', site_revision: 8 } }) }) })
+    const initial = await redirected(t, { reason: 'Read it' })
+    const login_id = initial.structuredContent.login_id
+    expect(initial.structuredContent.status).toBe('pending')
+    const check = t.call('check_browser_login', { login_id, reason: 'Read it' })
+    await t.flush(); await vi.advanceTimersByTimeAsync(outcome === 'expired' ? jobTimes.answerMs : 2000)
+    let done = await check
+    if (outcome === 'expired') {
+      expect(done.structuredContent.status).toBe('pending')
+      // Waiting on the user: no 90 s idle limit, only the original 10 minutes.
+      await vi.advanceTimersByTimeAsync(jobTimes.capMs)
+      done = await t.call('check_browser_login', { login_id })
+      expect(done.content[0].text).toMatch(/didn't approve adding workspace\.example/)
     }
+    expect(done.structuredContent.reason).toBe(outcome === 'changed' || outcome === 'relabeled' ? 'grant_changed' : 'export_refused')
+    expect(posted).toHaveLength(1)
     expect(t.files()).toEqual([])
   })
 

@@ -555,26 +555,36 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const candidate = result.addSite
       const base = revisions.get(grant.itemId)
       if (candidate && result.why === 'export_refused' && Number.isSafeInteger(base) && grant.revision === base) {
-        const prompt = { host: candidate.host, title: grant.title, reason: reason?.trim() || '', requested: false }
+        // The reason is always asked once the destination is known (in
+        // check_browser_login): browser_login's was written before it.
+        const prompt: { host: string; title: string; reason?: string; requested: boolean } = { host: candidate.host, title: grant.title, requested: false }
         const withinCap = () => !signal.aborted && !job.overdue()
         let requestId: string | undefined
         let allowed = false
         // A passing failure (no answer, 5xx, 429) is retried within the cap; anything definite ends it.
         const passing = (e: unknown) => !(e instanceof ApiError) || e.status >= 500 || e.status === 429
         try {
-          const proposal = { item_id: grant.itemId, host: candidate.host, from: candidate.from, same_site: candidate.same, revision: base, expires_at: new Date(job.capAt).toISOString() }
-          if (!prompt.reason) {
-            // No pending request or notice: probe editability and support on this API first.
-            const probe = await ctx.api.post<{ editable?: boolean }>('/agent/requests/site', { ...proposal, check_only: true }, signal)
-            if (!probe.editable || !withinCap()) throw new Error('Unavailable')
-            job.site = prompt
-            // A reason sent with a check while the probe ran.
-            if (job.reasonSent) prompt.reason = job.reasonSent
-            job.progress('approval'); job.notify()
-            await job.until(() => !!prompt.reason)
+          const proposal = { item_id: grant.itemId, host: candidate.host, from: candidate.from, revision: base, expires_at: new Date(job.capAt).toISOString() }
+          // A 404: the grant isn't the one the sign-in opened any more (the
+          // access changed). Anything else refused (403 view-only, 400 / 405
+          // from an API without this request) keeps export_refused.
+          const ask = async <T>(body: object) => {
+            try { return await ctx.api.post<T>('/agent/requests/site', body, signal) } catch (e) {
+              if (e instanceof ApiError && e.status === 404) {
+                result.why = 'grant_changed'
+                result.note = 'The access to this login changed in OTPilot during the sign-in (removed, edited or expired), so the session was not saved. Check it with the user in OTPilot before signing in again.'
+              }
+              throw e
+            }
           }
+          // No pending request or notice: probe editability and support on this API first.
+          const probe = await ask<{ editable?: boolean }>({ ...proposal, check_only: true })
+          if (!probe.editable || !withinCap()) throw new Error('Unavailable')
+          job.site = prompt
+          job.progress('approval'); job.notify()
+          await job.until(() => !!prompt.reason)
           if (!withinCap()) return cancelled().answer
-          const req = await ctx.api.post<{ id: string }>('/agent/requests/site', { ...proposal, reason: prompt.reason }, signal)
+          const req = await ask<{ id: string }>({ ...proposal, reason: prompt.reason })
           if (!req.id) throw new Error('Unsupported request')
           requestId = req.id
           prompt.requested = true
@@ -610,7 +620,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           if (requestId && !allowed) void ctx.api.call('DELETE', `/agent/requests/${requestId}`).catch(() => {})
         }
         if (!withinCap()) return cancelled().answer
-        if (prompt.requested) result.note = `The user did not add ${candidate.host} to ${grant.title} in OTPilot (denied, or the access changed), so no session was saved.`
+        if (prompt.requested && result.why === 'export_refused') result.note = `The user did not add ${candidate.host} to ${grant.title} in OTPilot (denied, or the access changed), so no session was saved.`
         job.site = undefined
       }
       if (result.status === 'signed_in' && result.session && !candidate) {
@@ -673,7 +683,9 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(act && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true } : {}) },
     }
     if (r.kind === 'cancelled') return status({ ...fail('This sign-in was cancelled; no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'cancelled', 0) }, 'cancelled')
-    if (r.kind === 'expired' && job?.site) return status({ ...fail(`The user didn't approve adding ${job.site.host} to ${job.site.title} before the sign-in's 10-minute limit; no session was saved.`), structuredContent: loginDiagnostic('approval', 'export_refused', 0) }, 'expired')
+    if (r.kind === 'expired' && job?.site) return status({ ...fail(job.site.requested
+      ? `The user didn't approve adding ${job.site.host} to ${job.site.title} before the sign-in's 10-minute limit; no session was saved.`
+      : `Nobody explained why ${job.site.host} is needed (check_browser_login with reason) within ${Math.round(jobTimes.idleMs / 1000)} s, so the sign-in ended; no session was saved.`), structuredContent: loginDiagnostic('approval', 'export_refused', 0) }, 'expired')
     if (r.kind === 'expired') return status({ ...fail('This sign-in expired before its session was collected (nobody checked in time, or it ran too long); no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'expired', 0) }, 'expired')
     if (r.kind === 'forgotten') return { ...fail(`The sign-in with login_id ${r.id} was answered earlier; OTPilot no longer keeps that answer. A session saved then stays valid until it expires (1 hour). Start a new sign-in only if the user still needs it.`), structuredContent: { status: 'forgotten', login_id: r.id } }
     return { ...fail(`No sign-in with login_id ${r.id} (OTPilot may have restarted). Start a new one only if the user still needs it.`), structuredContent: { status: 'unknown', login_id: r.id } }
@@ -740,10 +752,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     const known = jobs.get(login_id)
     if (known) {
       known.delivered = true
-      if (reason && !known.overdue() && !known.signal.aborted) {
-        if (known.site && !known.site.reason) known.site.reason = reason
-        else if (!known.site) known.reasonSent = reason
-      }
+      // Only once it asked for it (the destination known): never one written before.
+      if (reason && known.site && !known.site.reason && !known.overdue() && !known.signal.aborted) known.site.reason = reason
       known.notify()
     }
     try { return present(await jobs.wait(login_id, extra.signal, deadline, progress.watch), known) } finally { progress.stop() }
