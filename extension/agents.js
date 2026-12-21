@@ -333,7 +333,8 @@ const Agents = (() => {
 
   const bareHost = h => String(h || '').trim().toLowerCase().replace(/\.+$/, '');
 
-  // What allowing would do, checked here (never the MCP's word): the site's
+  // What allowing would do. The two hosts are what the agent's OTPilot
+  // reported; what they mean is checked here, never taken from it: the site's
   // relation to the saved one ('same' / 'other'; a shared host's other
   // tenant or anything else is refused), the login (own, or shared with
   // edit access), the agent's grant as the sign-in opened it.
@@ -404,8 +405,11 @@ const Agents = (() => {
       const check = await siteCheck(request, key);
       if (!check.ok) throw new Error(check.why);
       const live = await ok('/agents');
-      if (!live.requests?.some(r => r.id === request.id && r.agent_id === agent.id && r.tool === 'add_site' && r.query === request.query && r.item_id === request.item_id))
-        throw new Error('This request is no longer waiting.');
+      const waiting = live.requests?.find(r => r.id === request.id && r.agent_id === agent.id && r.tool === 'add_site' && r.query === request.query && r.item_id === request.item_id);
+      if (!waiting) throw new Error('This request is no longer waiting.');
+      // Nothing is written for a sign-in about to end (it would get no session).
+      if (waiting.site_expires_at && Date.parse(waiting.site_expires_at) < Date.now() + 15_000)
+        throw new Error('This sign-in has ended. The agent can sign in again.');
       const g = (live.agents.find(a => a.id === agent.id)?.grants || []).find(x => x.item_id === request.item_id);
       if (!g || g.revision !== request.site_base_revision) throw new Error('This agent\'s access to the login changed since it asked. Deny this request; it can sign in again.');
       const mine = (await approved())[`${agent.id}:${g.item_id}`];

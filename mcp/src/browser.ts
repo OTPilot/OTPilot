@@ -1450,8 +1450,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const dest = new URL(page.url())
       const relation = SiteRelation.relation(startHost, fh)
       const lastHop = landing && SiteRelation.relation(landing.from, fh)
-      if (landing && (lastHop === 'same' || lastHop === 'other') && dest.protocol === 'https:' && !dest.username && !dest.password && landing.url === dest.href.split('#')[0]
-        && (relation === 'same' || relation === 'other') && completionUrl === page.url()
+      // A start the agent chose (its url, unless it is one of the saved
+      // addresses as is) may name the destination (?next=…): never offered.
+      const agentChose = opts.url !== undefined && !item.urls.some(u => { try { return loginUrl(u) === start } catch { return false } })
+      // Same origin, not the same URL: the app may pushState on load (a new
+      // document resets `landing`).
+      const sameOrigin = (u: string) => { try { return new URL(u).origin === dest.origin } catch { return false } }
+      if (landing && !agentChose && (lastHop === 'same' || lastHop === 'other') && dest.protocol === 'https:' && !dest.username && !dest.password && sameOrigin(landing.url)
+        && (relation === 'same' || relation === 'other') && sameOrigin(completionUrl)
         && !Object.values(SSO_PROVIDERS).some(def => def.cookies.test(fh) && !(def.hosts as readonly string[]).includes(startHost))) {
         const proposed = sessionPolicy(state as StorageState, item.urls, new Set([...visitedHosts, fh]),
           new Set([...visitedOrigins, dest.origin]), startHost, fh, h => h === fh || coversHost(h))

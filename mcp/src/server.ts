@@ -548,36 +548,55 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // The browser is closed by now.
       if (result.cancelled || signal.aborted) return cancelled().answer
       const howLong = duration()
+      // The browser is closed: a pending answer from now on never asks to act in it.
+      const finalStage = job.stage
+      if (!(result.status === 'signed_in' && result.session)) job.progress('finishing')
       const secrets = [item, ...sso.map(x => x.item)].flatMap(i => [...i.fields.map(f => f.value || ''), i.totp?.secret || '']).concat(result.sent || []).filter(Boolean)
       const candidate = result.addSite
       const base = revisions.get(grant.itemId)
       if (candidate && result.why === 'export_refused' && Number.isSafeInteger(base) && grant.revision === base) {
         const prompt = { host: candidate.host, title: grant.title, reason: reason?.trim() || '', requested: false }
         const withinCap = () => !signal.aborted && !job.overdue()
+        let requestId: string | undefined
+        let allowed = false
+        // A passing failure (no answer, 5xx, 429) is retried within the cap; anything definite ends it.
+        const passing = (e: unknown) => !(e instanceof ApiError) || e.status >= 500 || e.status === 429
         try {
           const proposal = { item_id: grant.itemId, host: candidate.host, from: candidate.from, same_site: candidate.same, revision: base, expires_at: new Date(job.capAt).toISOString() }
           if (!prompt.reason) {
             // No pending request or notice: probe editability and support on this API first.
             const probe = await ctx.api.post<{ editable?: boolean }>('/agent/requests/site', { ...proposal, check_only: true }, signal)
             if (!probe.editable || !withinCap()) throw new Error('Unavailable')
-            job.site = prompt; job.progress('approval'); job.notify()
+            job.site = prompt
+            // A reason sent with a check while the probe ran.
+            if (job.reasonSent) prompt.reason = job.reasonSent
+            job.progress('approval'); job.notify()
             await job.until(() => !!prompt.reason)
           }
           if (!withinCap()) return cancelled().answer
           const req = await ctx.api.post<{ id: string }>('/agent/requests/site', { ...proposal, reason: prompt.reason }, signal)
           if (!req.id) throw new Error('Unsupported request')
+          requestId = req.id
           prompt.requested = true
           job.site = prompt; job.progress('approval'); job.notify()
           // Even an immediate approval is delivered by a check, never the starting call.
           await job.until(() => job.delivered)
           while (withinCap()) {
-            const decision = await ctx.api.get<{ status: string; site_revision?: number }>(`/agent/requests/${req.id}`, undefined, signal)
+            let decision: { status: string; site_revision?: number }
+            try {
+              decision = await ctx.api.get<{ status: string; site_revision?: number }>(`/agent/requests/${req.id}`, undefined, signal)
+            } catch (e) {
+              if (!passing(e) || !withinCap()) throw e
+              await pause(5000, undefined, { signal })
+              continue
+            }
             if (!withinCap()) return cancelled().answer
             if (decision.status === 'allowed') {
               const revision = decision.site_revision
               if (!Number.isSafeInteger(revision) || revision === base) break
               const via = result.provider ? providers.find(p => p.provider === result.provider) : undefined
               const used = [{ itemId: grant.itemId, revision }, ...(via ? [{ itemId: via.grant.itemId, revision: revisions.get(via.grant.itemId) }] : [])]
+              allowed = true
               job.site = undefined
               job.progress('save_session')
               return { ready: { session: candidate.state, caption, secrets, outDir, used, itemId: grant.itemId, amended: { original: grant, host: candidate.host } } }
@@ -585,7 +604,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
             if (decision.status !== 'pending') break
             await pause(2000, undefined, { signal })
           }
-        } catch { /* Missing route, lost permission, denial or network error: no session. */ }
+        } catch { /* Missing route, lost permission, denial or a definite error: no session. */ }
+        finally {
+          // Not waited for any more: the user isn't asked to add a site whose session nobody collects.
+          if (requestId && !allowed) void ctx.api.call('DELETE', `/agent/requests/${requestId}`).catch(() => {})
+        }
         if (!withinCap()) return cancelled().answer
         if (prompt.requested) result.note = `The user did not add ${candidate.host} to ${grant.title} in OTPilot (denied, or the access changed), so no session was saved.`
         job.site = undefined
@@ -596,8 +619,6 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         job.progress('save_session')
         return { ready: { session: result.session, note: result.note, secrets, caption, outDir, used, itemId: grant.itemId } }
       }
-      const finalStage = job.stage
-      job.progress('finishing')
       if (job.claimReport()) await report(ctx, grant.itemId, 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption, signal, REPORT_MS)
       const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
         ? await reportMissing(ctx, mem, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
@@ -719,7 +740,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     const known = jobs.get(login_id)
     if (known) {
       known.delivered = true
-      if (known.site && !known.site.reason && reason && !known.overdue() && !known.signal.aborted) known.site.reason = reason
+      if (reason && !known.overdue() && !known.signal.aborted) {
+        if (known.site && !known.site.reason) known.site.reason = reason
+        else if (!known.site) known.reasonSent = reason
+      }
       known.notify()
     }
     try { return present(await jobs.wait(login_id, extra.signal, deadline, progress.watch), known) } finally { progress.stop() }

@@ -104,6 +104,24 @@ test('add site shows the actual domain warning and adds only the approved host t
   expect(sites).toEqual(Array(2).fill(['bank.example', 'workspace.example']));
 });
 
+test('add site writes nothing for a sign-in that already ended', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const out = await page.evaluate(async () => {
+    const agent = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(agent);
+    const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(agent, item, { scope: { kind: 'login' } });
+    const req = fakeAgents.addRequest(agent.id, { item_id: item.id, tool: 'add_site', query: 'app.bank.example', reason: 'Statements' });
+    Object.assign(req, { site_from: 'bank.example', site_base_revision: g.revision, site_expires_at: new Date(Date.now() + 5_000).toISOString() });
+    const err = await Agents.addSite(agent, req).then(() => null, e => e.message);
+    const now = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === item.id);
+    return { err, urls: now.urls, revision: agent.grants.get(item.id).revision, before: g.revision };
+  });
+  expect(out.err).toMatch(/has ended/);
+  expect(out.urls).toEqual(['bank.example']);
+  expect(out.revision).toBe(out.before);
+});
+
 test('add site to an editable shared login checks the original grant and shared revision', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   const s = await seedShared(page);

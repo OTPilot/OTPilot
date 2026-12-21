@@ -93,6 +93,8 @@ export class LoginJob<A, R> {
   step?: HumanStep
   /** Browser closed; only the original credentials deadline applies while waiting. */
   site?: { host: string; title: string; reason?: string; requested: boolean }
+  /** A reason a check sent before the site was known (kept for it). */
+  reasonSent?: string
   /** What the sign-in is for (the account asked for), to tell a repeat call from another one. */
   account = ''
   /** Its login_id was handed to a client: from then on only the agent (cancel) or the clocks end it. */
@@ -377,7 +379,11 @@ export class LoginJobs<A, R> {
     job.notify()
   }
 
-  /** The expiry clock: running with nobody waiting → idleMs; ready with nobody waiting → readyMs. */
+  /**
+   * The expiry clock: running with nobody waiting → idleMs; ready with nobody
+   * waiting → readyMs. Not while a sign-in waits on a site to add (`site`):
+   * only the original safety cap ends it then (nothing is saved meanwhile).
+   */
   private schedule(job: LoginJob<A, R>) {
     clearTimeout(job.timer)
     job.timer = undefined

@@ -113,7 +113,9 @@ pub fn router() -> Router<AppState> {
         .route("/agent/requests/site", post(site_request))
         .route(
             "/agent/requests/{id}",
-            get(agent_request_status).post(take_recovery),
+            get(agent_request_status)
+                .post(take_recovery)
+                .delete(withdraw_site_request),
         )
         .route("/agent/uses", post(agent_use))
         .route("/agent/client", post(agent_client))
@@ -621,6 +623,7 @@ struct RequestRow {
     site_from: Option<String>,
     site_same: Option<bool>,
     site_base_revision: Option<i64>,
+    site_expires_at: Option<DateTime<Utc>>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -657,7 +660,7 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
     .await?;
     let requests = sqlx::query_as::<_, RequestRow>(
         "SELECT r.id, r.agent_id, r.query, r.reason, r.tool, r.item_id, r.status, r.created_at,
-                r.site_from, r.site_same, r.site_base_revision
+                r.site_from, r.site_same, r.site_base_revision, r.site_expires_at
          FROM agent_requests r JOIN agents a ON a.id = r.agent_id
          WHERE a.user_id = $1 AND a.status = 'active' AND r.status = 'pending'
          ORDER BY r.created_at",
@@ -701,6 +704,7 @@ async fn list(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Valu
             // An add_site request: the site (`query`) was reached from this one.
             "site_from": r.site_from, "site_same": r.site_same,
             "site_base_revision": r.site_base_revision,
+            "site_expires_at": r.site_expires_at,
         })).collect::<Vec<_>>(),
         "activity": uses.iter().map(|u| json!({
             "agent_id": u.agent_id, "item_id": u.item_id, "action": u.action,
@@ -1666,7 +1670,15 @@ async fn site_request(
     }
     let host = body.host.trim().trim_end_matches('.').to_ascii_lowercase();
     let from = body.from.trim().trim_end_matches('.').to_ascii_lowercase();
-    if !valid_host(&host) || !valid_host(&from) || host == from {
+    // A public suffix (github.io, com) is never a site to add: the extension
+    // refuses it too, this is the server's own floor.
+    let registrable = |h: &str| psl::domain_str(h).is_some();
+    if !valid_host(&host)
+        || !valid_host(&from)
+        || host == from
+        || !registrable(&host)
+        || !registrable(&from)
+    {
         return Err(ApiError::BadRequest(
             "host and from must be two hostnames".into(),
         ));
@@ -1778,6 +1790,25 @@ async fn take_recovery(
         .await?;
     tx.commit().await?;
     Ok(Json(payload))
+}
+
+/// The agent withdraws an add_site request it no longer waits for (its
+/// sign-in ended: cancelled, expired, the MCP stopped): the user isn't asked
+/// to add a site whose session nobody will collect. Only a pending one.
+async fn withdraw_site_request(
+    State(state): State<AppState>,
+    agent: AgentAuth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>> {
+    let done = sqlx::query(&format!(
+        "UPDATE agent_requests SET status = 'denied', decided_at = NOW()
+         WHERE id = $1 AND agent_id = $2 AND tool = '{ADD_SITE_TOOL}' AND status = 'pending'"
+    ))
+    .bind(id)
+    .bind(agent.agent_id)
+    .execute(&state.db)
+    .await?;
+    Ok(Json(json!({ "withdrawn": done.rows_affected() == 1 })))
 }
 
 async fn agent_request_status(
@@ -5708,6 +5739,33 @@ mod tests {
         )
         .await;
         assert_eq!(st["status"], "denied");
+        // A public suffix is never a site to add.
+        let (s, _) = post(json!({ "item_id": item, "host": "github.io", "from": "acme.slack.com", "revision": rev, "reason": "why" })).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        // The agent withdraws a request it no longer waits for; the user can't allow it any more.
+        let (_, r) = post(body(json!({ "reason": "again" }))).await;
+        let rid = r["id"].as_str().unwrap().to_string();
+        let (s, w) = raw(
+            &app,
+            Some(&token),
+            Method::DELETE,
+            &format!("/agent/requests/{rid}"),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{w}");
+        assert_eq!(w["withdrawn"], true);
+        let (_, list) = call(&app, ana, Method::GET, "/agents", None).await;
+        assert!(list["requests"].as_array().unwrap().is_empty());
+        let (s, _) = call(
+            &app,
+            ana,
+            Method::POST,
+            &format!("/agents/requests/{rid}"),
+            Some(json!({ "decision": "allow", "revision": rev })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

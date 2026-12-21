@@ -1469,10 +1469,12 @@ describe('browser_login', () => {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
     let target: string
     const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
-      if (req.url === '/login' && req.method === 'POST') { res.writeHead(303, { location: target }); res.end(); return }
+      const path = new URL(req.url!, 'https://x').pathname
+      if (path === '/login' && req.method === 'POST') { res.writeHead(303, { location: target }); res.end(); return }
       res.writeHead(200, { 'content-type': 'text/html' })
-      res.end(page(req.url === '/login' ? '<form method="post"><input name="username"><input type="password" name="password"><button>Sign in</button></form>'
-        : '<h1>Dashboard</h1><script>localStorage.setItem("fixture", "session")</script>'))
+      // The app rewrites its address on load (an SPA): the same document, still the redirect's.
+      res.end(page(path === '/login' ? '<form method="post"><input name="username"><input type="password" name="password"><button>Sign in</button></form>'
+        : '<h1>Dashboard</h1><script>localStorage.setItem("fixture", "session"); history.replaceState(null, "", "/home/ready")</script>'))
     })
     await new Promise<void>(r => fixture.listen(0, '127.0.0.1', r))
     const port = (fixture.address() as { port: number }).port
@@ -1495,6 +1497,11 @@ describe('browser_login', () => {
         else {
           expect(result.addSite).toMatchObject({ host: dest, from, same: true, state: { origins: [{ origin: new URL(target).origin }] } })
           expect((await browserLogin({ ...item, urls: [start, dest] }, {})).status).toBe('signed_in')
+          // The agent's own start address (?next=…) never makes the destination a site to add.
+          const steered = await browserLogin(item, { url: `${start}?next=${encodeURIComponent(target)}` })
+          expect(steered.why).toBe('export_refused'); expect(steered.addSite).toBeUndefined()
+          // Its url equal to a saved address is the saved one.
+          expect((await browserLogin(item, { url: start })).addSite).toMatchObject({ host: dest })
         }
       }
     } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }

@@ -1000,6 +1000,59 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(t.files()).toHaveLength(1); expect(t.opens).toHaveLength(1)
   })
 
+  it('a passing failure of the poll is retried; a request no longer waited for is withdrawn', async () => {
+    const deleted: string[] = []
+    let polls = 0
+    const t = await setup({ siteAtExport: destination, extra: (m, p, b) => {
+      if (p === '/agent/requests/site') return b.check_only ? { body: { editable: true } } : { body: { id: 'request' } }
+      if (m === 'GET' && p === '/agent/requests/request') return ++polls === 1 ? { status: 503, body: {} } : { body: { status: 'allowed', site_revision: 8 } }
+      if (m === 'DELETE') { deleted.push(p); return { body: { withdrawn: true } } }
+    } })
+    const start = t.call('browser_login', { account: 'Acme', reason: 'Read it' })
+    await t.started(); t.runs[0].finish(redirect)
+    const { login_id } = (await start).structuredContent
+    const check = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(6000)
+    expect((await check).structuredContent.status).toBe('signed_in')
+    expect(polls).toBe(2); expect(deleted).toEqual([])
+
+    // Cancelled while the user hasn't answered: withdrawn, nothing saved.
+    const u = await setup({ siteAtExport: destination, extra: (m, p, b) => {
+      if (p === '/agent/requests/site') return b.check_only ? { body: { editable: true } } : { body: { id: 'request' } }
+      if (m === 'GET' && p === '/agent/requests/request') return { body: { status: 'pending' } }
+      if (m === 'DELETE') { deleted.push(p); return { body: { withdrawn: true } } }
+    } })
+    const again = u.call('browser_login', { account: 'Acme', reason: 'Read it' })
+    await u.started(); u.runs[0].finish(redirect)
+    const id = (await again).structuredContent.login_id
+    const c = u.call('check_browser_login', { login_id: id })
+    await u.flush(); await vi.advanceTimersByTimeAsync(3000)
+    await u.call('cancel_browser_login', { login_id: id })
+    await c; await u.flush()
+    expect(deleted).toEqual(['/agent/requests/request']); expect(u.files()).toEqual([])
+  })
+
+  it('a reason sent before the sign-in reached the new site is kept for the request', async () => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: (m, p, b) => {
+      if (p === '/agent/requests/site') {
+        if (b.check_only) return { body: { editable: true } }
+        asked.push(b); return { body: { id: 'request' } }
+      }
+      if (p === '/agent/requests/request') return { body: { status: 'pending' } }
+    } })
+    const id = await pending(t)
+    const check = t.call('check_browser_login', { login_id: id, reason: 'Open my workspace' })
+    await t.flush()
+    t.runs[0].finish(redirect)
+    await t.flush(); await vi.advanceTimersByTimeAsync(1000)
+    await t.until(() => asked.length === 1, 'request sent')
+    expect(asked[0]).toMatchObject({ host: destination, reason: 'Open my workspace' })
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    expect((await check).structuredContent.note).toMatch(/Waiting for the user to approve adding workspace\.example/)
+    expect(t.files()).toEqual([])
+  })
+
   it.each(['denied', 'outdated', 'view_only', 'changed', 'relabeled', 'expired'] as const)('add-site %s never saves a session', async outcome => {
     const posted: any[] = []
     const t = await setup({ siteAtExport: outcome === 'relabeled' ? 'elsewhere.example' : destination, revisionAtExport: outcome === 'changed' ? 9 : 8, extra: (m, p, b) => {

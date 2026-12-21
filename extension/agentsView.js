@@ -474,7 +474,7 @@ function renderAgentsRequests(detail) {
     ...reqs.map(r => {
       const who = esc(agentById(r.agent_id)?.name || 'An agent');
       if (r.tool === 'npm_recovery') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">npm recovery code</span><span class="ag-t2">${who} asks to use one code · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
-      if (r.tool === 'add_site') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Add ${esc(r.query)} to ${esc(itemTitle(r.item_id))}</span><span class="ag-t2">${who} signed in and ended there · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
+      if (r.tool === 'add_site') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Add ${esc(r.query)} to ${esc(itemTitle(r.item_id))}</span><span class="ag-t2">its sign-in ended there, ${who} reports · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
       return r.item_id
         ? `<div class="ag-row" data-req="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Use ${esc(itemTitle(r.item_id))} now</span>
             <span class="ag-t2">${who}${r.tool ? ` · for <code>${esc(r.tool)}</code>` : ''} · ${esc(noticeAgo(r.created_at))}</span></span>
@@ -714,8 +714,9 @@ async function renderRecoveryRequest(detail, r, agent) {
 }
 
 // An agent's sign-in ended on a site the login doesn't cover, reached by a
-// redirect from one it does: the facts OTPilot saw (checked here again,
-// never taken from the agent), its reason below, and Deny / Add site.
+// redirect from one it does: the two hosts as the agent's OTPilot reported
+// them (their relation and the login checked here), its reason, and Deny /
+// Add site.
 async function renderSiteRequest(detail, r, agent) {
   const who = esc(agent?.name || 'An agent');
   detail.innerHTML = `<div class="ag-head">${agentAv(true, true)}
@@ -738,6 +739,7 @@ async function renderSiteRequest(detail, r, agent) {
   try { check = await Agents.siteCheck(r, await VaultKeys.getKey()); } catch (e) { facts.innerHTML = `<div class="ag-err">${esc(agentError(e))}</div>`; return; }
   if (!facts.isConnected) return;
   facts.innerHTML = `<div class="ag-card ag-facts">
+      <div class="ag-note">As reported by the agent's OTPilot</div>
       <div class="ag-fact"><span>Started on</span><b>${esc(check.from)}</b></div>
       <div class="ag-fact"><span>Ended on</span><b>${esc(check.host)}</b></div>
       <div class="ag-fact"><span>Same service</span><b>${check.relation === 'same' ? `Yes · ${esc(check.site)}` : 'No'}</b></div></div>
