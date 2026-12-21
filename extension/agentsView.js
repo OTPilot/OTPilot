@@ -84,6 +84,8 @@ function durationToIso(v) {
 // The agent's error, said plainly (the Free limit, mostly).
 function agentError(e) {
   const msg = e?.body?.error || e?.message || '';
+  // The site was added before the request failed: that's what the user must read.
+  if (e?.siteAdded) return msg;
   if (/free plan limit/.test(msg)) return 'The free plan allows one connected agent. Disconnect it first, or upgrade to Personal.';
   if (e?.status === 404) return 'This is no longer there. It may have expired, or been answered elsewhere.';
   if (/expired/.test(msg)) return 'This request has expired. Ask the agent to try again.';
@@ -423,7 +425,8 @@ function renderAgentsList(detail) {
   const what = joinAnd([
     waiting.filter(w => w.kind === 'agent').length && plural(waiting.filter(w => w.kind === 'agent').length, 'new agent', 'new agents'),
     reqs.filter(r => !r.item_id).length && plural(reqs.filter(r => !r.item_id).length, 'account request', 'account requests'),
-    reqs.filter(r => r.item_id).length && plural(reqs.filter(r => r.item_id).length, 'use to approve', 'uses to approve'),
+    reqs.filter(r => r.item_id && r.tool !== 'add_site').length && plural(reqs.filter(r => r.item_id && r.tool !== 'add_site').length, 'use to approve', 'uses to approve'),
+    reqs.filter(r => r.tool === 'add_site').length && plural(reqs.filter(r => r.tool === 'add_site').length, 'site to add', 'sites to add'),
   ].filter(Boolean));
   detail.innerHTML = `${agentsLimitCardHTML()}
     ${waiting.length ? `<div class="ag-banner"><i class="ag-dot"></i><div class="ag-grow"><div class="ag-t1">${waiting.length === 1 ? 'Something is waiting for you' : `${waiting.length} things are waiting for you`}</div>
@@ -473,6 +476,7 @@ function renderAgentsRequests(detail) {
     ...reqs.map(r => {
       const who = esc(agentById(r.agent_id)?.name || 'An agent');
       if (r.tool === 'npm_recovery') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">npm recovery code</span><span class="ag-t2">${who} asks to use one code · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
+      if (r.tool === 'add_site') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Add ${esc(r.query)} to ${esc(itemTitle(r.item_id))}</span><span class="ag-t2">its sign-in ended there, ${who} reports · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
       return r.item_id
         ? `<div class="ag-row" data-req="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Use ${esc(itemTitle(r.item_id))} now</span>
             <span class="ag-t2">${who}${r.tool ? ` · for <code>${esc(r.tool)}</code>` : ''} · ${esc(noticeAgo(r.created_at))}</span></span>
@@ -711,9 +715,52 @@ async function renderRecoveryRequest(detail, r, agent) {
   } catch (e) { choice.textContent = agentError(e); }
 }
 
+// An agent's sign-in ended on a site the login doesn't cover, reached by a
+// redirect from one it does: the two hosts as the agent's OTPilot reported
+// them (their relation and the login checked here), its reason, and Deny /
+// Add site.
+async function renderSiteRequest(detail, r, agent) {
+  const who = esc(agent?.name || 'An agent');
+  detail.innerHTML = `<div class="ag-head">${agentAv(true, true)}
+    <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))}</div>
+    <div class="ag-t1 ag-lg ag-wrap">${who} wants to add <b>${esc(r.query)}</b> to the login <b>${esc(itemTitle(r.item_id))}</b></div></div></div>
+    <div class="ag-site-facts"><div class="ag-note">Checking…</div></div>
+    ${r.reason ? `<div class="ag-quote">“${esc(r.reason)}”<span>Why the agent needs it</span></div>` : ''}
+    <div class="ag-note">Adding it lets OTPilot fill this login on ${esc(r.query)} and its subdomains too, for you and for the agents you allow. The agent then gets the session it signed in to.</div>
+    <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="deny">Deny</button><span class="ag-grow"></span>
+      <button type="button" class="ag-btn primary" data-act="allow" disabled>Add site</button></div>`;
+  detail.prepend(backLink('Requests', { kind: 'requests' }));
+  const allow = detail.querySelector('[data-act=allow]');
+  detail.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(detail, () => Agents.decide(r, 'deny')));
+  // An own login written: stamped, shown and synced, also when answering the agent failed afterwards.
+  const written = async () => { await stampLocalChange(); await reloadFromVault(await VaultKeys.getKey()); void silentPullSync(); };
+  allow.addEventListener('click', () => agentAct(detail, async () => {
+    let item;
+    try { item = await Agents.addSite(agent, r); } catch (e) {
+      if (e.siteAdded && !e.shared) await written().catch(() => {});
+      throw e;
+    }
+    if (!item._shared) await written();
+  }));
+  const facts = detail.querySelector('.ag-site-facts');
+  let check;
+  try { check = await Agents.siteCheck(r, await VaultKeys.getKey()); } catch (e) { facts.innerHTML = `<div class="ag-err">${esc(agentError(e))}</div>`; return; }
+  if (!facts.isConnected) return;
+  facts.innerHTML = `<div class="ag-card ag-facts">
+      <div class="ag-note">As reported by the agent's OTPilot</div>
+      <div class="ag-fact"><span>Started on</span><b>${esc(check.from)}</b></div>
+      <div class="ag-fact"><span>Ended on</span><b>${esc(check.host)}</b></div>
+      <div class="ag-fact"><span>Same service</span><b>${check.relation === 'same' ? `Yes · ${esc(check.site)}` : 'No'}</b></div></div>
+    ${check.wholeSite ? `<div class="ag-warn ag-site-wide">This adds ${esc(check.host)} and all of its subdomains (any site ending in .${esc(check.domain)}): OTPilot will fill this login on every one of them.</div>` : ''}
+    ${check.relation === 'other' ? `<div class="ag-warn ag-site-warn">${esc(check.host)} belongs to another service than ${esc(check.from)}. Add it only if you know it's part of the same app.</div>` : ''}
+    ${check.ok ? '' : `<div class="ag-err">${esc(check.why)}</div>`}`;
+  allow.disabled = !check.ok;
+}
+
 function renderAgentRequest(detail, r) {
   const a = agentById(r.agent_id);
   if (r.tool === 'npm_recovery') { void renderRecoveryRequest(detail, r, a); return; }
+  if (r.tool === 'add_site') { void renderSiteRequest(detail, r, a); return; }
   const who = esc(a?.name || 'An agent');
   const head = `<div class="ag-head">${agentAv(true, true)}
     <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))}</div>

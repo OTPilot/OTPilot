@@ -29,6 +29,8 @@ describe('local browser_login feedback', () => {
   it('puts the diagnostic in one line of fixed words, whatever the fields hold', () => {
     expect(diagnosticLine(loginDiagnostic('password', 'still_asking', 1, undefined, false, 'password_form')))
       .toBe('[stage=password reason=still_asking visible_state=password_form] Next: Ask the user to check the saved password in OTPilot, or to sign in themselves. Do not retry automatically.')
+    expect(diagnosticLine({ stage: 'foreignword', reason: 'foreignword', visible_state: 'foreignword', suggestion: 'secret\nsecond line' }))
+      .toBe('[stage=unknown reason=unknown visible_state=unknown] Next: Ask the user to check the sign-in.')
     expect(diagnosticLine({ stage: 'a b]', reason: 'https://x', visible_state: 3 })).toMatch(/^\[stage=unknown reason=unknown visible_state=unknown\] Next: /)
   })
 

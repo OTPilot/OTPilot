@@ -58,6 +58,7 @@ afterEach(() => {
 
 type SetupOpts = {
   revisionAtExport?: number
+  siteAtExport?: string
   revokedAtExport?: boolean
   expiredAtExport?: boolean
   /** The grant's expiry, as the check before saving lists it. */
@@ -81,6 +82,8 @@ type SetupOpts = {
   onCheckSignal?: (s: AbortSignal | undefined) => void
   /** Holds the n-th access check before saving (0-based) until its gate opens; the others answer at once. */
   holdCheck?: (n: number) => Promise<void> | undefined
+  /** Each activity report waits for this (the browser is closed, only the report is left). */
+  holdUses?: () => Promise<void>
   /** Runs right before each session write, synchronously (a blocking write: PowerShell on Windows). */
   onWrite?: () => void
 }
@@ -103,6 +106,7 @@ async function setup(opts: SetupOpts = {}) {
     return out
   }
   const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login', ...(opts.provider ? { sso: ['google'] } : {}) } })
+  const amended = opts.siteAtExport ? await grantRow({ ...item, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: row.scope, revision: 8 }) : undefined
   const otherRow = await grantRow(other, keys.publicKey, { revision: 3 })
   const googleRow = opts.provider ? await grantRow(google, keys.publicKey, { revision: 11 }) : null
   const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
@@ -118,7 +122,7 @@ async function setup(opts: SetupOpts = {}) {
       await opts.holdCheck?.(exportChecks - 1)
       await opts.holdGrants?.()
       if (opts.revokedAtExport) return { body: { grants: [] } }
-      const app = withRev({ ...row, revision: opts.revisionAtExport ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
+      const app = withRev({ ...(amended ?? row), revision: opts.revisionAtExport ?? amended?.revision ?? row.revision, ...(opts.expiredAtExport ? { expires_at: new Date(Date.now() - 1_000).toISOString() } : {}), ...(opts.expiresAtExport ? { expires_at: opts.expiresAtExport() } : {}) }, opts.revisions?.check)
       const prov = googleRow ? [{ ...googleRow, revision: opts.provider?.revisionAtExport ?? googleRow.revision }] : []
       return { body: { grants: [app, otherRow, ...prov] } }
     }
@@ -128,7 +132,7 @@ async function setup(opts: SetupOpts = {}) {
       if (!r.status) r.body.grants = r.body.grants.map((g: any) => g.item_id === row.item_id ? withRev(g, opts.revisions?.open) : g)
       return r
     }
-    if (m === 'POST' && p === '/agent/uses') { uses.push(b); return { body: {} } }
+    if (m === 'POST' && p === '/agent/uses') { await opts.holdUses?.(); uses.push(b); return { body: {} } }
     if (m === 'POST' && p === '/agent/client') return { body: {} }
     return opts.extra?.(m, p, b)
   })
@@ -968,6 +972,168 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     jobs.closeAll()
   })
 
+  const destination = 'workspace.example'
+  const redirect = { status: 'needs_user' as const, why: 'export_refused' as const, note: 'Not a saved site.', session: undefined,
+    addSite: { from: 'app.example', host: destination, same: false, state: SESSION } }
+  /** Answers /agent/requests/site and the request's status as given. */
+  const siteApi = (o: { status?: () => any; site?: (b: any) => any; deleted?: string[]; asked?: any[] }) => (m: string, p: string, b: any) => {
+    if (p === '/agent/requests/site') {
+      const r = o.site?.(b); if (r) return r
+      if (b.check_only) return { body: { editable: true } }
+      o.asked?.push(b); return { body: { id: 'request' } }
+    }
+    if (m === 'GET' && p === '/agent/requests/request') return o.status ? o.status() : { body: { status: 'pending' } }
+    if (m === 'DELETE') { o.deleted?.push(p); return { body: { withdrawn: true } } }
+  }
+  /** browser_login ending on the new site: its pending answer. */
+  const redirected = async (t: Awaited<ReturnType<typeof setup>>, args: object = {}) => {
+    const start = t.call('browser_login', { account: 'Acme', ...args })
+    await t.started(t.runs.length + 1); t.runs.at(-1)!.finish(redirect)
+    return start
+  }
+
+  it('asks for a host-specific reason before the user sees a request; approval publishes one session via check', async () => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    // browser_login's reason was written before the destination was known: not used.
+    const pending = await redirected(t, { reason: 'Sign in to Acme' })
+    expect(pending.content[0].text).toContain(`why you need ${destination}`)
+    const login_id = pending.structuredContent.login_id
+    expect(asked).toEqual([]); expect(t.files()).toEqual([])
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs - 1000)
+    const check = t.call('check_browser_login', { login_id, reason: 'Read my workspace' })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    const saved = await check
+    expect(asked).toMatchObject([{ host: destination, revision: 7, reason: 'Read my workspace' }])
+    expect(saved.structuredContent.status).toBe('signed_in')
+    expect((await t.call('check_browser_login', { login_id })).structuredContent).toEqual(saved.structuredContent)
+    expect(t.files()).toHaveLength(1); expect(t.opens).toHaveLength(1)
+  })
+
+  it('an agent that never explains the new site frees the slot after 90 s without checks', async () => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked }) })
+    const { login_id } = (await redirected(t)).structuredContent
+    // A check without a reason keeps it alive; it doesn't ask anybody.
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs - 1000)
+    await t.call('check_browser_login', { login_id })
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs - 1000)
+    expect(t.server && (await t.call('check_browser_login', { login_id })).structuredContent.status).toBe('pending')
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+    await whenIdle(t.server)
+    const r = await t.call('check_browser_login', { login_id })
+    expect(r.structuredContent).toMatchObject({ status: 'expired', reason: 'export_refused' })
+    expect(r.content[0].text).toMatch(/Nobody explained why workspace\.example is needed/)
+    expect(asked).toEqual([]); expect(t.files()).toEqual([])
+    expect(t.uses).toMatchObject([{ action: 'login_attempt', detail: expect.stringMatching(/^app\.example · /) }])
+    // The slot is free again: a new sign-in starts.
+    const next = t.call('browser_login', { account: 'Acme' })
+    await t.started(2); t.runs[1].finish()
+    expect((await next).structuredContent.status).not.toBe('busy')
+  })
+
+  it('a site request that answers after its check ended still waits on the user, past 90 s without checks', async () => {
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, site: b => b.check_only ? undefined : held.then(() => { asked.push(b); return { body: { id: 'request' } } }) }) })
+    const { login_id } = (await redirected(t)).structuredContent
+    // The check bringing the reason ends (cancelled) before the request is created.
+    const abort = new AbortController()
+    const check = t.call('check_browser_login', { login_id, reason: 'Read it' }, abort.signal).catch(e => e)
+    await t.flush()
+    abort.abort(); await check; await t.flush()
+    release()
+    await t.until(() => asked.length === 1, 'request sent')
+    await t.flush()
+    // Nobody checks for longer than 90 s: the user may still be deciding.
+    await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+    const r = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    expect((await r).structuredContent).toMatchObject({ status: 'pending' })
+    expect(t.files()).toEqual([])
+  })
+
+  it('a passing failure of the poll is retried; a request no longer waited for is withdrawn', async () => {
+    const deleted: string[] = []
+    let polls = 0
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ deleted, status: () => ++polls === 1 ? { status: 503, body: {} } : { body: { status: 'allowed', site_revision: 8 } } }) })
+    const { login_id } = (await redirected(t)).structuredContent
+    const check = t.call('check_browser_login', { login_id, reason: 'Read it' })
+    await t.flush(); await vi.advanceTimersByTimeAsync(6000)
+    expect((await check).structuredContent.status).toBe('signed_in')
+    expect(polls).toBe(2); expect(deleted).toEqual([])
+
+    // Cancelled while the user hasn't answered: withdrawn, nothing saved.
+    const u = await setup({ siteAtExport: destination, extra: siteApi({ deleted }) })
+    const id = (await redirected(u)).structuredContent.login_id
+    const c = u.call('check_browser_login', { login_id: id, reason: 'Read it' })
+    await u.flush(); await vi.advanceTimersByTimeAsync(3000)
+    await u.call('cancel_browser_login', { login_id: id })
+    await c; await u.flush()
+    expect(deleted).toEqual(['/agent/requests/request']); expect(u.files()).toEqual([])
+  })
+
+  it('a reason sent before the destination was known is not used for the request', async () => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked }) })
+    const id = await pending(t)
+    const early = t.call('check_browser_login', { login_id: id, reason: 'Open Acme' })
+    await t.flush()
+    t.runs[0].finish(redirect)
+    await t.flush(); await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    expect((await early).structuredContent.note).toMatch(/why you need workspace\.example/)
+    expect(asked).toEqual([])
+    const later = t.call('check_browser_login', { login_id: id, reason: 'Open my workspace' })
+    await t.until(() => asked.length === 1, 'request sent')
+    expect(asked[0]).toMatchObject({ host: destination, reason: 'Open my workspace' })
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    expect((await later).structuredContent.note).toMatch(/Waiting for the user to approve adding workspace\.example/)
+    expect(t.files()).toEqual([])
+  })
+
+  it.each([
+    // The API says the grant isn't the one opened any more.
+    ['gone', 404, 'grant_changed'],
+    ['view_only', 403, 'export_refused'],
+    // An API without this request: /agent/requests/{uuid} answers 400, a missing method 405.
+    ['old_api', 400, 'export_refused'],
+    ['old_api_method', 405, 'export_refused'],
+  ] as const)('the request refused (%s, %i) ends with %s and nothing saved', async (_, code, why) => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, site: () => ({ status: code, body: {} }) }) })
+    const r = await redirected(t)
+    expect(r.structuredContent.reason).toBe(why)
+    expect(asked).toEqual([]); expect(t.files()).toEqual([])
+    expect(t.uses).toMatchObject([{ action: 'login_attempt', detail: expect.stringContaining(why === 'grant_changed' ? 'access changed' : 'app.example') }])
+  })
+
+  it.each(['denied', 'changed', 'relabeled', 'expired'] as const)('add-site %s never saves a session', async outcome => {
+    const posted: any[] = []
+    const t = await setup({ siteAtExport: outcome === 'relabeled' ? 'elsewhere.example' : destination, revisionAtExport: outcome === 'changed' ? 9 : 8,
+      extra: siteApi({ asked: posted, status: () => ({ body: { status: outcome === 'denied' ? 'denied' : outcome === 'expired' ? 'pending' : 'allowed', site_revision: 8 } }) }) })
+    const initial = await redirected(t, { reason: 'Read it' })
+    const login_id = initial.structuredContent.login_id
+    expect(initial.structuredContent.status).toBe('pending')
+    const check = t.call('check_browser_login', { login_id, reason: 'Read it' })
+    await t.flush(); await vi.advanceTimersByTimeAsync(outcome === 'expired' ? jobTimes.answerMs : 2000)
+    let done = await check
+    if (outcome === 'expired') {
+      expect(done.structuredContent.status).toBe('pending')
+      // Waiting on the user: no 90 s idle limit (nobody checks meanwhile), only the original 10 minutes.
+      await vi.advanceTimersByTimeAsync(jobTimes.idleMs + 1)
+      const still = t.call('check_browser_login', { login_id })
+      await t.flush(); await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+      expect((await still).structuredContent).toMatchObject({ status: 'pending' })
+      await vi.advanceTimersByTimeAsync(jobTimes.capMs)
+      done = await t.call('check_browser_login', { login_id })
+      expect(done.content[0].text).toMatch(/didn't approve adding workspace\.example/)
+    }
+    expect(done.structuredContent.reason).toBe(outcome === 'changed' || outcome === 'relabeled' ? 'grant_changed' : 'export_refused')
+    expect(posted).toHaveLength(1)
+    expect(t.files()).toEqual([])
+  })
+
   it('an npm recovery code is asked for at most once per sign-in', async () => {
     const posted: any[] = []
     const t = await setup({ extra: (m, p, b) => {
@@ -1005,6 +1171,24 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const lines = done.content[0].text.split('\n')
     expect(lines[0]).toMatch(/^Could not finish signing in: the page asks for a bot check \(captcha\), which the user must complete themselves\./)
     expect(lines.at(-1)).toMatch(/^\[stage=intervention reason=captcha visible_state=captcha\] Next: Complete the human check yourself/)
+  })
+
+  it('once the browser closed, a pending answer no longer asks the user to act in it', async () => {
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    const t = await setup({ holdUses: () => held })
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].progress!('intervention', 'captcha')
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'bot_check', intervention: 'captcha', note: 'The site showed a bot check (captcha).' })
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending', stage: 'finishing' })
+    expect(r.structuredContent.user_action_needed).toBeUndefined()
+    expect(r.content[0].text).not.toMatch(/must act in the open browser window/)
+    release()
+    const done = await t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+    expect(done.structuredContent).toMatchObject({ status: 'needs_user', stage: 'intervention', reason: 'captcha' })
   })
 
   it.each([
@@ -1054,10 +1238,10 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const t = await setup()
     const call = t.call('browser_login', { account: 'Acme' })
     await t.started()
-    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'no_answer', still: 'site_unreachable', note: 'Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.' })
+    t.runs[0].finish({ status: 'needs_user', session: undefined, why: 'no_answer', still: 'site_unreachable', note: 'Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. OTPilot did not fill in credentials.' })
     const r = await call
     expect(r.structuredContent).toMatchObject({ status: 'needs_user', reason: 'no_answer', visible_state: 'site_unreachable' })
-    expect(r.content[0].text).toBe('Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. Nothing was sent.\n'
+    expect(r.content[0].text).toBe('Could not open http://localhost:8000/ (connection refused). Start the site, or check the saved address in OTPilot. OTPilot did not fill in credentials.\n'
       + '[stage=open_page reason=no_answer visible_state=site_unreachable] Next: Check that the site is running and that the saved address is right. Do not retry automatically.')
   })
 })

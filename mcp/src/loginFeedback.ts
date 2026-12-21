@@ -1,6 +1,6 @@
 // Local-only, closed vocabulary. Never insert strings from the page, account,
 // browser exceptions or tool arguments into progress or structured diagnostics.
-export type LoginStage = 'approval' | 'open_page' | 'find_form' | 'username' | 'password' | 'authenticator' | 'provider' | 'intervention' | 'save_session'
+export type LoginStage = 'approval' | 'open_page' | 'find_form' | 'username' | 'password' | 'authenticator' | 'provider' | 'intervention' | 'save_session' | 'finishing'
 export type HumanStep = 'email' | 'sms' | 'delivered_code' | 'passkey' | 'oauth_consent' | 'captcha'
 export type LoginProgress = (stage: LoginStage, intervention?: HumanStep) => void
 export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'recovery_code_required' | 'limited' | 'wrong_password' | 'site_error' | 'export_refused' | 'cancelled' | 'expired' | 'grant_changed'
@@ -72,7 +72,7 @@ export function stillNote(still: StillShowing, waited: boolean): string {
 
 /** The note for a site the browser could not open: the address tried (origin + path, never a query) and why. */
 export function unreachableNote(address: string, why: NetFailure, local: boolean): string {
-  return `Could not open ${address} (${netFailureName[why]}). ${local ? 'Start the site, or check' : 'Check that the site is up and'} the saved address in OTPilot. Nothing was sent.`
+  return `Could not open ${address} (${netFailureName[why]}). ${local ? 'Start the site, or check' : 'Check that the site is up and'} the saved address in OTPilot. OTPilot did not fill in credentials.`
 }
 
 const humanAdvice: Record<HumanStep, string> = {
@@ -129,8 +129,14 @@ export function loginDiagnostic(stage: LoginStage, reason: DiagnosticReason, dur
  * content. Fixed words only: nothing from the page or the account.
  */
 export function diagnosticLine(d: { stage?: unknown; reason?: unknown; visible_state?: unknown; suggestion?: unknown }): string {
-  const word = (v: unknown) => (typeof v === 'string' && /^[a-z0-9_]+$/.test(v) ? v : 'unknown')
-  return `[stage=${word(d.stage)} reason=${word(d.reason)} visible_state=${word(d.visible_state)}] Next: ${typeof d.suggestion === 'string' ? d.suggestion : 'Ask the user to check the sign-in.'}`
+  const word = (v: unknown, allowed: string[]) => typeof v === 'string' && allowed.includes(v) ? v : 'unknown'
+  const humans = Object.keys(humanStepName)
+  const visible = [...humans, ...Object.keys(stillShowingName), 'no_form', 'waiting_for_site', 'authenticator_or_verification',
+    'site_error', 'sign_in_form', 'recovery_prompt', 'window_closed']
+  const suggestions = [...Object.values(advice), ...Object.values(stillAdvice),
+    ...humans.flatMap(k => [humanSuggestion(k as HumanStep), humanSuggestion(k as HumanStep, true)])]
+  const next = typeof d.suggestion === 'string' && suggestions.includes(d.suggestion) ? d.suggestion : 'Ask the user to check the sign-in.'
+  return `[stage=${word(d.stage, Object.keys(stageMessage))} reason=${word(d.reason, [...humans, ...Object.keys(advice)])} visible_state=${word(d.visible_state, visible)}] Next: ${next}`
 }
 
 const stageMessage: Record<LoginStage, string> = {
@@ -140,6 +146,7 @@ const stageMessage: Record<LoginStage, string> = {
   authenticator: 'Waiting for verification.', provider: 'Waiting for the sign-in provider.',
   intervention: 'The site needs your attention in the visible browser. Complete the step yourself.',
   save_session: 'Saving the private session.',
+  finishing: 'The browser has closed. Finishing the sign-in report.',
 }
 
 export function loginProgress(send: (progress: number, message: string) => void, interval = 5000) {
