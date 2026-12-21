@@ -389,6 +389,29 @@ const VaultAccounts = (() => {
     });
   }
 
+  // Several items written together, under one vault lock with `key` still the
+  // vault key: `change(items)` gets every decrypted item and returns the items
+  // to write (new or changed), or a string (the reason nothing is written).
+  // → { ok: true, ids } | { ok: false, reason }
+  async function changeItems(key, change) {
+    await VaultMigration.migrate();
+    const res = await VaultStore.transaction(async tx => {
+      if ((await VaultKeys.getKey()) !== key) throw new Error('the vault key changed');
+      const items = [];
+      for (const rec of Object.values(await tx.listRecords())) {
+        try { items.push(await VaultCrypto.decryptItem(rec, key)); } catch { /* unreadable */ }
+      }
+      const next = await change(structuredClone(items));
+      if (typeof next === 'string') return { ok: false, reason: next };
+      const now = new Date().toISOString();
+      for (const n of next) n.updatedAt = now;
+      await putItems(tx, next, key);
+      return { ok: true, ids: next.map(n => n.id) };
+    });
+    if (res.ok) await rebuildIndex(key);
+    return res;
+  }
+
   // Deletes one stored item (any type) by id, under the vault lock with `key`
   // still the vault key: its record goes and a tombstone takes its place
   // (sync deletes it everywhere). Nothing else is rewritten. → the deleted
@@ -430,5 +453,5 @@ const VaultAccounts = (() => {
     return ok;
   }
 
-  return { customFieldsOf, withCustomFields, fillDesc, load, loadOthers, save, add, addItem, changeItem, removeItem, update, writeIndex, rebuildIndex, indexIsStale, readIndex, toAccount, normalizeTags };
+  return { customFieldsOf, withCustomFields, fillDesc, load, loadOthers, save, add, addItem, changeItem, changeItems, removeItem, update, writeIndex, rebuildIndex, indexIsStale, readIndex, toAccount, normalizeTags };
 })();

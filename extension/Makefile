@@ -8,7 +8,7 @@ EXTENSION_FILES := \
   dashboardUnlock.html dashboardUnlock.js \
   background.js \
   jsqr.js content.js forms.js saveOffer.css frameForms.js totp.js emailCodes.js email-reader.js googleAuthMigration.js \
-  supabase.js cloudSync.js keys.js sharing.js vaultCollections.js vaultShares.js agents.js loginActivity.js agentsView.js shareView.js teamView.js \
+  supabase.js cloudSync.js keys.js sharing.js vaultCollections.js vaultShares.js agents.js loginActivity.js agentsView.js providerSplit.js shareView.js teamView.js \
   vault.js sshKeys.js fileKinds.js bip39.js qrcode.js cryptoAddresses.js seedGuard.js importers.js vaultAccounts.js apiKeys.js apiKeyOffer.js vaultCrypto.js vaultKeys.js vaultLock.js vaultMigration.js vaultStore.js vaultSync.js \
   publicSuffixList.js publicSuffix.js \
   config.js links.js \
