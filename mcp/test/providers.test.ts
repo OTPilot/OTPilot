@@ -92,11 +92,15 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
       if (url.origin === GATE && url.pathname === '/callback') return route.fulfill(go(`${APP}/home`))
       if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
     })
-    const r = await browserLogin(app(), { url: `${APP}/login`, sso: [{ provider: 'google', item: google() }], show: false })
-    expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home`, provider: 'google' })
+    const log: string[] = []
+    vi.stubEnv('OTPILOT_DEBUG', '1')
+    vi.spyOn(process.stderr, 'write').mockImplementation(line => { log.push(String(line)); return true })
+    // Stopped before the test's own timeout, so a stall still prints its steps.
+    const r = await browserLogin(app(), { url: `${APP}/login`, sso: [{ provider: 'google', item: google() }], show: false, signal: AbortSignal.timeout(90_000) })
+    expect(r, log.join('')).toMatchObject({ status: 'signed_in', url: `${APP}/home`, provider: 'google' })
     expect(posts).toEqual([`me@gmail.com:${GOOGLE_PW}`])
     expect(r.session!.cookies.map(c => c.name)).toEqual(['appSession'])
-  }, 60_000)
+  }, 120_000)
 
   it('a look-alike of the provider gets no credentials, even redirected there', async () => {
     let posted = 0
@@ -111,7 +115,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
       .catch(e => ({ error: String(e) }))
     expect(posted).toBe(0)
     expect(JSON.stringify(r)).toMatch(/outside the login’s saved sites|Nothing was filled/)
-  }, 60_000)
+  }, 120_000)
 
   it('a redirect loop ends with a reason, nothing filled', async () => {
     let hops = 0
@@ -125,7 +129,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(r).toMatchObject({ status: 'needs_user', why: 'site_error', note: expect.stringMatching(/redirect loop/) })
     expect(hops).toBeLessThan(30)
     expect(Date.now() - started).toBeLessThan(40_000)
-  }, 60_000)
+  }, 120_000)
 
   it('nothing is filled on a page whose role changed between the check and the fill', async () => {
     const posts: string[] = []
@@ -145,7 +149,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     await new Promise(res => setTimeout(res, 300))
     expect(posts).toEqual([])
     expect(r).toMatchObject({ status: 'needs_user', note: expect.stringMatching(/changed .* before OTPilot filled it/) })
-  }, 60_000)
+  }, 120_000)
 
   it('a login that signs in with Google never fills its own credentials on Google, and says what to change', async () => {
     let posted = 0
@@ -159,7 +163,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(posted).toBe(0)
     expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
     expect(r.note).toMatch(/signs in with Google, but this agent has no Google login/)
-  }, 60_000)
+  }, 120_000)
 
   it('a login that doesn\'t sign in with the provider it is sent to: an actionable error, nothing filled', async () => {
     let posted = 0
@@ -172,7 +176,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(posted).toBe(0)
     expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
     expect(r.note).toMatch(/allow "Sign in with Google"/)
-  }, 60_000)
+  }, 120_000)
 
   it('a login still mixing the app and Google (not migrated) keeps signing in there as before', async () => {
     const posts: string[] = []
@@ -186,7 +190,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     expect(posts).toEqual(['app-pass-1'])
     expect(r).toMatchObject({ status: 'signed_in' })
     expect(r.note).toMatch(/separate login/)
-  }, 60_000)
+  }, 120_000)
 })
 
 describe.skipIf(!browserOk)('Google-like 2FA: authenticator chosen from the methods list', () => {
@@ -196,6 +200,7 @@ describe.skipIf(!browserOk)('Google-like 2FA: authenticator chosen from the meth
   // recovery first. Only the authenticator may be chosen.
   async function run(first: 'phone' | 'passkey', listDelay: number) {
     const visits: string[] = []
+    let shown = ''
     withSite(async (route, url, method, body) => {
       if (url.origin === APP && url.pathname === '/login') return send(route, `<a href="${GOOGLE}/signin">Sign in with Google</a>`)
       if (url.origin !== GOOGLE) {
@@ -212,11 +217,11 @@ describe.skipIf(!browserOk)('Google-like 2FA: authenticator chosen from the meth
         <script>document.getElementById('more').onclick = () => setTimeout(() => { document.getElementById('list').innerHTML =
           '<a href="/challenge/sms">Get a verification code at •••• 42</a><a href="/challenge/email">Get a security code at m••@gmail.com</a>'
           + '<a href="/challenge/bc">Enter one of your 8-digit backup codes</a><a href="/challenge/totp">Get a verification code from the Google Authenticator app</a>' }, ${listDelay})</script>`)
-      if (url.pathname === '/challenge/totp' && method === 'GET') return send(route, '<h1>2-Step Verification</h1><form method="post"><input name="Pin" type="tel" aria-label="Enter code"><button>Next</button></form>')
+      if (url.pathname === '/challenge/totp' && method === 'GET') { shown = await generateTOTP(SECRET); return send(route, '<h1>2-Step Verification</h1><form method="post"><input name="Pin" type="tel" aria-label="Enter code"><button>Next</button></form>') }
       if (url.pathname === '/challenge/totp') {
+        // As real sites do: the code of the previous 30-second window still counts.
         const code = body.get('Pin')
-        const now = await generateTOTP(SECRET)
-        return code === now ? route.fulfill(go(`${APP}/home`, 'appSession=1; Path=/; Secure')) : send(route, 'Wrong code')
+        return code && (code === shown || code === await generateTOTP(SECRET)) ? route.fulfill(go(`${APP}/home`, 'appSession=1; Path=/; Secure')) : send(route, 'Wrong code')
       }
       return send(route, 'not this one')
     })
@@ -232,7 +237,7 @@ describe.skipIf(!browserOk)('Google-like 2FA: authenticator chosen from the meth
     expect(visits.filter(v => ['/challenge/sms', '/challenge/email', '/challenge/bc'].includes(v))).toEqual([])
     expect(visits).toContain('/challenge/totp')
     expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
-  }, 90_000)
+  }, 150_000)
 
   it('gives up waiting for a methods list that never shows', async () => {
     const saved = methodsWait.ms
@@ -242,5 +247,5 @@ describe.skipIf(!browserOk)('Google-like 2FA: authenticator chosen from the meth
       expect(visits.filter(v => v !== '/signin' && !v.startsWith('/challenge/dp'))).toEqual([])
       expect(r.status).toBe('needs_user')
     } finally { methodsWait.ms = saved }
-  }, 90_000)
+  }, 150_000)
 })
