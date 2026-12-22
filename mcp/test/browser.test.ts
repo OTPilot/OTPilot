@@ -38,6 +38,10 @@ const rpVia: string[] = []
 let rpPwTyped = 0
 let rpOtpPosts = 0
 let rpCodeTyped = 0
+// Final round: how many times each sign-in / code was sent.
+let r5Posts = 0
+let passWithoutPassword = 0
+let r5Codes: string[] = []
 const EMAIL = '<input type="email" name="email">'
 const probePages: Record<string, string> = {
   // Sign-ups: nothing typed, nothing sent.
@@ -148,6 +152,7 @@ beforeAll(async () => {
     if (url.pathname === '/user') return form.get('email') === 'ops@acme.io'
       ? html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
       : html('wrong user')
+    if (url.pathname === '/pass' && !form.get('pw')) passWithoutPassword++
     if (url.pathname === '/pass') return form.get('pw') === 'hunter2-secret'
       ? html('<form method="post" action="/otp"><label>Authenticator code or backup code <input name="code" placeholder="Authenticator code or backup code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label><button>Verify</button></form>')
       : html('<form method="post" action="/pass"><input type="password" name="pw"></form>')
@@ -158,7 +163,7 @@ beforeAll(async () => {
     // Username first, then the password field shows under it on the same page.
     if (url.pathname === '/reveal') return html(`<form method="post" action="/pass"><input name="email" type="email" autocomplete="username">
       <input type="password" name="pw" style="display:none"><button>Continue</button></form>
-      <script>document.querySelector('[name=email]').addEventListener('keydown', e => { if (e.key !== 'Enter' || document.querySelector('[name=pw]').style.display !== 'none') return
+      <script>document.forms[0].addEventListener('submit', e => { if (document.querySelector('[name=pw]').style.display !== 'none') return
         e.preventDefault(); setTimeout(() => { document.querySelector('[name=pw]').style.display = '' }, 500) })</script>`)
     // Password and code on one page: the code field shows once the password is sent (Enter or Go), the password stays.
     if (url.pathname === '/both') return html(`<form method="post" action="/otp"><input type="password" name="pw">
@@ -286,6 +291,33 @@ beforeAll(async () => {
     // A code field whose first keystroke turns its form into a sign-up's.
     if (url.pathname === '/rp-otp-flip') return html(`<h1>Two-factor authentication</h1><form method="post" action="/rp-otp-post"><input name="code" id="code" autocomplete="one-time-code"><button name="b" value="v">Verify</button></form>
       <script>code.addEventListener('input', () => { fetch('/rp-code-typed'); document.forms[0].action = '/rp/register' })</script>`)
+    // A cookie banner over the whole page, the sign-in under it.
+    if (url.pathname === '/r5-modal') return html(`<form method="post" action="/r5-ok"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>
+      <div style="position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:9"><p style="background:#fff">We use cookies <button type="button">Accept</button></p></div>`)
+    // The sign-in button stays disabled until a Turnstile check nobody solves.
+    if (url.pathname === '/r5-turnstile') return html('<form method="post" action="/r5-ok"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><input type="hidden" name="cf-turnstile-response" value=""><button disabled>Sign in</button></form>')
+    // A sign-in answered after 7 s.
+    if (url.pathname === '/r5-slow') return html('<form method="post" action="/r5-slow-post"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>')
+    if (url.pathname === '/r5-slow-post') { r5Posts++; await new Promise(r => setTimeout(r, 7000)); return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5-slow; Path=/' }) }
+    if (url.pathname === '/r5-ok' && req.method === 'POST') { r5Posts++; return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5; Path=/' }) }
+    // The password, then a code page: sent by the page itself with fetch on the 6th digit (3 s, Verify disabled meanwhile),
+    // or one box per digit with one-time-code on the first only (no button / "Submit" / "Verify").
+    if (url.pathname === '/r5-pass' && req.method === 'POST') { res.writeHead(303, { location: `/r5-code?kind=${url.searchParams.get('kind')}` }); return res.end() }
+    if (url.pathname === '/r5-pass') return html(`<form method="post" action="/r5-pass?kind=${url.searchParams.get('kind')}"><input type="password" name="pw"><button>Sign in</button></form>`)
+    if (url.pathname === '/r5-code' && url.searchParams.get('kind') === 'fetch') return html(`<h1>Two-factor authentication</h1><form method="post" action="/r5-code-post"><input name="code" id="code" autocomplete="one-time-code"><button id="v">Verify</button></form>
+      <script>code.addEventListener('input', () => { if (code.value.length !== 6) return; v.disabled = true
+        fetch('/r5-code-post?via=fetch', { method: 'POST', body: new URLSearchParams({ code: code.value }) }).then(r => r.text()).then(t => { v.disabled = false; if (t.includes('Dashboard')) setTimeout(() => { location.href = '/r5-home' }, 1500) }) })</script>`)
+    if (url.pathname === '/r5-code') {
+      const btn = { none: '', submit: '<button>Submit</button>', verify: '<button>Verify</button>' }[url.searchParams.get('kind') || ''] ?? ''
+      const boxes = Array.from({ length: 6 }, (_, i) => `<input maxlength="1" inputmode="numeric" name="d${i}"${i === 0 ? ' autocomplete="one-time-code"' : ''}>`).join('')
+      return html(`<h1>Two-factor authentication</h1><form method="post" action="/r5-code-post"><input type="hidden" name="code">${boxes}${btn}</form>
+        <script>const f = document.forms[0]; const join = () => [...f.querySelectorAll('[maxlength="1"]')].map(b => b.value).join('')
+          f.addEventListener('submit', () => { f.code.value = join() })
+          f.addEventListener('input', e => { const n = e.target.nextElementSibling; if (n && n.maxLength === 1) n.focus(); if (!f.querySelector('button') && join().length === 6) { f.code.value = join(); f.submit() } })</script>`)
+    }
+    if (url.pathname === '/r5-code-post') { r5Codes.push(form.get('code') || ''); if (url.searchParams.get('via') === 'fetch') await new Promise(r => setTimeout(r, 3000))
+      return (await validCode(form.get('code'))) ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5-code; Path=/' }) : html('bad code') }
+    if (url.pathname === '/r5-home') return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5-home; Path=/' })
     if (url.pathname === '/rp-code-typed') { rpCodeTyped++; res.writeHead(204); return res.end() }
     if (url.pathname === '/rp-otp-pass') return html(`<form method="post" action="/rp-otp-pass?to=${url.searchParams.get('to')}"><input type="password" name="pw"><button>Sign in</button></form>`)
     if (url.pathname === '/register/verify') return html('<h1>2-Step Verification</h1><form method="post" action="/rp-otp-post"><input type="tel" name="Pin"><button>Next</button></form>')
@@ -671,8 +703,11 @@ describe('browser_login', () => {
   it('goes on when the password field shows under the username on the same page', async ctx => {
     if (!browserOk) ctx.skip()
     const started = Date.now()
+    passWithoutPassword = 0
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal` })
     expect(r.status).toBe('signed_in')
+    // The password showed on the same page: the form was never sent without it.
+    expect(passWithoutPassword).toBe(0)
     expect(Date.now() - started).toBeLessThan(15_000) // not after the 20 s wait
   }, 40_000)
 
@@ -917,6 +952,37 @@ describe('browser_login', () => {
     expect(rpCodeTyped).toBe(1)
     expect(ghSignupPosts).toBe(0)
     expect(rpOtpPosts).toBe(0)
+  }, 180_000)
+
+  it('sends with the control it chose without depending on it: a banner over it, a disabled one, a slow answer', async ctx => {
+    if (!browserOk) ctx.skip()
+    const login = loginItem({ urls: ['127.0.0.1'], totp: null })
+    r5Posts = 0
+    expect(await browserLogin(login, { url: `${base}r5-modal`, show: false })).toMatchObject({ status: 'signed_in' })
+    expect(r5Posts).toBe(1)
+    // Disabled until a check nobody solves: told as a bot check, nothing sent.
+    r5Posts = 0
+    expect(await browserLogin(login, { url: `${base}r5-turnstile`, show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check' })
+    expect(r5Posts).toBe(0)
+    // Answered after 7 s: signed in, sent once.
+    r5Posts = 0
+    expect(await browserLogin(login, { url: `${base}r5-slow`, show: false })).toMatchObject({ status: 'signed_in' })
+    expect(r5Posts).toBe(1)
+  }, 120_000)
+
+  it('a code the page sends itself is sent once; one box per digit with one-time-code on the first only gets the whole code', async ctx => {
+    if (!browserOk) ctx.skip()
+    const login = loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } })
+    r5Codes = []
+    expect(await browserLogin(login, { url: `${base}r5-pass?kind=fetch`, show: false })).toMatchObject({ status: 'signed_in' })
+    expect(r5Codes).toHaveLength(1)
+    for (const kind of ['none', 'submit', 'verify']) {
+      r5Codes = []
+      const r = await browserLogin(login, { url: `${base}r5-pass?kind=${kind}`, show: false })
+      expect(r.status, kind).toBe('signed_in')
+      expect(r5Codes, kind).toHaveLength(1)
+      expect(r5Codes[0], kind).toMatch(/^\d{6}$/)
+    }
   }, 180_000)
 
   it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {

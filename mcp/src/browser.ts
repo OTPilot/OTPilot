@@ -124,15 +124,20 @@ const SIGN_UP_WORDS = /(?:^| )(?:sign up|signup|register|registration|registrier
 const CODE_WORDS = /(?:^| )(?:otp|totp|2fa|mfa|code|pin|passcode|onetimecode|one time code)(?: |$)/
 const SIGN_UP_PATH = /(?:^|\/)(?:sign[-_]?up|register|registration|join|create[-_]?account)(?:[/.]|$)/i
 const DECIDE_ARGS = [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, MOVES_ON_LABEL.source, PROVIDER_BUTTON.source, MODE_SWITCH.source, HELPER_BUTTON.source, SIGN_UP_WORDS.source, CODE_WORDS.source, SIGN_UP_PATH.source] as const
-/** The decision, in the page: `fill` (may get the login's values), and the control to send with (marked `data-otpilot-send` when `mark`). */
-function decideInPage(el: Element, [args, mark]: readonly [typeof DECIDE_ARGS, boolean]): { fill: boolean; click: boolean } {
+/**
+ * The decision, in the page: `fill` (may get the login's values), `click`
+ * (a control sends it), and with `handle` that control itself (`send`).
+ * `explicit`: only the explicit sign-up signals (one box of a code split in
+ * boxes: the group's first box decides the rest).
+ */
+type DecideMode = 'check' | 'handle' | 'explicit'
+function decideInPage(el: Element, [args, mode]: readonly [typeof DECIDE_ARGS, DecideMode]): { fill: boolean; click: boolean; send?: Element } {
   const [upSrc, inSrc, onSrc, providerSrc, switchSrc, helperSrc, wordsSrc, codeSrc, pathSrc] = args
   const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), movesOn = new RegExp(onSrc, 'i')
   const provider = new RegExp(providerSrc, 'i'), modeSwitch = new RegExp(switchSrc, 'i'), helper = new RegExp(helperSrc, 'i')
   const signUpWords = new RegExp(wordsSrc), codeWords = new RegExp(codeSrc)
   const words = (t: string) => ` ${t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `
   const no = { fill: false, click: false }
-  if (mark) document.querySelectorAll('[data-otpilot-send]').forEach(x => x.removeAttribute('data-otpilot-send'))
   if (!(el instanceof HTMLInputElement)) return { fill: true, click: false }
   const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
   const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
@@ -169,6 +174,7 @@ function decideInPage(el: Element, [args, mark]: readonly [typeof DECIDE_ARGS, b
   const fields = (form ? [...form.elements, ...deep(form, 'input')] : deep(area, 'input')).filter((x): x is HTMLInputElement => x instanceof HTMLInputElement)
   if (fields.some(x => shown(x) && acOf(x).includes('new-password'))) return no
   if (new RegExp(pathSrc, 'i').test(location.pathname)) return no
+  if (mode === 'explicit') return { fill: true, click: false }
   // The control that sends it: every submit of its form (form.elements leaves out input type=image).
   const natives = form ? [...new Set([...form.elements, ...document.querySelectorAll('input[type="image" i]')])]
     .filter(b => b.matches(NATIVE) && (b as HTMLButtonElement).form === form && shown(b)) : []
@@ -198,12 +204,11 @@ function decideInPage(el: Element, [args, mark]: readonly [typeof DECIDE_ARGS, b
   const evidence = code || sendKind === 'in' || sendKind === 'on' || marked || (known && (password(el) || fields.some(password)))
   if (!evidence) return no
   // The control OTPilot activates itself (a click on it); none: Enter.
-  if (mark && send) send.setAttribute('data-otpilot-send', '')
-  return { fill: true, click: !!send }
+  return { fill: true, click: !!send, ...(mode === 'handle' && send ? { send } : {}) }
 }
 /** Whether the field may get anything of the login (decideInPage). */
 async function mayFill(field: Locator): Promise<boolean> {
-  return field.evaluate(decideInPage, [DECIDE_ARGS, false] as const, { timeout: 2000 }).then(d => d.fill, () => false)
+  return field.evaluate(decideInPage, [DECIDE_ARGS, 'check'] as const, { timeout: 2000 }).then(d => d.fill, () => false)
 }
 
 function recoveryNote(url: string): string {
@@ -376,7 +381,7 @@ async function moveOn(page: Page, field: Locator, next: string | null, ms = subm
  * pasted value. One box per digit gets each digit in its own box, whether or
  * not the page moves the focus; Enter only goes in if nothing happened.
  */
-async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard) {
+async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard, pending: () => number = () => 0) {
   const before = navigations()
   // The boxes from this one on, in page order, only the ones showing (the
   // same list the digits go into).
@@ -392,7 +397,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   const retry = async (h: ElementHandle, e: unknown) => {
     if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
     g.keep()
-    if (await g.inDoc(h)) throw e
+    if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
     debug('the code field was drawn again: looking for it again')
   }
   if (boxes && boxes.length >= code.length) {
@@ -403,7 +408,13 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
         const h = await g.bind(all.nth(boxes[i]))
         try {
           await fillHooks.beforeKey?.(page, i)
-          await stillMayFill(h, g)
+          // The group decides (its first box: only it may say one-time-code), each box
+          // keeps the explicit sign-up refusals, and stays in the first box's form or block.
+          const first = await g.bind(field)
+          await stillMayFill(first, g)
+          await stillMayFill(h, g, 'explicit')
+          if (!(await h.evaluate((b, a) => b === a || ((b as HTMLInputElement).form === (a as HTMLInputElement).form
+            && (!!(b as HTMLInputElement).form || !!a.parentElement?.parentElement?.parentElement?.contains(b))), first).catch(() => false))) throw new FormChanged()
           g.keep()
           await h.type(code[i], { delay: 60 })
           break
@@ -442,12 +453,8 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   let h: ElementHandle
   try { h = await g.bind(field) } catch { return } // moved on, or another page: no Enter
   if (!(await g.inDoc(h))) return
-  // The control the page's form is sent with, as for the password: clicked; Enter only when there is none.
-  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, true] as const).catch(() => ({ fill: false, click: false }))
-  if (!d.fill) return
-  g.keep()
-  if (d.click) await page.locator('[data-otpilot-send]').first().click({ timeout: 5000 }).catch(() => {})
-  else await h.press('Enter').catch(() => {})
+  // Sent like the password, never while the page works on a code it sent itself (busy).
+  await activate(page, h, g, () => busy(page, pending)).catch(() => {})
 }
 
 /**
@@ -466,13 +473,51 @@ export class RoleChanged extends Error { constructor() { super('The page changed
 /** The form stopped being one OTPilot may fill (it became a sign-up, or its action can't be told) right before a value went in. */
 export class FormChanged extends Error { constructor() { super('The form changed before OTPilot filled it.'); this.name = 'FormChanged' } }
 /** Decides again, on the element itself, right before a value goes in or the form is sent. */
-async function stillMayFill(h: ElementHandle, g: FillGuard): Promise<void> {
+async function stillMayFill(h: ElementHandle, g: FillGuard, mode: DecideMode = 'check'): Promise<void> {
   g.keep() // another site or role first (RoleChanged), then the form (FormChanged)
-  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, false] as const).catch(() => null)
+  // A field the page drew again (no longer in the document) is found again by the caller, not taken for a changed form.
+  if (!(await h.evaluate(e => e.isConnected).catch(() => false))) { g.keep(); throw new FieldGone() }
+  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, mode] as const).catch(() => null)
   // Unreadable: the page went away meanwhile (RoleChanged then), else the form can't be told.
   if (!d) g.keep()
   if (!d?.fill) throw new FormChanged()
 }
+/** The field left the document between finding it and filling it (the page drew it again): looked for again. */
+class FieldGone extends Error { constructor() { super('The sign-in field was drawn again.'); this.name = 'FieldGone' } }
+
+/**
+ * Sends the form the way OTPilot decided, right after deciding again: the
+ * control it chose, clicked without waiting for the page (submitted() waits);
+ * one something covers (a cookie banner) is activated itself; none (a login
+ * sent by Enter alone): Enter in the field. Never when that control is
+ * disabled (a check nobody solved: the page says so later) or, with `quiet`,
+ * while the page is still working on something (a code it sent itself):
+ * never a second send, and never waiting for it to come back.
+ */
+async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () => Promise<boolean>): Promise<void> {
+  g.keep()
+  const res = await h.evaluateHandle(decideInPage, [DECIDE_ARGS, 'handle'] as const)
+  try {
+    if (!(await res.evaluate(d => d.fill))) throw new FormChanged()
+    const send = (await res.evaluateHandle(d => d.send ?? null)).asElement()
+    if (!send) { g.keep(); await h.press('Enter'); return }
+    const state = await send.evaluate(b => {
+      const e = b as HTMLElement
+      const disabled = (e as HTMLButtonElement).disabled === true || e.getAttribute('aria-disabled') === 'true' || !!e.closest('fieldset[disabled]')
+      e.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = e.getBoundingClientRect()
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return { disabled, covered: !top || !(top === e || e.contains(top)) }
+    })
+    if (state.disabled || (quiet && (await quiet()))) return
+    g.keep()
+    const itself = () => send.evaluate(b => (b as HTMLElement).click())
+    if (state.covered) { await itself(); return }
+    // Playwright throws only before the click went out (not actionable): then the control itself, once.
+    try { await send.click({ noWaitAfter: true, timeout: 2000 }) } catch { g.keep(); await itself() }
+  } finally { await res.dispose().catch(() => {}) }
+}
+
 /** The same page kept drawing the field again: nothing went in. */
 export class FieldRedrawn extends Error { constructor() { super('The sign-in field kept changing before OTPilot could fill it.'); this.name = 'FieldRedrawn' } }
 /** The sign-in kept sending the browser around the same pages. */
@@ -1026,21 +1071,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         await stillMayFill(h, g)
         g.keep()
         await h.fill(value)
-        if (enter) {
-          g.keep()
-          // The control OTPilot chose, clicked (Enter could send another: a provider's first submit, nothing at all); Enter only for a login sent by Enter alone.
-          const d = await h.evaluate(decideInPage, [DECIDE_ARGS, true] as const).catch(() => ({ fill: false, click: false }))
-          if (!d.fill) throw new FormChanged()
-          g.keep()
-          if (d.click) await pg.locator('[data-otpilot-send]').first().click({ timeout: 5000 })
-          else await h.press('Enter')
-        }
+        // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
+        if (enter) await activate(pg, h, g)
         resetLoop()
         return
       } catch (e) {
         if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
         g.keep()
-        if (await g.inDoc(h)) throw e
+        if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
         debug('the sign-in field was drawn again: looking for it again')
       }
     }
@@ -1616,7 +1654,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
-        await typeCode(page, otp, code, () => navsStarted, guard)
+        await typeCode(page, otp, code, () => navsStarted, guard, () => calls.size)
         resetLoop()
         filledSomething = true
         recordSubmission(steps, 'otp')

@@ -328,6 +328,20 @@ describe.skipIf(!browserOk)('the same page drawing a field again, and a page tha
     expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
   }, 120_000)
 
+  it('a username field without autocomplete the page drew again is found again, not taken for a changed form', async () => {
+    const posts: string[] = []
+    withSite(async (route, url, method, body) => {
+      if (url.origin === APP && url.pathname === '/login') return send(route, '<form method="post" action="/session"><input name="email" type="email"><input name="pw" type="password"><button>Sign in</button></form>')
+      if (url.origin === APP && url.pathname === '/session') { posts.push(`${body.get('email')}:${body.get('pw')}`); return route.fulfill(go(`${APP}/home`)) }
+      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
+    })
+    let calls = 0
+    fillHooks.beforeFill = async pg => { if (++calls === 1) await redraw(pg, '[name=email]') }
+    const r = await browserLogin(app(), { url: `${APP}/login`, show: false })
+    expect(r).toMatchObject({ status: 'signed_in' })
+    expect(posts).toEqual(['me@app.example:app-pass-1'])
+  }, 120_000)
+
   it('a code field the page drew again while the code was typed is found again: the code goes in once, whole', async () => {
     const posts: string[] = []
     site(posts)
