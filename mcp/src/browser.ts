@@ -81,56 +81,72 @@ async function firstEditable(all: Locator): Promise<Locator | null> {
 /**
  * A field of a form that creates an account or subscribes ("Sign up for
  * GitHub", a newsletter box, "Create account", "Get started"): never a
- * sign-in field, so nothing of the login goes in it. Read the way the
- * extension reads one (forms.js: new-password, a form whose action / id /
- * name says so, its controls' labels, a sign-up page), in this order:
+ * sign-in field, so nothing of the login goes in it. In this order:
+ * - a 2FA code field (autocomplete one-time-code, or a name / id whose words
+ *   — camelCase, `_`, `-` split — include otp, code, pin…) is never one; an
+ *   email field, or one marked email / username, never gets that exception;
  * - the field asks for a new password: a sign-up;
- * - a control next to it signs in ("Sign in", "Anmelden", "Iniciar sesión"…):
- *   a sign-in, even beside "Create account" (a combined form);
- * - its form's action / id / name says sign up, register, join, newsletter…,
- *   the form holds a new-password field, or the page is a sign-up page: a
- *   sign-up (a generic "Next" never undoes it);
- * - a control moves on ("Next", "Continue", "Verify"… — Google's identifier
- *   step beside "Create account") and doesn't also sign up ("Continue to
- *   subscribe"): a sign-in step;
- * - otherwise a control that says sign up, create account, join, get
- *   started, subscribe…: a sign-up.
- * A 2FA code field is never one. Fails closed: a field that can't be read
- * (gone, another document) is skipped.
+ * - explicit sign-up signals win over anything a button says: the form's
+ *   own `action` (only when it has one), id or name naming sign up /
+ *   register / join / newsletter / subscribe…, a new-password field beside
+ *   it, or a sign-up page address;
+ * - a current-password field beside it: a sign-in;
+ * - then only the control that SENDS the form decides (a submit button, or
+ *   a `<button>` without a type; without any, the controls around it),
+ *   leaving out provider buttons ("… with / using / via Google") and the
+ *   ones that switch mode ("Already have an account? Sign in"): one that
+ *   signs in (in several languages) → a sign-in; one that says sign up,
+ *   create account, join, get started, subscribe… → a sign-up; anything
+ *   else ("Next" beside a "Create account" that doesn't send the form, as on
+ *   Google) → a sign-in.
+ * Fails closed: a field that can't be read (gone, another document) is skipped.
  */
-export const SIGN_UP_LABEL = /\b(?:sign\s*up|register|registr\w*|join|create\s+(?:an?\s+|your\s+|new\s+)?account|get\s+started|subscribe|suscri\w*|newsletter|start\s+(?:your\s+|a\s+)?free\s+trial)\b/i
-// The extension's sign-in words (forms.js SIGNS_IN_OUTRIGHT).
-const SIGN_IN_LABEL = /\b(?:sign\s*in|log\s*in|login|signin|log\s*on|iniciar|ingresar|acceder|entrar|connexion|se\s+connecter|anmelden|einloggen|accedi)\b/i
-const MOVES_ON_LABEL = /^\s*(?:next|continue|continuar|siguiente|weiter|suivant|continuer|avanti|verify|submit|confirm|proceed|go|ok)\b/i
-const SIGN_UP_FORM = /sign[-_ ]?up|register|registr|create[-_]?account|join|newsletter|subscri|wait[-_]?list/i
+export const SIGN_UP_LABEL = /\b(?:sign\s*up|register|registr\w*|join|create\s+(?:an?\s+|your\s+|new\s+)?account|get\s+started|subscribe|suscri\w*|abonn\w*|newsletter|start\s+(?:your\s+|a\s+)?free\s+trial)\b/i
+// Sign-in words (the extension's, and more languages); the non-Latin ones
+// without \b (JavaScript's \b only knows ASCII word characters).
+export const SIGN_IN_LABEL = /\b(?:sign\s*in|log\s*in|login|signin|log\s*on|logon|inicia(?:r)?\s+sesi|inicio\s+de\s+sesi|ingresa(?:r)?|accede(?:r)?|entra(?:r)?|connexion|se\s+connecter|connecte[rz]?|anmelden|einloggen|accedi|inloggen|aanmelden|logga\s+in|log\s+ind|logg\s+inn|kirjaudu|zaloguj|p[řr]ihl[aá]sit|entrar)\b|войти|вход|ログイン|登录|登入|로그인/i
+// A button that signs in with a provider, or switches between signing in and up: never the form's own action.
+const PROVIDER_BUTTON = /\b(?:with|using|via|con|mit|avec|met|med)\s+(?:google|github|apple|microsoft|facebook|twitter|x|linkedin|gitlab|bitbucket|slack|okta|azure|amazon|discord|sso|saml|single\s+sign|a\s+passkey|passkey)\b/i
+const MODE_SWITCH = /already\s+have\s+an\s+account|have\s+an\s+account\?|don.?t\s+have\s+an\s+account|no\s+account|new\s+here|not\s+a\s+member|^\s*or\s+/i
+// The words of a form's action / id / name, or a field's name / id (camelCase, `_`, `-`, `/`, `.` split).
+const SIGN_UP_WORDS = /(?:^| )(?:sign up|signup|register|registration|registrieren|join|create account|createaccount|newsletter|subscribe|waitlist|wait list|enroll)(?: |$)/
+const CODE_WORDS = /(?:^| )(?:otp|totp|2fa|mfa|code|pin|passcode|onetimecode|one time code)(?: |$)/
 const SIGN_UP_PATH = /(?:^|\/)(?:sign[-_]?up|register|registration|join|create[-_]?account)(?:[/.]|$)/i
 async function registers(field: Locator): Promise<boolean> {
-  return field.evaluate((el, [upSrc, inSrc, onSrc, formSrc, pathSrc]) => {
-    const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), movesOn = new RegExp(onSrc, 'i')
+  return field.evaluate((el, [upSrc, inSrc, providerSrc, switchSrc, wordsSrc, codeSrc, pathSrc]) => {
+    const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), provider = new RegExp(providerSrc, 'i'), modeSwitch = new RegExp(switchSrc, 'i')
+    const words = (t: string) => ` ${t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `
     if (!(el instanceof HTMLInputElement)) return false
     const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
-    if (ac.includes('one-time-code') || /otp|totp|2fa|mfa|code|pin/i.test(`${el.name} ${el.id}`)) return false
+    const identity = el.type === 'email' || ac.includes('email') || ac.includes('username')
+    if (ac.includes('one-time-code') || (!identity && new RegExp(codeSrc).test(words(`${el.name} ${el.id}`)))) return false
     if (ac.includes('new-password')) return true
     const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
     const CONTROLS = 'button, input[type="submit" i], input[type="button" i], input[type="image" i], [role="button"]'
+    const form = el.form
     // Its form, else the nearest block around it holding a control.
-    let scope: Element | null = el.form
+    let scope: Element | null = form
     if (!scope) for (let n = el.parentElement, i = 0; n && i < 6; n = n.parentElement, i++) if (n.querySelector(CONTROLS)) { scope = n; break }
-    const labels = scope ? [...scope.querySelectorAll(CONTROLS)].filter(shown).slice(0, 20)
-      .map(b => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').trim()) : []
-    if (labels.some(l => signIn.test(l) && !up.test(l))) return false
-    if (el.form) {
+    // Explicit sign-up signals: they win over any button.
+    if (form) {
+      const raw = form.getAttribute('action')
       let action = ''
-      try { action = new URL(el.form.getAttribute('action') || '', location.href).pathname } catch { /* none */ }
-      if (new RegExp(formSrc, 'i').test(`${action} ${el.form.id} ${el.form.getAttribute('name') || ''}`)) return true
+      if (raw) try { action = new URL(raw, location.href).pathname } catch { /* none */ }
+      if (new RegExp(wordsSrc).test(words(`${action} ${form.id} ${form.getAttribute('name') || ''}`))) return true
     }
     if (scope && [...scope.querySelectorAll('input[autocomplete~="new-password" i]')].some(shown)) return true
-    // A sign-up page says so by its address: a generic "Next" doesn't undo it.
     if (new RegExp(pathSrc, 'i').test(location.pathname)) return true
-    // Moving on only when the control doesn't also sign up ("Continue to subscribe").
-    if (labels.some(l => movesOn.test(l) && !up.test(l))) return false
-    return labels.some(l => up.test(l))
-  }, [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, MOVES_ON_LABEL.source, SIGN_UP_FORM.source, SIGN_UP_PATH.source] as const, { timeout: 2000 }).catch(() => true)
+    // A current password asked beside it: a sign-in (no explicit sign-up signal above).
+    if (scope && [...scope.querySelectorAll('input[autocomplete~="current-password" i]')].some(shown)) return false
+    // The control that sends the form decides.
+    const label = (b: Element) => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').trim()
+    const own = (b: Element) => { const l = label(b); return !!l && !provider.test(l) && !modeSwitch.test(l) }
+    const all = scope ? [...scope.querySelectorAll(CONTROLS)].filter(shown).slice(0, 30) : []
+    const submits = form ? all.filter(b => b.matches('button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]') && (b as HTMLButtonElement).form === form) : []
+    const deciding = (submits.length ? submits : all).filter(own).map(label)
+    if (deciding.some(l => signIn.test(l))) return false
+    return deciding.some(l => up.test(l))
+  }, [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, PROVIDER_BUTTON.source, MODE_SWITCH.source, SIGN_UP_WORDS.source, CODE_WORDS.source, SIGN_UP_PATH.source] as const, { timeout: 2000 }).catch(() => true)
 }
 
 function recoveryNote(url: string): string {
@@ -1143,6 +1159,21 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       return step === 'password' || step === 'otp'
     }
     let loginLink = false
+    // A home page's "Log in" link: clicked only when its address is one this
+    // login covers; a control without an address only when it sends no form.
+    const clickLoginLink = async (pg: Page): Promise<boolean> => {
+      if (!(await findOption(pg, LOGIN_LINK, NOT_PASSWORD_WAY, true))) return false
+      // Its address, or null for a control that would send a form (an empty
+      // sign-up sent by its "Sign in" button is still a sign-up sent).
+      const target = await pg.locator('[data-otpilot-pick]').first().evaluate(el => {
+        const a = el.closest('a[href]') as HTMLAnchorElement | null
+        if (a) return a.href
+        const sends = el.matches('button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]') && !!(el as HTMLButtonElement).form
+        return sends ? null : ''
+      }).catch(() => null)
+      if (target === null || (target && !covers(target))) { debug('the log in link leads outside the saved sites, or would send a form: not followed'); return false }
+      return pg.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
+    }
     // Pages already given time for a field to show (once each).
     const waited = new Set<string>()
     const fieldsShow = async (pg: Page, acct: VaultItem) => {
@@ -1543,9 +1574,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           filledSomething = true
           recordSubmission(steps, 'username')
           if (!(await submitted(page, user, PASSWORD))) break
-        } else if (acct === item && !filledSomething && !loginLink && (loginLink = true) && (await clickOption(page, LOGIN_LINK, NOT_PASSWORD_WAY))) {
-          // A home page: its "Log in" link, on the same site (the next step
-          // checks the page it leads to is one of the account's).
+        } else if (acct === item && !filledSomething && !loginLink && (loginLink = true) && (await clickLoginLink(page))) {
+          // A home page: its "Log in" link, only when it leads to a page this
+          // login covers (checked before the click; the next step checks the
+          // page it reached again).
           debug('followed the log in link')
           resetLoop()
           await settled(page)

@@ -31,6 +31,35 @@ let usernameSteps = 0
 let bankPosts = 0
 let signups = 0
 let ghTyped = 0
+let farHits = 0
+const EMAIL = '<input type="email" name="email">'
+const probePages: Record<string, string> = {
+  // Sign-ups: nothing typed, nothing sent.
+  'ctrl-signup': `<form method="post" action="/gh-step">${EMAIL}<button>Sign up</button></form>`,
+  'continue-google': `<form method="post" action="/gh-step"><button type="button">Continue with Google</button>${EMAIL}<button>Sign up</button></form>`,
+  'signin-google': `<form method="post" action="/gh-step"><button type="button">Sign in with Google</button>${EMAIL}<button>Create account</button></form>`,
+  'register-google': `<form method="post" action="/rp/register"><button type="button">Sign in with Google</button>${EMAIL}<input type="password" name="password"><button>Create account</button></form>`,
+  'register-switch': `<form method="post" action="/rp/register">${EMAIL}<input type="password" name="password"><button>Create account</button><button type="button">Already have an account? Sign in</button></form>`,
+  'register-switch-submit': `<form method="post" action="/rp/register">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Sign in</button></form>`,
+  'id-signupInput': `<form method="post" action="/gh-step"><input type="email" id="signupInput" name="email"><button>Sign up</button></form>`,
+  'id-zipcode': `<form method="post" action="/gh-step"><input type="email" id="zipcode_email" name="email"><button>Subscribe</button></form>`,
+  // Forms sent by script (no submit button): the controls around the field decide, never a provider's or a mode switch.
+  'signin-google-js': `<form>${EMAIL}<button type="button">Sign in with Google</button><button type="button">Create account</button></form>`,
+  'register-switch-js': `<form>${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button type="button">Already have an account? Sign in</button></form>`,
+  // A text field whose id only contains "pin" inside a word; an email field whose name has "code" (an email is never a 2FA field).
+  'id-signupInput-text': `<form method="post" action="/gh-step"><input type="text" id="signupInput" name="user"><button>Sign up</button></form>`,
+  'id-email-code': `<form method="post" action="/gh-step"><input type="email" id="promoCode_email" name="promoCode"><button>Subscribe</button></form>`,
+  'far-link': '<nav><a href="{far}/gh-login">Sign in</a></nav><h1>Welcome</h1>',
+  // Sign-ins: signed in.
+  'ok-es': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button type="button">Registrarse</button><button>Inicia sesión</button></form>`,
+  'ok-nl': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Inloggen</button><button type="button">Registreren</button></form>`,
+  'ok-sv': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Logga in</button><button type="button">Registrera</button></form>`,
+  'ok-en': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Sign in</button><button type="button">Sign up</button></form>`,
+  'ok-both-submit': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Registrarse</button><button>Iniciar sesión</button></form>`,
+  'ok-nl-both': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Registreren</button><button>Inloggen</button></form>`,
+  'ok-sv-both': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Registrera</button><button>Logga in</button></form>`,
+  'ok-current': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Join</button></form>`,
+}
 let ghSignupPosts = 0
 let coldLogins = 0
 let hungLogins = 0
@@ -186,6 +215,18 @@ beforeAll(async () => {
     // Google's identifier step: "Create account" beside "Next"; a German sign-in: "Registrieren" beside "Anmelden".
     if (url.pathname === '/next-create') return html('<form method="post" action="/user"><input name="email" type="email" autocomplete="username"><button type="button">Create account</button><button>Next</button></form>')
     if (url.pathname === '/anmelden') return html('<form method="post" action="/user"><input name="email" type="email"><button type="button">Registrieren</button><button>Anmelden</button></form>')
+    // Sign-up forms with a second button that signs in or names a provider, ids that only contain code-like letters,
+    // and sign-ins in other languages beside a sign-up button: who sends the form decides.
+    if (url.pathname.startsWith('/rp-') && req.method === 'GET' && Object.hasOwn(probePages, url.pathname.slice(4))) {
+      const port = (server.address() as { port: number }).port
+      return html(`${probePages[url.pathname.slice(4)].replace('{far}', `http://localhost:${port}`)}<script>document.querySelectorAll('input').forEach(i => i.addEventListener('input', () => fetch('/gh-typed')))</script>`)
+    }
+    // A form without an action on a page whose address names a newsletter: the page's address isn't the form's action.
+    if (url.pathname === '/newsletter/login') return req.method === 'POST' ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=sub; Path=/' })
+      : html(`<form method="post">${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button>Next</button></form>`)
+    if (url.pathname === '/rp/register' && req.method === 'POST') { ghSignupPosts++; return html('thanks') }
+    if (url.pathname === '/rp-ok' && req.method === 'POST') return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=rp; Path=/' })
+    if (url.pathname === '/gh-login' && req.headers.host?.startsWith('localhost')) { farHits++; return html('elsewhere') }
     if (url.pathname === '/gh-typed') { ghTyped++; res.writeHead(204); return res.end() }
     if (['/gh-signup', '/gh-start', '/gh-newsletter', '/gh-step', '/gh-continue'].includes(url.pathname) && req.method === 'POST') { ghSignupPosts++; return html('thanks') }
     // A sign-up page (its address says so) whose only control is a generic "Next".
@@ -208,7 +249,7 @@ beforeAll(async () => {
     if (url.pathname === '/turnstile') return html(`<form onsubmit="event.preventDefault()"><input name="email" type="email" autocomplete="username"><input type="password" name="pw">
       <input type="hidden" name="cf_challenge_response" value=""><button>Log in</button></form>`)
     // A sign-in with a wrong password beside a sign-up form whose captcha nobody touched: the sign-in's error counts.
-    if (url.pathname === '/signup-captcha') return html(`<form method="post" action="/signup-captcha"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>` + (data ? 'Incorrect password.' : '') + `</p><button>Sign in</button></form>
+    if (url.pathname === '/captcha-beside-signin') return html(`<form method="post" action="/captcha-beside-signin"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>` + (data ? 'Incorrect password.' : '') + `</p><button>Sign in</button></form>
       <form style="display:none"><input name="new"><textarea name="g-recaptcha-response"></textarea><button>Sign up</button></form>`)
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
@@ -743,6 +784,24 @@ describe('browser_login', () => {
     }
   }, 120_000)
 
+  it('who sends the form decides: a sign-up\'s second button (a provider\'s, "Already have an account? Sign in"), code-like letters in an id, another language\'s sign-in, a link off the saved sites', async ctx => {
+    if (!browserOk) ctx.skip()
+    ghTyped = 0; ghSignupPosts = 0; farHits = 0
+    const login = loginItem({ urls: ['127.0.0.1'], totp: null })
+    for (const name of Object.keys(probePages).filter(n => !n.startsWith('ok-'))) {
+      const r3 = await browserLogin(login, { url: `${base}rp-${name}`, show: false }).catch(e => ({ status: 'error', why: String(e) }))
+      expect(r3, name).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    }
+    expect(ghTyped).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    expect(farHits).toBe(0)
+    for (const name of Object.keys(probePages).filter(n => n.startsWith('ok-'))) {
+      expect((await browserLogin(login, { url: `${base}rp-${name}`, show: false })).status, name).toBe('signed_in')
+    }
+    expect((await browserLogin(login, { url: `${base}newsletter/login`, show: false })).status).toBe('signed_in')
+    ghTyped = 0
+  }, 300_000)
+
   it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {
     if (!browserOk) ctx.skip()
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
@@ -793,7 +852,7 @@ describe('browser_login', () => {
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}captcha-beside-signin`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {

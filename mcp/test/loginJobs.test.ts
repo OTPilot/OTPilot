@@ -974,6 +974,8 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(r.structuredContent).toMatchObject({ status: 'unknown' })
     expect(r.content[0].text).toMatch(/did not restart/)
     expect(r.content[0].text).not.toMatch(/restarted/)
+    // It may have saved a session before it was forgotten: never claimed otherwise.
+    expect(r.content[0].text).not.toMatch(/no session/)
     // Every login_id this process hands out carries its mark.
     const id = await pending(t)
     expect(fromThisProcess(id)).toBe(true)
