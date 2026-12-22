@@ -176,8 +176,23 @@ const Agents = (() => {
       const rcKeys = (item.fields || []).filter(f => Vault.isRecoveryCode(f) && String(f.value ?? '') !== '').map(f => `f:${f.id}`);
       return [...base, ...rcKeys];
     }
-    return [...(scope.parts || [])];
+    if (scope.kind === 'fields' && Array.isArray(scope.parts)) return scope.parts.filter(p => typeof p === 'string');
+    return []; // an unknown kind gives nothing
   }
+
+  // A scope this version knows how to show and enforce: kind exactly 2fa,
+  // login or fields; parts (strings) only with fields; sso (known providers)
+  // only with login. Anything else is never encrypted to, nor adopted: the
+  // user would approve something they weren't shown.
+  function validScope(s) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+    if (!['2fa', 'login', 'fields'].includes(s.kind)) return false;
+    const strings = v => Array.isArray(v) && v.every(x => typeof x === 'string');
+    if (s.kind === 'fields' ? !strings(s.parts) : s.parts !== undefined) return false;
+    if (s.sso !== undefined && (s.kind !== 'login' || !strings(s.sso) || !s.sso.every(p => Object.hasOwn(SSO_LABELS, p)))) return false;
+    return true;
+  }
+  const BAD_SCOPE = 'OTPilot doesn\'t recognize what this access allows, so it isn\'t allowed here. Remove its access, then add it again.';
 
   // The parts an agent can be given: never a crypto wallet's recovery phrase,
   // passphrase or private keys (Vault.isWalletSecret) — they move funds —,
@@ -279,6 +294,7 @@ const Agents = (() => {
   async function grant(agent, item, opts) {
     // An item the agent's list holds twice: its grant is trusted for nothing.
     if (listedTwice(agent).has(item.id)) throw new Error(DUPLICATE);
+    if (opts.scope !== undefined && !validScope(opts.scope)) throw new Error(BAD_SCOPE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
     // keepScope: an add_site rewrite, which the agent checks against the
@@ -620,7 +636,8 @@ const Agents = (() => {
       if (agent.status !== 'active' || p[agent.id]?.key !== agent.public_key) continue;
       const twice = listedTwice(agent);
       for (const g of agent.grants) {
-        if (twice.has(g.item_id)) continue;
+        // Listed twice, or a scope this version doesn't know: never written.
+        if (twice.has(g.item_id) || !validScope(g.scope)) continue;
         const mine = ok_[`${agent.id}:${g.item_id}`];
         if (!mine || !sameScope(mine, g.scope)) continue;
         const item = byId.get(g.item_id);
@@ -680,9 +697,10 @@ const Agents = (() => {
         // One item listed twice for an agent (the server keeps one grant per
         // agent and item): neither is trusted, nor offered to adopt.
         g.duplicate = twice.has(g.item_id);
-        g.here = !g.duplicate && !!ok_[k] && sameScope(ok_[k], g.scope);
+        g.invalid = !validScope(g.scope);
+        g.here = !g.duplicate && !g.invalid && !!ok_[k] && sameScope(ok_[k], g.scope);
         g.stale = false;
-        if (g.duplicate) continue;
+        if (g.duplicate || g.invalid) continue;
         const item = byId.get(g.item_id);
         if (g.here || !item) continue;
         const receipt = pub[k];
@@ -703,6 +721,7 @@ const Agents = (() => {
   // an add_site request, whose own rewrite publishes it. Never automatic.
   async function adopt(agent, g, item, { publish = true } = {}) {
     if (listedTwice(agent).has(g.item_id)) throw new Error(DUPLICATE);
+    if (!validScope(g.scope)) throw new Error(BAD_SCOPE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
     if (!item || item.id !== g.item_id) throw new Error('This account isn\'t on this device');
@@ -787,7 +806,7 @@ const Agents = (() => {
   }
 
   return {
-    code, list, approve, pin, remove, approvedScope, sameScope, grantStates, adopt, listedTwice, ssoChoices, labelOf, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
+    code, list, approve, pin, remove, approvedScope, sameScope, grantStates, adopt, listedTwice, validScope, ssoChoices, labelOf, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
     searchCandidates, hostOfQuery,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };

@@ -296,6 +296,9 @@ async function renderAgentsPanel(fresh = null) {
   try {
     const key = await VaultKeys.getKey();
     const asked = fresh ? fresh.seq : ++_agentsFetch;
+    // Being drawn from now on: an older list arriving meanwhile is dropped
+    // (a fresh list was marked when this render started).
+    if (!fresh) _agentsNewest = Math.max(_agentsNewest, asked);
     const [data, items] = await Promise.all([fresh ? fresh.data : Agents.list(), key ? Agents.vaultItems(key) : []]);
     await Agents.grantStates(data.agents, items);
     if (seq !== _agentsRender) return;
@@ -576,16 +579,19 @@ function adoptBoxHTML(a, grants, { site } = {}) {
   const rows = grants.map((g, i) => {
     const item = itemById(g.item_id);
     const exp = agentExpiry(g.expires_at);
-    const what = [item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
+    // No summary of what it allows (a scope this version doesn't know): nothing to allow.
+    const summary = Agents.validScope(g.scope) ? (item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind]) : '';
+    const what = [summary || 'Unknown permissions',
       exp, g.ask_every_time && 'asks every time', g.commands?.length && `only ${g.commands.join(', ')}`].filter(Boolean).join(' · ');
     const waits = !site && (_agentsData.requests || []).find(r => r.tool === 'add_site' && r.agent_id === a.id && r.item_id === g.item_id);
-    const action = g.duplicate ? ''
+    const action = g.duplicate || !summary ? ''
       : waits ? `<button type="button" class="ag-btn sm" data-act="adopt-request" data-req="${esc(waits.id)}">Answer its request</button>`
       : exp === 'expired' ? '<span class="ag-pill bad">Expired</span>'
       : `<button type="button" class="ag-btn sm primary" data-act="adopt"${a.pinned ? '' : ' disabled'} aria-label="${esc(`Allow ${itemTitle(g.item_id)} here`)}">Allow here</button>`;
     return `<div class="ag-adopt-row" data-item="${esc(g.item_id)}" data-idx="${i}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
       <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span>
-        ${g.duplicate ? `<span class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${itemTitle(g.item_id)} twice for ${a.name}, so it can't be allowed here. Remove its access, then add it again.`)}</span>` : ''}</span>
+        ${g.duplicate ? `<span class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${itemTitle(g.item_id)} twice for ${a.name}, so it can't be allowed here. Remove its access, then add it again.`)}</span>`
+          : !summary ? `<span class="ag-err ag-bad-scope" role="alert">${esc(`OTPilot doesn't recognize what this access to ${itemTitle(g.item_id)} allows, so it isn't allowed here. Remove its access, then add it again.`)}</span>` : ''}</span>
       ${g.stale ? '<span class="ag-pill warn">Copy out of date</span>' : ''}${action}</div>`;
   }).join('');
   const intro = site
@@ -615,6 +621,9 @@ function mountAdoptBox(root, a, grants, { publish = true } = {}) {
     const item = itemById(g.item_id);
     b.addEventListener('click', () => void agentAct(box, async () => {
       await Agents.adopt(a, g, item, { publish });
+      // From an add_site request: a copy that was out of date stays so until
+      // the site is added (the agent compares the login it opened).
+      if (!publish && g.stale) _adoptedStale.add(`${a.id}:${g.item_id}`);
       if (publish) dropOutdatedNotes();
     }));
   });
@@ -843,6 +852,7 @@ async function renderSiteRequest(detail, r, agent) {
     <div class="ag-t1 ag-lg ag-wrap">${who} asks to add <b>${esc(r.query)}</b> to <b>${esc(itemTitle(r.item_id))}</b></div></div></div>
     <div class="ag-site-facts"><div class="ag-note">Checking…</div></div>
     ${here ? '' : adoptBoxHTML(agent, [g], { site: r })}
+    ${here && g && _adoptedStale.has(`${agent.id}:${g.item_id}`) ? `<div class="ag-warn ag-site-stale" role="note">${esc(`${agent.name}'s copy of ${itemTitle(g.item_id)} was older than the login, which changed since. After you add the site, ${agent.name} may have to sign in again.`)}</div>` : ''}
     ${r.reason ? `<div class="ag-quote">“${esc(r.reason)}”<span>Why the agent needs it</span></div>` : ''}
     <div class="ag-note">Adding it lets OTPilot fill this login on ${esc(r.query)} and its subdomains too, for you and for the agents you allow. The agent then gets the session it signed in to.</div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="deny">Deny</button><span class="ag-grow"></span>
@@ -881,6 +891,10 @@ async function renderSiteRequest(detail, r, agent) {
     ${check.ok ? '' : `<div class="ag-err">${esc(check.why)}</div>`}`;
   allow.disabled = !check.ok || !here;
 }
+
+// Logins allowed here from an add_site request while the agent's copy was
+// out of date (this popup's memory): the request says so before Add site.
+const _adoptedStale = new Set();
 
 // Whether answering an add_site request needs this device first: the
 // agent's code checked here, and its grant of the login allowed here with
@@ -1060,7 +1074,7 @@ function renderActiveAgent(detail, a) {
   const grantRow = (g, i) => {
     const item = itemById(g.item_id);
     const exp = agentExpiry(g.expires_at);
-    const what = [item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
+    const what = [!Agents.validScope(g.scope) ? 'Unknown permissions' : item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
       exp === 'expired' ? '' : exp || 'until you revoke', g.commands.length && `only ${g.commands.join(', ')}`].filter(Boolean).join(' · ');
     return `<button type="button" class="ag-row" data-item="${esc(g.item_id)}" data-idx="${i}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
       <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span></span>
@@ -1517,7 +1531,7 @@ async function mountAgentsSection(body) {
         const edit = esc(`Edit access for ${identity.label}`), remove = esc(`Remove access for ${identity.label}`);
         return `<div class="ag-card-row" data-agent="${esc(a.id)}">${agentAv(false)}<div class="ag-grow"><div class="ag-t1 ag-wrap">${esc(a.name)}</div>
           <div class="ag-t2 ag-wrap">${esc(identity.machine)}</div>${identity.id ? `<div class="ag-t2 ag-wrap">${esc(identity.id)}</div>` : ''}
-          <div class="ag-t2">${esc(Agents.scopeSummary(item, g.scope))}${g.ask_every_time ? ' · asks every time' : ''}</div>
+          <div class="ag-t2">${esc((Agents.validScope(g.scope) && Agents.scopeSummary(item, g.scope)) || 'Unknown permissions')}${g.ask_every_time ? ' · asks every time' : ''}</div>
           ${g.here ? '' : `<div class="ag-t2 ag-warn ag-elsewhere">${esc(elsewhereText(a, item, g))}</div>
             <button type="button" class="ag-btn link sm" data-act="allow-here">Allow on this device…</button>`}</div>
           <button type="button" class="ag-btn link sm" data-act="edit" aria-label="${edit}" title="${edit}">Edit</button>
@@ -1589,7 +1603,9 @@ async function noteOutdatedAgentCopies(itemIds) {
     agents = (await Agents.list()).agents.filter(a => a.status === 'active');
     await Agents.grantStates(agents, items);
   } catch { return; }
-  const found = agents.flatMap(a => a.grants.filter(g => byId.has(g.item_id) && !g.here && g.stale).map(g => ({ a, item: byId.get(g.item_id) })));
+  // Just saved here and not allowed here: the agent's copy is older, whatever
+  // the clocks say (no `stale` needed).
+  const found = agents.flatMap(a => a.grants.filter(g => byId.has(g.item_id) && !g.here && !g.duplicate).map(g => ({ a, item: byId.get(g.item_id) })));
   const host = document.getElementById('acc-detail');
   if (!found.length || !host) return;
   host.querySelector('.ag-outdated-note')?.remove();

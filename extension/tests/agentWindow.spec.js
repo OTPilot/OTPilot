@@ -391,3 +391,40 @@ for (const later of ['the same list', 'a new agent']) {
     await expect(page.locator('.ag-tab[data-tab=requests] .ag-count')).toHaveText(later === 'a new agent' ? '2' : '1');
   });
 }
+
+test("in the Agents window, an older empty list from agentsShow can't cancel a newer render the user started", async ({ context, extensionId }) => {
+  const { installFakeAgents } = await import('./fakeAgents.js');
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  await page.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
+  await seedUnlocked(page, { accounts: [], userPlan: 'personal', cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
+  await page.goto(`chrome-extension://${extensionId}/popup.html?view=agents&window=1`);
+  await expect(page.locator('#agents-detail')).not.toBeEmpty();
+  await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
+  await installFakeAgents(page);
+  await page.evaluate(() => fakeAgents.addAgent({ name: 'Codex' }));
+  await page.evaluate(() => renderAgentsPanel());
+  await expect(page.locator('#agents-detail')).toContainText('Codex wants to connect');
+  await page.evaluate(async () => {
+    const list = Agents.list;
+    let answerOld, answerNew, asked;
+    const renderAsked = new Promise(r => { asked = r; });
+    // agentsShow asks first; then a render of the user's (a tab, a button)
+    // asks for its own, which is still loading when the old one arrives.
+    Agents.list = () => {
+      Agents.list = () => { Agents.list = list; asked(); return new Promise(r => { answerNew = r; }); };
+      return new Promise(r => { answerOld = r; });
+    };
+    const shown = showAgentsAgain();
+    await fakeAgents.addAgent({ name: 'Cursor' });
+    const drawn = renderAgentsPanel();
+    await renderAsked;
+    answerOld({ agents: [], requests: [], activity: [], limits: {} });
+    await shown;
+    answerNew(await list());
+    await drawn;
+  });
+  await page.waitForTimeout(2000);
+  expect(page.isClosed()).toBe(false);
+  await expect(page.locator('.ag-tab[data-tab=requests] .ag-count')).toHaveText('2');
+});
