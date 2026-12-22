@@ -12,7 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Api, ApiError } from '../src/api.js'
 import type { LoginResult } from '../src/browser.js'
 import { generateKeyPair } from '../src/ecies.js'
-import { jobTimes, LoginJobs } from '../src/loginJobs.js'
+import { fromThisProcess, jobTimes, LoginJobs, PROCESS_MARK } from '../src/loginJobs.js'
 import { buildServer, whenIdle } from '../src/server.js'
 import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
@@ -59,6 +59,11 @@ afterEach(() => {
 type SetupOpts = {
   revisionAtExport?: number
   siteAtExport?: string
+  /** What the label adds once the site is added (an extension that writes hasPassword republishing an older label). */
+  labelAtExport?: object
+  /** The grant's scope / the item's title once the site is added (another access). */
+  scopeAtExport?: object
+  titleAtExport?: string
   revokedAtExport?: boolean
   expiredAtExport?: boolean
   /** The grant's expiry, as the check before saving lists it. */
@@ -106,7 +111,7 @@ async function setup(opts: SetupOpts = {}) {
     return out
   }
   const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login', ...(opts.provider ? { sso: ['google'] } : {}) } })
-  const amended = opts.siteAtExport ? await grantRow({ ...item, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: row.scope, revision: 8 }) : undefined
+  const amended = opts.siteAtExport ? await grantRow({ ...item, title: opts.titleAtExport ?? item.title, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: opts.scopeAtExport ?? row.scope, revision: 8, label: opts.labelAtExport }) : undefined
   const otherRow = await grantRow(other, keys.publicKey, { revision: 3 })
   const googleRow = opts.provider ? await grantRow(google, keys.publicKey, { revision: 11 }) : null
   const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
@@ -958,11 +963,30 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect((await t.call('check_browser_login', { login_id: ids[11] })).structuredContent.status).toBe('signed_in')
   })
 
-  it('a login_id it never gave (or from before a restart) is unknown', async () => {
+  it('a login_id another OTPilot process gave (a restart, a second server) is unknown, and says so', async () => {
     const t = await setup()
-    const r = await t.call('check_browser_login', { login_id: '00000000-0000-4000-8000-000000000000' })
+    const other = `${PROCESS_MARK === '00000000' ? '11111111' : '00000000'}-0000-4000-8000-000000000000`
+    const r = await t.call('check_browser_login', { login_id: other })
     expect(r.isError).toBe(true)
     expect(r.structuredContent).toMatchObject({ status: 'unknown' })
+    expect(r.content[0].text).toMatch(/another OTPilot server process started it/)
+  })
+
+  it('a login_id of this process that it no longer has never says it may have restarted', async () => {
+    const t = await setup()
+    // Started in this process (its mark), by another server in it: not this server's.
+    const r = await t.call('check_browser_login', { login_id: `${PROCESS_MARK}-0000-4000-8000-000000000000` })
+    expect(r.structuredContent).toMatchObject({ status: 'unknown' })
+    expect(r.content[0].text).toMatch(/did not restart/)
+    expect(r.content[0].text).not.toMatch(/restarted/)
+    // It may have saved a session before it was forgotten: never claimed otherwise.
+    expect(r.content[0].text).not.toMatch(/no session/)
+    // Every login_id this process hands out carries its mark.
+    const id = await pending(t)
+    expect(fromThisProcess(id)).toBe(true)
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    t.runs[0].finish()
+    await t.call('check_browser_login', { login_id: id })
   })
 
   it('the job list itself refuses a second active sign-in', () => {
@@ -995,8 +1019,8 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
   it('asks for a host-specific reason before the user sees a request; approval publishes one session via check', async () => {
     const asked: any[] = []
     const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
-    // browser_login's reason was written before the destination was known: not used.
-    const pending = await redirected(t, { reason: 'Sign in to Acme' })
+    // browser_login without a reason: asked once the destination is known.
+    const pending = await redirected(t)
     expect(pending.content[0].text).toContain(`why you need ${destination}`)
     const login_id = pending.structuredContent.login_id
     expect(asked).toEqual([]); expect(t.files()).toEqual([])
@@ -1008,6 +1032,50 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(saved.structuredContent.status).toBe('signed_in')
     expect((await t.call('check_browser_login', { login_id })).structuredContent).toEqual(saved.structuredContent)
     expect(t.files()).toHaveLength(1); expect(t.opens).toHaveLength(1)
+  })
+
+  it('browser_login\'s reason goes with the request, marked as given when starting; the check doesn\'t ask for one again', async () => {
+    const asked: any[] = []
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ asked, status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const pending = await redirected(t, { reason: 'Sign in to Acme' })
+    await t.until(() => asked.length === 1, 'request sent')
+    expect(asked).toMatchObject([{ host: destination, revision: 7, reason: 'Given when starting: Sign in to Acme' }])
+    expect(pending.content[0].text).not.toMatch(/Call check_browser_login with reason/)
+    const login_id = pending.structuredContent.login_id
+    // A check's reason doesn't replace it, and nothing is asked twice.
+    const check = t.call('check_browser_login', { login_id, reason: 'Something else' })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    const saved = await check
+    expect(saved.structuredContent.status).toBe('signed_in')
+    expect(asked).toHaveLength(1)
+    expect(t.files()).toHaveLength(1)
+  })
+
+  it('an older label republished with hasPassword when the site is added is the same access: the session is saved', async () => {
+    const t = await setup({ siteAtExport: destination, labelAtExport: { hasPassword: true }, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const login_id = (await redirected(t, { reason: 'Read it' })).structuredContent.login_id
+    const check = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await check).structuredContent.status).toBe('signed_in')
+    expect(t.files()).toHaveLength(1)
+    // Its revision changed as well: not the same access.
+    const u = await setup({ siteAtExport: destination, labelAtExport: { hasPassword: true }, revisionAtExport: 9, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const id = (await redirected(u, { reason: 'Read it' })).structuredContent.login_id
+    const c2 = u.call('check_browser_login', { login_id: id })
+    await u.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await c2).structuredContent.reason).toBe('grant_changed')
+  })
+
+  it.each([
+    ['its scope', { scopeAtExport: { kind: '2fa' } }],
+    ['its identity', { titleAtExport: 'Another account' }],
+  ] as const)('hasPassword appearing together with a change of %s is another access: grant_changed, no file', async (_, change) => {
+    const t = await setup({ siteAtExport: destination, labelAtExport: { hasPassword: true }, ...change, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const login_id = (await redirected(t, { reason: 'Read it' })).structuredContent.login_id
+    const check = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await check).structuredContent.reason).toBe('grant_changed')
+    expect(t.files()).toEqual([])
   })
 
   it('an agent that never explains the new site frees the slot after 90 s without checks', async () => {
@@ -1171,6 +1239,51 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const lines = done.content[0].text.split('\n')
     expect(lines[0]).toMatch(/^Could not finish signing in: the page asks for a bot check \(captcha\), which the user must complete themselves\./)
     expect(lines.at(-1)).toMatch(/^\[stage=intervention reason=captcha visible_state=captcha\] Next: Complete the human check yourself/)
+  })
+
+  it('a pending sign-in waiting on a step OTPilot can\'t name still says what the person does', async () => {
+    const t = await setup()
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].progress!('intervention')
+    await vi.advanceTimersByTimeAsync(jobTimes.answerMs)
+    const r = await call
+    expect(r.structuredContent).toMatchObject({ status: 'pending', stage: 'intervention', user_action_needed: true,
+      user_action: 'complete the step the browser window shows (for example a CAPTCHA, a device check or a code)' })
+    expect(r.structuredContent.intervention).toBeUndefined()
+    expect(r.content[0].text).toMatch(/must act in the open browser window now: complete the step the browser window shows \(for example a CAPTCHA, a device check or a code\)\. Tell them/)
+    t.runs[0].finish()
+    await t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+  })
+
+  it.each([
+    ['a site the user denied adding', { why: 'export_refused' }, 'login_attempt', 'app.example · sign-in ended on an uncovered host'],
+    ['stopped at the provider', { why: 'sso_step', note: 'Stopped.' }, 'login_attempt', 'app.example · stopped at the sign-in provider'],
+    ['still asking', { why: 'still_asking', still: 'username_form' }, 'login_attempt', 'app.example · still asking (wrong password?)'],
+  ] as const)('Activity: %s is reported with its host and reason', async (_, result, action, detail) => {
+    const t = await setup({ extra: siteApi({ status: () => ({ body: { status: 'denied' } }) }) })
+    const call = t.call('browser_login', { account: 'Acme', reason: 'Read it' })
+    await t.started()
+    t.runs[0].finish({ status: 'needs_user', session: undefined, note: 'Not done.', ...(result.why === 'export_refused' ? redirect : {}), ...result } as never)
+    await t.flush(); await vi.advanceTimersByTimeAsync(3000)
+    let r = await call
+    if (r.structuredContent.status === 'pending') {
+      const check = t.call('check_browser_login', { login_id: r.structuredContent.login_id })
+      await t.flush(); await vi.advanceTimersByTimeAsync(3000)
+      r = await check
+    }
+    expect(r.structuredContent.reason).toBe(result.why)
+    expect(t.uses).toEqual([{ item_id: t.item.id, action, detail }])
+  })
+
+  it('Activity: a site the user approved adding is reported as a sign-in, once', async () => {
+    const t = await setup({ siteAtExport: destination, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const login_id = (await redirected(t, { reason: 'Read it' })).structuredContent.login_id
+    const check = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await check).structuredContent.status).toBe('signed_in')
+    await t.flush()
+    expect(t.uses).toEqual([{ item_id: t.item.id, action: 'browser_login', detail: 'app.example' }])
   })
 
   it('once the browser closed, a pending answer no longer asks the user to act in it', async () => {

@@ -10,7 +10,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
 import { diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, VERSION } from './api.js'
-import { browserLogin, loginUrl, NoSessionDir, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { browserLogin, loginUrl, NoSessionDir, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
 import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publisher, type WaitResult } from './loginJobs.js'
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
@@ -35,7 +35,7 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 - browser_login may select the site's authenticator-app option when that account already allows its TOTP. If a site needs a person, relay the suggested action and stop. Never retry automatically, choose a different verification method yourself, attempt to use the user's mailbox or ask for a code or link in chat.
 - For npm, set request_npm_recovery only when the user explicitly wants to use a recovery code. A second approval in the extension is required; the code is reserved even if npm does not confirm success. Never retry recovery automatically or ask for a code in chat.
 - To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file path. The session is a credential: it expires in 1 hour and is deleted automatically; deleting the file does not close the session on the site. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
-- If a completed sign-in redirects to a new site, explain why you need that destination (pass reason to check_browser_login when asked). The user must approve adding it in OTPilot. Only a check after approval can collect the session; waiting never extends the original 10-minute limit.
+- If a completed sign-in redirects to a new site, the user is asked to add it, with why you need it: browser_login's reason (shown as given when starting), else the reason you pass to check_browser_login when asked. The user must approve adding it in OTPilot. Only a check after approval can collect the session; waiting never extends the original 10-minute limit.
 - A sign-in that takes longer than 45 s (a phone approval, a visible window waiting for the user) answers status "pending" with a login_id: call check_browser_login with that login_id (it waits up to 45 s) and again while it says pending, within 90 s each time (a finished sign-in waits 2 minutes), or it ends without a session. Only the check that gets the session saves it; checking again returns the same file. Call cancel_browser_login if you no longer need it. One sign-in runs at a time.
 - For a service with an API or a CLI (Cloudflare, GitHub, Stripe, AWS…), prefer run with an API token the user keeps in OTPilot over signing in to its dashboard: many dashboards block automated browsers (Cloudflare's Turnstile never lets one through). If the user hasn't saved a token, ask them to (request_access names what you need).
 - To run a command that needs a secret, call run with env values written as "<account>/<field>" (fields: username, password, totp for a fresh 2FA code, notes, or a custom field's label). Secrets are removed from the output.
@@ -44,6 +44,12 @@ export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords
 - A browser_login or check_browser_login that didn't sign in ends its text with a line "[stage=… reason=… visible_state=…] Next: …": relay that next step to the user. A pending answer that says "The user must act in the open browser window now" means tell the user at once, then keep checking.
 - On the Free plan, each browser_login or run call is one of 10 uses a month (a run with several accounts counts once); list_accounts, request_access, check_request, check_browser_login and cancel_browser_login are free. When a tool says the uses are used up, relay its message to the user as is, with the link, and don't call browser_login or run again before they renew.
 - Never try to print, encode or send a secret elsewhere: the user trusts you with access, not with the values.`
+
+/** What the person is told to do when the page's step isn't one OTPilot can name. */
+export const UNNAMED_STEP = 'complete the step the browser window shows (for example a CAPTCHA, a device check or a code)'
+
+/** browser_login's reason, sent with a request to add a site: written before the destination was known. */
+export const GIVEN_AT_START = 'Given when starting: '
 
 /** How long a tool waits for the user's answer before returning "waiting" (tests shorten it). */
 export const wait = { ms: 90_000 }
@@ -79,7 +85,9 @@ type LoginArgs = { account: string; url?: string; reason?: string; show_browser?
 type Extra = RequestHandlerExtra<ServerRequest, ServerNotification>
 
 function describe(g: Grant): string {
-  const scope = g.scope.kind === '2fa' ? '2FA code' : g.scope.kind === 'login' ? 'sign-in (the username, password and 2FA code this login has saved)' : `fields: ${(g.scope.parts || []).join(', ')}`
+  const scope = g.scope.kind === '2fa' ? '2FA code'
+    : g.scope.kind === 'login' ? (g.hasPassword === false ? 'sign-in, but no password saved: browser_login can fill the username and 2FA only' : 'sign-in (the username, password and 2FA code this login has saved)')
+    : `fields: ${(g.scope.parts || []).join(', ')}`
   const bits = [scope]
   if (g.askEveryTime) bits.push('asks the user every time')
   if (g.expiresAt) bits.push(`until ${g.expiresAt}`)
@@ -156,13 +164,24 @@ export function scrubError(message: string): string {
 }
 
 /**
+ * The providers a login's grant lets it sign in with (its scope's `sso`),
+ * never the login's own provider: Google's own login doesn't sign in "with
+ * Google" (a box left checked in its scope is ignored).
+ */
+export function ssoScope(grant: Grant): SsoProvider[] {
+  const own = ownProviderOf(grant.urls)
+  return (grant.scope.kind === 'login' ? grant.scope.sso || [] : [])
+    .filter((p): p is SsoProvider => Object.hasOwn(SSO_PROVIDERS, p) && p !== own)
+}
+
+/**
  * The provider accounts a login's grant lets browser_login use (its scope's
  * `sso`, set by the user in the extension): per provider, the one allowed
  * account that signs in on the provider's sign-in host. None (several, or
  * none) leaves that provider out: OTPilot never guesses which Google account.
  */
 export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: SsoProvider; grant: Grant }[]> {
-  const wanted = (grant.scope.kind === 'login' ? grant.scope.sso || [] : []).filter((p): p is SsoProvider => Object.hasOwn(SSO_PROVIDERS, p))
+  const wanted = ssoScope(grant)
   if (!wanted.length) return []
   const all = await loadGrants(ctx.api, ctx.creds.privateJwk)
   const out: { provider: SsoProvider; grant: Grant }[] = []
@@ -429,7 +448,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const g = current.find(x => x.itemId === u.itemId)
       if (ready.amended && u.itemId === ready.itemId) {
         const { original, host } = ready.amended
-        if (!g || !isDeepStrictEqual(g, { ...original, revision: u.revision, urls: [...original.urls, host] })) return false
+        // hasPassword is optional metadata of the label (an extension that
+        // writes it republishes an older label with it): never a change of
+        // access. Revision, scope, identity and sites are still compared.
+        const meta = ({ hasPassword: _, ...rest }: Grant) => rest
+        if (!g || !isDeepStrictEqual(meta(g), meta({ ...original, revision: u.revision, urls: [...original.urls, host] }))) return false
       }
       return !!g && Number.isSafeInteger(u.revision) && g.revision === u.revision
         && (!g.expiresAt || Date.parse(g.expiresAt) > Date.now())
@@ -541,7 +564,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       try {
         // Returns the session in memory: nothing is written while the browser runs.
         // The providers this login signs in with (its scope), even without their account: never its own credentials there.
-        const ssoAllowed = (grant.scope.kind === 'login' ? grant.scope.sso || [] : []).filter((p): p is SsoProvider => Object.hasOwn(SSO_PROVIDERS, p))
+        const ssoAllowed = ssoScope(grant)
         result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
@@ -557,9 +580,13 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const candidate = result.addSite
       const base = revisions.get(grant.itemId)
       if (candidate && result.why === 'export_refused' && Number.isSafeInteger(base) && grant.revision === base) {
-        // The reason is always asked once the destination is known (in
-        // check_browser_login): browser_login's was written before it.
-        const prompt: { host: string; title: string; reason?: string; requested: boolean } = { host: candidate.host, title: grant.title, requested: false }
+        // The reason browser_login was given goes with the request, marked as
+        // given when the sign-in started (before the destination was known);
+        // without one it's asked once the destination is known (in
+        // check_browser_login).
+        const given = reason?.trim()
+        const prompt: { host: string; title: string; reason?: string; requested: boolean } = { host: candidate.host, title: grant.title, requested: false,
+          ...(given ? { reason: `${GIVEN_AT_START}${given}`.slice(0, 500) } : {}) }
         const withinCap = () => !signal.aborted && !job.overdue()
         let requestId: string | undefined
         let allowed = false
@@ -673,18 +700,17 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const answerFor = (r: WaitResult<Answer>, job?: LoginJob<Answer, Ready>): Answer => {
     if (r.kind === 'answer') return r.answer
     // The page needs the person (visible window): the agent tells them now, while the window waits.
-    const act = job?.stage === 'intervention'
-      ? ` The user must act in the open browser window now: ${job.step ? humanStepName[job.step] : 'the step the page shows'}. Tell them right away; OTPilot waits a short while and never fills that step.`
-      : ''
+    const action = job?.stage === 'intervention' ? (job.step ? humanStepName[job.step] : UNNAMED_STEP) : ''
+    const act = action ? ` The user must act in the open browser window now: ${action}. Tell them right away; OTPilot waits a short while and never fills that step.` : ''
     if (r.kind === 'pending' && job?.site) {
       const s = job.site
-      const note = s.requested ? `Waiting for the user to approve adding ${s.host} to ${s.title} in OTPilot; tell them why you need it.`
+      const note = s.requested || s.reason ? `Waiting for the user to approve adding ${s.host} to ${s.title} in OTPilot; tell them why you need it.`
         : `Call check_browser_login with reason explaining why you need ${s.host} added to ${s.title}. No approval request is sent without it.`
       return { ...text(`${note} Call check_browser_login with login_id ${r.id}.`), structuredContent: { status: 'pending', login_id: r.id, note } }
     }
     if (r.kind === 'pending') return {
       ...text(`Still signing in (login_id ${r.id}).${act} Call check_browser_login with this login_id to get the session; it waits up to ${Math.round(jobTimes.answerMs / 1000)} s each time. Call it again within ${Math.round(jobTimes.idleMs / 1000)} s or the sign-in is abandoned. Don't start another sign-in meanwhile.`),
-      structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(act && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true } : {}) },
+      structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(act && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true, user_action: action } : {}) },
     }
     if (r.kind === 'cancelled') return status({ ...fail('This sign-in was cancelled; no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'cancelled', 0) }, 'cancelled')
     if (r.kind === 'expired' && job?.site) return status({ ...fail(job.site.requested
@@ -692,7 +718,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       : `Nobody explained why ${job.site.host} is needed (check_browser_login with reason) within ${Math.round(jobTimes.idleMs / 1000)} s, so the sign-in ended; no session was saved.`), structuredContent: loginDiagnostic('approval', 'export_refused', 0) }, 'expired')
     if (r.kind === 'expired') return status({ ...fail('This sign-in expired before its session was collected (nobody checked in time, or it ran too long); no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'expired', 0) }, 'expired')
     if (r.kind === 'forgotten') return { ...fail(`The sign-in with login_id ${r.id} was answered earlier; OTPilot no longer keeps that answer. A session saved then stays valid until it expires (1 hour). Start a new sign-in only if the user still needs it.`), structuredContent: { status: 'forgotten', login_id: r.id } }
-    return { ...fail(`No sign-in with login_id ${r.id} (OTPilot may have restarted). Start a new one only if the user still needs it.`), structuredContent: { status: 'unknown', login_id: r.id } }
+    if (r.kind === 'lost') return { ...fail(`This OTPilot server no longer has the sign-in with login_id ${r.id} (it did not restart). Start a new one only if the user still needs it.`), structuredContent: { status: 'unknown', login_id: r.id } }
+    return { ...fail(`No sign-in with login_id ${r.id} in this OTPilot server: another OTPilot server process started it (OTPilot restarted, or more than one OTPilot server is set up for this agent; check it with the server that answered browser_login). Start a new one only if the user still needs it.`), structuredContent: { status: 'unknown', login_id: r.id } }
   }
 
   /** Progress notifications to one call, while it waits. */
@@ -714,7 +741,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     inputSchema: {
       account: z.string().min(1).describe('The account, as list_accounts names it.'),
       url: z.string().trim().min(1).max(2048).optional().describe('The page to start from (must be one of the account\'s sites). Defaults to its first saved site. HTTPS by default, HTTP for bare loopback addresses.'),
-      reason: z.string().max(500).optional().describe('Why, shown to the user if this account asks every time.'),
+      reason: z.string().max(500).optional().describe('Why, shown to the user if this account asks every time, or if the sign-in ends on a new site to add to the login.'),
       show_browser: z.boolean().optional().describe('true: use a visible browser when a display is available, with a short pause for the user if needed. Default: headless. Never reopen or retry automatically.'),
       request_npm_recovery: z.boolean().optional().describe('Only if the user explicitly asks for npm recovery: request one code approval in the extension if www.npmjs.com asks for a recovery code. The approved code is reserved even if the outcome is uncertain; never retry automatically.'),
     },

@@ -22,6 +22,8 @@ export type Grant = {
   commands: string[]
   /** The grant's revision on the server (changes whenever the user edits or renews it). */
   revision?: number
+  /** Whether the login has a password saved, when its label says (an older extension's label doesn't). */
+  hasPassword?: boolean
 }
 
 /** The Free plan's agent uses this month (null on a paid plan); `notice` is the server's line for the user. */
@@ -64,12 +66,19 @@ export async function listGrants(api: Api, privateJwk: JsonWebKey, signal?: Abor
         askEveryTime: g.ask_every_time,
         commands: g.commands || [],
         ...(Number.isSafeInteger(g.revision) ? { revision: g.revision } : {}),
+        ...hasPasswordOf(label),
       })
     } catch {
       // Not for this key (re-keyed elsewhere): skipped, the user sees it in the extension.
     }
   }
   return { grants: out, usage: usage ?? null, mcpLatest: typeof mcp_latest === 'string' ? mcp_latest : null }
+}
+
+/** The label's hasPassword (yes / no, never a value), only when the extension wrote one. */
+function hasPasswordOf(label: unknown): { hasPassword?: boolean } {
+  const v = (label as { hasPassword?: unknown } | null)?.hasPassword
+  return typeof v === 'boolean' ? { hasPassword: v } : {}
 }
 
 /** Whether `running` (x.y.z) is older than `latest` (x.y.z); anything else: no. */

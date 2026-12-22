@@ -56,9 +56,9 @@ export function resolveAllowed(command: string, allowed: string[], cwd = process
  * directory only this user can read (0700, files 0600), each under its own
  * name, for that one command; `cleanup` deletes them all.
  */
-export function writeTempFiles(files: { name: string; bytes: Uint8Array }[]): { paths: string[]; cleanup: () => void } {
+export function writeTempFiles(files: { name: string; bytes: Uint8Array }[], root = tmpdir()): { paths: string[]; cleanup: () => void } {
   if (!files.length) return { paths: [], cleanup: () => {} }
-  const dir = mkdtempSync(join(tmpdir(), 'otpilot-'))
+  const dir = mkdtempSync(join(root, 'otpilot-'))
   const cleanup = () => rmSync(dir, { recursive: true, force: true })
   try {
     chmodSync(dir, 0o700)

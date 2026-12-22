@@ -78,14 +78,28 @@ export type WaitResult<A> =
   | { kind: 'expired'; id: string }
   /** Answered earlier; the answer is no longer kept in memory. */
   | { kind: 'forgotten'; id: string }
+  /** Never handed out by this process (another OTPilot process did, or nobody). */
   | { kind: 'unknown'; id: string }
+  /** Handed out by this process, but no longer known (never expected: kept apart from a restart). */
+  | { kind: 'lost'; id: string }
 
 type Progress = (stage: LoginStage, step?: HumanStep) => void
 type Attempt<A = unknown> = { signal: AbortSignal; deadline: number; promise: Promise<void>; /** The answer this attempt's own call delivered. */ delivered?: A }
 
+/**
+ * This process's mark on every login_id it hands out (its first 8 hex
+ * digits): a login_id this process doesn't know tells whether it came from
+ * another OTPilot process (a restart, or a second OTPilot server the agent
+ * has configured) or from this one. Still a UUID; the rest stays random.
+ */
+export const PROCESS_MARK = randomUUID().slice(0, 8)
+const newLoginId = () => `${PROCESS_MARK}${randomUUID().slice(8)}`
+/** Whether this process handed out `id` (by its mark). */
+export const fromThisProcess = (id: string) => id.slice(0, 8).toLowerCase() === PROCESS_MARK
+
 /** One sign-in. The work reads `signal`; it calls `opened` once the credentials are open. */
 export class LoginJob<A, R> {
-  readonly id = randomUUID()
+  readonly id = newLoginId()
   state: JobState = 'running'
   answer?: A
   ready?: R
@@ -208,7 +222,9 @@ export class LoginJobs<A, R> {
   }
 
   private lookup(id: string): WaitResult<A> {
-    return { kind: this.gone.get(id) ?? 'unknown', id }
+    const gone = this.gone.get(id)
+    if (gone) return { kind: gone, id }
+    return { kind: fromThisProcess(id) ? 'lost' : 'unknown', id }
   }
 
   /**
