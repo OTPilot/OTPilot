@@ -349,3 +349,45 @@ test('each newer sign-in reason has Activity help; only a step the person must t
   expect(got.keys).toEqual(['login:["ag1","item0"]:the site asks for a recovery code']);
   expect(got.unknown).toBe('');
 });
+
+// The window's agentsShow and the 10-second refresh: lists drawn in the
+// order they were asked for, whatever order they arrive in.
+for (const later of ['the same list', 'a new agent']) {
+  test(`in the Agents window, an older empty list from agentsShow answered after a later refresh (${later}) is dropped and doesn't close it`, async ({ context, extensionId }) => {
+    const { installFakeAgents } = await import('./fakeAgents.js');
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${extensionId}/popup.html`);
+    await page.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
+    await seedUnlocked(page, { accounts: [], userPlan: 'personal', cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
+    await page.goto(`chrome-extension://${extensionId}/popup.html?view=agents&window=1`);
+    await expect(page.locator('#agents-detail')).not.toBeEmpty();
+    await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
+    await installFakeAgents(page);
+    await page.evaluate(() => fakeAgents.addAgent({ name: 'Codex' }));
+    await page.evaluate(() => renderAgentsPanel());
+    await expect(page.locator('#agents-detail')).toContainText('Codex wants to connect');
+    await page.evaluate(async newAgent => {
+      const list = Agents.list, items = Agents.vaultItems;
+      let answerOld;
+      // agentsShow asks first; its (old, empty) list comes last.
+      Agents.list = () => { Agents.list = list; return new Promise(r => { answerOld = r; }); };
+      const shown = showAgentsAgain();
+      if (newAgent) await fakeAgents.addAgent({ name: 'Cursor' });
+      // The refresh's redraw is still loading when the old list arrives.
+      let release, loading;
+      const reached = new Promise(r => { loading = r; });
+      Agents.vaultItems = (...args) => { Agents.vaultItems = items; loading(); return new Promise(r => { release = () => r(items(...args)); }); };
+      const refreshed = refreshAgentsView();
+      if (newAgent) await reached; else Agents.vaultItems = items;
+      answerOld({ agents: [], requests: [], activity: [], limits: {} });
+      await shown;
+      release?.();
+      await refreshed;
+    }, later === 'a new agent');
+    await page.waitForTimeout(2000);
+    expect(page.isClosed()).toBe(false);
+    await expect(page.locator('#agents-detail')).toContainText('Codex wants to connect');
+    // The newer list is the one shown.
+    await expect(page.locator('.ag-tab[data-tab=requests] .ag-count')).toHaveText(later === 'a new agent' ? '2' : '1');
+  });
+}

@@ -66,6 +66,9 @@ const agentAv = (pending, lg) => `<span class="ag-av${pending ? ' pending' : ''}
 // one never look alike: `use` (a key), `site` (a globe).
 const requestAv = (kind, lg) => `<span class="ag-av pending ag-req-av${lg ? ' lg' : ''}" data-ico="${kind}">${kind === 'site' ? AG_I.globe : AG_I.key}</span>`;
 const agentById = id => _agentsData?.agents.find(a => a.id === id);
+// A grant as a row showed it, frozen: what that row's buttons act on (never
+// looked up again by item id, where a list could hold another one).
+const frozenGrant = g => Object.freeze({ ...structuredClone(g), scope: Object.freeze(structuredClone(g.scope)) });
 const itemById = id => _agentsItems.find(i => i.id === id);
 const itemTitle = id => itemById(id)?.title || 'An item not on this device';
 const itemAvatar = item => avatarHTML({ name: item?.title || '?', urls: (item?.urls || []).join('\n') }, 'ag-fav');
@@ -257,17 +260,23 @@ document.addEventListener('keydown', e => {
 const AGENTS_WINDOW = new URLSearchParams(location.search).get('window') === '1';
 
 // Renders started one after the other may get their lists in another order:
-// only the latest one draws. And every list (a render's or a refresh's) is
-// numbered when it's asked for: a refresh whose list was asked for before
-// another one, or before the list on screen, draws nothing (a list fetched
-// before a request came in would hide it).
+// only the latest one draws. And every list (a render's, a refresh's, the
+// window's agentsShow) is numbered when it's asked for: one asked for before
+// the list on screen, or one being drawn, draws nothing and never cancels the
+// newer render (a list fetched before a request came in would hide it, and
+// an old empty one would close the Agents window).
 let _agentsRender = 0;
 let _agentsFetch = 0;   // the number given to the latest list asked for
 let _agentsShown = 0;   // the number of the list on screen
+let _agentsNewest = 0;  // the newest list on screen or being drawn
 
 // `fresh`: { data, seq } a refresh already fetched (a bare list: numbered now).
 async function renderAgentsPanel(fresh = null) {
   if (fresh && !('seq' in fresh && 'data' in fresh)) fresh = { data: fresh, seq: ++_agentsFetch };
+  // A list asked for before the one on screen: dropped before it takes a
+  // render's turn (it would cancel a newer render, or draw an older list).
+  if (fresh && fresh.seq < Math.max(_agentsShown, _agentsNewest)) return;
+  if (fresh) _agentsNewest = fresh.seq;
   const seq = ++_agentsRender;
   const detail = document.getElementById('agents-detail');
   const bar = document.querySelector('#agents-panel .ag-bar');
@@ -293,7 +302,10 @@ async function renderAgentsPanel(fresh = null) {
     // A timer redraw: a form opened during those waits stays as it is.
     const panel = document.getElementById('agents-panel');
     if (fresh && panel && agentsBusy(panel)) return;
-    _agentsShown = Math.max(_agentsShown, asked);
+    // Checked again: a newer list may have been shown meanwhile.
+    if (seq !== _agentsRender || asked < _agentsShown) return;
+    _agentsShown = asked;
+    _agentsNewest = Math.max(_agentsNewest, asked);
     [_agentsData, _agentsItems] = [data, items];
   } catch (e) {
     if (seq !== _agentsRender) return;
@@ -595,7 +607,7 @@ function adoptBoxHTML(a, grants, { site } = {}) {
 function mountAdoptBox(root, a, grants, { publish = true } = {}) {
   const box = root.querySelector('.ag-adopt');
   if (!box) return;
-  const shown = grants.map(g => Object.freeze({ ...structuredClone(g), scope: Object.freeze(structuredClone(g.scope)) }));
+  const shown = grants.map(frozenGrant);
   box.querySelector('[data-act=pin]')?.addEventListener('click', () => agentAct(box, () => Agents.pin(a)));
   box.querySelectorAll('[data-act=adopt-request]').forEach(b => b.addEventListener('click', () => goAgents({ kind: 'request', id: b.dataset.req })));
   box.querySelectorAll('.ag-adopt-row [data-act=adopt]').forEach(b => {
@@ -913,7 +925,16 @@ function renderAgentRequest(detail, r) {
     // its 2FA code, a field; the reason says which): its permissions as they
     // are — a login's 2FA code only widened to the whole sign-in —, and
     // allowing changes that grant.
-    current = a?.grants.find(g => g.item_id === item.id) || null;
+    const has = (a?.grants || []).filter(g => g.item_id === item.id);
+    if (has.length > 1) {
+      // Listed twice: nothing to start from, nothing written.
+      current = null;
+      detail.querySelector('.ag-grant').innerHTML = `<div class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${item.title || 'this account'} twice for ${a.name}, so it can't be changed here. Remove its access from the agent's page, then add it again.`)}</div>`;
+      allow.disabled = true;
+      allow.textContent = 'Allow';
+      return;
+    }
+    current = has[0] ? frozenGrant(has[0]) : null;
     const start = current && { ...current, scope: item.type === 'login' && current.scope.kind === '2fa' ? { kind: 'login' } : current.scope };
     detail.querySelector('.ag-grant').innerHTML = agentGrantFormHTML(item, start, '2 · What it can use');
     mountGrantForm(detail);
@@ -1034,13 +1055,16 @@ function renderActiveAgent(detail, a) {
   const asks = (_agentsData.requests || []).filter(r => r.agent_id === a.id && !r.item_id);
   // Accounts another device allowed (on this device, with their item).
   const elsewhere = a.grants.filter(g => !g.here && itemById(g.item_id));
-  const grantRow = g => {
+  // Each row opens the grant it shows.
+  const shownGrants = a.grants.map(frozenGrant);
+  const grantRow = (g, i) => {
     const item = itemById(g.item_id);
     const exp = agentExpiry(g.expires_at);
     const what = [item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
       exp === 'expired' ? '' : exp || 'until you revoke', g.commands.length && `only ${g.commands.join(', ')}`].filter(Boolean).join(' · ');
-    return `<button type="button" class="ag-row" data-item="${esc(g.item_id)}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
+    return `<button type="button" class="ag-row" data-item="${esc(g.item_id)}" data-idx="${i}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
       <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span></span>
+      ${g.duplicate ? '<span class="ag-pill bad">Listed twice</span>' : ''}
       ${exp === 'expired' ? '<span class="ag-pill bad">Expired</span>' : ''}
       ${g.stale ? '<span class="ag-pill warn">Copy out of date</span>' : item && !g.here ? '<span class="ag-pill muted">Not allowed here</span>' : ''}
       ${g.ask_every_time ? '<span class="ag-pill warn">Asks every time</span>' : ''}
@@ -1064,7 +1088,7 @@ function renderActiveAgent(detail, a) {
       <button type="button" class="ag-btn sm primary" data-act="review">Review</button></div>`).join('')}
     <div class="ag-sec">What it can use${a.grants.length ? ` <span class="ag-count">${a.grants.length}</span>` : ''}
       <button type="button" class="ag-btn link sm" data-act="add"${a.pinned ? '' : ' disabled'}>${AG_I.plus}Add account</button></div>
-    ${a.grants.length ? `<div class="ag-card">${a.grants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
+    ${a.grants.length ? `<div class="ag-card">${shownGrants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
     ${a.last_used_at ? `<div class="ag-card ag-lastuse" data-agent="${esc(a.id)}"></div>`
       : `<div class="ag-card ag-hint"><span class="ag-ai run">${AG_I.terminal}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
         <span class="ag-t2">Add it to Claude Code, Codex, Cursor or Pi to start.</span></span><button type="button" class="ag-btn sm" data-act="setup">Show me how</button></div>`}
@@ -1079,13 +1103,14 @@ function renderActiveAgent(detail, a) {
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
     goAgents({ kind: 'request', id: b.closest('[data-req]').dataset.req, agent: a.id });
   }));
-  detail.querySelectorAll('.ag-row[data-item]').forEach(row => row.addEventListener('click', () => {
-    openGrantSheet(a, a.grants.find(g => g.item_id === row.dataset.item));
-  }));
+  detail.querySelectorAll('.ag-row[data-idx]').forEach(row => {
+    const g = shownGrants[Number(row.dataset.idx)];
+    row.addEventListener('click', () => openGrantSheet(a, g));
+  });
   detail.querySelector('[data-act=add]').addEventListener('click', () => openAddSheet(a, asks));
   if (_agentsSel.adding && a.pinned) { _agentsSel.adding = false; openAddSheet(a, asks); }
   // Opened from an item editor's "Edit": that account's permissions.
-  const editing = _agentsSel.editItem && a.grants.find(g => g.item_id === _agentsSel.editItem);
+  const editing = _agentsSel.editItem && shownGrants.find(g => g.item_id === _agentsSel.editItem);
   _agentsSel.editItem = null;
   if (editing) openGrantSheet(a, editing);
 }
@@ -1282,7 +1307,9 @@ function openAddSheet(a, asks = []) {
 function openGrantSheet(a, g) {
   const item = itemById(g.item_id);
   const expired = agentExpiry(g.expires_at) === 'expired';
-  const editable = item && a.pinned;
+  // Listed twice for this agent: only removing it is offered.
+  const twice = g.duplicate || Agents.listedTwice(a).has(g.item_id);
+  const editable = item && a.pinned && !twice;
   const sheet = openAgentsSheet(itemTitle(g.item_id), `
     <div class="ag-sheet-h">${itemAvatar(item || { title: itemTitle(g.item_id) })}<div class="ag-grow"><div class="ag-t1 ag-lg">${esc(itemTitle(g.item_id))}</div>
       <div class="ag-t2">${esc(a.name)} can use it${g.updated_at ? ` since ${esc(new Date(g.updated_at).toLocaleDateString())}` : ''}</div></div>
@@ -1291,7 +1318,8 @@ function openGrantSheet(a, g) {
       ${expired ? '<div class="ag-banner"><i class="ag-dot"></i><div class="ag-grow ag-t2">Expired. Pick how long to renew it for.</div></div>' : ''}
       ${item?.type === 'login' && !item._shared ? Vault.mixedProviders(item.urls || []).map(m => `<div class="ag-banner ps-agent-notice"><i class="ag-dot"></i><div class="ag-grow ag-t2">This login mixes ${esc(m.otherUrls.join(', '))} with ${esc(m.name)}. To let ${esc(a.name)} sign in with ${esc(m.name)}, open it in Vault and choose Separate…</div></div>`).join('') : ''}
       ${editable && !g.here ? `<div class="ag-note ag-elsewhere">Allowed on another device. Saving here also lets this device keep ${esc(a.name)}'s copy current.</div>` : ''}
-      ${editable ? `<div class="ag-grant">${agentGrantFormHTML(item, g)}</div>`
+      ${twice ? `<div class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${itemTitle(g.item_id)} twice for ${a.name}, so it can't be changed here. Remove its access, then add it again.`)}</div>`
+        : editable ? `<div class="ag-grant">${agentGrantFormHTML(item, g)}</div>`
         : `<div class="ag-note">${item ? 'Check this agent\'s code on this device to change what it can use.' : 'This account isn\'t on this device: you can only remove it here.'}</div>`}
     </div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="remove">${AG_I.trash}Remove access</button><span class="ag-grow"></span>
@@ -1336,9 +1364,13 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
     return;
   }
   if (agentsBusy(panel)) return;
-  const seq = ++_agentsFetch;
-  Agents.list().then(data => renderAgentsPanel({ data, seq }), () => {});
+  void showAgentsAgain();
 });
+// The list asked for again (numbered first, like a refresh's).
+function showAgentsAgain() {
+  const seq = ++_agentsFetch;
+  return Agents.list().then(data => renderAgentsPanel({ data, seq }), () => {});
+}
 
 // While the Agents view is open, new requests and agents waiting show up on
 // their own (every 10 s): redrawn only when that changed, and never under a
@@ -1379,7 +1411,10 @@ async function refreshAgentsView() {
   } catch { return; }
   // Checked again: a newer list, or a form, may have come meanwhile.
   if (seq !== _agentsFetch || seq < _agentsShown) return;
-  if (agentsShape(fresh) === agentsShape(_agentsData) || panel.style.display === 'none') return;
+  if (panel.style.display === 'none') return;
+  // The same as on screen: that list is now this one (an older one asked for
+  // before it is dropped too).
+  if (agentsShape(fresh) === agentsShape(_agentsData)) { _agentsShown = _agentsNewest = Math.max(_agentsNewest, seq); return; }
   if (agentsBusy(panel)) { countAgentsWaiting(fresh); return; }
   return renderAgentsPanel({ data: fresh, seq });
 }

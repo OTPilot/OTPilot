@@ -2212,4 +2212,99 @@ test('two refreshes answered in reverse order: the later one asked for stays on 
     return document.querySelectorAll('#agents-detail .ag-row[data-kind=request]').length;
   }, agentId);
   expect(rows).toBe(1);
+  // Under an open sheet, the count follows the newer list too.
+  await page.click('.ag-tab[data-tab=agents]');
+  await openAgent(page, agentId);
+  await page.locator('#agents-detail').getByRole('button', { name: 'Add account' }).click();
+  await expect(sheetOf(page)).toHaveCount(1);
+  const count = await page.evaluate(async a => {
+    const list = Agents.list;
+    // From before any request (not the list on screen, which has one).
+    const old = { ...await list(), requests: [] };
+    fakeAgents.addRequest(a, { query: 'github', reason: 'r' });
+    const fresh = await list();
+    const answers = [];
+    Agents.list = () => new Promise(r => answers.push(r));
+    const first = refreshAgentsView();
+    const second = refreshAgentsView();
+    await new Promise(r => setTimeout(r, 0));
+    Agents.list = list;
+    answers[1](fresh);
+    await second;
+    answers[0](old);
+    await first;
+    return document.querySelector('.ag-tab[data-tab=requests] .ag-count')?.textContent;
+  }, agentId);
+  expect(count).toBe('2');
+});
+
+test('a login listed twice for one agent: neither row lets anything be published or approved, only removed', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const ids = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    const bank = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Bank');
+    const g = await Agents.grant(a, bank, { scope: { kind: 'fields', parts: ['f:username'] } });
+    fakeAgents.extraGrants.set(a.id, [{ item_id: bank.id, scope: { kind: 'login' }, expires_at: null, ask_every_time: false, commands: [], revision: g.revision }]);
+    fakeAgents.calls.length = 0;
+    return { agent: a.id, item: bank.id, revision: g.revision, approved: (await chrome.storage.local.get('agentsApproved')).agentsApproved };
+  });
+  await openAgent(page, ids.agent);
+  const detail = page.locator('#agents-detail');
+  const rows = detail.locator('.ag-row[data-item]');
+  await expect(rows).toHaveCount(2);
+  for (const i of [0, 1]) {
+    await rows.nth(i).click();
+    const sheet = sheetOf(page);
+    await expect(sheet.locator('.ag-dup')).toContainText('lists Bank twice for Claude Code');
+    await expect(sheet.locator('.ag-grant')).toHaveCount(0);
+    await expect(sheet.locator('[data-act=save]')).toHaveCount(0);
+    await expect(sheet.getByRole('button', { name: 'Remove access' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sheet).toHaveCount(0);
+  }
+  // A request for it: nothing to allow either.
+  await page.evaluate(a => fakeAgents.addRequest(a, { query: 'bank', reason: 'r' }), ids.agent);
+  await page.click('.ag-tab[data-tab=requests]');
+  await page.locator('#agents-detail .ag-row[data-kind=request]').click();
+  await page.locator('#agents-detail .ag-pick button', { hasText: 'Bank' }).click();
+  await expect(detail.locator('.ag-grant .ag-dup')).toContainText('lists Bank twice');
+  await expect(detail.locator('[data-act=allow]')).toBeDisabled();
+  // Nor through Agents.grant.
+  const out = await page.evaluate(async ({ agent, item }) => {
+    const a = (await Agents.list()).agents.find(x => x.id === agent);
+    const bank = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.id === item);
+    const err = await Agents.grant(a, bank, { scope: { kind: 'login' } }).then(() => null, e => e.message);
+    return {
+      err, writes: fakeAgents.calls.filter(c => c.startsWith('PUT ')),
+      approved: (await chrome.storage.local.get('agentsApproved')).agentsApproved,
+      revision: fakeAgents.agents.get(agent).grants.get(item).revision,
+    };
+  }, ids);
+  expect(out.err).toMatch(/lists this account twice/);
+  expect(out.writes).toEqual([]);
+  expect(out.approved).toEqual(ids.approved);
+  expect(out.revision).toBe(ids.revision);
+});
+
+test("each account row opens the grant it shows, even if the list changes before the click", async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const agentId = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ status: 'active' });
+    await Agents.pin(a);
+    const items = await Agents.vaultItems(await VaultKeys.getKey());
+    await Agents.grant(a, items.find(i => i.title === 'GitHub'), { scope: { kind: '2fa' } });
+    await Agents.grant(a, items.find(i => i.title === 'Bank'), { scope: { kind: 'login' } });
+    return a.id;
+  });
+  await openAgent(page, agentId);
+  await expect(page.locator('#agents-detail .ag-row[data-item]', { hasText: 'GitHub' })).toContainText('2FA code only');
+  await page.waitForTimeout(500); // every redraw done
+  await page.evaluate(a => {
+    const ag = agentById(a);
+    const i = ag.grants.findIndex(g => g.scope.kind === '2fa');
+    ag.grants[i] = { ...ag.grants[i], scope: { kind: 'login' } };
+    [...document.querySelectorAll('#agents-detail .ag-row[data-item]')].find(r => r.textContent.includes('GitHub')).click();
+  }, agentId);
+  await expect(sheetOf(page).locator('input.ag-scope[value="2fa"]')).toBeChecked();
 });

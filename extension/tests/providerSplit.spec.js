@@ -300,3 +300,21 @@ test('the new scope is built on what this device approved, and a 2FA-only grant 
   const acmeId = (await vaultLogins(page)).find(l => l.title === 'Acme').id;
   expect(await page.evaluate(([id, item]) => fakeAgents.agents.get(id).grants.get(item).scope, [agent, acmeId])).toEqual({ kind: 'login', sso: ['google'] });
 });
+
+test('an agent whose list holds the login twice is never updated by a separation', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId, [MIXED]);
+  const out = await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const item = (await Agents.vaultItems(key)).find(i => i.title === 'Acme');
+    const a = await fakeAgents.addAgent({ name: 'Twice', status: 'active' });
+    await Agents.pin(a);
+    const g = await Agents.grant(a, item, { scope: { kind: 'login' } });
+    fakeAgents.extraGrants.set(a.id, [{ item_id: item.id, scope: { kind: '2fa' }, expires_at: null, ask_every_time: false, commands: [], revision: g.revision }]);
+    fakeAgents.calls.length = 0;
+    const using = await ProviderSplit.agentsUsing(item.id, 'google', await Agents.vaultItems(key));
+    const failed = await ProviderSplit.updateAgents((await Agents.list()).agents, item, item, 'google');
+    return { agents: using.agents.map(x => x.name), elsewhere: using.elsewhere.map(x => x.name), failed };
+  });
+  expect(out).toEqual({ agents: [], elsewhere: ['Twice'], failed: ['Twice'] });
+  expect(await grantPuts(page)).toEqual([]);
+});

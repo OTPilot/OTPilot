@@ -277,6 +277,8 @@ const Agents = (() => {
   // (baseRevision: rewrite only the grant read at that revision — 404 once
   // the user removed or changed it meanwhile).
   async function grant(agent, item, opts) {
+    // An item the agent's list holds twice: its grant is trusted for nothing.
+    if (listedTwice(agent).has(item.id)) throw new Error(DUPLICATE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
     // keepScope: an add_site rewrite, which the agent checks against the
