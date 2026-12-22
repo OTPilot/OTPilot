@@ -2,7 +2,7 @@
 // it stops within a limit, closes the browser it opened and saves nothing.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { createServer, type Server } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -116,4 +116,29 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: stdin closed', () => {
     expect(await within(cli.exited, 6_000)).toBe(0)
     await expect.poll(() => browsers.filter(stillRunning), { timeout: 5_000 }).toEqual([])
   }, 90_000)
+})
+
+describe.skipIf(!browserOk)('otpilot-mcp status', () => {
+  it('prints this MCP\'s version (package.json) before the agent', async () => {
+    const keys = await generateKeyPair()
+    const home = mkdtempSync(join(tmpdir(), 'otpilot-cli-'))
+    try {
+      const profile = `test-${randomUUID().slice(0, 8)}`
+      const config = join(home, '.config', 'otpilot')
+      mkdirSync(config, { recursive: true, mode: 0o700 })
+      // An API nobody answers: status still says who it is and which version runs.
+      writeFileSync(join(config, `mcp-${profile}.json`), JSON.stringify({ apiUrl: 'http://127.0.0.1:9', agentId: 'status-test', name: 'Status test', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk }), { mode: 0o600 })
+      const out = await new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, [cli, 'status'], { cwd: home, env: { ...process.env, HOME: home, OTPILOT_PROFILE: profile }, stdio: ['ignore', 'pipe', 'pipe'] })
+        let text = ''
+        child.stdout!.on('data', d => { text += d }); child.stderr!.on('data', d => { text += d })
+        child.once('error', reject)
+        child.once('exit', () => resolve(text))
+      })
+      const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
+      const lines = out.split('\n')
+      expect(lines[0]).toBe(`OTPilot MCP ${version}`)
+      expect(lines[1]).toMatch(/^"Status test" \(profile test-/)
+    } finally { rmSync(home, { recursive: true, force: true }) }
+  }, 30_000)
 })

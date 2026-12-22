@@ -72,9 +72,143 @@ async function firstEditable(all: Locator): Promise<Locator | null> {
     // Not inside an inert subtree either (X keeps a hidden, inert password
     // field before the real one): Playwright can't type there.
     if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 2000 }).catch(() => false)
-      && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))) return el
+      && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))
+      && (await mayFill(el))) return el
   }
   return null
+}
+
+/**
+ * Whether a field may get anything of the login: OTPilot asks for positive
+ * evidence that it signs in, tied to the control that will send it, and
+ * fills nothing when in doubt. In this order:
+ * - explicit sign-up signals refuse it, whatever any button says (and even
+ *   for a field that looks like a code: a password named "pin" under
+ *   action=/register gets nothing): a new-password field, the form's own
+ *   `action` (only one it has), id or name naming sign up / register / join /
+ *   newsletter / subscribe…, a new-password field beside it, a sign-up page;
+ * - the controls that count leave out a provider's ("… with Google"), a mode
+ *   switch ("Already have an account? Sign in") and helpers (Show password,
+ *   Clear, Copy, an eye icon). Without a form, the block searched is the
+ *   nearest one holding such a control, never one holding only a helper;
+ * - in a form with native submits (a submit button, a `<button>` without a
+ *   type, the form's own `elements`), those decide: one that signs up (by its
+ *   label, or its `formaction`) refuses the field, alone or beside one that
+ *   signs in (two submits of different kinds: which one Enter would send is
+ *   not OTPilot's guess); the one that signs in, else one that moves on
+ *   ("Next"), else the first is the control OTPilot sends with;
+ * - otherwise (a form sent by script, no form) the controls around it: one
+ *   that signs in or moves on is the action (a "Create account" beside it is
+ *   the switch to signing up, as on Google); only sign-up controls refuse it;
+ * - then evidence: that control signs in or moves on, or the field is a
+ *   password (not a new one), or it / a field beside it is marked
+ *   username / current-password; a code field (autocomplete one-time-code, or
+ *   whole words of its name / id such as otp, code, pin — never an email or
+ *   username field) needs none (a password is evidence anyway). A lone email box sent by "Submit"
+ *   or "Go" gets nothing (a newsletter looks just like it).
+ * Fails closed: a field that can't be read (gone, another document) is skipped.
+ */
+export const SIGN_UP_LABEL = /\b(?:sign\s*up|register|registr\w*|join|create\s+(?:an?\s+|your\s+|new\s+)?account|get\s+started|subscribe|suscri\w*|abonn\w*|newsletter|start\s+(?:your\s+|a\s+)?free\s+trial)\b/i
+// Sign-in words (the extension's, and more languages); the non-Latin ones
+// without \b (JavaScript's \b only knows ASCII word characters).
+export const SIGN_IN_LABEL = /\b(?:sign\s*in|log\s*in|login|signin|log\s*on|logon|inicia(?:r)?\s+sesi|inicio\s+de\s+sesi|ingresa(?:r)?|accede(?:r)?|entra(?:r)?|connexion|se\s+connecter|connecte[rz]?|anmelden|einloggen|accedi|inloggen|aanmelden|logga\s+in|log\s+ind|logg\s+inn|kirjaudu|zaloguj|p[řr]ihl[aá]sit|entrar)\b|войти|вход|ログイン|登录|登入|로그인/i
+// A control that moves a sign-in on to its next step.
+const MOVES_ON_LABEL = /^\s*(?:next|continue|continuar|siguiente|weiter|suivant|continuer|avanti|verder|nästa|neste|verify|verificar|confirm|proceed)\b/i
+// A button that signs in with a provider, or switches between signing in and up: never the form's own action.
+const PROVIDER_BUTTON = /\b(?:with|using|via|con|mit|avec|met|med)\s+(?:google|github|apple|microsoft|facebook|twitter|x|linkedin|gitlab|bitbucket|slack|okta|azure|amazon|discord|sso|saml|single\s+sign|a\s+passkey|passkey)\b/i
+const MODE_SWITCH = /already\s+have\s+an\s+account|have\s+an\s+account\?|don.?t\s+have\s+an\s+account|no\s+account|new\s+here|not\s+a\s+member|^\s*or\s+/i
+// A helper beside a field (show / hide the password, clear, copy, paste): never the form's action.
+const HELPER_BUTTON = /^\s*(?:show|hide|reveal|toggle|clear|reset|copy|paste|eye|view)\b|\b(?:show|hide)\s+password\b|password\s+visibility|^\s*[×✕✖⨯x]\s*$/i
+// The words of a form's action / id / name, or a field's name / id (camelCase, `_`, `-`, `/`, `.` split).
+const SIGN_UP_WORDS = /(?:^| )(?:sign up|signup|register|registration|registrieren|join|create account|createaccount|newsletter|subscribe|waitlist|wait list|enroll)(?: |$)/
+const CODE_WORDS = /(?:^| )(?:otp|totp|2fa|mfa|code|pin|passcode|onetimecode|one time code)(?: |$)/
+const SIGN_UP_PATH = /(?:^|\/)(?:sign[-_]?up|register|registration|join|create[-_]?account)(?:[/.]|$)/i
+const DECIDE_ARGS = [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, MOVES_ON_LABEL.source, PROVIDER_BUTTON.source, MODE_SWITCH.source, HELPER_BUTTON.source, SIGN_UP_WORDS.source, CODE_WORDS.source, SIGN_UP_PATH.source] as const
+/**
+ * The decision, in the page: `fill` (may get the login's values), `click`
+ * (a control sends it), and with `handle` that control itself (`send`).
+ * `explicit`: only the explicit sign-up signals (one box of a code split in
+ * boxes: the group's first box decides the rest).
+ */
+type DecideMode = 'check' | 'handle' | 'explicit'
+function decideInPage(el: Element, [args, mode]: readonly [typeof DECIDE_ARGS, DecideMode]): { fill: boolean; click: boolean; send?: Element } {
+  const [upSrc, inSrc, onSrc, providerSrc, switchSrc, helperSrc, wordsSrc, codeSrc, pathSrc] = args
+  const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), movesOn = new RegExp(onSrc, 'i')
+  const provider = new RegExp(providerSrc, 'i'), modeSwitch = new RegExp(switchSrc, 'i'), helper = new RegExp(helperSrc, 'i')
+  const signUpWords = new RegExp(wordsSrc), codeWords = new RegExp(codeSrc)
+  const words = (t: string) => ` ${t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `
+  const no = { fill: false, click: false }
+  if (!(el instanceof HTMLInputElement)) return { fill: true, click: false }
+  const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
+  const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
+  const acOf = (x: Element) => (x.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
+  const NATIVE = 'button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]'
+  const CONTROLS = 'button, input[type="submit" i], input[type="button" i], input[type="image" i], [role="button"]'
+  // Every match under `root`, open shadow roots included (a web component's own controls).
+  const deep = (root: ParentNode, sel: string): Element[] => {
+    const out: Element[] = [...root.querySelectorAll(sel)]
+    for (const host of root.querySelectorAll('*')) if (host.shadowRoot) out.push(...deep(host.shadowRoot, sel))
+    return out
+  }
+  const label = (b: Element) => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('alt') || ''}`.replace(/\s+/g, ' ').trim()
+  const pathOf = (raw: string | null) => { if (!raw) return ''; try { return new URL(raw, location.href).pathname } catch { return '' } }
+  // Where a control sends the form: its formaction says sign up, whatever (or however little) it reads.
+  const sendsToSignUp = (b: Element) => signUpWords.test(words(pathOf(b.getAttribute('formaction'))))
+  // A control that counts: not a provider's, a mode switch or a helper (an icon without a name is a helper), unless it sends to a sign-up.
+  const counts = (b: Element) => { if (sendsToSignUp(b)) return true; const l = label(b); return !!l && !provider.test(l) && !modeSwitch.test(l) && !helper.test(l) }
+  const kind = (b: Element): 'up' | 'in' | 'on' | 'other' => {
+    const l = label(b)
+    if (up.test(l) || sendsToSignUp(b)) return 'up'
+    if (signIn.test(l)) return 'in'
+    return movesOn.test(l) ? 'on' : 'other'
+  }
+  const form = el.form
+  // Explicit sign-up signals refuse it, whatever it looks like.
+  if (ac.includes('new-password')) return no
+  if (form && signUpWords.test(words(`${pathOf(form.getAttribute('action'))} ${form.id} ${form.getAttribute('name') || ''}`))) return no
+  // The block holding the controls that count: its form, else the nearest one holding one (never one with helpers only).
+  let scope: Element | null = form
+  if (!scope) for (let n = el.parentElement, i = 0; n && i < 10; n = n.parentElement, i++) if (deep(n, CONTROLS).some(b => shown(b) && counts(b))) { scope = n; break }
+  const area = scope ?? el.parentElement ?? document.body
+  // The fields that go with it: its form's (form.elements: inside it, or anywhere with form=), else the block's.
+  const fields = (form ? [...form.elements, ...deep(form, 'input')] : deep(area, 'input')).filter((x): x is HTMLInputElement => x instanceof HTMLInputElement)
+  if (fields.some(x => shown(x) && acOf(x).includes('new-password'))) return no
+  if (new RegExp(pathSrc, 'i').test(location.pathname)) return no
+  if (mode === 'explicit') return { fill: true, click: false }
+  // The control that sends it: every submit of its form (form.elements leaves out input type=image).
+  const natives = form ? [...new Set([...form.elements, ...document.querySelectorAll('input[type="image" i]')])]
+    .filter(b => b.matches(NATIVE) && (b as HTMLButtonElement).form === form && shown(b)) : []
+  const relevant = natives.filter(counts)
+  let send: Element | undefined
+  if (relevant.length) {
+    const kinds = relevant.map(kind)
+    if (kinds.includes('up')) return no
+    send = relevant[kinds.indexOf('in')] ?? relevant[kinds.indexOf('on')] ?? relevant[0]
+  }
+  if (!send) {
+    const around = scope ? deep(scope, CONTROLS).filter(b => shown(b) && counts(b)).slice(0, 30) : []
+    const kinds = around.map(kind)
+    send = around[kinds.indexOf('in')] ?? around[kinds.indexOf('on')]
+    if (!send && kinds.includes('up')) return no
+  }
+  // The flow's action: a submit of its form, or a control that signs in or moves on. None: a login sent by Enter only (its form).
+  const sendKind = send ? kind(send) : undefined
+  // Evidence that it signs in.
+  const identity = el.type === 'email' || ac.includes('email') || ac.includes('username')
+  const code = ac.includes('one-time-code') || (!identity && codeWords.test(words(`${el.name} ${el.id}`)))
+  const password = (x: Element) => x instanceof HTMLInputElement && x.type === 'password' && shown(x) && !acOf(x).includes('new-password') && !acOf(x).includes('one-time-code')
+  const marked = ac.includes('username') || ac.includes('current-password') || fields.some(x => shown(x) && (acOf(x).includes('username') || acOf(x).includes('current-password')))
+  // A password beside it is evidence only once the flow's action is known: a
+  // control, or its form itself (a form with no control is sent by Enter).
+  const known = !!send || !!form
+  const evidence = code || sendKind === 'in' || sendKind === 'on' || marked || (known && (password(el) || fields.some(password)))
+  if (!evidence) return no
+  // The control OTPilot activates itself (a click on it); none: Enter.
+  return { fill: true, click: !!send, ...(mode === 'handle' && send ? { send } : {}) }
+}
+/** Whether the field may get anything of the login (decideInPage). */
+async function mayFill(field: Locator): Promise<boolean> {
+  return field.evaluate(decideInPage, [DECIDE_ARGS, 'check'] as const, { timeout: 2000 }).then(d => d.fill, () => false)
 }
 
 function recoveryNote(url: string): string {
@@ -141,7 +275,7 @@ async function codeField(page: Page): Promise<Locator | null> {
   const shown: Locator[] = []
   for (let i = 0; i < Math.min(await numeric.count(), 5); i++) {
     const el = numeric.nth(i)
-    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 1000 }).catch(() => false)) shown.push(el)
+    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 1000 }).catch(() => false) && (await mayFill(el))) shown.push(el)
   }
   return shown.length === 1 && (await challenge(page)) ? shown[0] : null
 }
@@ -247,7 +381,7 @@ async function moveOn(page: Page, field: Locator, next: string | null, ms = subm
  * pasted value. One box per digit gets each digit in its own box, whether or
  * not the page moves the focus; Enter only goes in if nothing happened.
  */
-async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard) {
+async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard, pending: () => number = () => 0) {
   const before = navigations()
   // The boxes from this one on, in page order, only the ones showing (the
   // same list the digits go into).
@@ -261,9 +395,9 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   // another site or role stops it (RoleChanged); the same page drawing the
   // field again has it found again, a bounded number of times.
   const retry = async (h: ElementHandle, e: unknown) => {
-    if (e instanceof RoleChanged || e instanceof RedirectLoop) throw e
+    if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
     g.keep()
-    if (await g.inDoc(h)) throw e
+    if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
     debug('the code field was drawn again: looking for it again')
   }
   if (boxes && boxes.length >= code.length) {
@@ -274,6 +408,13 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
         const h = await g.bind(all.nth(boxes[i]))
         try {
           await fillHooks.beforeKey?.(page, i)
+          // The group decides (its first box: only it may say one-time-code), each box
+          // keeps the explicit sign-up refusals, and stays in the first box's form or block.
+          const first = await g.bind(field)
+          await stillMayFill(first, g)
+          await stillMayFill(h, g, 'explicit')
+          if (!(await h.evaluate((b, a) => b === a || ((b as HTMLInputElement).form === (a as HTMLInputElement).form
+            && (!!(b as HTMLInputElement).form || !!a.parentElement?.parentElement?.parentElement?.contains(b))), first).catch(() => false))) throw new FormChanged()
           g.keep()
           await h.type(code[i], { delay: 60 })
           break
@@ -285,10 +426,12 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
       if (n >= FILL_TRIES) throw new FieldRedrawn()
       const h = await g.bind(field)
       try {
+        await stillMayFill(h, g)
         g.keep()
         await h.fill('')
         for (let i = 0; i < code.length; i++) {
           await fillHooks.beforeKey?.(page, i)
+          await stillMayFill(h, g)
           g.keep()
           await h.type(code[i], { delay: 60 })
         }
@@ -309,7 +452,9 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   if (navigations() > before) return
   let h: ElementHandle
   try { h = await g.bind(field) } catch { return } // moved on, or another page: no Enter
-  if (await g.inDoc(h)) await h.press('Enter').catch(() => {})
+  if (!(await g.inDoc(h))) return
+  // Sent like the password, never while the page works on a code it sent itself (busy).
+  await activate(page, h, g, () => busy(page, pending)).catch(() => {})
 }
 
 /**
@@ -325,6 +470,54 @@ const FILL_TRIES = 3
 
 /** The page changed role (another site, or another document) between OTPilot's check and a fill: nothing goes in. */
 export class RoleChanged extends Error { constructor() { super('The page changed before OTPilot filled it.'); this.name = 'RoleChanged' } }
+/** The form stopped being one OTPilot may fill (it became a sign-up, or its action can't be told) right before a value went in. */
+export class FormChanged extends Error { constructor() { super('The form changed before OTPilot filled it.'); this.name = 'FormChanged' } }
+/** Decides again, on the element itself, right before a value goes in or the form is sent. */
+async function stillMayFill(h: ElementHandle, g: FillGuard, mode: DecideMode = 'check'): Promise<void> {
+  g.keep() // another site or role first (RoleChanged), then the form (FormChanged)
+  // A field the page drew again (no longer in the document) is found again by the caller, not taken for a changed form.
+  if (!(await h.evaluate(e => e.isConnected).catch(() => false))) { g.keep(); throw new FieldGone() }
+  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, mode] as const).catch(() => null)
+  // Unreadable: the page went away meanwhile (RoleChanged then), else the form can't be told.
+  if (!d) g.keep()
+  if (!d?.fill) throw new FormChanged()
+}
+/** The field left the document between finding it and filling it (the page drew it again): looked for again. */
+class FieldGone extends Error { constructor() { super('The sign-in field was drawn again.'); this.name = 'FieldGone' } }
+
+/**
+ * Sends the form the way OTPilot decided, right after deciding again: the
+ * control it chose, clicked without waiting for the page (submitted() waits);
+ * one something covers (a cookie banner) is activated itself; none (a login
+ * sent by Enter alone): Enter in the field. Never when that control is
+ * disabled (a check nobody solved: the page says so later) or, with `quiet`,
+ * while the page is still working on something (a code it sent itself):
+ * never a second send, and never waiting for it to come back.
+ */
+async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () => Promise<boolean>): Promise<void> {
+  g.keep()
+  const res = await h.evaluateHandle(decideInPage, [DECIDE_ARGS, 'handle'] as const)
+  try {
+    if (!(await res.evaluate(d => d.fill))) throw new FormChanged()
+    const send = (await res.evaluateHandle(d => d.send ?? null)).asElement()
+    if (!send) { g.keep(); await h.press('Enter'); return }
+    const state = await send.evaluate(b => {
+      const e = b as HTMLElement
+      const disabled = (e as HTMLButtonElement).disabled === true || e.getAttribute('aria-disabled') === 'true' || !!e.closest('fieldset[disabled]')
+      e.scrollIntoView({ block: 'center', inline: 'center' })
+      const r = e.getBoundingClientRect()
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
+      return { disabled, covered: !top || !(top === e || e.contains(top)) }
+    })
+    if (state.disabled || (quiet && (await quiet()))) return
+    g.keep()
+    const itself = () => send.evaluate(b => (b as HTMLElement).click())
+    if (state.covered) { await itself(); return }
+    // Playwright throws only before the click went out (not actionable): then the control itself, once.
+    try { await send.click({ noWaitAfter: true, timeout: 2000 }) } catch { g.keep(); await itself() }
+  } finally { await res.dispose().catch(() => {}) }
+}
+
 /** The same page kept drawing the field again: nothing went in. */
 export class FieldRedrawn extends Error { constructor() { super('The sign-in field kept changing before OTPilot could fill it.'); this.name = 'FieldRedrawn' } }
 /** The sign-in kept sending the browser around the same pages. */
@@ -638,6 +831,50 @@ export function providerDomainAt(url: string): SsoProvider | null {
   return null
 }
 
+/**
+ * The provider a login belongs to when every saved site of it is that
+ * provider's (its sign-in host, or its own domains) and it covers the
+ * provider's sign-in host: a direct Google or GitHub login. Null for an app's
+ * login, a mixed one, one holding two providers, or one only of the
+ * provider's other domains (youtube.com).
+ */
+export function ownProviderOf(urls: string[]): SsoProvider | null {
+  const list = (urls || []).map(u => String(u).trim()).filter(Boolean)
+  if (!list.length) return null
+  const of = new Set(list.map(u => Vault.providerOfPattern(u)))
+  if (of.size !== 1) return null
+  const [p] = [...of]
+  if (!p || !Object.hasOwn(SSO_PROVIDERS, p)) return null
+  // Every site on the provider's explicit own domains (its sign-in host, or
+  // PROVIDER_EXPORT_DOMAINS): never what `google.*` lets through (google.com.zz).
+  const hostOf = (u: string) => u.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0].replace(/:\d+$/, '').toLowerCase().replace(/^\*\./, '')
+  if (!list.every(u => onProviderExportDomain(hostOf(u), p as SsoProvider))) return null
+  // It signs in on the provider itself: it covers the provider's sign-in host
+  // (a YouTube- or Gmail-only login may still sign in "with Google").
+  return SSO_PROVIDERS[p as SsoProvider].hosts.some(h => Vault.loginCoversHost(list, h)) ? p as SsoProvider : null
+}
+
+/**
+ * The provider's own domains a direct sign-in may END on and export from: an
+ * explicit list, never a pattern. providerDomainAt's `google.*` (any one- or
+ * two-label ending: google.com.zz too) only restricts (mixed logins, nothing
+ * filled); it never authorizes a session.
+ */
+export const PROVIDER_EXPORT_DOMAINS: Record<SsoProvider, readonly string[]> = { google: ['google.com'], github: ['github.com'] }
+/** Whether `host` is one of `p`'s explicitly listed own domains, or a subdomain of one at a dot. */
+export const onProviderExportDomain = (host: string, p: SsoProvider) => {
+  const h = host.replace(/^\./, '').toLowerCase()
+  return PROVIDER_EXPORT_DOMAINS[p].some(d => h === d || h.endsWith(`.${d}`))
+}
+
+/** A direct provider sign-in's export: only the cookies and origins on `p`'s explicitly listed own domains. */
+export function keepProviderOwn(state: StorageState, p: SsoProvider): StorageState {
+  return {
+    cookies: state.cookies.filter(c => onProviderExportDomain(c.domain, p)),
+    origins: state.origins.filter(o => { try { const u = new URL(o.origin); return u.protocol === 'https:' && onProviderExportDomain(u.hostname, p) } catch { return false } }),
+  }
+}
+
 /** A login holding both a site and a provider's sign-in reached the provider: what the user does. */
 export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
@@ -760,7 +997,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   // A login that signs in with this provider (the user allowed it for this
   // agent): its own credentials never go to the provider's sign-in page,
   // even while its saved sites still list it.
-  const ssoAllowed = new Set<SsoProvider>([...(opts.ssoAllowed || []), ...(opts.sso || []).map(s => s.provider)])
+  // A login that is the provider's own (Google's login) never signs in "with"
+  // that provider: a "Sign in with Google" left in its scope is ignored, so it
+  // fills its own sign-in.
+  const ownProvider = ownProviderOf(item.urls || [])
+  const ssoAccounts = (opts.sso || []).filter(s => s.provider !== ownProvider)
+  const ssoAllowed = new Set<SsoProvider>([...(opts.ssoAllowed || []), ...ssoAccounts.map(s => s.provider)].filter(p => p !== ownProvider))
   // A login holding a provider's sign-in beside another site (app.example.com
   // and accounts.google.com) without signing in with it: its credentials never
   // go to the provider (the user separates them in OTPilot first). A login
@@ -786,7 +1028,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   const adoptProvider = (url: string): boolean => {
     if (ssoUsed) return false
     const p = providerAt(url)
-    const sso = p ? (opts.sso || []).find(s => s.provider === p) : undefined
+    const sso = p ? ssoAccounts.find(s => s.provider === p) : undefined
     if (!sso || !coveredBy(sso.item, url)) return false
     ssoUsed = sso
     debug(`signing in with ${sso.provider} (redirected there)`)
@@ -825,15 +1067,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const h = await g.bind(field)
       await fillHooks.beforeFill?.(pg)
       try {
+        // The same decision, right before the value goes in (the page may have changed since the field was found).
+        await stillMayFill(h, g)
         g.keep()
         await h.fill(value)
-        if (enter) { g.keep(); await h.press('Enter') }
+        // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
+        if (enter) await activate(pg, h, g)
         resetLoop()
         return
       } catch (e) {
-        if (e instanceof RoleChanged || e instanceof RedirectLoop) throw e
+        if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
         g.keep()
-        if (await g.inDoc(h)) throw e
+        if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
         debug('the sign-in field was drawn again: looking for it again')
       }
     }
@@ -844,6 +1089,33 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   let start: string
   try { start = loginUrl(input) } catch { throw new Error('The saved sign-in address is invalid.') }
   if (!covers(start)) throw new Error('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
+  // A start the agent chose (its url, unless it is one of the saved addresses as is).
+  const agentChose = opts.url !== undefined && !item.urls.some(u => { try { return loginUrl(u) === start } catch { return false } })
+  // A direct sign-in on a provider: the provider's own login (no app beside
+  // it, no "Sign in with" another provider), started on the provider's
+  // sign-in host. Once signed in, the provider sends the browser to another
+  // of its own domains (accounts.google.com → myaccount.google.com, by a
+  // redirect or by script): that is still the provider, and the session is
+  // delivered without asking to add the host — with only that provider's
+  // cookies and storage. Never on another provider, never for an app's
+  // login, and never when the agent's own start address names where to end.
+  const direct = !!ownProvider && providerAt(start) === ownProvider && !ssoAllowed.size && !ssoAccounts.length
+  const onOwnDomain = (url: string) => {
+    try {
+      const u = new URL(url)
+      return direct && u.protocol === 'https:' && !u.username && !u.password && onProviderExportDomain(u.hostname, ownProvider!)
+    } catch { return false }
+  }
+  const namesEnd = (url: string) => {
+    if (!agentChose) return false
+    try {
+      const rest = start.slice(new URL(start).origin.length)
+      let decoded = rest
+      try { decoded = decodeURIComponent(rest) } catch { /* as is */ }
+      return /[?#]/.test(rest) || decoded.toLowerCase().includes(new URL(url).hostname.toLowerCase())
+    } catch { return true }
+  }
+  const directEnd = (url: string) => !covers(url) && onOwnDomain(url) && !namesEnd(url)
 
   const manualStep = async (pg: Page) => {
     const maskedOtp = await firstVisible(pg, MASKED_OTP)
@@ -856,7 +1128,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return undefined
   }
   opts.progress?.('open_page')
-  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !opts.sso?.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
+  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
   // Check if already aborted before launching.
@@ -884,6 +1156,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // - visitedOrigins: exact URL.origin for localStorage origin matching
     const visitedHosts = new Set<string>()
     const visitedOrigins = new Set<string>()
+    // A direct provider sign-in: the provider's own pages it went through (exported only if it ends there).
+    const providerHosts = new Set<string>()
+    const providerOrigins = new Set<string>()
     // coversHost: hostname-only predicate for sessionPolicy and cookie matching.
     const coversHost = (host: string) => Vault.loginCoversHost(item.urls, host)
     page.on('framenavigated', frame => {
@@ -895,6 +1170,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         if (covers(raw)) {
           visitedHosts.add(u.hostname)
           visitedOrigins.add(u.origin)
+        } else if (onOwnDomain(raw)) {
+          providerHosts.add(u.hostname)
+          providerOrigins.add(u.origin)
         }
       } catch { /* skip non-URL frames */ }
     })
@@ -1009,6 +1287,21 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       return step === 'password' || step === 'otp'
     }
     let loginLink = false
+    // A home page's "Log in" link: clicked only when its address is one this
+    // login covers; a control without an address only when it sends no form.
+    const clickLoginLink = async (pg: Page): Promise<boolean> => {
+      if (!(await findOption(pg, LOGIN_LINK, NOT_PASSWORD_WAY, true))) return false
+      // Its address, or null for a control that would send a form (an empty
+      // sign-up sent by its "Sign in" button is still a sign-up sent).
+      const target = await pg.locator('[data-otpilot-pick]').first().evaluate(el => {
+        const a = el.closest('a[href]') as HTMLAnchorElement | null
+        if (a) return a.href
+        const sends = el.matches('button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]') && !!(el as HTMLButtonElement).form
+        return sends ? null : ''
+      }).catch(() => null)
+      if (target === null || (target && !covers(target))) { debug('the log in link leads outside the saved sites, or would send a form: not followed'); return false }
+      return pg.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
+    }
     // Pages already given time for a field to show (once each).
     const waited = new Set<string>()
     const fieldsShow = async (pg: Page, acct: VaultItem) => {
@@ -1025,7 +1318,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // "Sign in with Google / GitHub" for a site without a password form here,
     // when this grant allows that provider and its account was given too.
     const useProvider = async (pg: Page): Promise<boolean> => {
-      for (const sso of opts.sso || []) {
+      for (const sso of ssoAccounts) {
         const before = pg.url()
         if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null))) continue
         opts.progress?.('provider')
@@ -1361,7 +1654,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
-        await typeCode(page, otp, code, () => navsStarted, guard)
+        await typeCode(page, otp, code, () => navsStarted, guard, () => calls.size)
         resetLoop()
         filledSomething = true
         recordSubmission(steps, 'otp')
@@ -1392,7 +1685,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // it) gets the provider first, not its username (an emailed code next).
         // The user allowed a provider for this login: with no password field
         // here, that first (a username-first form often leads to an emailed code).
-        const viaProvider = acct === item && !!opts.sso?.length && !ssoClicked
+        const viaProvider = acct === item && !!ssoAccounts.length && !ssoClicked
         if (!user && (!filledSomething || lastStep === 'username' || acct !== item) && !waited.has(bare(page.url())) && (await fieldsShow(page, acct))) {
           // A step that draws its field a moment after loading (Google's
           // password and code pages): look again once it shows, before
@@ -1409,9 +1702,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           filledSomething = true
           recordSubmission(steps, 'username')
           if (!(await submitted(page, user, PASSWORD))) break
-        } else if (acct === item && !filledSomething && !loginLink && (loginLink = true) && (await clickOption(page, LOGIN_LINK, NOT_PASSWORD_WAY))) {
-          // A home page: its "Log in" link, on the same site (the next step
-          // checks the page it leads to is one of the account's).
+        } else if (acct === item && !filledSomething && !loginLink && (loginLink = true) && (await clickLoginLink(page))) {
+          // A home page: its "Log in" link, only when it leads to a page this
+          // login covers (checked before the click; the next step checks the
+          // page it reached again).
           debug('followed the log in link')
           resetLoop()
           await settled(page)
@@ -1514,7 +1808,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // a remaining credential/verification prompt or a sign-in error.
     const confirmedApp = async () => {
       const url = page.url()
-      if (!prompt || !covers(url) || ssoCovers(url) ||
+      if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) ||
           (prompt.hadSignOut && new URL(prompt.url).origin === new URL(url).origin)) return false
       return await showsSignOut(page) && !(await manualStep(page))
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
@@ -1534,14 +1828,20 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // The person is at the page: what it does meanwhile (reloading
         // itself while it waits for them) is no redirect loop.
         resetLoop()
+        // A page the person opened (a click on a link) is read once it has
+        // loaded: half drawn, it would look like nothing is asked any more.
+        await settled(page)
         if (await resumeAuthenticator()) {
           appUntil = 0
           if (intervention) opts.progress?.('intervention', intervention)
           continue
         }
         if (intervention) {
+          // The direct provider sign-in's end (myaccount.google.com) is waited
+          // on like the login's own pages: nothing is filled there (accountAt
+          // stays null), it can only be confirmed as signed in.
           const at = accountAt(page.url())
-          if (!at) break
+          if (!at && !directEnd(page.url())) break
           const current = await manualStep(page)
           if (current && current !== intervention) {
             appUntil = 0
@@ -1550,7 +1850,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           } else if (!current) {
             const url = page.url()
             const changed = !!prompt && url !== prompt.url
-            const appLanding = changed && covers(url) && !ssoCovers(url)
+            const appLanding = changed && (covers(url) || directEnd(url)) && !ssoCovers(url)
             if (appLanding) {
               appUntil ||= Date.now() + Math.min(APP_CONFIRM_MS, humanLeft())
               if (Date.now() >= appUntil) break
@@ -1679,22 +1979,21 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     if (opts.signal?.aborted) return cancelled(page.url())
     const state = await context.storageState()
     if (opts.signal?.aborted) return cancelled(page.url())
-    if (personFinished && (page.url() !== completionUrl || !covers(page.url()))) {
+    if (personFinished && (page.url() !== completionUrl || !(covers(page.url()) || directEnd(page.url())))) {
       return { status: 'needs_user', why: 'still_asking', url: bare(start), title: '', sent,
         note: 'The site moved again before OTPilot could save a confirmed session. Check the sign-in yourself.' }
     }
     // Only the cookies and origins of the login's sites that were visited;
     // never an identity provider's, unless the sign-in started there.
     const startHost = (() => { try { return new URL(start).hostname } catch { return '' } })()
-    if (!covers(page.url())) {
+    const endedDirect = directEnd(page.url())
+    if (!covers(page.url()) && !endedDirect) {
       const fh = (() => { try { return new URL(page.url()).hostname } catch { return page.url() } })()
       let addSite: LoginResult['addSite']
       const dest = new URL(page.url())
       const relation = SiteRelation.relation(startHost, fh)
       const lastHop = landing && SiteRelation.relation(landing.from, fh)
-      // A start the agent chose (its url, unless it is one of the saved
-      // addresses as is) may name the destination (?next=…): never offered.
-      const agentChose = opts.url !== undefined && !item.urls.some(u => { try { return loginUrl(u) === start } catch { return false } })
+      // A start the agent chose (agentChose) may name the destination (?next=…): never offered.
       // Same origin, not the same URL: the app may pushState on load (a new
       // document resets `landing`).
       const sameOrigin = (u: string) => { try { return new URL(u).origin === dest.origin } catch { return false } }
@@ -1726,7 +2025,18 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     const finalHost = (() => { try { return new URL(page.url()).hostname } catch { return '' } })()
     const coveredHosts = item.urls.map(u => { try { return new URL(loginUrl(u)).hostname } catch { return '' } }).filter(Boolean)
-    const policy = sessionPolicy(state as StorageState, coveredHosts, visitedHosts, visitedOrigins, startHost, finalHost, coversHost)
+    // A direct provider sign-in that ended on another of the provider's own
+    // domains: the pages it went through there count as visited, and only the
+    // provider's cookies and storage go out (never a third party's or another
+    // provider's).
+    const directSession = (state: StorageState) => {
+      const p = sessionPolicy(state, coveredHosts, new Set([...visitedHosts, ...providerHosts]), new Set([...visitedOrigins, ...providerOrigins]),
+        startHost, finalHost, h => coversHost(h) || onOwnDomain(`https://${h}/`))
+      if (p.refused) return p
+      // The same explicit list that allowed ending there (never the provider's broad patterns).
+      return { ...p, state: keepProviderOwn(p.state, ownProvider!) }
+    }
+    const policy = endedDirect ? directSession(state as StorageState) : sessionPolicy(state as StorageState, coveredHosts, visitedHosts, visitedOrigins, startHost, finalHost, coversHost)
     if (policy.refused) {
       return { status: 'needs_user', url: bare(page.url()), title: '', sent, why: 'export_refused' as const, note: policy.note }
     }
@@ -1742,6 +2052,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       note: 'The sign-in kept redirecting between the same pages (a redirect loop), so OTPilot stopped. Ask the user to open the site in their own browser and check its sign-in.' }
     if (e instanceof RoleChanged) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
       note: 'The page changed to another site just before OTPilot filled it, so nothing was filled there. Try again once; if it happens again, ask the user to sign in themselves.' }
+    if (e instanceof FormChanged) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
+      note: 'The form changed into one OTPilot doesn\'t fill (a sign-up, or one whose action it can\'t tell) just before OTPilot filled it, so nothing more went in. Ask the user to sign in themselves.' }
     if (e instanceof FieldRedrawn) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
       note: 'The sign-in field kept changing before OTPilot could fill it, so nothing was submitted. Try again once; if it happens again, ask the user to sign in themselves.' }
     // The person closed the window OTPilot opened: nothing more to do there.

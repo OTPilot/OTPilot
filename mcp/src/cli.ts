@@ -3,7 +3,7 @@
 // MCP (stdio). docs/agents/plan.md
 //
 //   otpilot-mcp connect [--name "Claude Code"]   pair, verify the code, approve in the extension
-//   otpilot-mcp status                            who this agent is, its code, its accounts
+//   otpilot-mcp status                            this MCP's version, who this agent is, its code, its accounts
 //   otpilot-mcp disconnect                        forget this agent's credentials here
 //   otpilot-mcp [serve]                           the MCP server (what the agent runs)
 //
@@ -17,7 +17,7 @@ import { Api, ApiError, DEFAULT_API_URL } from './api.js'
 import { agentCode } from './code.js'
 import { generateKeyPair } from './ecies.js'
 import { loadGrants } from './grants.js'
-import { chooseProfile, connectSteps, missingMessage, setupLines } from './profiles.js'
+import { chooseProfile, connectSteps, missingMessage, setupLines, statusHeader } from './profiles.js'
 import { scrubError, serve, unexpected, VERSION } from './server.js'
 import * as store from './store.js'
 import { agentSessionDir, purgeAgentSessions, NoSessionDir } from './sessionStore.js'
@@ -127,9 +127,9 @@ async function resolve(asked: string) {
 
 async function status(asked: string) {
   const r = await resolve(asked)
-  if (!r.creds) { say(missingMessage(asked, r.saved ?? [])); process.exit(1) }
+  if (!r.creds) { statusHeader(VERSION, null).forEach(l => say(l)); say(missingMessage(asked, r.saved ?? [])); process.exit(1) }
   const { profile, creds } = r
-  say(`"${creds.name}" (profile ${profile}${profile === asked ? '' : `, used for ${asked}`}) — verification code ${agentCode(creds.publicKey)}`)
+  statusHeader(VERSION, { name: creds.name, profile, asked, code: agentCode(creds.publicKey) }).forEach(l => say(l))
   try {
     const grants = await loadGrants(new Api(creds.apiUrl, creds.token), creds.privateJwk)
     say(grants.length ? `Accounts it may use:\n${grants.map(g => `  - ${g.title}`).join('\n')}` : 'No accounts allowed yet.')

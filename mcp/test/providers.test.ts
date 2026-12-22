@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Page, type Route } from 'playwright-core'
-import { browserLogin, fillHooks, methodsWait, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
+import { browserLogin, fillHooks, keepProviderOwn, ownProviderOf, methodsWait, onProviderExportDomain, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
 import { generateTOTP, Vault, type VaultItem } from '../src/extension.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
@@ -79,6 +79,29 @@ describe('provider hosts', () => {
     }
     expect(Vault.mixedProviders(['accounts.google.com', 'google.co.uk'])).toEqual([])
     expect(Vault.mixedProviders(['app.example', 'google.com.ar']).map(m => m.provider)).toEqual(['google'])
+  })
+
+  it('a provider\'s own login is one whose sites are all on its explicit domains (never a google.* look-alike)', () => {
+    expect(ownProviderOf(['accounts.google.com'])).toBe('google')
+    expect(ownProviderOf(['accounts.google.com', 'myaccount.google.com'])).toBe('google')
+    expect(ownProviderOf(['*.github.com'])).toBe('github')
+    for (const urls of [['accounts.google.com', 'google.com.zz'], ['accounts.google.com', 'google.co.zz'], ['accounts.google.com', 'app.example'], ['mail.google.com']])
+      expect(ownProviderOf(urls), urls.join(' ')).toBeNull()
+  })
+
+  it('a direct sign-in exports only the provider\'s explicitly listed own domains, never a google.* pattern match', () => {
+    for (const h of ['google.com', 'myaccount.google.com', '.google.com']) expect(onProviderExportDomain(h, 'google'), h).toBe(true)
+    for (const h of ['google.com.zz', 'www.google.co.zz', 'google.de', 'notgoogle.com', 'google.com.evil.example', 'github.com']) expect(onProviderExportDomain(h, 'google'), h).toBe(false)
+    expect(onProviderExportDomain('gist.github.com', 'github')).toBe(true)
+    // Both still match Google's broad pattern, which only restricts.
+    expect(providerDomainAt('https://www.google.com.zz/')).toBe('google')
+    const cookie = (name: string, domain: string) => ({ name, value: '1', domain, path: '/', expires: -1, httpOnly: false, secure: true, sameSite: 'Lax' })
+    const kept = keepProviderOwn({
+      cookies: [cookie('SID', '.google.com'), cookie('MA', 'myaccount.google.com'), cookie('zz', '.google.com.zz'), cookie('co', 'www.google.co.zz'), cookie('gh', 'github.com')],
+      origins: [{ origin: 'https://myaccount.google.com', localStorage: [] }, { origin: 'https://www.google.com.zz', localStorage: [] }, { origin: 'https://www.google.co.zz', localStorage: [] }, { origin: 'http://myaccount.google.com', localStorage: [] }],
+    }, 'google')
+    expect(kept.cookies.map(c => c.name)).toEqual(['SID', 'MA'])
+    expect(kept.origins.map(o => o.origin)).toEqual(['https://myaccount.google.com'])
   })
 
   it('the extension tells a mixed login from a look-alike', () => {
@@ -303,6 +326,20 @@ describe.skipIf(!browserOk)('the same page drawing a field again, and a page tha
     const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
     expect(posts).toEqual(['pw:app-pass-1', 'otp'])
     expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
+  }, 120_000)
+
+  it('a username field without autocomplete the page drew again is found again, not taken for a changed form', async () => {
+    const posts: string[] = []
+    withSite(async (route, url, method, body) => {
+      if (url.origin === APP && url.pathname === '/login') return send(route, '<form method="post" action="/session"><input name="email" type="email"><input name="pw" type="password"><button>Sign in</button></form>')
+      if (url.origin === APP && url.pathname === '/session') { posts.push(`${body.get('email')}:${body.get('pw')}`); return route.fulfill(go(`${APP}/home`)) }
+      if (url.origin === APP && url.pathname === '/home') return send(route, '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 'appSession=1; Path=/; Secure')
+    })
+    let calls = 0
+    fillHooks.beforeFill = async pg => { if (++calls === 1) await redraw(pg, '[name=email]') }
+    const r = await browserLogin(app(), { url: `${APP}/login`, show: false })
+    expect(r).toMatchObject({ status: 'signed_in' })
+    expect(posts).toEqual(['me@app.example:app-pass-1'])
   }, 120_000)
 
   it('a code field the page drew again while the code was typed is found again: the code goes in once, whole', async () => {

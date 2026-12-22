@@ -30,6 +30,91 @@ let maskedDeliveryWrites = 0
 let usernameSteps = 0
 let bankPosts = 0
 let signups = 0
+let ghTyped = 0
+let farHits = 0
+let rpProvider = 0
+/** How each /rp-upass visit was reached: 'click' (the Next OTPilot clicked), 'enter' (a key handler). */
+const rpVia: string[] = []
+let rpPwTyped = 0
+let rpOtpPosts = 0
+let rpCodeTyped = 0
+// Final round: how many times each sign-in / code was sent.
+let r5Posts = 0
+let passWithoutPassword = 0
+let r5Codes: string[] = []
+const EMAIL = '<input type="email" name="email">'
+const probePages: Record<string, string> = {
+  // Sign-ups: nothing typed, nothing sent.
+  'ctrl-signup': `<form method="post" action="/gh-step">${EMAIL}<button>Sign up</button></form>`,
+  'continue-google': `<form method="post" action="/gh-step"><button type="button">Continue with Google</button>${EMAIL}<button>Sign up</button></form>`,
+  'signin-google': `<form method="post" action="/gh-step"><button type="button">Sign in with Google</button>${EMAIL}<button>Create account</button></form>`,
+  'register-google': `<form method="post" action="/rp/register"><button type="button">Sign in with Google</button>${EMAIL}<input type="password" name="password"><button>Create account</button></form>`,
+  'register-switch': `<form method="post" action="/rp/register">${EMAIL}<input type="password" name="password"><button>Create account</button><button type="button">Already have an account? Sign in</button></form>`,
+  'register-switch-submit': `<form method="post" action="/rp/register">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Sign in</button></form>`,
+  'id-signupInput': `<form method="post" action="/gh-step"><input type="email" id="signupInput" name="email"><button>Sign up</button></form>`,
+  'id-zipcode': `<form method="post" action="/gh-step"><input type="email" id="zipcode_email" name="email"><button>Subscribe</button></form>`,
+  // Forms sent by script (no submit button): the controls around the field decide, never a provider's or a mode switch.
+  'signin-google-js': `<form>${EMAIL}<button type="button">Sign in with Google</button><button type="button">Create account</button></form>`,
+  'register-switch-js': `<form>${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button type="button">Already have an account? Sign in</button></form>`,
+  // A text field whose id only contains "pin" inside a word; an email field whose name has "code" (an email is never a 2FA field).
+  'id-signupInput-text': `<form method="post" action="/gh-step"><input type="text" id="signupInput" name="user"><button>Sign up</button></form>`,
+  'id-email-code': `<form method="post" action="/gh-step"><input type="email" id="promoCode_email" name="promoCode"><button>Subscribe</button></form>`,
+  // Two submits of different kinds (by label, or only by formaction): which one Enter sends is no guess.
+  'formaction-modes': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="in">Sign in</button><button formaction="/rp/register" name="b" value="up">Create account</button></form>`,
+  'formaction-continue': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="a">Continue</button><button formaction="/rp/register" name="b" value="up">Continue</button></form>`,
+  'both-modes-es': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="up">Registrarse</button><button name="b" value="in">Iniciar sesión</button></form>`,
+  'both-modes-nl': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="up">Registreren</button><button name="b" value="in">Inloggen</button></form>`,
+  // A provider's native submit, and a "Create account" sent by script.
+  'provider-submit-js': `<form method="post" action="/rp-ok"><button name="b" value="g">Continue with Google</button>${EMAIL}<button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Create account</button></form>`,
+  // No form: helpers beside the fields (Show password, Clear), the action outside their block.
+  'noform-show': `<div><div>${EMAIL}<input type="password" name="password"><button type="button">Show password</button></div><button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Create account</button></div>`,
+  'noform-clear': `<div><div>${EMAIL}<button type="button" aria-label="Clear">×</button></div><button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Subscribe</button></div>`,
+  // A password named like a code under a sign-up action.
+  'pin-register': `<form method="post" action="/rp/register">${EMAIL}<input type="password" name="pin"><button>Continue</button></form>`,
+  // A lone email box sent by "Submit": no evidence it signs in.
+  // The control that would send it says "Join": a current password beside it doesn't make that a sign-in.
+  'current-join': `<form method="post" action="/gh-step">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Join</button></form>`,
+  // Code-like words decided by whole words, and never for an email field: no evidence either way here.
+  'text-signupInput-submit': `<form method="post" action="/gh-step"><input type="text" id="signupInput" name="user"><button>Submit</button></form>`,
+  'email-code-submit': `<form method="post" action="/gh-step"><input type="email" name="promoCode"><button>Submit</button></form>`,
+  // A new password asked beside it, with a "Continue": a sign-up.
+  'newpw-beside': `<form method="post" action="/gh-step">${EMAIL}<input type="password" name="pw" autocomplete="new-password"><button>Continue</button></form>`,
+  'lone-submit': `<form method="post" action="/gh-step">${EMAIL}<button>Submit</button></form>`,
+  // A sign-up image submit, or an icon-only submit, sending to /register before "Sign in".
+  'image-register': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><input type="image" src="/none.png" alt="" formaction="/rp/register" style="width:24px;height:24px"><button name="b" value="in">Sign in</button></form>`,
+  'svg-register': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button formaction="/rp/register"><svg width="16" height="16"><rect width="16" height="16"></rect></svg></button><button name="b" value="in">Sign in</button></form>`,
+  // A "Create account" inside a component's open shadow root (current password beside it, or not).
+  'shadow-create': `<div>${EMAIL}<input type="password" name="password" autocomplete="current-password"><x-cta></x-cta></div>{cta}`,
+  'shadow-create-plain': `<div>${EMAIL}<input type="password" name="password"><x-cta></x-cta></div>{cta}`,
+  // A helper in another language beside the fields, "Create account" outside their block.
+  'noform-mostrar': `<div><div>${EMAIL}<input type="password" name="password"><button type="button">Mostrar contraseña</button></div><button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Create account</button></div>`,
+  // A new password outside the form, joined to it with form=.
+  'external-newpw': `<form id="f" method="post" action="/gh-step">${EMAIL}<button>Continue</button></form><input type="password" form="f" name="pw" autocomplete="new-password">`,
+  // The user's own typing turns the form into a sign-up (its action, or the password into a new one) after OTPilot found it.
+  'flip-to-register': `<form method="post" action="/rp-ok"><input type="email" name="email" id="email"><input type="password" name="password" id="password"><button>Sign in</button></form>{flip}`,
+  'flip-newpw': `<form method="post" action="/rp-ok"><input type="email" name="email" id="email"><input type="password" name="password" id="password"><button>Sign in</button></form>{flip}`,
+  'far-link': '<nav><a href="{far}/gh-login">Sign in</a></nav><h1>Welcome</h1>',
+  // Sign-ins: signed in.
+  'ok-es': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button type="button">Registrarse</button><button>Inicia sesión</button></form>`,
+  'ok-nl': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Inloggen</button><button type="button">Registreren</button></form>`,
+  'ok-sv': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Logga in</button><button type="button">Registrera</button></form>`,
+  'ok-en': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Sign in</button><button type="button">Sign up</button></form>`,
+  // Google: "Create account" that doesn't send the form beside "Next" (native, a role=button in the form, no form at all).
+  'ok-google-native': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button>Next</button></form>`,
+  'ok-ustep-form': `<form onsubmit="event.preventDefault()"><input type="email" name="identifier" id="identifier"><button type="button">Create account</button><div role="button" tabindex="0" id="next">Next</div></form>{ustep}`,
+  'ok-ustep-noform': `<div><input type="email" name="identifier" id="identifier"><div><button type="button">Create account</button><div role="button" tabindex="0" id="next">Next</div></div></div>{ustep}`,
+  // A username step whose only evidence is its button's words, in other languages.
+  'ok-es-user': `<form action="/rp-upass"><input type="email" name="email"><button>Inicia sesión</button></form>`,
+  'ok-nl-user': `<form action="/rp-upass"><input type="email" name="email"><button>Inloggen</button></form>`,
+  'ok-sv-user': `<form action="/rp-upass"><input type="email" name="email"><button>Logga in</button></form>`,
+  // The provider's submit first and a Next sent by script; a Next without a form listening to clicks only.
+  'ok-provider-js-next': `<form method="post" action="/rp-ok"><button name="b" value="g">Continue with Google</button><input type="email" name="identifier" id="identifier"><button type="button" id="next">Next</button></form>{clickonly}`,
+  'ok-noform-click-next': `<div><input type="email" name="identifier" id="identifier"><div role="button" tabindex="0" id="next">Next</div></div>{clickonly}`,
+  // A provider's submit first in the form: OTPilot clicks "Sign in" (Enter would send the provider's).
+  'ok-provider-first': `<form method="post" action="/rp-ok"><button name="b" value="g">Continue with Google</button>${EMAIL}<input type="password" name="password"><button name="b" value="in">Sign in</button></form>`,
+
+}
+let ghSignupPosts = 0
 let coldLogins = 0
 let hungLogins = 0
 let autoSubmits = 0
@@ -67,6 +152,7 @@ beforeAll(async () => {
     if (url.pathname === '/user') return form.get('email') === 'ops@acme.io'
       ? html('<form method="post" action="/pass"><input type="password" name="pw"><button>Sign in</button></form>')
       : html('wrong user')
+    if (url.pathname === '/pass' && !form.get('pw')) passWithoutPassword++
     if (url.pathname === '/pass') return form.get('pw') === 'hunter2-secret'
       ? html('<form method="post" action="/otp"><label>Authenticator code or backup code <input name="code" placeholder="Authenticator code or backup code" inputmode="numeric" maxlength="6" autocomplete="one-time-code"></label><button>Verify</button></form>')
       : html('<form method="post" action="/pass"><input type="password" name="pw"></form>')
@@ -77,12 +163,12 @@ beforeAll(async () => {
     // Username first, then the password field shows under it on the same page.
     if (url.pathname === '/reveal') return html(`<form method="post" action="/pass"><input name="email" type="email" autocomplete="username">
       <input type="password" name="pw" style="display:none"><button>Continue</button></form>
-      <script>document.querySelector('[name=email]').addEventListener('keydown', e => { if (e.key !== 'Enter' || document.querySelector('[name=pw]').style.display !== 'none') return
+      <script>document.forms[0].addEventListener('submit', e => { if (document.querySelector('[name=pw]').style.display !== 'none') return
         e.preventDefault(); setTimeout(() => { document.querySelector('[name=pw]').style.display = '' }, 500) })</script>`)
-    // Password and code on one page: the code field shows once the password is in, the password stays.
+    // Password and code on one page: the code field shows once the password is sent (Enter or Go), the password stays.
     if (url.pathname === '/both') return html(`<form method="post" action="/otp"><input type="password" name="pw">
       <input name="code" autocomplete="one-time-code" style="display:none"><button>Go</button></form>
-      <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key !== 'Enter' || document.querySelector('[name=code]').style.display !== 'none') return
+      <script>document.forms[0].addEventListener('submit', e => { if (document.querySelector('[name=code]').style.display !== 'none') return
         e.preventDefault(); document.querySelector('[name=code]').style.display = '' })</script>`)
     // The password form behind a choice (Vercel, many SaaS): a provider first, then email.
     if (url.pathname === '/choice') return html(`<button id="g" onclick="location.href='/google-sso'">Continue with Google</button>
@@ -170,6 +256,92 @@ beforeAll(async () => {
     // A home page: its sign-in behind a "Log in" link, beside "Sign up".
     if (url.pathname === '/home') return html('<nav><a href="/signup">Sign Up</a> <a href="/">Log In</a></nav><h1>Ship faster</h1>')
     if (url.pathname === '/signup') { signups++; return html('<form><input name="email" type="email"><button>Create account</button></form>') }
+    // GitHub's home page: a "Sign up for GitHub" email box (a registration
+    // form) and, in the header, a "Sign in" link to the real sign-in page.
+    if (url.pathname === '/gh-home') return html(`<header><a href="/gh-login">Sign in</a> <a href="/gh-join">Sign up</a></header>
+      <form method="post" action="/gh-signup?source=home"><label for="user_email">Email address</label><input type="email" id="user_email" name="user_email" autocomplete="email"><button type="submit">Sign up for GitHub</button></form>
+      <script>user_email.addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // The same registration box, with no sign-in anywhere on the page (and its button only reads "Get started").
+    if (url.pathname === '/gh-only') return html(`<form method="post" action="/gh-start"><input type="email" id="user_email" name="user_email"><button type="submit">Get started</button></form>
+      <script>user_email.addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // A newsletter box on a page without any sign-in.
+    if (url.pathname === '/news') return html(`<form method="post" action="/gh-newsletter"><input type="email" name="email" placeholder="you@example.com"><button>Subscribe</button></form>
+      <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // Google's identifier step: "Create account" beside "Next"; a German sign-in: "Registrieren" beside "Anmelden".
+    if (url.pathname === '/next-create') return html('<form method="post" action="/user"><input name="email" type="email" autocomplete="username"><button type="button">Create account</button><button>Next</button></form>')
+    if (url.pathname === '/anmelden') return html('<form method="post" action="/user"><input name="email" type="email"><button type="button">Registrieren</button><button>Anmelden</button></form>')
+    // Sign-up forms with a second button that signs in or names a provider, ids that only contain code-like letters,
+    // and sign-ins in other languages beside a sign-up button: who sends the form decides.
+    if (url.pathname.startsWith('/rp-') && req.method === 'GET' && Object.hasOwn(probePages, url.pathname.slice(4))) {
+      const port = (server.address() as { port: number }).port
+      const ustep = `<script>const go = via => { location.href = '/rp-upass?via=' + via }; identifier.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go('enter') } }); next.addEventListener('click', () => go('click'))</script>`
+      // A Next that only listens to clicks (Enter does nothing, or sends the form's first submit: a provider's).
+      const clickonly = `<script>next.addEventListener('click', () => { location.href = '/rp-upass?via=click' })</script>`
+      const cta = `<script>customElements.define('x-cta', class extends HTMLElement { constructor() { super(); const b = document.createElement('button'); b.textContent = 'Create account'; b.addEventListener('click', () => fetch('/rp/register', { method: 'POST' })); this.attachShadow({ mode: 'open' }).append(b) } })</script>`
+      const flip = `<script>email.addEventListener('input', () => { const f = document.forms[0]; if (location.pathname.endsWith('to-register')) f.action = '/rp/register'; else password.setAttribute('autocomplete', 'new-password') }); password.addEventListener('input', () => fetch('/rp-pw-typed'))</script>`
+      return html(`${probePages[url.pathname.slice(4)].replace('{far}', `http://localhost:${port}`).replace('{ustep}', ustep).replace('{clickonly}', clickonly).replace('{cta}', cta).replace('{flip}', flip)}<script>document.querySelectorAll('input').forEach(i => i.addEventListener('input', () => fetch('/gh-typed')))</script>`)
+    }
+    // A form without an action on a page whose address names a newsletter: the page's address isn't the form's action.
+    if (url.pathname === '/newsletter/login') return req.method === 'POST' ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=sub; Path=/' })
+      : html(`<form method="post">${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button>Next</button></form>`)
+    if (url.pathname === '/rp/register' && req.method === 'POST') { ghSignupPosts++; return html('thanks') }
+    if (url.pathname === '/rp-pw-typed') { rpPwTyped++; res.writeHead(204); return res.end() }
+    // 2FA after the password: under a sign-up address (a numeric field only), or with a provider's submit first.
+    if (url.pathname === '/rp-otp-pass' && req.method === 'POST') { res.writeHead(303, { location: { reg: '/register/verify', flip: '/rp-otp-flip' }[url.searchParams.get('to') || ''] ?? '/rp-otp-provider' }); return res.end() }
+    // A code field whose first keystroke turns its form into a sign-up's.
+    if (url.pathname === '/rp-otp-flip') return html(`<h1>Two-factor authentication</h1><form method="post" action="/rp-otp-post"><input name="code" id="code" autocomplete="one-time-code"><button name="b" value="v">Verify</button></form>
+      <script>code.addEventListener('input', () => { fetch('/rp-code-typed'); document.forms[0].action = '/rp/register' })</script>`)
+    // A cookie banner over the whole page, the sign-in under it.
+    if (url.pathname === '/r5-modal') return html(`<form method="post" action="/r5-ok"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>
+      <div style="position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:9"><p style="background:#fff">We use cookies <button type="button">Accept</button></p></div>`)
+    // The sign-in button stays disabled until a Turnstile check nobody solves.
+    if (url.pathname === '/r5-turnstile') return html('<form method="post" action="/r5-ok"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><input type="hidden" name="cf-turnstile-response" value=""><button disabled>Sign in</button></form>')
+    // A sign-in answered after 7 s.
+    if (url.pathname === '/r5-slow') return html('<form method="post" action="/r5-slow-post"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>')
+    if (url.pathname === '/r5-slow-post') { r5Posts++; await new Promise(r => setTimeout(r, 7000)); return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5-slow; Path=/' }) }
+    if (url.pathname === '/r5-ok' && req.method === 'POST') { r5Posts++; return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5; Path=/' }) }
+    // The password, then a code page: sent by the page itself with fetch on the 6th digit (3 s, Verify disabled meanwhile),
+    // or one box per digit with one-time-code on the first only (no button / "Submit" / "Verify").
+    if (url.pathname === '/r5-pass' && req.method === 'POST') { res.writeHead(303, { location: `/r5-code?kind=${url.searchParams.get('kind')}` }); return res.end() }
+    if (url.pathname === '/r5-pass') return html(`<form method="post" action="/r5-pass?kind=${url.searchParams.get('kind')}"><input type="password" name="pw"><button>Sign in</button></form>`)
+    if (url.pathname === '/r5-code' && url.searchParams.get('kind') === 'fetch') return html(`<h1>Two-factor authentication</h1><form method="post" action="/r5-code-post"><input name="code" id="code" autocomplete="one-time-code"><button id="v">Verify</button></form>
+      <script>code.addEventListener('input', () => { if (code.value.length !== 6) return; v.disabled = true
+        fetch('/r5-code-post?via=fetch', { method: 'POST', body: new URLSearchParams({ code: code.value }) }).then(r => r.text()).then(t => { v.disabled = false; if (t.includes('Dashboard')) setTimeout(() => { location.href = '/r5-home' }, 1500) }) })</script>`)
+    if (url.pathname === '/r5-code') {
+      const btn = { none: '', submit: '<button>Submit</button>', verify: '<button>Verify</button>' }[url.searchParams.get('kind') || ''] ?? ''
+      const boxes = Array.from({ length: 6 }, (_, i) => `<input maxlength="1" inputmode="numeric" name="d${i}"${i === 0 ? ' autocomplete="one-time-code"' : ''}>`).join('')
+      return html(`<h1>Two-factor authentication</h1><form method="post" action="/r5-code-post"><input type="hidden" name="code">${boxes}${btn}</form>
+        <script>const f = document.forms[0]; const join = () => [...f.querySelectorAll('[maxlength="1"]')].map(b => b.value).join('')
+          f.addEventListener('submit', () => { f.code.value = join() })
+          f.addEventListener('input', e => { const n = e.target.nextElementSibling; if (n && n.maxLength === 1) n.focus(); if (!f.querySelector('button') && join().length === 6) { f.code.value = join(); f.submit() } })</script>`)
+    }
+    if (url.pathname === '/r5-code-post') { r5Codes.push(form.get('code') || ''); if (url.searchParams.get('via') === 'fetch') await new Promise(r => setTimeout(r, 3000))
+      return (await validCode(form.get('code'))) ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5-code; Path=/' }) : html('bad code') }
+    if (url.pathname === '/r5-home') return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=r5-home; Path=/' })
+    if (url.pathname === '/rp-code-typed') { rpCodeTyped++; res.writeHead(204); return res.end() }
+    if (url.pathname === '/rp-otp-pass') return html(`<form method="post" action="/rp-otp-pass?to=${url.searchParams.get('to')}"><input type="password" name="pw"><button>Sign in</button></form>`)
+    if (url.pathname === '/register/verify') return html('<h1>2-Step Verification</h1><form method="post" action="/rp-otp-post"><input type="tel" name="Pin"><button>Next</button></form>')
+    if (url.pathname === '/rp-otp-provider') return html('<h1>Two-factor authentication</h1><form method="post" action="/rp-otp-post"><button name="b" value="g">Continue with Google</button><input name="code" autocomplete="one-time-code"><button name="b" value="v">Verify</button></form>')
+    if (url.pathname === '/rp-otp-post') { if (form.get('b') === 'g') { rpProvider++; return html('provider') }
+      rpOtpPosts++; return (await validCode(form.get('code') ?? form.get('Pin'))) ? html('<h1>Dashboard</h1>', { 'set-cookie': 'session=rp-otp; Path=/' }) : html('bad code') }
+    if (url.pathname === '/rp-upass') rpVia.push(url.searchParams.get('via') || '')
+    if (url.pathname === '/rp-upass') return html('<form method="post" action="/rp-ok"><input type="password" name="password"><button>Sign in</button></form>')
+    if (url.pathname === '/rp-ok' && req.method === 'POST' && form.get('b') === 'g') { rpProvider++; return html('provider') }
+    if (url.pathname === '/rp-ok' && req.method === 'POST' && form.get('b') === 'up') { ghSignupPosts++; return html('thanks') }
+    if (url.pathname === '/rp-ok' && req.method === 'POST') return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=rp; Path=/' })
+    if (url.pathname === '/gh-login' && req.headers.host?.startsWith('localhost')) { farHits++; return html('elsewhere') }
+    if (url.pathname === '/gh-typed') { ghTyped++; res.writeHead(204); return res.end() }
+    if (['/gh-signup', '/gh-start', '/gh-newsletter', '/gh-step', '/gh-continue'].includes(url.pathname) && req.method === 'POST') { ghSignupPosts++; return html('thanks') }
+    // A sign-up page (its address says so) whose only control is a generic "Next".
+    if (url.pathname === '/signup/start') return html(`<form method="post" action="/gh-step"><input type="email" name="email" autocomplete="username"><button>Next</button></form>
+      <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // "Continue to subscribe": a control that moves on and subscribes.
+    if (url.pathname === '/gh-continue') return html(`<form method="post"><input type="email" name="email"><button>Continue to subscribe</button></form>
+      <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    if (url.pathname === '/gh-login' && req.method === 'GET') return html('<form method="post" action="/gh-login"><label for="login_field">Username or email address</label><input name="login" id="login_field" autocomplete="username"><input type="password" name="password"><input type="submit" value="Sign in"></form>')
+    if (url.pathname === '/gh-login') return form.get('login') === 'octocat' && form.get('password') === 'hunter2-secret'
+      ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=gh; Path=/' })
+      : html('<form method="post" action="/gh-login"><input name="login" autocomplete="username"><input type="password" name="password"><p>Incorrect username or password.</p><input type="submit" value="Sign in"></form>')
     // x.com when it limits sign-ins: the username step answers with a notice.
     if (url.pathname === '/limit-user') return html('<form method="post" action="/limit-user"><input name="email" type="email" autocomplete="username"><p>' + (data ? 'We’ve temporarily limited your login. Please try again later.' : '') + '</p><button>Next</button></form>')
     // A rejected password, said on the page.
@@ -180,7 +352,7 @@ beforeAll(async () => {
     if (url.pathname === '/turnstile') return html(`<form onsubmit="event.preventDefault()"><input name="email" type="email" autocomplete="username"><input type="password" name="pw">
       <input type="hidden" name="cf_challenge_response" value=""><button>Log in</button></form>`)
     // A sign-in with a wrong password beside a sign-up form whose captcha nobody touched: the sign-in's error counts.
-    if (url.pathname === '/signup-captcha') return html(`<form method="post" action="/signup-captcha"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>` + (data ? 'Incorrect password.' : '') + `</p><button>Sign in</button></form>
+    if (url.pathname === '/captcha-beside-signin') return html(`<form method="post" action="/captcha-beside-signin"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p>` + (data ? 'Incorrect password.' : '') + `</p><button>Sign in</button></form>
       <form style="display:none"><input name="new"><textarea name="g-recaptcha-response"></textarea><button>Sign up</button></form>`)
     // x.com: an inert password field (visible, not typeable) before the real one.
     if (url.pathname === '/inert') return html(`<div inert><input type="password" name="password"></div>
@@ -531,8 +703,11 @@ describe('browser_login', () => {
   it('goes on when the password field shows under the username on the same page', async ctx => {
     if (!browserOk) ctx.skip()
     const started = Date.now()
+    passWithoutPassword = 0
     const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}reveal` })
     expect(r.status).toBe('signed_in')
+    // The password showed on the same page: the form was never sent without it.
+    expect(passWithoutPassword).toBe(0)
     expect(Date.now() - started).toBeLessThan(15_000) // not after the 20 s wait
   }, 40_000)
 
@@ -688,6 +863,128 @@ describe('browser_login', () => {
     expect(signups).toBe(0)
   }, 40_000)
 
+  it('never fills a sign-up or newsletter form; a home page\'s "Sign in" link leads to the sign-in', async ctx => {
+    if (!browserOk) ctx.skip()
+    const octocat = loginItem({ urls: ['127.0.0.1'], totp: null, fields: [{ id: 'username', label: 'Username', value: 'octocat' }, { id: 'password', label: 'Password', value: 'hunter2-secret' }] })
+    ghTyped = 0; ghSignupPosts = 0
+    const r = await browserLogin(octocat, { url: `${base}gh-home` })
+    expect(r.status).toBe('signed_in')
+    expect(r.url).toBe(`${base}gh-login`)
+    expect(ghTyped).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    // No sign-in on the page at all: nothing typed, nothing sent, no sign-in form.
+    for (const path of ['gh-only', 'news', 'signup/start', 'gh-continue']) {
+      const none = await browserLogin(octocat, { url: `${base}${path}`, show: false })
+      expect(none, path).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    }
+    expect(ghTyped).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    // The counters see a sign-up sent on purpose (so 0 above means nothing was sent).
+    expect((await fetch(`${base}gh-signup`, { method: 'POST' })).ok).toBe(true)
+    await fetch(`${base}gh-typed`)
+    expect(ghSignupPosts).toBe(1); expect(ghTyped).toBe(1)
+    // A sign-in step whose form also offers to create an account is still a sign-in.
+    for (const path of ['next-create', 'anmelden']) {
+      const r2 = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
+      expect(r2.status, path).toBe('signed_in')
+    }
+  }, 120_000)
+
+  it('who sends the form decides: a sign-up\'s second button (a provider\'s, "Already have an account? Sign in"), code-like letters in an id, another language\'s sign-in, a link off the saved sites', async ctx => {
+    if (!browserOk) ctx.skip()
+    ghTyped = 0; ghSignupPosts = 0; farHits = 0
+    const login = loginItem({ urls: ['127.0.0.1'], totp: null })
+    for (const name of Object.keys(probePages).filter(n => !n.startsWith('ok-') && !n.startsWith('flip-'))) {
+      const r3 = await browserLogin(login, { url: `${base}rp-${name}`, show: false }).catch(e => ({ status: 'error', why: String(e) }))
+      expect(r3, name).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    }
+    expect(ghTyped).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    expect(farHits).toBe(0)
+    expect(rpProvider).toBe(0)
+  }, 400_000)
+
+  it('who sends the form decides, positives: Google\'s "Create account" + "Next" (native, role=button, no form), other languages, a provider\'s submit first', async ctx => {
+    if (!browserOk) ctx.skip()
+    ghSignupPosts = 0; rpProvider = 0; rpVia.length = 0
+    const login = loginItem({ urls: ['127.0.0.1'], totp: null })
+    for (const name of Object.keys(probePages).filter(n => n.startsWith('ok-'))) {
+      expect((await browserLogin(login, { url: `${base}rp-${name}`, show: false })).status, name).toBe('signed_in')
+    }
+    expect((await browserLogin(login, { url: `${base}newsletter/login`, show: false })).status).toBe('signed_in')
+    // Every Next OTPilot used was the one it chose, clicked (never a key handler, never the provider's submit).
+    const nexts = rpVia.filter(Boolean)
+    expect(nexts.length).toBeGreaterThanOrEqual(4)
+    expect(nexts).toEqual(nexts.map(() => 'click'))
+    // No sign-in was sent with a provider's button or a sign-up's.
+    expect(rpProvider).toBe(0)
+    expect(ghSignupPosts).toBe(0)
+    ghTyped = 0
+  }, 300_000)
+
+  it('decides again right before each value goes in: a form the user\'s typing turns into a sign-up gets nothing more', async ctx => {
+    if (!browserOk) ctx.skip()
+    for (const name of ['flip-to-register', 'flip-newpw']) {
+      rpPwTyped = 0; ghSignupPosts = 0
+      // An answer without a session, or an error (the field it found is no longer one OTPilot fills): never signed in.
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: null }), { url: `${base}rp-${name}`, show: false }).catch(() => ({ status: 'error' }))
+      expect(r.status, name).not.toBe('signed_in')
+      expect(rpPwTyped, name).toBe(0)
+      expect(ghSignupPosts, name).toBe(0)
+    }
+  }, 120_000)
+
+  it('a 2FA code goes only where the password could: never under a sign-up address, and sent with the form\'s own Verify, not a provider\'s submit', async ctx => {
+    if (!browserOk) ctx.skip()
+    rpOtpPosts = 0; rpProvider = 0
+    const reg = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}rp-otp-pass?to=reg`, show: false })
+    expect(reg.sent).toEqual([])
+    expect(rpOtpPosts).toBe(0)
+    const prov = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}rp-otp-pass?to=prov`, show: false })
+    expect(prov.status).toBe('signed_in')
+    expect(prov.sent).toHaveLength(1)
+    expect(rpProvider).toBe(0)
+    expect(rpOtpPosts).toBe(1)
+    // Decided again before each digit: the first keystroke made it a sign-up's form, nothing more went in or was sent.
+    rpCodeTyped = 0; ghSignupPosts = 0; rpOtpPosts = 0
+    await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}rp-otp-pass?to=flip`, show: false }).catch(() => null)
+    await new Promise(r => setTimeout(r, 300))
+    expect(rpCodeTyped).toBe(1)
+    expect(ghSignupPosts).toBe(0)
+    expect(rpOtpPosts).toBe(0)
+  }, 180_000)
+
+  it('sends with the control it chose without depending on it: a banner over it, a disabled one, a slow answer', async ctx => {
+    if (!browserOk) ctx.skip()
+    const login = loginItem({ urls: ['127.0.0.1'], totp: null })
+    r5Posts = 0
+    expect(await browserLogin(login, { url: `${base}r5-modal`, show: false })).toMatchObject({ status: 'signed_in' })
+    expect(r5Posts).toBe(1)
+    // Disabled until a check nobody solves: told as a bot check, nothing sent.
+    r5Posts = 0
+    expect(await browserLogin(login, { url: `${base}r5-turnstile`, show: false })).toMatchObject({ status: 'needs_user', why: 'bot_check' })
+    expect(r5Posts).toBe(0)
+    // Answered after 7 s: signed in, sent once.
+    r5Posts = 0
+    expect(await browserLogin(login, { url: `${base}r5-slow`, show: false })).toMatchObject({ status: 'signed_in' })
+    expect(r5Posts).toBe(1)
+  }, 120_000)
+
+  it('a code the page sends itself is sent once; one box per digit with one-time-code on the first only gets the whole code', async ctx => {
+    if (!browserOk) ctx.skip()
+    const login = loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } })
+    r5Codes = []
+    expect(await browserLogin(login, { url: `${base}r5-pass?kind=fetch`, show: false })).toMatchObject({ status: 'signed_in' })
+    expect(r5Codes).toHaveLength(1)
+    for (const kind of ['none', 'submit', 'verify']) {
+      r5Codes = []
+      const r = await browserLogin(login, { url: `${base}r5-pass?kind=${kind}`, show: false })
+      expect(r.status, kind).toBe('signed_in')
+      expect(r5Codes, kind).toHaveLength(1)
+      expect(r5Codes[0], kind).toMatch(/^\d{6}$/)
+    }
+  }, 180_000)
+
   it('says what the site said: sign-ins limited for now, or a wrong password', async ctx => {
     if (!browserOk) ctx.skip()
     expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}limit-user`, show: false })).toMatchObject({ status: 'needs_user', why: 'limited', note: expect.stringMatching(/temporarily limited/) })
@@ -738,7 +1035,7 @@ describe('browser_login', () => {
 
   it('a captcha in another form on the page doesn\'t hide the sign-in\'s own error', async ctx => {
     if (!browserOk) ctx.skip()
-    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}signup-captcha`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
+    expect(await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}captcha-beside-signin`, show: false })).toMatchObject({ status: 'needs_user', why: 'wrong_password' })
   }, 60_000)
 
   it('never clicks a sign-in link sent by email', async ctx => {
@@ -1543,12 +1840,13 @@ describe('browser_login', () => {
             else expect(r.addSite, between).toBeUndefined()
           }
           hop = undefined
-          // A direct sign-in on the provider (accounts.google.com → myaccount.google.com) is offered.
+          // A direct sign-in on the provider (accounts.google.com → myaccount.google.com) needs no site
+          // added: the session is delivered (see the test of direct provider sign-ins).
           const google = `https://accounts.google.com:${port}/login`
           target = `https://myaccount.google.com:${port}/home`
-          expect((await browserLogin(loginItem({ urls: [google], totp: null }), {})).addSite)
-            .toMatchObject({ host: 'myaccount.google.com', from: 'accounts.google.com', same: true })
-          // ... but not for a login that would hold two providers (it lists github.com too).
+          const direct = await browserLogin(loginItem({ urls: [google], totp: null }), {})
+          expect(direct.status).toBe('signed_in'); expect(direct.addSite).toBeUndefined()
+          // A login that would hold two providers (it lists github.com too) gets neither.
           expect((await browserLogin(loginItem({ urls: [google, 'github.com'], totp: null }), {})).addSite).toBeUndefined()
           target = `https://${dest}:${port}/home`
           // Never for a login already mixed (its site beside a provider's sign-in).
@@ -1558,6 +1856,107 @@ describe('browser_login', () => {
       }
     } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
   }, 90_000)
+
+  it('a direct sign-in on Google ending on myaccount.google.com (redirect or script) gives the session with Google\'s cookies only; an app, another provider or an address naming the end gets none', async ctx => {
+    if (!browserOk) ctx.skip()
+    const tmp = mkdtempSync(join(tmpdir(), 'direct-provider-'))
+    const key = join(tmp, 'key.pem'), cert = join(tmp, 'cert.pem')
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
+    let target = ''
+    let via: 'http' | 'script' = 'http'
+    let myaccountUrl = () => ''
+    const posts: string[] = []
+    const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (req, res) => {
+      const url = new URL(req.url!, `https://${req.headers.host}`)
+      let data = ''
+      for await (const c of req) data += c
+      const send = (body: string, headers: Record<string, string> = {}) => { res.writeHead(200, { 'content-type': 'text/html', ...headers }); res.end(page(body)) }
+      if (url.pathname.startsWith('/login') && req.method === 'POST') {
+        posts.push(`${url.hostname}:${new URLSearchParams(data).get('password')}`)
+        // Signing in on Google sets Google's cookie; the app's sets its own.
+        const cookie = url.hostname === 'accounts.google.com' ? 'SID=1; Domain=google.com; Path=/; Secure' : 'appSession=1; Path=/; Secure'
+        if (via === 'http') { res.writeHead(303, { location: target, 'set-cookie': cookie }); res.end(); return }
+        return send(`<p>One moment</p><script>setTimeout(() => { location.href = ${JSON.stringify(target)} }, 300)</script>`, { 'set-cookie': cookie })
+      }
+      if (url.pathname.startsWith('/login')) return send('<form method="post"><input name="username" autocomplete="username"><input type="password" name="password"><button>Sign in</button></form>')
+      if (url.pathname === '/px') return send('px', { 'set-cookie': 'track=1; Path=/; Secure; SameSite=None' })
+      // A page on the way that sets its own cookie and storage, then goes on to myaccount.google.com.
+      if (url.pathname === '/hop') return send(`<script>localStorage.setItem("zz", "1"); setTimeout(() => { location.href = ${JSON.stringify(myaccountUrl())} }, 300)</script>`, { 'set-cookie': 'zz=1; Path=/; Secure' })
+      // The page the sign-in ends on: its own cookie and storage, and a third party's frame setting one.
+      send(`<h1>Account</h1><a href="/logout">Sign out</a><iframe src="https://tracker.fixture.test:${(fixture.address() as { port: number }).port}/px"></iframe><script>localStorage.setItem("acct", "1")</script>`,
+        { 'set-cookie': 'MA=1; Path=/; Secure' })
+    })
+    await new Promise<void>(r => fixture.listen(0, '127.0.0.1', r))
+    const port = (fixture.address() as { port: number }).port
+    const launch = chromium.launch.bind(chromium)
+    const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.github.com 127.0.0.1, MAP *.zz 127.0.0.1'] })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
+      return browser
+    })
+    const googleStart = `https://accounts.google.com:${port}/login`
+    const myaccount = `https://myaccount.google.com:${port}/home`
+    myaccountUrl = () => myaccount
+    const google = (urls = [googleStart]) => loginItem({ title: 'Google', urls, totp: null, fields: [{ id: 'username', label: 'Username', value: 'me@gmail.com' }, { id: 'password', label: 'Password', value: 'google-pw' }] })
+    try {
+      for (const how of ['http', 'script'] as const) {
+        via = how; target = myaccount; posts.length = 0
+        const r = await browserLogin(google(), {})
+        expect(posts, how).toEqual(['accounts.google.com:google-pw'])
+        expect(r, how).toMatchObject({ status: 'signed_in', url: myaccount })
+        expect(r.addSite, how).toBeUndefined()
+        // Google's cookies and storage only: never the third party's frame's.
+        expect([...new Set(r.session!.cookies.map(c => c.name))].sort(), how).toEqual(['MA', 'SID'])
+        expect(r.session!.cookies.every(c => /(^|\.)google\.com$/.test(c.domain)), how).toBe(true)
+        expect(r.session!.origins.map(o => o.origin), how).toEqual([`https://myaccount.google.com:${port}`])
+      }
+      via = 'http'
+      // "Sign in with Google" left in Google's own login's scope: it still signs in on Google itself.
+      posts.length = 0
+      expect(await browserLogin(google(), { ssoAllowed: ['google'] })).toMatchObject({ status: 'signed_in', url: myaccount })
+      expect(posts).toEqual(['accounts.google.com:google-pw'])
+      // An app's login ending on Google's domains: no session.
+      const app = loginItem({ urls: [`https://app.fixture.test:${port}/login`], totp: null })
+      const fromApp = await browserLogin(app, {})
+      expect(fromApp).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(fromApp.session).toBeUndefined()
+      // Google's own login ending on another provider's domain (GitHub): no session.
+      target = `https://gist.github.com:${port}/home`
+      const other = await browserLogin(google(), {})
+      expect(other).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(other.session).toBeUndefined()
+      // The agent's own start address naming the destination: no session.
+      target = myaccount
+      const named = await browserLogin(google(), { url: `${googleStart}?continue=${encodeURIComponent(myaccount)}` })
+      expect(named).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(named.session).toBeUndefined()
+      const inPath = await browserLogin(google(), { url: `${googleStart}/to/myaccount.google.com` })
+      expect(inPath).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(inPath.session).toBeUndefined()
+      // Endings google.<pattern> allows but that aren't Google's own (google.com.zz, google.co.zz): no session.
+      for (const end of ['www.google.com.zz', 'www.google.co.zz']) {
+        target = `https://${end}:${port}/home`
+        const r = await browserLogin(google(), {})
+        expect(r, end).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(r.session, end).toBeUndefined()
+      }
+      // Through such a page on the way to myaccount.google.com: neither its cookie nor its storage goes out.
+      target = `https://www.google.com.zz:${port}/hop`
+      const hopped = await browserLogin(google(), {})
+      expect(hopped).toMatchObject({ status: 'signed_in', url: myaccount })
+      expect(hopped.session!.cookies.map(c => c.name)).not.toContain('zz')
+      expect(hopped.session!.cookies.every(c => /(^|\.)google\.com$/.test(c.domain))).toBe(true)
+      expect(hopped.session!.origins.map(o => o.origin)).toEqual([`https://myaccount.google.com:${port}`])
+      target = myaccount
+      // Its own start address without the destination in it: delivered.
+      expect(await browserLogin(google(), { url: `${googleStart}/again` })).toMatchObject({ status: 'signed_in', url: myaccount })
+      // Google's login that signs in with another provider (its access allows "Sign in with GitHub") is an app's: no session.
+      const withSso = await browserLogin(google(), { ssoAllowed: ['github'] })
+      expect(withSso).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(withSso.session).toBeUndefined()
+      // A look-alike among its saved sites (google.com.zz) makes it no longer Google's own login: no session.
+      const lookalike = await browserLogin(google([googleStart, 'google.com.zz']), {})
+      expect(lookalike).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(lookalike.session).toBeUndefined()
+      // A Google login that also lists GitHub isn't Google's own login: no session either.
+      const two = await browserLogin(google([googleStart, 'github.com']), {})
+      expect(two).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(two.session).toBeUndefined()
+    } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
+  }, 120_000)
 
   it('A session exported after a sign-in through a gateway and a provider opens the app and holds only the app.', async ctx => {
     if (!browserOk) ctx.skip()
