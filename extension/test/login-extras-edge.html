@@ -30,6 +30,9 @@
                     node as a text field (&as=otp | customer), then asks for
                     Verify; &first=1 changes its type before its name / label;
                     &as=bare — a password with nothing naming it, before or after
+                    (&attrs=1: autocomplete="off" name="value" id="input")
+       doc-eye      documento (password-type) with an eye, then clave
+       answer       no form: a text field, a masked user_answer, the password
        signup-eye   a sign-up (password + confirmation), each with a "show" eye
        change-eye   current, new, confirmation, each with a "show" eye
        revealed     username, then a password named login_kennwort, with an eye
@@ -52,17 +55,19 @@
   const select = (name, label, ...options) => `<div><label for="${name}">${label}</label> <select id="${name}" name="${name}">${options.map(o => `<option>${o}</option>`).join('')}</select></div>`;
   const forms = {
     reuse: text('user', 'User', 'autocomplete="username"') + (params.get('as') === 'bare'
-      ? '<div>Password</div><input type="password">' : pw('password', 'Password', 'autocomplete="current-password"'))
+      ? `<div>Password</div><input type="password" ${params.get('attrs') ? 'autocomplete="off" name="value" id="input"' : ''}>` : pw('password', 'Password', 'autocomplete="current-password"'))
       + '<button type="submit">Sign in</button>',
     'signup-eye': '<label>Email <input type="email" name="email" autocomplete="email"></label>'
       + eyed('password', 'Password') + eyed('confirm_password', 'Confirm password') + '<button type="submit">Create account</button>',
     'change-eye': eyed('current', 'Current password') + eyed('newPassword', 'New password') + eyed('confirmPassword', 'Confirm password')
       + '<button type="submit">Change password</button>',
+    'doc-eye': eyed('documento', 'Documento') + pw('clave', 'Clave') + '<button type="submit">Sign in</button>',
     revealed: text('who', 'Who', 'autocomplete="username"') + eyed('login_kennwort', 'Kennwort') + '<button type="submit">Sign in</button>',
     'eye-order': eyed('username', 'Usuario') + text('documento', 'Documento') + pw('password', 'Clave') + '<button type="submit">Sign in</button>',
     shown: text('user', 'User', 'autocomplete="username"') + pw('password', 'Password', 'autocomplete="current-password"')
       + text('k1', 'Clave de cliente') + text('k2', 'Clave de elector') + text('k3', 'Pass number')
-      + text('k4', 'Clave') + text('k5', 'Contraseña') + text('userPassword', 'Second') + '<button type="submit">Sign in</button>',
+      + text('k4', 'Clave') + text('k5', 'Contraseña') + '<input type="text" name="userPassword">'
+      + text('clave', 'Clave de cliente') + '<button type="submit">Sign in</button>',
     defaults: text('user', 'User', 'autocomplete="username"') + pw('password', 'Password', 'autocomplete="current-password"')
       + text('customer', 'Customer number')
       + select('lang', 'Display', 'English', 'Español') + select('siteLocale', 'Region format', 'en-US', 'es-AR')
@@ -106,7 +111,15 @@
   };
 
   app.innerHTML = `<form id="f">${forms[mode] || ''}</form>`;
-  const form = document.getElementById('f');
+  if (mode === 'answer') {
+    app.innerHTML = '<div id="panel">' + text('who', 'Who') + pw('user_answer', 'Answer') + pw('password', 'Password')
+      + '<button type="button">Sign in</button></div>';
+    app.querySelector('button').addEventListener('click', () => setTimeout(() => {
+      app.textContent = '';
+      document.querySelector('h1').textContent = 'Done';
+    }, 50));
+  }
+  const form = document.getElementById('f') || document.createElement('form');
   // Set as a property: the id comes from the URL.
   if (mode === 'ids') form.querySelector('[data-cust]').id = field;
   for (const eye of form.querySelectorAll('[data-eye]')) {

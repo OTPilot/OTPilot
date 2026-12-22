@@ -1125,6 +1125,63 @@ test('a reused password node that nothing names is not captured as the password'
   await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
 });
 
+test('a reused password node with only generic names (value / input) is not captured as the password, nor filled', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=reuse&as=bare&attrs=1');
+  await site.fill('input[name="user"]', 'ana');
+  await site.fill('input[name="value"]', 'real-pw');
+  await site.click('button');
+  const second = site.locator('input[type="text"][name="value"]');
+  await second.fill('123456');
+  await site.waitForTimeout(1000);
+  expect(await badgeOn(site, second)).toBe(false); // the username's keeps its own
+  await site.click('button');
+  await expect(site.locator('h1')).toHaveText('Done');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
+});
+
+test('showing only the document (password-type) keeps it the username and the Clave the password', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=doc-eye');
+  await site.fill('input[name="documento"]', '30111222');
+  await site.fill('input[name="clave"]', 'real-clave');
+  await site.click('[data-eye="documento"]');
+  await site.click('button[type="submit"]');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['30111222', 'real-clave', []]]);
+});
+
+test('both shown and only the Clave relabelled: Usuario never becomes the password', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-bbva.html?live=1&ro=200&spa=1&eye=1`);
+  await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+  await site.fill('input[name="username"]', 'user-77');
+  await site.fill('input[name="password"]', 'clave-1');
+  await site.click('#eye-username');
+  await site.click('#eye-password');
+  await site.locator('input[name="password"]').evaluate(el => el.setAttribute('aria-label', 'Clave (visible)'));
+  await site.click('x-button');
+  await expect(site.locator('h1')).toHaveText('Panel');
+  await site.waitForTimeout(3000);
+  await expect(offerOf(site)).toHaveCount(0);
+});
+
+test('a masked "user_answer" is never the username', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=answer');
+  await site.fill('input[name="who"]', 'ana');
+  await site.fill('input[name="user_answer"]', 'blue');
+  await site.fill('input[name="password"]', 'real-pw');
+  await site.click('button');
+  await expect(site.locator('h1')).toHaveText('Done');
+  const offer = offerOf(site);
+  await expect(offer).toContainText('Username: ana');
+  await accept(offer);
+  await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password])).toEqual([['ana', 'real-pw']]);
+});
+
 test('a shown password named login_kennwort stays the password, never the username', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   const site = await edgeSite(context, 'mode=revealed');
@@ -1142,10 +1199,11 @@ test('a shown password named login_kennwort stays the password, never the userna
 test('extras that only share a word with a password are captured and filled; a whole "Clave" / "Contraseña" is not', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   const site = await edgeSite(context, 'mode=shown');
-  const values = { user: 'ana', password: 'real-pw', k1: 'C1', k2: 'E2', k3: 'P3', k4: 'x4', k5: 'x5', userPassword: 'x6' };
+  // (`clave` is named like a password, but its label says it's a customer's.)
+  const values = { user: 'ana', password: 'real-pw', k1: 'C1', k2: 'E2', k3: 'P3', k4: 'x4', k5: 'x5', userPassword: 'x6', clave: 'C9' };
   await signEdge(site, values);
   await accept(offerOf(site));
-  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', ['Clave de cliente', 'Clave de elector', 'Pass number']]]);
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', ['Clave de cliente', 'Clave de elector', 'Pass number', 'Clave de cliente']]]);
   await site.goto(`${SITE}/login-extras-edge.html?mode=shown`);
   await pick(site);
   await expect(result(site)).toContainText('real-pw');
