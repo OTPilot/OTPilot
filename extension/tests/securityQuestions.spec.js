@@ -52,7 +52,7 @@ test('a sign-up with picked questions saves them with the new login; the masked 
 
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Save this login for localhost?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: 2 security questions');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 2 security questions');
   // The page's DOM never gets an answer.
   for (const secret of ['Smith', 'Rosario', 'n3w-Pass!']) expect(await offer.innerHTML()).not.toContain(secret);
   await offer.locator('.otpilot-save-confirm').click();
@@ -68,7 +68,7 @@ test('a question left on "Select a question" is not saved', async ({ context, ex
   const site = await context.newPage();
   await activate(site, { q2: null });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: 1 security question');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup))[0]?.fields).toEqual([question("Mother's maiden name", 'Smith')]);
 });
@@ -86,7 +86,7 @@ test('the same form again: a changed answer updates the saved question, however 
   await activate(site, { a1: 'Gómez' });
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update Portal?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Saves: 1 security question');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup))[0]?.fields).toEqual([
     question('MOTHER’S MAIDEN NAME:', 'Gómez'),
@@ -111,7 +111,7 @@ test('fixed questions (the answer field labelled by its question) are saved; oth
   await site.fill('input[name="company"]', 'ACME');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: 2 security questions');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 2 security questions');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'rex-owner', password: 'pw-Fixed-1',
@@ -210,7 +210,7 @@ test('an answer field without "answer" in its name is saved as the answer only, 
   await site.fill('input[name="response"]', 'Rex');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: 1 security question');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'me@example.com', password: 'pw-Login-1',
@@ -229,7 +229,7 @@ test('a question whose answer field is hidden never takes the next question\'s a
   await site.fill('input[name="response"]', 'Rex');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: 1 security question');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'me@example.com', password: 'pw-Login-1',
