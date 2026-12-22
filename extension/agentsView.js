@@ -310,6 +310,7 @@ async function renderAgentsPanel(fresh = null) {
     _agentsShown = asked;
     _agentsNewest = Math.max(_agentsNewest, asked);
     [_agentsData, _agentsItems] = [data, items];
+    void pruneAdoptedStale(data.requests || []).catch(() => {});
   } catch (e) {
     if (seq !== _agentsRender) return;
     detail.innerHTML = `<div class="ag-empty"><p>${esc(agentError(e))}</p></div>`;
@@ -610,7 +611,7 @@ function adoptBoxHTML(a, grants, { site } = {}) {
 
 // Each "Allow here" is bound to a frozen copy of the grant its row shows,
 // taken as it's drawn: never looked up again by item id.
-function mountAdoptBox(root, a, grants, { publish = true } = {}) {
+function mountAdoptBox(root, a, grants, { publish = true, request = null } = {}) {
   const box = root.querySelector('.ag-adopt');
   if (!box) return;
   const shown = grants.map(frozenGrant);
@@ -623,7 +624,7 @@ function mountAdoptBox(root, a, grants, { publish = true } = {}) {
       await Agents.adopt(a, g, item, { publish });
       // From an add_site request: a copy that was out of date stays so until
       // the site is added (the agent compares the login it opened).
-      if (!publish && g.stale) _adoptedStale.add(`${a.id}:${g.item_id}`);
+      if (request && g.stale) await noteAdoptedStale(request, a, g);
       if (publish) dropOutdatedNotes();
     }));
   });
@@ -847,19 +848,21 @@ async function renderSiteRequest(detail, r, agent) {
   const who = esc(agent?.name || 'An agent');
   const g = agent?.grants.find(x => x.item_id === r.item_id);
   const here = !siteNeedsHere(agent, r);
+  const wasStale = here && g && await adoptedStale(r, agent, g);
+  if (!detail.isConnected) return;
   detail.innerHTML = `<div class="ag-head">${requestAv('site', true)}
     <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))} · <span class="ag-left">${esc(requestLeft(r))}</span></div>
     <div class="ag-t1 ag-lg ag-wrap">${who} asks to add <b>${esc(r.query)}</b> to <b>${esc(itemTitle(r.item_id))}</b></div></div></div>
     <div class="ag-site-facts"><div class="ag-note">Checking…</div></div>
     ${here ? '' : adoptBoxHTML(agent, [g], { site: r })}
-    ${here && g && _adoptedStale.has(`${agent.id}:${g.item_id}`) ? `<div class="ag-warn ag-site-stale" role="note">${esc(`${agent.name}'s copy of ${itemTitle(g.item_id)} was older than the login, which changed since. After you add the site, ${agent.name} may have to sign in again.`)}</div>` : ''}
+    ${wasStale ? `<div class="ag-warn ag-site-stale" role="note">${esc(`${agent.name}'s copy of ${itemTitle(g.item_id)} was older than the login, which changed since. After you add the site, ${agent.name} may have to sign in again.`)}</div>` : ''}
     ${r.reason ? `<div class="ag-quote">“${esc(r.reason)}”<span>Why the agent needs it</span></div>` : ''}
     <div class="ag-note">Adding it lets OTPilot fill this login on ${esc(r.query)} and its subdomains too, for you and for the agents you allow. The agent then gets the session it signed in to.</div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="deny">Deny</button><span class="ag-grow"></span>
       <button type="button" class="ag-btn primary" data-act="allow" disabled>Add site</button></div>`;
   detail.prepend(backLink('Requests', { kind: 'requests' }));
   const allow = detail.querySelector('[data-act=allow]');
-  if (!here) mountAdoptBox(detail, agent, [g], { publish: false });
+  if (!here) mountAdoptBox(detail, agent, [g], { publish: false, request: r });
   // The time left, kept current while the request is on screen.
   const left = detail.querySelector('.ag-left');
   const tick = setInterval(() => {
@@ -893,8 +896,27 @@ async function renderSiteRequest(detail, r, agent) {
 }
 
 // Logins allowed here from an add_site request while the agent's copy was
-// out of date (this popup's memory): the request says so before Add site.
-const _adoptedStale = new Set();
+// out of date: the request says so before Add site, also after the popup was
+// closed and opened again. Kept in chrome.storage.session per request, with
+// the agent, the item and the grant's revision then; gone with the request.
+const ADOPTED_STALE = 'agentsAdoptedStale';
+async function noteAdoptedStale(r, a, g) {
+  const { [ADOPTED_STALE]: all = {} } = await chrome.storage.session.get(ADOPTED_STALE);
+  all[r.id] = { agent: a.id, item: g.item_id, revision: g.revision };
+  await chrome.storage.session.set({ [ADOPTED_STALE]: all });
+}
+async function adoptedStale(r, a, g) {
+  const e = (await chrome.storage.session.get(ADOPTED_STALE))[ADOPTED_STALE]?.[r.id];
+  return !!e && e.agent === a.id && e.item === g.item_id && e.revision === g.revision;
+}
+// The requests no longer waiting take their note with them.
+async function pruneAdoptedStale(requests) {
+  const { [ADOPTED_STALE]: all } = await chrome.storage.session.get(ADOPTED_STALE);
+  if (!all) return;
+  const waiting = new Set(requests.map(r => r.id));
+  const kept = Object.fromEntries(Object.entries(all).filter(([id]) => waiting.has(id)));
+  if (Object.keys(kept).length !== Object.keys(all).length) await chrome.storage.session.set({ [ADOPTED_STALE]: kept });
+}
 
 // Whether answering an add_site request needs this device first: the
 // agent's code checked here, and its grant of the login allowed here with

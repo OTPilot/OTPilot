@@ -2364,7 +2364,36 @@ test('adding a site after allowing an out-of-date copy here says the agent may h
   await detail.getByRole('button', { name: 'Allow Bank (main) here' }).click();
   await expect(detail.locator('.ag-adopt')).toHaveCount(0);
   await expect(detail.locator('.ag-site-stale')).toContainText('may have to sign in again');
-  await expect(detail.getByRole('button', { name: 'Add site', exact: true })).toBeEnabled();
+  // The popup closed and opened again between the two steps: still said.
+  const state = await page.evaluate(() => fakeAgents.dump());
+  await page.close();
+  const again = await context.newPage();
+  await again.goto(`chrome-extension://${extensionId}/popup.html`);
+  await waitForVault(again);
+  await again.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
+  await installFakeAgents(again);
+  await again.evaluate(async st => { fakeAgents.load(st); await reloadFromVault(await VaultKeys.getKey()); }, state);
+  await again.click('#nav-agents');
+  await again.click('.ag-tab[data-tab=requests]');
+  await again.locator('#agents-detail .ag-row[data-type=site]').click();
+  const shown = again.locator('#agents-detail');
+  await expect(shown.locator('.ag-site-stale')).toContainText('may have to sign in again');
+  // A note from another revision of the grant isn't this one's.
+  const moved = async by => again.evaluate(async by => {
+    const { agentsAdoptedStale: all } = await chrome.storage.session.get('agentsAdoptedStale');
+    for (const e of Object.values(all)) e.revision += by;
+    await chrome.storage.session.set({ agentsAdoptedStale: all });
+    await renderAgentsPanel();
+  }, by);
+  await moved(1);
+  await expect(shown.locator('.ag-site-facts .ag-fact').first()).toBeVisible();
+  await expect(shown.locator('.ag-site-stale')).toHaveCount(0);
+  await moved(-1);
+  await expect(shown.locator('.ag-site-stale')).toHaveCount(1);
+  await shown.getByRole('button', { name: 'Add site', exact: true }).click();
+  await expect.poll(() => again.evaluate(() => [...fakeAgents.requests.values()][0].status)).toBe('allowed');
+  // The request is over: its note goes with it.
+  await expect.poll(() => again.evaluate(async () => Object.keys((await chrome.storage.session.get('agentsAdoptedStale')).agentsAdoptedStale || {}).length)).toBe(0);
 });
 
 test('a save here names the agents holding the login through another device, even when the clocks say otherwise', async ({ context, extensionId }) => {

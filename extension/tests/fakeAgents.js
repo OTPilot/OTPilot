@@ -45,6 +45,17 @@ export function installFakeAgents(page, { free = false } = {}) {
       const sk = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: VaultCrypto.b64d(iv) }, aes, VaultCrypto.b64d(ct)));
       return VaultCrypto.decryptItem(g.record, VaultCrypto.b64e(sk));
     };
+    // The state as JSON, to carry it into a popup opened again (`load`).
+    S.dump = () => JSON.stringify({
+      agents: [...S.agents.values()].map(a => ({ ...a, grants: [...a.grants.entries()] })),
+      requests: [...S.requests.values()], uses: S.uses, rev: S.rev, extraGrants: [...S.extraGrants.entries()],
+    });
+    S.load = json => {
+      const d = JSON.parse(json);
+      S.agents = new Map(d.agents.map(a => [a.id, { ...a, grants: new Map(a.grants) }]));
+      S.requests = new Map(d.requests.map(r => [r.id, r]));
+      Object.assign(S, { uses: d.uses, rev: d.rev, extraGrants: new Map(d.extraGrants) });
+    };
     S.openLabel = async (agentId, itemId) => {
       const g = S.agents.get(agentId).grants.get(itemId);
       const rec = g.record;
