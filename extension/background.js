@@ -429,9 +429,21 @@ const controlKey = d => {
 // default option — on its own never a new field, only a saved one's value
 // (it goes back to the default, applyExtras).
 const changedExtras = list => list.filter(e => !e?.atDefault);
+// A list's choice that says how the page is shown, not who signs in: a
+// language / locale, a country (a document's is the sign-in's). Left on its
+// default it's never saved as a new field.
+const LANGUAGE_CHOICE = /language|idioma|lingua|locale|sprache|langue|(?:^|[^a-z])lang(?:[^a-z]|$)/i;
+const LANGUAGE_CAMEL = /[a-z]Lang(?![a-z])/;
+const COUNTRY_CHOICE = /country|(?:^|[^a-z])(?:pa[ií]s|pays)(?:[^a-z]|$)|[a-z]Pais(?![a-z])/i;
+const DOCUMENT_WORD = /doc|passport|pasaporte|dni|issu|emisor|emisi|expedi/i;
+function isPageChoice({ label, fill }) {
+  const hints = `${label} ${fill.name || ''} ${fill.id || ''} ${fill.label || ''} ${fill.ac || ''}`;
+  return LANGUAGE_CHOICE.test(hints) || LANGUAGE_CAMEL.test(hints)
+    || (COUNTRY_CHOICE.test(hints) && !DOCUMENT_WORD.test(hints));
+}
 // What a new login keeps: the defaults too, along with a field the user
 // changed; defaults alone are nothing.
-const newLoginExtras = list => (changedExtras(list).length ? list : []);
+const newLoginExtras = list => (changedExtras(list).length ? list.filter(e => !e.atDefault || !isPageChoice(e)) : []);
 function cleanExtras(list, ...exclude) {
   if (!Array.isArray(list) || list.length > FILL_FIELDS_MAX || changedExtras(list).length > EXTRAS_MAX) return [];
   const out = [], seen = new Set();
@@ -491,7 +503,7 @@ function applyExtras(item, extras = []) {
   for (const e of extras) {
     const free = stored.filter(f => !used.has(f.id));
     const saved = free.find(f => { const d = VaultAccounts.fillDesc(f.fill); return d && sameControl(d, e.fill); });
-    if (e.atDefault && !saved && !adds) continue;
+    if (e.atDefault && !saved && (!adds || isPageChoice(e))) continue;
     const same = !saved && free.find(f => !VaultAccounts.fillDesc(f.fill) && EXTRA_FILL_KINDS.includes(f.kind || 'text')
       && normLabel(f.label) && normLabel(f.label) === normLabel(e.label) && f.value === e.value);
     if (saved) {
