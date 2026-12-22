@@ -32,6 +32,7 @@ let bankPosts = 0
 let signups = 0
 let ghTyped = 0
 let farHits = 0
+let rpProvider = 0
 const EMAIL = '<input type="email" name="email">'
 const probePages: Record<string, string> = {
   // Sign-ups: nothing typed, nothing sent.
@@ -49,16 +50,44 @@ const probePages: Record<string, string> = {
   // A text field whose id only contains "pin" inside a word; an email field whose name has "code" (an email is never a 2FA field).
   'id-signupInput-text': `<form method="post" action="/gh-step"><input type="text" id="signupInput" name="user"><button>Sign up</button></form>`,
   'id-email-code': `<form method="post" action="/gh-step"><input type="email" id="promoCode_email" name="promoCode"><button>Subscribe</button></form>`,
+  // Two submits of different kinds (by label, or only by formaction): which one Enter sends is no guess.
+  'formaction-modes': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="in">Sign in</button><button formaction="/rp/register" name="b" value="up">Create account</button></form>`,
+  'formaction-continue': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="a">Continue</button><button formaction="/rp/register" name="b" value="up">Continue</button></form>`,
+  'both-modes-es': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="up">Registrarse</button><button name="b" value="in">Iniciar sesión</button></form>`,
+  'both-modes-nl': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button name="b" value="up">Registreren</button><button name="b" value="in">Inloggen</button></form>`,
+  // A provider's native submit, and a "Create account" sent by script.
+  'provider-submit-js': `<form method="post" action="/rp-ok"><button name="b" value="g">Continue with Google</button>${EMAIL}<button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Create account</button></form>`,
+  // No form: helpers beside the fields (Show password, Clear), the action outside their block.
+  'noform-show': `<div><div>${EMAIL}<input type="password" name="password"><button type="button">Show password</button></div><button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Create account</button></div>`,
+  'noform-clear': `<div><div>${EMAIL}<button type="button" aria-label="Clear">×</button></div><button type="button" onclick="fetch('/rp/register', { method: 'POST' })">Subscribe</button></div>`,
+  // A password named like a code under a sign-up action.
+  'pin-register': `<form method="post" action="/rp/register">${EMAIL}<input type="password" name="pin"><button>Continue</button></form>`,
+  // A lone email box sent by "Submit": no evidence it signs in.
+  // The control that would send it says "Join": a current password beside it doesn't make that a sign-in.
+  'current-join': `<form method="post" action="/gh-step">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Join</button></form>`,
+  // Code-like words decided by whole words, and never for an email field: no evidence either way here.
+  'text-signupInput-submit': `<form method="post" action="/gh-step"><input type="text" id="signupInput" name="user"><button>Submit</button></form>`,
+  'email-code-submit': `<form method="post" action="/gh-step"><input type="email" name="promoCode"><button>Submit</button></form>`,
+  // A new password asked beside it, with a "Continue": a sign-up.
+  'newpw-beside': `<form method="post" action="/gh-step">${EMAIL}<input type="password" name="pw" autocomplete="new-password"><button>Continue</button></form>`,
+  'lone-submit': `<form method="post" action="/gh-step">${EMAIL}<button>Submit</button></form>`,
   'far-link': '<nav><a href="{far}/gh-login">Sign in</a></nav><h1>Welcome</h1>',
   // Sign-ins: signed in.
   'ok-es': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button type="button">Registrarse</button><button>Inicia sesión</button></form>`,
   'ok-nl': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Inloggen</button><button type="button">Registreren</button></form>`,
   'ok-sv': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Logga in</button><button type="button">Registrera</button></form>`,
   'ok-en': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Sign in</button><button type="button">Sign up</button></form>`,
-  'ok-both-submit': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Registrarse</button><button>Iniciar sesión</button></form>`,
-  'ok-nl-both': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Registreren</button><button>Inloggen</button></form>`,
-  'ok-sv-both': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button>Registrera</button><button>Logga in</button></form>`,
-  'ok-current': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password" autocomplete="current-password"><button>Join</button></form>`,
+  // Google: "Create account" that doesn't send the form beside "Next" (native, a role=button in the form, no form at all).
+  'ok-google-native': `<form method="post" action="/rp-ok">${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button>Next</button></form>`,
+  'ok-ustep-form': `<form onsubmit="event.preventDefault()"><input type="email" name="identifier" id="identifier"><button type="button">Create account</button><div role="button" tabindex="0" id="next">Next</div></form>{ustep}`,
+  'ok-ustep-noform': `<div><input type="email" name="identifier" id="identifier"><div><button type="button">Create account</button><div role="button" tabindex="0" id="next">Next</div></div></div>{ustep}`,
+  // A username step whose only evidence is its button's words, in other languages.
+  'ok-es-user': `<form action="/rp-upass"><input type="email" name="email"><button>Inicia sesión</button></form>`,
+  'ok-nl-user': `<form action="/rp-upass"><input type="email" name="email"><button>Inloggen</button></form>`,
+  'ok-sv-user': `<form action="/rp-upass"><input type="email" name="email"><button>Logga in</button></form>`,
+  // A provider's submit first in the form: OTPilot clicks "Sign in" (Enter would send the provider's).
+  'ok-provider-first': `<form method="post" action="/rp-ok"><button name="b" value="g">Continue with Google</button>${EMAIL}<input type="password" name="password"><button name="b" value="in">Sign in</button></form>`,
+
 }
 let ghSignupPosts = 0
 let coldLogins = 0
@@ -219,12 +248,16 @@ beforeAll(async () => {
     // and sign-ins in other languages beside a sign-up button: who sends the form decides.
     if (url.pathname.startsWith('/rp-') && req.method === 'GET' && Object.hasOwn(probePages, url.pathname.slice(4))) {
       const port = (server.address() as { port: number }).port
-      return html(`${probePages[url.pathname.slice(4)].replace('{far}', `http://localhost:${port}`)}<script>document.querySelectorAll('input').forEach(i => i.addEventListener('input', () => fetch('/gh-typed')))</script>`)
+      const ustep = `<script>const go = () => { location.href = '/rp-upass' }; identifier.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go() } }); next.addEventListener('click', go)</script>`
+      return html(`${probePages[url.pathname.slice(4)].replace('{far}', `http://localhost:${port}`).replace('{ustep}', ustep)}<script>document.querySelectorAll('input').forEach(i => i.addEventListener('input', () => fetch('/gh-typed')))</script>`)
     }
     // A form without an action on a page whose address names a newsletter: the page's address isn't the form's action.
     if (url.pathname === '/newsletter/login') return req.method === 'POST' ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=sub; Path=/' })
       : html(`<form method="post">${EMAIL}<input type="password" name="password"><button type="button">Create account</button><button>Next</button></form>`)
     if (url.pathname === '/rp/register' && req.method === 'POST') { ghSignupPosts++; return html('thanks') }
+    if (url.pathname === '/rp-upass') return html('<form method="post" action="/rp-ok"><input type="password" name="password"><button>Sign in</button></form>')
+    if (url.pathname === '/rp-ok' && req.method === 'POST' && form.get('b') === 'g') { rpProvider++; return html('provider') }
+    if (url.pathname === '/rp-ok' && req.method === 'POST' && form.get('b') === 'up') { ghSignupPosts++; return html('thanks') }
     if (url.pathname === '/rp-ok' && req.method === 'POST') return html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=rp; Path=/' })
     if (url.pathname === '/gh-login' && req.headers.host?.startsWith('localhost')) { farHits++; return html('elsewhere') }
     if (url.pathname === '/gh-typed') { ghTyped++; res.writeHead(204); return res.end() }
@@ -795,10 +828,20 @@ describe('browser_login', () => {
     expect(ghTyped).toBe(0)
     expect(ghSignupPosts).toBe(0)
     expect(farHits).toBe(0)
+    expect(rpProvider).toBe(0)
+  }, 400_000)
+
+  it('who sends the form decides, positives: Google\'s "Create account" + "Next" (native, role=button, no form), other languages, a provider\'s submit first', async ctx => {
+    if (!browserOk) ctx.skip()
+    ghSignupPosts = 0; rpProvider = 0
+    const login = loginItem({ urls: ['127.0.0.1'], totp: null })
     for (const name of Object.keys(probePages).filter(n => n.startsWith('ok-'))) {
       expect((await browserLogin(login, { url: `${base}rp-${name}`, show: false })).status, name).toBe('signed_in')
     }
     expect((await browserLogin(login, { url: `${base}newsletter/login`, show: false })).status).toBe('signed_in')
+    // No sign-in was sent with a provider's button or a sign-up's.
+    expect(rpProvider).toBe(0)
+    expect(ghSignupPosts).toBe(0)
     ghTyped = 0
   }, 300_000)
 

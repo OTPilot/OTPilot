@@ -73,80 +73,123 @@ async function firstEditable(all: Locator): Promise<Locator | null> {
     // field before the real one): Playwright can't type there.
     if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 2000 }).catch(() => false)
       && !(await el.evaluate(e => !!e.closest('[inert]')).catch(() => true))
-      && !(await registers(el))) return el
+      && (await mayFill(el))) return el
   }
   return null
 }
 
 /**
- * A field of a form that creates an account or subscribes ("Sign up for
- * GitHub", a newsletter box, "Create account", "Get started"): never a
- * sign-in field, so nothing of the login goes in it. In this order:
- * - a 2FA code field (autocomplete one-time-code, or a name / id whose words
- *   — camelCase, `_`, `-` split — include otp, code, pin…) is never one; an
- *   email field, or one marked email / username, never gets that exception;
- * - the field asks for a new password: a sign-up;
- * - explicit sign-up signals win over anything a button says: the form's
- *   own `action` (only when it has one), id or name naming sign up /
- *   register / join / newsletter / subscribe…, a new-password field beside
- *   it, or a sign-up page address;
- * - a current-password field beside it: a sign-in;
- * - then only the control that SENDS the form decides (a submit button, or
- *   a `<button>` without a type; without any, the controls around it),
- *   leaving out provider buttons ("… with / using / via Google") and the
- *   ones that switch mode ("Already have an account? Sign in"): one that
- *   signs in (in several languages) → a sign-in; one that says sign up,
- *   create account, join, get started, subscribe… → a sign-up; anything
- *   else ("Next" beside a "Create account" that doesn't send the form, as on
- *   Google) → a sign-in.
+ * Whether a field may get anything of the login: OTPilot asks for positive
+ * evidence that it signs in, tied to the control that will send it, and
+ * fills nothing when in doubt. In this order:
+ * - explicit sign-up signals refuse it, whatever any button says (and even
+ *   for a field that looks like a code: a password named "pin" under
+ *   action=/register gets nothing): a new-password field, the form's own
+ *   `action` (only one it has), id or name naming sign up / register / join /
+ *   newsletter / subscribe…, a new-password field beside it, a sign-up page;
+ * - the controls that count leave out a provider's ("… with Google"), a mode
+ *   switch ("Already have an account? Sign in") and helpers (Show password,
+ *   Clear, Copy, an eye icon). Without a form, the block searched is the
+ *   nearest one holding such a control, never one holding only a helper;
+ * - in a form with native submits (a submit button, a `<button>` without a
+ *   type, the form's own `elements`), those decide: one that signs up (by its
+ *   label, or its `formaction`) refuses the field, alone or beside one that
+ *   signs in (two submits of different kinds: which one Enter would send is
+ *   not OTPilot's guess); the one that signs in, else one that moves on
+ *   ("Next"), else the first is the control OTPilot sends with;
+ * - otherwise (a form sent by script, no form) the controls around it: one
+ *   that signs in or moves on is the action (a "Create account" beside it is
+ *   the switch to signing up, as on Google); only sign-up controls refuse it;
+ * - then evidence: that control signs in or moves on, or the field is a
+ *   password (not a new one), or it / a field beside it is marked
+ *   username / current-password; a code field (autocomplete one-time-code, or
+ *   whole words of its name / id such as otp, code, pin — never an email or
+ *   username field) needs none (a password is evidence anyway). A lone email box sent by "Submit"
+ *   or "Go" gets nothing (a newsletter looks just like it).
  * Fails closed: a field that can't be read (gone, another document) is skipped.
  */
 export const SIGN_UP_LABEL = /\b(?:sign\s*up|register|registr\w*|join|create\s+(?:an?\s+|your\s+|new\s+)?account|get\s+started|subscribe|suscri\w*|abonn\w*|newsletter|start\s+(?:your\s+|a\s+)?free\s+trial)\b/i
 // Sign-in words (the extension's, and more languages); the non-Latin ones
 // without \b (JavaScript's \b only knows ASCII word characters).
 export const SIGN_IN_LABEL = /\b(?:sign\s*in|log\s*in|login|signin|log\s*on|logon|inicia(?:r)?\s+sesi|inicio\s+de\s+sesi|ingresa(?:r)?|accede(?:r)?|entra(?:r)?|connexion|se\s+connecter|connecte[rz]?|anmelden|einloggen|accedi|inloggen|aanmelden|logga\s+in|log\s+ind|logg\s+inn|kirjaudu|zaloguj|p[řr]ihl[aá]sit|entrar)\b|войти|вход|ログイン|登录|登入|로그인/i
+// A control that moves a sign-in on to its next step.
+const MOVES_ON_LABEL = /^\s*(?:next|continue|continuar|siguiente|weiter|suivant|continuer|avanti|verder|nästa|neste|verify|verificar|confirm|proceed)\b/i
 // A button that signs in with a provider, or switches between signing in and up: never the form's own action.
 const PROVIDER_BUTTON = /\b(?:with|using|via|con|mit|avec|met|med)\s+(?:google|github|apple|microsoft|facebook|twitter|x|linkedin|gitlab|bitbucket|slack|okta|azure|amazon|discord|sso|saml|single\s+sign|a\s+passkey|passkey)\b/i
 const MODE_SWITCH = /already\s+have\s+an\s+account|have\s+an\s+account\?|don.?t\s+have\s+an\s+account|no\s+account|new\s+here|not\s+a\s+member|^\s*or\s+/i
+// A helper beside a field (show / hide the password, clear, copy, paste): never the form's action.
+const HELPER_BUTTON = /^\s*(?:show|hide|reveal|toggle|clear|reset|copy|paste|eye|view)\b|\b(?:show|hide)\s+password\b|password\s+visibility|^\s*[×✕✖⨯x]\s*$/i
 // The words of a form's action / id / name, or a field's name / id (camelCase, `_`, `-`, `/`, `.` split).
 const SIGN_UP_WORDS = /(?:^| )(?:sign up|signup|register|registration|registrieren|join|create account|createaccount|newsletter|subscribe|waitlist|wait list|enroll)(?: |$)/
 const CODE_WORDS = /(?:^| )(?:otp|totp|2fa|mfa|code|pin|passcode|onetimecode|one time code)(?: |$)/
 const SIGN_UP_PATH = /(?:^|\/)(?:sign[-_]?up|register|registration|join|create[-_]?account)(?:[/.]|$)/i
-async function registers(field: Locator): Promise<boolean> {
-  return field.evaluate((el, [upSrc, inSrc, providerSrc, switchSrc, wordsSrc, codeSrc, pathSrc]) => {
-    const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), provider = new RegExp(providerSrc, 'i'), modeSwitch = new RegExp(switchSrc, 'i')
-    const words = (t: string) => ` ${t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `
-    if (!(el instanceof HTMLInputElement)) return false
-    const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
-    const identity = el.type === 'email' || ac.includes('email') || ac.includes('username')
-    if (ac.includes('one-time-code') || (!identity && new RegExp(codeSrc).test(words(`${el.name} ${el.id}`)))) return false
-    if (ac.includes('new-password')) return true
-    const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
-    const CONTROLS = 'button, input[type="submit" i], input[type="button" i], input[type="image" i], [role="button"]'
-    const form = el.form
-    // Its form, else the nearest block around it holding a control.
-    let scope: Element | null = form
-    if (!scope) for (let n = el.parentElement, i = 0; n && i < 6; n = n.parentElement, i++) if (n.querySelector(CONTROLS)) { scope = n; break }
-    // Explicit sign-up signals: they win over any button.
-    if (form) {
-      const raw = form.getAttribute('action')
-      let action = ''
-      if (raw) try { action = new URL(raw, location.href).pathname } catch { /* none */ }
-      if (new RegExp(wordsSrc).test(words(`${action} ${form.id} ${form.getAttribute('name') || ''}`))) return true
-    }
-    if (scope && [...scope.querySelectorAll('input[autocomplete~="new-password" i]')].some(shown)) return true
-    if (new RegExp(pathSrc, 'i').test(location.pathname)) return true
-    // A current password asked beside it: a sign-in (no explicit sign-up signal above).
-    if (scope && [...scope.querySelectorAll('input[autocomplete~="current-password" i]')].some(shown)) return false
-    // The control that sends the form decides.
-    const label = (b: Element) => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''}`.replace(/\s+/g, ' ').trim()
-    const own = (b: Element) => { const l = label(b); return !!l && !provider.test(l) && !modeSwitch.test(l) }
-    const all = scope ? [...scope.querySelectorAll(CONTROLS)].filter(shown).slice(0, 30) : []
-    const submits = form ? all.filter(b => b.matches('button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]') && (b as HTMLButtonElement).form === form) : []
-    const deciding = (submits.length ? submits : all).filter(own).map(label)
-    if (deciding.some(l => signIn.test(l))) return false
-    return deciding.some(l => up.test(l))
-  }, [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, PROVIDER_BUTTON.source, MODE_SWITCH.source, SIGN_UP_WORDS.source, CODE_WORDS.source, SIGN_UP_PATH.source] as const, { timeout: 2000 }).catch(() => true)
+const DECIDE_ARGS = [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, MOVES_ON_LABEL.source, PROVIDER_BUTTON.source, MODE_SWITCH.source, HELPER_BUTTON.source, SIGN_UP_WORDS.source, CODE_WORDS.source, SIGN_UP_PATH.source] as const
+/** The decision, in the page: `fill` (may get the login's values), and the control to send with (marked `data-otpilot-send` when `mark`). */
+function decideInPage(el: Element, [args, mark]: readonly [typeof DECIDE_ARGS, boolean]): { fill: boolean; click: boolean } {
+  const [upSrc, inSrc, onSrc, providerSrc, switchSrc, helperSrc, wordsSrc, codeSrc, pathSrc] = args
+  const up = new RegExp(upSrc, 'i'), signIn = new RegExp(inSrc, 'i'), movesOn = new RegExp(onSrc, 'i')
+  const provider = new RegExp(providerSrc, 'i'), modeSwitch = new RegExp(switchSrc, 'i'), helper = new RegExp(helperSrc, 'i')
+  const signUpWords = new RegExp(wordsSrc), codeWords = new RegExp(codeSrc)
+  const words = (t: string) => ` ${t.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join(' ')} `
+  const no = { fill: false, click: false }
+  if (mark) document.querySelectorAll('[data-otpilot-send]').forEach(x => x.removeAttribute('data-otpilot-send'))
+  if (!(el instanceof HTMLInputElement)) return { fill: true, click: false }
+  const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
+  const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
+  const NATIVE = 'button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]'
+  const CONTROLS = 'button, input[type="submit" i], input[type="button" i], input[type="image" i], [role="button"]'
+  const label = (b: Element) => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''}`.replace(/\s+/g, ' ').trim()
+  // A control that counts: not a provider's, a mode switch or a helper (an icon without a name is a helper).
+  const counts = (b: Element) => { const l = label(b); return !!l && !provider.test(l) && !modeSwitch.test(l) && !helper.test(l) }
+  const pathOf = (raw: string | null) => { if (!raw) return ''; try { return new URL(raw, location.href).pathname } catch { return '' } }
+  const kind = (b: Element): 'up' | 'in' | 'on' | 'other' => {
+    const l = label(b)
+    if (up.test(l) || signUpWords.test(words(pathOf(b.getAttribute('formaction'))))) return 'up'
+    if (signIn.test(l)) return 'in'
+    return movesOn.test(l) ? 'on' : 'other'
+  }
+  const form = el.form
+  // Explicit sign-up signals refuse it, whatever it looks like.
+  if (ac.includes('new-password')) return no
+  if (form && signUpWords.test(words(`${pathOf(form.getAttribute('action'))} ${form.id} ${form.getAttribute('name') || ''}`))) return no
+  // The block holding the controls that count: its form, else the nearest one holding one (never one with helpers only).
+  let scope: Element | null = form
+  if (!scope) for (let n = el.parentElement, i = 0; n && i < 10; n = n.parentElement, i++) if ([...n.querySelectorAll(CONTROLS)].some(b => shown(b) && counts(b))) { scope = n; break }
+  const area = scope ?? el.parentElement ?? document.body
+  if ([...area.querySelectorAll('input[autocomplete~="new-password" i]')].some(shown)) return no
+  if (new RegExp(pathSrc, 'i').test(location.pathname)) return no
+  // The control that sends it.
+  const natives = form ? [...form.elements].filter(b => b.matches(NATIVE) && shown(b)) : []
+  const relevant = natives.filter(counts)
+  let send: Element | undefined
+  if (relevant.length) {
+    const kinds = relevant.map(kind)
+    if (kinds.includes('up')) return no
+    send = relevant[kinds.indexOf('in')] ?? relevant[kinds.indexOf('on')] ?? relevant[0]
+  } else {
+    const around = scope ? [...scope.querySelectorAll(CONTROLS)].filter(b => shown(b) && counts(b)).slice(0, 30) : []
+    const kinds = around.map(kind)
+    send = around[kinds.indexOf('in')] ?? around[kinds.indexOf('on')]
+    if (!send && kinds.includes('up')) return no
+    send ??= around[kinds.indexOf('other')]
+  }
+  const sendKind = send ? kind(send) : undefined
+  // Evidence that it signs in.
+  const identity = el.type === 'email' || ac.includes('email') || ac.includes('username')
+  const code = ac.includes('one-time-code') || (!identity && codeWords.test(words(`${el.name} ${el.id}`)))
+  const password = (x: Element) => x instanceof HTMLInputElement && x.type === 'password' && shown(x) && !(x.getAttribute('autocomplete') || '').toLowerCase().includes('new-password')
+    && !(x.getAttribute('autocomplete') || '').toLowerCase().includes('one-time-code')
+  const evidence = code || sendKind === 'in' || sendKind === 'on' || password(el) || [...area.querySelectorAll('input')].some(password)
+    || ac.includes('username') || ac.includes('current-password') || !!area.querySelector('input[autocomplete~="username" i], input[autocomplete~="current-password" i]')
+  if (!evidence) return no
+  // Several native submits: OTPilot clicks the one it chose (Enter would send the first).
+  const click = !!send && natives.length > 1 && natives.includes(send)
+  if (mark && send && click) send.setAttribute('data-otpilot-send', '')
+  return { fill: true, click }
+}
+/** Whether the field may get anything of the login (decideInPage). */
+async function mayFill(field: Locator): Promise<boolean> {
+  return field.evaluate(decideInPage, [DECIDE_ARGS, false] as const, { timeout: 2000 }).then(d => d.fill, () => false)
 }
 
 function recoveryNote(url: string): string {
@@ -944,7 +987,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       try {
         g.keep()
         await h.fill(value)
-        if (enter) { g.keep(); await h.press('Enter') }
+        if (enter) {
+          g.keep()
+          // Several submits: the one OTPilot chose, clicked (Enter would send the first, maybe a provider's).
+          const d = await h.evaluate(decideInPage, [DECIDE_ARGS, true] as const).catch(() => ({ fill: false, click: false }))
+          if (!d.fill) throw new RoleChanged()
+          g.keep()
+          if (d.click) await pg.locator('[data-otpilot-send]').first().click({ timeout: 5000 })
+          else await h.press('Enter')
+        }
         resetLoop()
         return
       } catch (e) {

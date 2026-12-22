@@ -59,6 +59,8 @@ afterEach(() => {
 type SetupOpts = {
   revisionAtExport?: number
   siteAtExport?: string
+  /** What the label adds once the site is added (an extension that writes hasPassword republishing an older label). */
+  labelAtExport?: object
   revokedAtExport?: boolean
   expiredAtExport?: boolean
   /** The grant's expiry, as the check before saving lists it. */
@@ -106,7 +108,7 @@ async function setup(opts: SetupOpts = {}) {
     return out
   }
   const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login', ...(opts.provider ? { sso: ['google'] } : {}) } })
-  const amended = opts.siteAtExport ? await grantRow({ ...item, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: row.scope, revision: 8 }) : undefined
+  const amended = opts.siteAtExport ? await grantRow({ ...item, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: row.scope, revision: 8, label: opts.labelAtExport }) : undefined
   const otherRow = await grantRow(other, keys.publicKey, { revision: 3 })
   const googleRow = opts.provider ? await grantRow(google, keys.publicKey, { revision: 11 }) : null
   const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
@@ -1044,6 +1046,21 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(saved.structuredContent.status).toBe('signed_in')
     expect(asked).toHaveLength(1)
     expect(t.files()).toHaveLength(1)
+  })
+
+  it('an older label republished with hasPassword when the site is added is the same access: the session is saved', async () => {
+    const t = await setup({ siteAtExport: destination, labelAtExport: { hasPassword: true }, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const login_id = (await redirected(t, { reason: 'Read it' })).structuredContent.login_id
+    const check = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await check).structuredContent.status).toBe('signed_in')
+    expect(t.files()).toHaveLength(1)
+    // Its revision changed as well: not the same access.
+    const u = await setup({ siteAtExport: destination, labelAtExport: { hasPassword: true }, revisionAtExport: 9, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const id = (await redirected(u, { reason: 'Read it' })).structuredContent.login_id
+    const c2 = u.call('check_browser_login', { login_id: id })
+    await u.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await c2).structuredContent.reason).toBe('grant_changed')
   })
 
   it('an agent that never explains the new site frees the slot after 90 s without checks', async () => {

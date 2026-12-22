@@ -448,7 +448,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const g = current.find(x => x.itemId === u.itemId)
       if (ready.amended && u.itemId === ready.itemId) {
         const { original, host } = ready.amended
-        if (!g || !isDeepStrictEqual(g, { ...original, revision: u.revision, urls: [...original.urls, host] })) return false
+        // hasPassword is optional metadata of the label (an extension that
+        // writes it republishes an older label with it): never a change of
+        // access. Revision, scope, identity and sites are still compared.
+        const meta = ({ hasPassword: _, ...rest }: Grant) => rest
+        if (!g || !isDeepStrictEqual(meta(g), meta({ ...original, revision: u.revision, urls: [...original.urls, host] }))) return false
       }
       return !!g && Number.isSafeInteger(u.revision) && g.revision === u.revision
         && (!g.expiresAt || Date.parse(g.expiresAt) > Date.now())
