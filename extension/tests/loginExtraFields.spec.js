@@ -58,7 +58,7 @@ test('BBVA: a sign-in is offered with its document fields, saved as custom field
 
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('user-77');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Tipo de documento, Número de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   // The offer never shows the password.
   expect(await offer.innerHTML()).not.toContain('clave-1');
   await offer.locator('.otpilot-save-confirm').click();
@@ -148,8 +148,8 @@ test('BBVA live: picked while Usuario and Clave are still read-only, the usernam
   await vaultWith(context, extensionId, [{ ...bbvaLive, autoLogin: false }]);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-bbva.html?live=1&ro=6000`);
-  // A badge in both, not only in Usuario.
-  await expect(site.locator('.otpilot-field-badge')).toHaveCount(2);
+  // A badge in both, not only in Usuario, and in the number the login fills.
+  await expect(site.locator('.otpilot-field-badge')).toHaveCount(3);
   expect(await isReadOnly(site, 'password')).toBe(true);
   await pick(site);
   await expect(site.locator('input[name="username"]')).toHaveValue('user-77');
@@ -185,10 +185,10 @@ test('BBVA live: the number field is saved by its label (never its random id) an
   await site.click('x-button');
   await expect(site.locator('h1')).toHaveText('Panel');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Número de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields])).toEqual([
-    ['user-77', 'clave-1', [{ label: 'Número de documento', value: '12345678', kind: 'hidden', fill: { tag: 'input', type: 'number', label: 'Número de documento' } }]],
+    ['user-77', 'clave-1', [{ label: 'Tipo de documento', value: 'DNI', kind: 'text', fill: { tag: 'select', type: 'select-one', name: 'documentType', label: 'Tipo de documento' } }, { label: 'Número de documento', value: '12345678', kind: 'hidden', fill: { tag: 'input', type: 'number', label: 'Número de documento' } }]],
   ]);
 
   // A new load: new ids. Filled and signed in.
@@ -268,7 +268,7 @@ test('BBVA live: a document type from the component\'s items list is saved by it
   const site = await context.newPage();
   await signInLive(site, { type: 'LE' });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Tipo de documento, Número de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup))[0]?.fields).toEqual([
     { label: 'Tipo de documento', value: 'LE', kind: 'text', fill: ITEMS_FILL },
@@ -292,14 +292,14 @@ test('BBVA live: a saved LE is picked in the component (it shows LE, its select 
   await expect(site.locator('x-select-items #list')).not.toHaveClass(/opened/);
 });
 
-test('BBVA live: the default document type (DNI) is never captured on its own', async ({ context, extensionId }) => {
+test('BBVA live: the default document type (DNI) is saved along with the number', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   const site = await context.newPage();
   await signInLive(site, { type: 'DNI' });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Número de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   await offer.locator('.otpilot-save-confirm').click();
-  await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Número de documento']);
+  await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Tipo de documento', 'Número de documento']);
 });
 
 test('BBVA live: a saved LE switched back to DNI in the component is an update to DNI', async ({ context, extensionId }) => {
@@ -311,7 +311,7 @@ test('BBVA live: a saved LE switched back to DNI in the component is an update t
   await signInLive(site); // left on DNI
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Saves: Tipo de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento');
   await offer.getByRole('button', { name: 'Update' }).click();
   await expect.poll(async () => (await logins(popup))[0].fields.map(f => [f.label, f.value])).toEqual([
     ['Tipo de documento', 'DNI'], ['Número de documento', '12345678'],
@@ -403,7 +403,7 @@ test('BBVA: a page that clears the number when the type changes still gets the n
   expect(JSON.parse(await result(site).textContent()).documentType).toBe('02');
 });
 
-test('BBVA: the default document type is never captured; the radio and checkbox are never captured or filled', async ({ context, extensionId }) => {
+test('BBVA: the default document type is saved along with the number; the radio and checkbox are never captured or filled', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-bbva.html?spa=1`);
@@ -413,9 +413,9 @@ test('BBVA: the default document type is never captured; the radio and checkbox 
   await site.fill('input[name="password"]', 'clave-2');
   await site.click('x-button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Número de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   await offer.locator('.otpilot-save-confirm').click();
-  await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Número de documento']);
+  await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Tipo de documento', 'Número de documento']);
 
   // Filling touches neither the radio group nor the checkbox.
   await site.goto(`${SITE}/login-bbva.html`);
@@ -476,7 +476,7 @@ test('a saved document type switched back to the default (DNI) is an update; wit
   await signIn('user-77', 'clave-1', '12345678');
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Saves: Tipo de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento');
   await offer.getByRole('button', { name: 'Update' }).click();
   const fieldsOf = async name => (await logins(popup)).find(l => l.username === name)?.fields;
   await expect.poll(() => fieldsOf('user-77')).toEqual([
@@ -545,7 +545,7 @@ test('no username captured: the login holding the password gets the extras updat
   await signIn('Pasaporte');
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update Bank A?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Saves: Document type');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type');
   await expect(offer).not.toContainText('Bank B');
   await expect(offer.locator('.otpilot-save-target')).toHaveCount(0);
   await offer.locator('.otpilot-save-confirm').click();
@@ -577,7 +577,7 @@ test('a plain bank form saves its select and number, and fills them', async ({ c
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Document type, Document number');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type, Document number');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => [f.label, f.value, f.kind])).toEqual([
     ['Document type', 'NIE', 'text'], ['Document number', 'X1234567', 'hidden'],
@@ -603,7 +603,7 @@ test('two-step bank sign-in: one save with both steps\' extras, and step 1 never
 
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('beto');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Document type, Document number');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type, Document number');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields.map(f => [f.label, f.value])])).toEqual([
     ['beto', 'step-pw', [['Document type', 'Pasaporte'], ['Document number', 'P777']]],
@@ -665,9 +665,9 @@ for (const trap of ['host', 'before-other', 'before-plain']) {
     await site.click('x-button');
     await expect(site.locator('h1')).toHaveText('Panel');
     const offer = site.locator('#otpilot-login-save');
-    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Número de documento');
+    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
     await offer.locator('.otpilot-save-confirm').click();
-    await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Número de documento']);
+    await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Tipo de documento', 'Número de documento']);
   });
 }
 
@@ -802,7 +802,7 @@ test('a sign-in never overwrites a hand-made field: a different value is a new f
   await site.click('x-button');
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Saves: Tipo de documento, Número de documento');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   await offer.getByRole('button', { name: 'Update' }).click();
   await expect.poll(async () => (await logins(popup))[0].fields).toEqual([
     { label: 'Tipo de documento', value: 'LE', kind: 'text', fill: SELECT_FILL },
@@ -939,9 +939,379 @@ test('a sign-in inside a checkout saves no card number, CVV, expiry, IBAN or car
   await site.fill('input[name="holder"]', 'Buyer Name');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also saves: Customer number');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Customer number');
   await offer.locator('.otpilot-save-confirm').click();
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.fields.map(f => [f.label, f.value])])).toEqual([
     ['buyer@example.com', [['Customer number', 'C-778']]],
   ]);
+});
+
+// ── The offer's wording, defaults along, badges, revealed passwords ──────────
+
+const offerOf = site => site.locator('#otpilot-login-save');
+const HAND = { label: 'Número de documento', value: '12345678', kind: 'hidden' };
+const badgeOn = (site, field) => field.evaluate(el => {
+  const r = el.getBoundingClientRect();
+  return [...document.querySelectorAll('.otpilot-field-badge')].some(b => {
+    const o = b.getBoundingClientRect();
+    return o.width > 0 && o.left >= r.left && o.right <= r.right && o.top >= r.top - 1 && o.bottom <= r.bottom + 1;
+  });
+});
+
+test('a number added by hand with the same value: the offer names the username and what it will remember; accepted, it fills and is not asked again', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...bbva, customFields: [HAND] }]);
+  const site = await context.newPage();
+  await signInLive(site);
+  const offer = offerOf(site);
+  await expect(offer).toContainText('Username: user-77');
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  expect(await offer.innerText()).not.toContain('12345678');
+  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect.poll(async () => (await logins(popup))[0].fields.map(f => [f.label, f.value, !!f.fill])).toEqual([
+    ['Número de documento', '12345678', true], ['Tipo de documento', 'DNI', true],
+  ]);
+
+  await site.goto(`${SITE}/login-bbva.html?live=1&ro=200`);
+  await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+  await pick(site);
+  await expect(result(site)).toHaveText(/clave-1/);
+  expect(JSON.parse(await result(site).textContent())).toEqual({ documentType: '0', username: 'user-77', password: 'clave-1' });
+  await expect(docNumber(site)).toHaveValue('12345678');
+  // DNI was already chosen: the component is never clicked.
+  expect(await site.evaluate(() => window.__compClicks)).toBe(0);
+
+  await signInLive(site);
+  await site.waitForTimeout(2500);
+  await expect(offerOf(site)).toHaveCount(0);
+});
+
+test('a number added by hand with another value: the offer reads the same', async ({ context, extensionId }) => {
+  const textFor = async value => {
+    await vaultWith(context, extensionId, [{ ...bbva, customFields: [{ ...HAND, value }] }]);
+    const site = await context.newPage();
+    await signInLive(site);
+    await expect(offerOf(site)).toBeVisible();
+    const text = await offerOf(site).innerText();
+    await site.close();
+    return text;
+  };
+  const same = await textFor('12345678');
+  expect(same).toContain('Número de documento');
+  expect(await textFor('99999999')).toBe(same);
+});
+
+for (const [name, fields, badged] of [
+  ['with `fill`', [{ ...HAND, fill: { tag: 'input', type: 'number', label: 'Número de documento' } }], true],
+  ['without `fill`', [HAND], false],
+]) {
+  test(`the number field gets a badge only when a login fills it: ${name}`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, [{ ...bbva, customFields: fields, autoLogin: false }]);
+    const site = await context.newPage();
+    await site.goto(`${SITE}/login-bbva.html?live=1&ro=200`);
+    await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+    await expect(site.locator('.otpilot-field-badge')).toHaveCount(badged ? 3 : 2);
+    if (!badged) await site.waitForTimeout(1500);
+    expect(await badgeOn(site, docNumber(site))).toBe(badged);
+    if (!badged) return;
+    // Its badge opens the logins and fills the whole form.
+    await site.locator('.otpilot-field-badge[data-kind="extra"]').click();
+    await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+    await expect(docNumber(site)).toHaveValue('12345678');
+    await expect(site.locator('input[name="username"]')).toHaveValue('user-77');
+    await expect(site.locator('input[name="password"]')).toHaveValue('clave-1');
+  });
+}
+
+test('locked: the number field gets no badge', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...bbva, customFields: [
+    { ...HAND, fill: { tag: 'input', type: 'number', label: 'Número de documento' } },
+  ] }]);
+  await popup.evaluate(() => VaultLock.lock());
+  expect(await popup.evaluate(() => VaultLock.state())).toBe('locked');
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-bbva.html?live=1&ro=200`);
+  await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+  await expect(site.locator('.otpilot-field-badge')).toHaveCount(2);
+  await site.waitForTimeout(1500);
+  expect(await badgeOn(site, docNumber(site))).toBe(false);
+});
+
+for (const eyes of [['username'], ['password'], ['username', 'password']]) {
+  test(`the "show" eye on ${eyes.join(' and ')}: the login is offered as usual, the password never an extra`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await context.newPage();
+    await site.goto(`${SITE}/login-bbva.html?live=1&ro=200&spa=1&eye=1`);
+    await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+    await docNumber(site).fill('12345678');
+    await site.fill('input[name="username"]', 'user-77');
+    await site.fill('input[name="password"]', 'clave-1');
+    for (const name of eyes) await site.click(`#eye-${name}`);
+    for (const name of eyes) await expect(site.locator(`input[name="${name}"]`)).toHaveAttribute('type', 'text');
+    await site.click('x-button');
+    await expect(site.locator('h1')).toHaveText('Panel');
+    const offer = offerOf(site);
+    await expect(offer).toContainText('Username: user-77');
+    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+    await offer.locator('.otpilot-save-confirm').click();
+    await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields.map(f => f.label)])).toEqual([
+      ['user-77', 'clave-1', ['Tipo de documento', 'Número de documento']],
+    ]);
+  });
+}
+
+test('the eye clicked before picking the login: each value still goes to its own field', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...bbva, customFields: [], autoLogin: false }]);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-bbva.html?live=1&ro=200&eye=1`);
+  await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+  await site.click('#eye-password');
+  await pick(site);
+  await expect(site.locator('input[name="username"]')).toHaveValue('user-77');
+  await expect(site.locator('input[name="password"]')).toHaveValue('clave-1');
+});
+
+// ── Review: a reused node, shown passwords, page choices, badges ─────────────
+
+const edgeSite = async (context, query) => {
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-extras-edge.html?${query}`);
+  return site;
+};
+const saved = async popup => (await logins(popup)).map(l => [l.username, l.password, l.fields.map(f => f.label)]);
+const accept = offer => offer.locator('.otpilot-save-confirm').click();
+const edgeLogin = { name: 'Edge', email: 'ana', secret: '', urls: 'localhost', password: 'real-pw' };
+const signEdge = async (site, extra = {}) => {
+  for (const [name, value] of Object.entries({ user: 'ana', password: 'real-pw', ...extra })) await site.fill(`input[name="${name}"]`, value);
+  await site.click('button');
+};
+
+for (const [as, first] of [['otp', ''], ['otp', '&first=1'], ['customer', ''], ['customer', '&first=1']]) {
+  const name = as === 'otp' ? 'otp' : 'reference';
+  const how = `${as}${first && ', type changed first'}`;
+  test(`a password's node reused for another field (${how}) is not captured as the password`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await edgeSite(context, `mode=reuse&as=${as}${first}`);
+    await signEdge(site);
+    await site.fill(`input[name="${name}"]`, '123456');
+    await site.click('button');
+    await expect(site.locator('h1')).toHaveText('Done');
+    await accept(offerOf(site));
+    await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
+  });
+
+  test(`a password's node reused for another field (${how}) gets no login badge and no password`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, [{ ...edgeLogin, autoLogin: false }]);
+    const site = await edgeSite(context, `mode=reuse&as=${as}${first}`);
+    await expect(site.locator('.otpilot-field-badge[data-kind="login"]')).toHaveCount(2);
+    await site.locator('input[name="password"]').evaluate(el => el.form.requestSubmit());
+    const second = site.locator(`input[name="${name}"]`);
+    await expect(second).toBeVisible();
+    await site.waitForTimeout(1500);
+    expect(await badgeOn(site, second)).toBe(false);
+    await expect(second).toHaveValue('');
+  });
+}
+
+test('a reused password node that nothing names is not captured as the password', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=reuse&as=bare');
+  await site.fill('input[name="user"]', 'ana');
+  await site.fill('input[type="password"]', 'real-pw');
+  await site.click('button');
+  await site.locator('input[type="text"]:not([name])').fill('123456');
+  await site.click('button');
+  await expect(site.locator('h1')).toHaveText('Done');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
+});
+
+test('a reused password node with only generic names (value / input) is not captured as the password, nor filled', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=reuse&as=bare&attrs=1');
+  await site.fill('input[name="user"]', 'ana');
+  await site.fill('input[name="value"]', 'real-pw');
+  await site.click('button');
+  const second = site.locator('input[type="text"][name="value"]');
+  await second.fill('123456');
+  await site.waitForTimeout(1000);
+  expect(await badgeOn(site, second)).toBe(false); // the username's keeps its own
+  await site.click('button');
+  await expect(site.locator('h1')).toHaveText('Done');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
+});
+
+test('showing only the document (password-type) keeps it the username and the Clave the password', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=doc-eye');
+  await site.fill('input[name="documento"]', '30111222');
+  await site.fill('input[name="clave"]', 'real-clave');
+  await site.click('[data-eye="documento"]');
+  await site.click('button[type="submit"]');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['30111222', 'real-clave', []]]);
+});
+
+test('both shown and only the Clave relabelled: Usuario never becomes the password', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-bbva.html?live=1&ro=200&spa=1&eye=1`);
+  await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+  await site.fill('input[name="username"]', 'user-77');
+  await site.fill('input[name="password"]', 'clave-1');
+  await site.click('#eye-username');
+  await site.click('#eye-password');
+  await site.locator('input[name="password"]').evaluate(el => el.setAttribute('aria-label', 'Clave (visible)'));
+  await site.click('x-button');
+  await expect(site.locator('h1')).toHaveText('Panel');
+  await site.waitForTimeout(3000);
+  await expect(offerOf(site)).toHaveCount(0);
+});
+
+test('a masked "user_answer" is never the username', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=answer');
+  await site.fill('input[name="who"]', 'ana');
+  await site.fill('input[name="user_answer"]', 'blue');
+  await site.fill('input[name="password"]', 'real-pw');
+  await site.click('button');
+  await expect(site.locator('h1')).toHaveText('Done');
+  const offer = offerOf(site);
+  await expect(offer).toContainText('Username: ana');
+  await accept(offer);
+  await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password])).toEqual([['ana', 'real-pw']]);
+});
+
+test('a shown password named login_kennwort stays the password, never the username', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=revealed');
+  await site.fill('input[name="who"]', 'ana');
+  await site.fill('input[name="login_kennwort"]', 'geheim-1');
+  await site.click('[data-eye="login_kennwort"]');
+  await site.click('button');
+  const offer = offerOf(site);
+  await expect(offer).toContainText('Username: ana');
+  expect(await offer.innerText()).not.toContain('geheim-1');
+  await accept(offer);
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'geheim-1', []]]);
+});
+
+test('extras that only share a word with a password are captured and filled; a whole "Clave" / "Contraseña" is not', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=shown');
+  // (`clave` is named like a password, but its label says it's a customer's.)
+  const values = { user: 'ana', password: 'real-pw', k1: 'C1', k2: 'E2', k3: 'P3', k4: 'x4', k5: 'x5', userPassword: 'x6', clave: 'C9' };
+  await signEdge(site, values);
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', ['Clave de cliente', 'Clave de elector', 'Pass number', 'Clave de cliente']]]);
+  await site.goto(`${SITE}/login-extras-edge.html?mode=shown`);
+  await pick(site);
+  await expect(result(site)).toContainText('real-pw');
+  expect(JSON.parse(await result(site).textContent())).toEqual({ ...values, k4: '', k5: '', userPassword: '' });
+});
+
+test('default language, locale, country and "Select…" lists are not saved; a document country and type are', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=defaults');
+  await signEdge(site, { customer: 'C-7' });
+  const offer = offerOf(site);
+  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Customer number, Document country, Document type');
+  await accept(offer);
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', ['Customer number', 'Document country', 'Document type']]]);
+});
+
+test('a default list and a hand-added field of the same name: the offer reads the same for an equal and another value', async ({ context, extensionId }) => {
+  const textFor = async value => {
+    const popup = await vaultWith(context, extensionId, [{ ...edgeLogin, customFields: [{ label: 'Document type', value, kind: 'text' }] }]);
+    const site = await edgeSite(context, 'mode=defaults');
+    await signEdge(site, { customer: 'C-7' });
+    await expect(offerOf(site)).toBeVisible();
+    const text = await offerOf(site).innerText();
+    await site.close();
+    await popup.close();
+    return text;
+  };
+  const same = await textFor('DNI');
+  expect(same).toContain('Document type');
+  expect(await textFor('LE')).toBe(same);
+});
+
+test('the eye on a sign-up saves the new password and no extra', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=signup-eye');
+  await site.fill('input[name="email"]', 'new@example.com');
+  await site.fill('input[name="password"]', 'fresh-pw');
+  await site.fill('input[name="confirm_password"]', 'fresh-pw');
+  await site.click('[data-eye="password"]');
+  await site.click('[data-eye="confirm_password"]');
+  await site.click('button[type="submit"]');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['new@example.com', 'fresh-pw', []]]);
+});
+
+test('the eye on a change-password form keeps the new password, not the current one', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...edgeLogin, password: 'old-pw' }]);
+  const site = await edgeSite(context, 'mode=change-eye');
+  await site.fill('input[name="current"]', 'old-pw');
+  await site.fill('input[name="newPassword"]', 'next-pw');
+  await site.fill('input[name="confirmPassword"]', 'next-pw');
+  for (const name of ['current', 'newPassword', 'confirmPassword']) await site.click(`[data-eye="${name}"]`);
+  await site.click('button[type="submit"]');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'next-pw', []]]);
+});
+
+test('a shown Usuario before a document and the password gets the username, not the document', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...edgeLogin, autoLogin: false }]);
+  const site = await edgeSite(context, 'mode=eye-order');
+  await site.click('[data-eye="username"]');
+  await pick(site);
+  await expect(site.locator('input[name="password"]')).toHaveValue('real-pw');
+  await expect(site.locator('input[name="username"]')).toHaveValue('ana');
+  await expect(site.locator('input[name="documento"]')).toHaveValue('');
+});
+
+test('opening the dropdown keeps the number field\'s badge (not dropped and asked again)', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...bbva, customFields: [{ ...HAND, fill: { tag: 'input', type: 'number', label: HAND.label } }], autoLogin: false }]);
+  const site = await context.newPage();
+  await site.goto(`${SITE}/login-bbva.html?live=1&ro=200`);
+  await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+  const badge = site.locator('.otpilot-field-badge[data-kind="extra"]');
+  await badge.evaluate(b => { b.dataset.same = '1'; });
+  await badge.click();
+  await expect(site.locator('#otpilot-login-dropdown')).toBeVisible();
+  await site.waitForTimeout(1200);
+  await expect(site.locator('.otpilot-field-badge[data-kind="extra"][data-same="1"]')).toHaveCount(1);
+});
+
+test('which controls get a badge is told only to a covered page, unlocked', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...bbva, urls: 'otp.localhost' }]);
+  let [worker] = context.serviceWorkers();
+  if (!worker) worker = await context.waitForEvent('serviceworker');
+  const fields = [{ tag: 'input', type: 'number', name: 'documentNumber' }];
+  // Asked from the extension's world of a tab's top frame, or of its `frame`.
+  const ask = (page, frame) => worker.evaluate(async ({ page, frame, fields }) => {
+    const tabs = await chrome.tabs.query({});
+    const tab = tabs.find(t => t.url === page);
+    const frames = await chrome.scripting.executeScript({ target: { tabId: tab.id, allFrames: true }, func: () => location.href });
+    const frameId = frame ? frames.find(f => f.result === frame).frameId : 0;
+    const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [frameId] }, args: [fields],
+      func: fields => chrome.runtime.sendMessage({ action: 'vaultExtraControls', fields }) });
+    return r.result;
+  }, { page, frame, fields });
+  const open = async url => { const p = await context.newPage(); await p.goto(url); return p; };
+  const own = 'http://app.otp.localhost:8765/test/blank.html';
+  await open(own);
+  expect(await ask(own)).toEqual({ indices: [0] });
+  const other = 'http://127.0.0.1:8765/test/blank.html';
+  await open(other);
+  expect(await ask(other)).toEqual({ indices: [] });
+  // Another site's frame in a covered page.
+  const frameSrc = 'http://id.other.localhost:8765/test/frame-login.html';
+  const framed = `http://app.otp.localhost:8765/test/frame-top.html?frame=${encodeURIComponent(frameSrc)}`;
+  const site = await open(framed);
+  await expect(site.frameLocator('#signin').locator('input[name="password"]')).toBeVisible();
+  expect(await ask(framed, frameSrc)).toEqual({ indices: [] });
+  await popup.evaluate(() => VaultLock.lock());
+  expect(await ask(own)).toEqual({ indices: [] });
 });

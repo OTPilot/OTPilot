@@ -311,18 +311,33 @@ async function sharedLogin(id) {
   return null;
 }
 
+// The logins an unlocked vault offers this page: with a password, or a
+// username alone (a 2FA-only login: its username is filled, the code then by
+// the OTP auto-fill).
+async function coveringLogins(ctx) {
+  const { items } = await VaultStore.readAll(await VaultKeys.getKey());
+  return [...items, ...(await sharedLogins())]
+    .filter(i => i.type === 'login' && (Vault.getValue(i, 'password') || Vault.getValue(i, 'username').trim())
+      && coversAll(i.urls, ctx));
+}
+
+// Which of the page's empty extra controls (`fields`, descriptors) a login
+// of the site fills, for their badge: positions only, never a value, and
+// nothing while locked.
+async function extraControls(sender, fields) {
+  const ctx = formSender(sender);
+  if (!ctx || (await VaultLock.state()) !== 'unlocked') return { indices: [] };
+  const logins = await coveringLogins(ctx);
+  return { indices: [...new Set(logins.flatMap(i => matchExtras(i, fields).map(x => x.index)))] };
+}
+
 async function loginsForPage(sender) {
   const ctx = formSender(sender);
   const host = ctx?.host;
   const state = await VaultLock.state();
   if (!host || state === 'setup') return { state, logins: [] };
   if (state === 'unlocked') {
-    const { items } = await VaultStore.readAll(await VaultKeys.getKey());
-    // With a password, or a username alone (a 2FA-only login: its username
-    // is filled, the code then by the OTP auto-fill).
-    const logins = [...items, ...(await sharedLogins())]
-      .filter(i => i.type === 'login' && (Vault.getValue(i, 'password') || Vault.getValue(i, 'username').trim())
-        && coversAll(i.urls, ctx))
+    const logins = (await coveringLogins(ctx))
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
       .map(i => ({
         id: i.id, name: i.title || host, username: Vault.getValue(i, 'username'),
@@ -411,9 +426,24 @@ const controlKey = d => {
 // more than 8 the user changed) is none; an invalid entry is dropped; one
 // per control. The kind follows the control: a typed value is hidden, a
 // picked option (its text) is text. `atDefault`: a select left on its
-// default option — never a new field, only a saved one's value (it goes
-// back to the default, applyExtras).
+// default option — on its own never a new field, only a saved one's value
+// (it goes back to the default, applyExtras).
 const changedExtras = list => list.filter(e => !e?.atDefault);
+// A list's choice that says how the page is shown, not who signs in: a
+// language / locale, a country (a document's is the sign-in's). Left on its
+// default it's never saved as a new field.
+const LANGUAGE_CHOICE = /language|idioma|lingua|locale|sprache|langue|(?:^|[^a-z])lang(?:[^a-z]|$)/i;
+const LANGUAGE_CAMEL = /[a-z]Lang(?![a-z])/;
+const COUNTRY_CHOICE = /country|(?:^|[^a-z])(?:pa[ií]s|pays)(?:[^a-z]|$)|[a-z]Pais(?![a-z])/i;
+const DOCUMENT_WORD = /doc|passport|pasaporte|dni|issu|emisor|emisi|expedi/i;
+function isPageChoice({ label, fill }) {
+  const hints = `${label} ${fill.name || ''} ${fill.id || ''} ${fill.label || ''} ${fill.ac || ''}`;
+  return LANGUAGE_CHOICE.test(hints) || LANGUAGE_CAMEL.test(hints)
+    || (COUNTRY_CHOICE.test(hints) && !DOCUMENT_WORD.test(hints));
+}
+// What a new login keeps: the defaults too, along with a field the user
+// changed; defaults alone are nothing.
+const newLoginExtras = list => (changedExtras(list).length ? list.filter(e => !e.atDefault || !isPageChoice(e)) : []);
 function cleanExtras(list, ...exclude) {
   if (!Array.isArray(list) || list.length > FILL_FIELDS_MAX || changedExtras(list).length > EXTRAS_MAX) return [];
   const out = [], seen = new Set();
@@ -454,9 +484,11 @@ function mergeExtras(older = [], newer = []) {
 //   value gets the `fill` (it fills from then on — a change, so the offer
 //   asks); otherwise the extra is a new field beside it;
 // - the ones the page didn't send stay;
-// - a select on its default option (`atDefault`) only updates the field
-//   saved from that control (the user switched back to the default); it
-//   never adds a field or touches a hand-made one.
+// - a select on its default option (`atDefault`) updates the field saved
+//   from that control (the user switched back to the default). Without one
+//   it's treated like any extra only when this capture also adds a field or
+//   gives one its `fill` (BBVA's "DNI" along with the number); on its own it
+//   never adds or touches anything.
 // `changed` holds the page's own labels, in every case: the offer (page DOM)
 // must read the same whether a value the page sent equals a hand-added
 // field's or not, so a page can't guess a stored value from it.
@@ -464,10 +496,14 @@ function applyExtras(item, extras = []) {
   const stored = (item.fields || []).filter(f => f.custom);
   const fields = VaultAccounts.customFieldsOf(item);
   const used = new Set(), changed = [];
+  const adds = extras.some(e => !e.atDefault && !stored.some(f => {
+    const d = VaultAccounts.fillDesc(f.fill);
+    return d && sameControl(d, e.fill);
+  }));
   for (const e of extras) {
     const free = stored.filter(f => !used.has(f.id));
     const saved = free.find(f => { const d = VaultAccounts.fillDesc(f.fill); return d && sameControl(d, e.fill); });
-    if (e.atDefault && !saved) continue;
+    if (e.atDefault && !saved && (!adds || isPageChoice(e))) continue;
     const same = !saved && free.find(f => !VaultAccounts.fillDesc(f.fill) && EXTRA_FILL_KINDS.includes(f.kind || 'text')
       && normLabel(f.label) && normLabel(f.label) === normLabel(e.label) && f.value === e.value);
     if (saved) {
@@ -1166,7 +1202,7 @@ async function pendingLoginOffer(sender) {
   // The extra fields it saves: their labels only, never a value; the
   // security questions: how many (new or changed).
   const applied = plan.kind === 'update' ? applyCaptured(plan.item, pending) : null;
-  const extras = applied ? applied.extras : changedExtras(pending.extras || []).map(e => e.label);
+  const extras = applied ? applied.extras : newLoginExtras(pending.extras || []).map(e => e.label);
   const questions = applied ? applied.questions.length : (pending.questions || []).length;
   // Suggest a name from the page title: used for new logins (kind='new') and
   // for 'Save as new' from an update offer.
@@ -1220,7 +1256,7 @@ async function resolvePendingLogin(sender, id, choice, target, loginName) {
       const urls = [pending.url || pending.host];
       for (const h of [pending.top, pending.host]) if (h && !Vault.loginCoversHost(urls, h)) urls.push(h);
       const customFields = [
-        ...changedExtras(pending.extras || []).map(({ label, value, kind, fill }) => ({ label, value, kind, fill })),
+        ...newLoginExtras(pending.extras || []).map(({ label, value, kind, fill }) => ({ label, value, kind, fill })),
         ...applyQuestions([], pending.questions || []).customFields,
       ];
       // The name typed in the offer (loginName), or the suggested name, or host-derived.
@@ -1762,6 +1798,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   if (msg.action === 'vaultLoginsForPage') {
     loginsForPage(_sender).then(sendResponse).catch(() => sendResponse({ state: 'locked', logins: [] }));
+    return true;
+  }
+
+  if (msg.action === 'vaultExtraControls') {
+    extraControls(_sender, msg.fields).then(sendResponse).catch(() => sendResponse({ indices: [] }));
     return true;
   }
 

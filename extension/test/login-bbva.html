@@ -34,7 +34,9 @@
        &items=malformed | dup | many | big (its `items` attribute is broken
        JSON, has duplicate keys and labels, 101 items, or over 20 kB; the
        component still lists DNI, LC, LE, PASAPORTE). Clicks on the component
-       are counted in window.__compClicks. -->
+       are counted in window.__compClicks. ?eye=1: Usuario and Clave get the
+       page's "show" eye (#eye-username, #eye-password), which turns the field
+       into type=text and back. -->
   <h1>Acceso</h1>
   <form name="login">
     <x-select name="documentType" label="Tipo de documento">
@@ -220,6 +222,19 @@
   customElements.define('x-select-items', XSelectItems);
   customElements.define('x-input', XInput);
   customElements.define('x-button', XButton);
+
+  if (params.get('eye')) {
+    for (const name of ['username', 'password']) {
+      const el = form.elements[name];
+      const eye = document.createElement('span');
+      eye.id = `eye-${name}`;
+      eye.setAttribute('role', 'button');
+      eye.setAttribute('aria-label', 'Mostrar');
+      eye.textContent = '👁';
+      eye.addEventListener('click', () => { el.type = el.type === 'password' ? 'text' : 'password'; });
+      el.parentElement.after(eye);
+    }
+  }
 
   if (params.get('clearOnType')) {
     form.elements.documentType.addEventListener('change', () => { form.elements.documentNumber.value = ''; });
