@@ -1112,6 +1112,19 @@ for (const [as, first] of [['otp', ''], ['otp', '&first=1'], ['customer', ''], [
   });
 }
 
+test('a reused password node that nothing names is not captured as the password', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=reuse&as=bare');
+  await site.fill('input[name="user"]', 'ana');
+  await site.fill('input[type="password"]', 'real-pw');
+  await site.click('button');
+  await site.locator('input[type="text"]:not([name])').fill('123456');
+  await site.click('button');
+  await expect(site.locator('h1')).toHaveText('Done');
+  await accept(offerOf(site));
+  await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
+});
+
 test('a shown password named login_kennwort stays the password, never the username', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   const site = await edgeSite(context, 'mode=revealed');

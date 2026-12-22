@@ -91,6 +91,7 @@
     el.getAttribute('aria-label') || '', el.getAttribute('placeholder') || '', labelTextOf(el),
     (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
       .map(id => (document.getElementById(id)?.textContent || '').trim()).join(' ')]);
+  const UNNAMED = JSON.stringify(['', '', '', '', '', '', '']);
   const notePasswords = () => {
     for (const el of document.querySelectorAll('input[type="password"]')) _asPassword.set(el, identityOf(el));
   };
@@ -103,7 +104,9 @@
   });
   const wasPassword = el => {
     if (passwordObserver.takeRecords().length) notePasswords();
-    return _asPassword.get(el) === identityOf(el);
+    // Nothing names it: the same node can't be told from a reused one.
+    const identity = identityOf(el);
+    return identity !== UNNAMED && _asPassword.get(el) === identity;
   };
   const isCodeField = el => autocompleteOf(el).includes('one-time-code')
     || NOT_EXTRA.test(`${el.name} ${generatedId(el.id) ? '' : el.id} ${el.getAttribute('aria-label') || ''} ${el.getAttribute('placeholder') || ''} ${labelTextOf(el)} ${autocompleteOf(el)}`);
