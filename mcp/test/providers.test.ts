@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Page, type Route } from 'playwright-core'
-import { browserLogin, fillHooks, methodsWait, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
+import { browserLogin, fillHooks, keepProviderOwn, methodsWait, onProviderExportDomain, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
 import { generateTOTP, Vault, type VaultItem } from '../src/extension.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
@@ -79,6 +79,21 @@ describe('provider hosts', () => {
     }
     expect(Vault.mixedProviders(['accounts.google.com', 'google.co.uk'])).toEqual([])
     expect(Vault.mixedProviders(['app.example', 'google.com.ar']).map(m => m.provider)).toEqual(['google'])
+  })
+
+  it('a direct sign-in exports only the provider\'s explicitly listed own domains, never a google.* pattern match', () => {
+    for (const h of ['google.com', 'myaccount.google.com', '.google.com']) expect(onProviderExportDomain(h, 'google'), h).toBe(true)
+    for (const h of ['google.com.zz', 'www.google.co.zz', 'google.de', 'notgoogle.com', 'google.com.evil.example', 'github.com']) expect(onProviderExportDomain(h, 'google'), h).toBe(false)
+    expect(onProviderExportDomain('gist.github.com', 'github')).toBe(true)
+    // Both still match Google's broad pattern, which only restricts.
+    expect(providerDomainAt('https://www.google.com.zz/')).toBe('google')
+    const cookie = (name: string, domain: string) => ({ name, value: '1', domain, path: '/', expires: -1, httpOnly: false, secure: true, sameSite: 'Lax' })
+    const kept = keepProviderOwn({
+      cookies: [cookie('SID', '.google.com'), cookie('MA', 'myaccount.google.com'), cookie('zz', '.google.com.zz'), cookie('co', 'www.google.co.zz'), cookie('gh', 'github.com')],
+      origins: [{ origin: 'https://myaccount.google.com', localStorage: [] }, { origin: 'https://www.google.com.zz', localStorage: [] }, { origin: 'https://www.google.co.zz', localStorage: [] }, { origin: 'http://myaccount.google.com', localStorage: [] }],
+    }, 'google')
+    expect(kept.cookies.map(c => c.name)).toEqual(['SID', 'MA'])
+    expect(kept.origins.map(o => o.origin)).toEqual(['https://myaccount.google.com'])
   })
 
   it('the extension tells a mixed login from a look-alike', () => {

@@ -88,11 +88,13 @@ async function firstEditable(all: Locator): Promise<Locator | null> {
  * - a control next to it signs in ("Sign in", "Anmelden", "Iniciar sesión"…):
  *   a sign-in, even beside "Create account" (a combined form);
  * - its form's action / id / name says sign up, register, join, newsletter…,
- *   or the form holds a new-password field: a sign-up;
+ *   the form holds a new-password field, or the page is a sign-up page: a
+ *   sign-up (a generic "Next" never undoes it);
  * - a control moves on ("Next", "Continue", "Verify"… — Google's identifier
- *   step beside "Create account"): a sign-in step;
+ *   step beside "Create account") and doesn't also sign up ("Continue to
+ *   subscribe"): a sign-in step;
  * - otherwise a control that says sign up, create account, join, get
- *   started, subscribe…, or a sign-up page: a sign-up.
+ *   started, subscribe…: a sign-up.
  * A 2FA code field is never one. Fails closed: a field that can't be read
  * (gone, another document) is skipped.
  */
@@ -123,9 +125,11 @@ async function registers(field: Locator): Promise<boolean> {
       if (new RegExp(formSrc, 'i').test(`${action} ${el.form.id} ${el.form.getAttribute('name') || ''}`)) return true
     }
     if (scope && [...scope.querySelectorAll('input[autocomplete~="new-password" i]')].some(shown)) return true
-    if (labels.some(l => movesOn.test(l))) return false
-    if (labels.some(l => up.test(l))) return true
-    return new RegExp(pathSrc, 'i').test(location.pathname)
+    // A sign-up page says so by its address: a generic "Next" doesn't undo it.
+    if (new RegExp(pathSrc, 'i').test(location.pathname)) return true
+    // Moving on only when the control doesn't also sign up ("Continue to subscribe").
+    if (labels.some(l => movesOn.test(l) && !up.test(l))) return false
+    return labels.some(l => up.test(l))
   }, [SIGN_UP_LABEL.source, SIGN_IN_LABEL.source, MOVES_ON_LABEL.source, SIGN_UP_FORM.source, SIGN_UP_PATH.source] as const, { timeout: 2000 }).catch(() => true)
 }
 
@@ -709,6 +713,27 @@ export function ownProviderOf(urls: string[]): SsoProvider | null {
   return SSO_PROVIDERS[p as SsoProvider].hosts.some(h => Vault.loginCoversHost(list, h)) ? p as SsoProvider : null
 }
 
+/**
+ * The provider's own domains a direct sign-in may END on and export from: an
+ * explicit list, never a pattern. providerDomainAt's `google.*` (any one- or
+ * two-label ending: google.com.zz too) only restricts (mixed logins, nothing
+ * filled); it never authorizes a session.
+ */
+export const PROVIDER_EXPORT_DOMAINS: Record<SsoProvider, readonly string[]> = { google: ['google.com'], github: ['github.com'] }
+/** Whether `host` is one of `p`'s explicitly listed own domains, or a subdomain of one at a dot. */
+export const onProviderExportDomain = (host: string, p: SsoProvider) => {
+  const h = host.replace(/^\./, '').toLowerCase()
+  return PROVIDER_EXPORT_DOMAINS[p].some(d => h === d || h.endsWith(`.${d}`))
+}
+
+/** A direct provider sign-in's export: only the cookies and origins on `p`'s explicitly listed own domains. */
+export function keepProviderOwn(state: StorageState, p: SsoProvider): StorageState {
+  return {
+    cookies: state.cookies.filter(c => onProviderExportDomain(c.domain, p)),
+    origins: state.origins.filter(o => { try { const u = new URL(o.origin); return u.protocol === 'https:' && onProviderExportDomain(u.hostname, p) } catch { return false } }),
+  }
+}
+
 /** A login holding both a site and a provider's sign-in reached the provider: what the user does. */
 export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
@@ -934,7 +959,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   const onOwnDomain = (url: string) => {
     try {
       const u = new URL(url)
-      return direct && u.protocol === 'https:' && !u.username && !u.password && providerDomainAt(url) === ownProvider
+      return direct && u.protocol === 'https:' && !u.username && !u.password && onProviderExportDomain(u.hostname, ownProvider!)
     } catch { return false }
   }
   const namesEnd = (url: string) => {
@@ -1623,7 +1648,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // a remaining credential/verification prompt or a sign-in error.
     const confirmedApp = async () => {
       const url = page.url()
-      if (!prompt || !covers(url) || ssoCovers(url) ||
+      if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) ||
           (prompt.hadSignOut && new URL(prompt.url).origin === new URL(url).origin)) return false
       return await showsSignOut(page) && !(await manualStep(page))
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
@@ -1652,8 +1677,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           continue
         }
         if (intervention) {
+          // The direct provider sign-in's end (myaccount.google.com) is waited
+          // on like the login's own pages: nothing is filled there (accountAt
+          // stays null), it can only be confirmed as signed in.
           const at = accountAt(page.url())
-          if (!at) break
+          if (!at && !directEnd(page.url())) break
           const current = await manualStep(page)
           if (current && current !== intervention) {
             appUntil = 0
@@ -1662,7 +1690,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           } else if (!current) {
             const url = page.url()
             const changed = !!prompt && url !== prompt.url
-            const appLanding = changed && covers(url) && !ssoCovers(url)
+            const appLanding = changed && (covers(url) || directEnd(url)) && !ssoCovers(url)
             if (appLanding) {
               appUntil ||= Date.now() + Math.min(APP_CONFIRM_MS, humanLeft())
               if (Date.now() >= appUntil) break
@@ -1842,15 +1870,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // provider's cookies and storage go out (never a third party's or another
     // provider's).
     const directSession = (state: StorageState) => {
-      const own = SSO_PROVIDERS[ownProvider!]
-      const ownHost = (h: string) => own.cookies.test(h.replace(/^\./, '').toLowerCase())
       const p = sessionPolicy(state, coveredHosts, new Set([...visitedHosts, ...providerHosts]), new Set([...visitedOrigins, ...providerOrigins]),
         startHost, finalHost, h => coversHost(h) || onOwnDomain(`https://${h}/`))
       if (p.refused) return p
-      return { ...p, state: {
-        cookies: p.state.cookies.filter(c => ownHost(c.domain)),
-        origins: p.state.origins.filter(o => { try { return ownHost(new URL(o.origin).hostname) } catch { return false } }),
-      } }
+      // The same explicit list that allowed ending there (never the provider's broad patterns).
+      return { ...p, state: keepProviderOwn(p.state, ownProvider!) }
     }
     const policy = endedDirect ? directSession(state as StorageState) : sessionPolicy(state as StorageState, coveredHosts, visitedHosts, visitedOrigins, startHost, finalHost, coversHost)
     if (policy.refused) {

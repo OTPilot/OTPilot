@@ -175,19 +175,25 @@ beforeAll(async () => {
     // GitHub's home page: a "Sign up for GitHub" email box (a registration
     // form) and, in the header, a "Sign in" link to the real sign-in page.
     if (url.pathname === '/gh-home') return html(`<header><a href="/gh-login">Sign in</a> <a href="/gh-join">Sign up</a></header>
-      <form method="post" action="/signup?source=home"><label for="user_email">Email address</label><input type="email" id="user_email" name="user_email" autocomplete="email"><button type="submit">Sign up for GitHub</button></form>
+      <form method="post" action="/gh-signup?source=home"><label for="user_email">Email address</label><input type="email" id="user_email" name="user_email" autocomplete="email"><button type="submit">Sign up for GitHub</button></form>
       <script>user_email.addEventListener('input', () => fetch('/gh-typed'))</script>`)
     // The same registration box, with no sign-in anywhere on the page (and its button only reads "Get started").
-    if (url.pathname === '/gh-only') return html(`<form method="post" action="/start"><input type="email" id="user_email" name="user_email"><button type="submit">Get started</button></form>
+    if (url.pathname === '/gh-only') return html(`<form method="post" action="/gh-start"><input type="email" id="user_email" name="user_email"><button type="submit">Get started</button></form>
       <script>user_email.addEventListener('input', () => fetch('/gh-typed'))</script>`)
     // A newsletter box on a page without any sign-in.
-    if (url.pathname === '/news') return html(`<form method="post" action="/newsletter"><input type="email" name="email" placeholder="you@example.com"><button>Subscribe</button></form>
+    if (url.pathname === '/news') return html(`<form method="post" action="/gh-newsletter"><input type="email" name="email" placeholder="you@example.com"><button>Subscribe</button></form>
       <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
     // Google's identifier step: "Create account" beside "Next"; a German sign-in: "Registrieren" beside "Anmelden".
     if (url.pathname === '/next-create') return html('<form method="post" action="/user"><input name="email" type="email" autocomplete="username"><button type="button">Create account</button><button>Next</button></form>')
     if (url.pathname === '/anmelden') return html('<form method="post" action="/user"><input name="email" type="email"><button type="button">Registrieren</button><button>Anmelden</button></form>')
     if (url.pathname === '/gh-typed') { ghTyped++; res.writeHead(204); return res.end() }
-    if (url.pathname === '/signup' || url.pathname === '/start' || url.pathname === '/newsletter') { ghSignupPosts++; return html('thanks') }
+    if (['/gh-signup', '/gh-start', '/gh-newsletter', '/gh-step', '/gh-continue'].includes(url.pathname) && req.method === 'POST') { ghSignupPosts++; return html('thanks') }
+    // A sign-up page (its address says so) whose only control is a generic "Next".
+    if (url.pathname === '/signup/start') return html(`<form method="post" action="/gh-step"><input type="email" name="email" autocomplete="username"><button>Next</button></form>
+      <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
+    // "Continue to subscribe": a control that moves on and subscribes.
+    if (url.pathname === '/gh-continue') return html(`<form method="post"><input type="email" name="email"><button>Continue to subscribe</button></form>
+      <script>document.querySelector('[name=email]').addEventListener('input', () => fetch('/gh-typed'))</script>`)
     if (url.pathname === '/gh-login' && req.method === 'GET') return html('<form method="post" action="/gh-login"><label for="login_field">Username or email address</label><input name="login" id="login_field" autocomplete="username"><input type="password" name="password"><input type="submit" value="Sign in"></form>')
     if (url.pathname === '/gh-login') return form.get('login') === 'octocat' && form.get('password') === 'hunter2-secret'
       ? html('<h1>Dashboard</h1><a href="/logout">Sign out</a>', { 'set-cookie': 'session=gh; Path=/' })
@@ -720,12 +726,16 @@ describe('browser_login', () => {
     expect(ghTyped).toBe(0)
     expect(ghSignupPosts).toBe(0)
     // No sign-in on the page at all: nothing typed, nothing sent, no sign-in form.
-    for (const path of ['gh-only', 'news']) {
+    for (const path of ['gh-only', 'news', 'signup/start', 'gh-continue']) {
       const none = await browserLogin(octocat, { url: `${base}${path}`, show: false })
       expect(none, path).toMatchObject({ status: 'needs_user', why: 'no_form' })
     }
     expect(ghTyped).toBe(0)
     expect(ghSignupPosts).toBe(0)
+    // The counters see a sign-up sent on purpose (so 0 above means nothing was sent).
+    expect((await fetch(`${base}gh-signup`, { method: 'POST' })).ok).toBe(true)
+    await fetch(`${base}gh-typed`)
+    expect(ghSignupPosts).toBe(1); expect(ghTyped).toBe(1)
     // A sign-in step whose form also offers to create an account is still a sign-in.
     for (const path of ['next-create', 'anmelden']) {
       const r2 = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: false })
@@ -1612,6 +1622,7 @@ describe('browser_login', () => {
     execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
     let target = ''
     let via: 'http' | 'script' = 'http'
+    let myaccountUrl = () => ''
     const posts: string[] = []
     const fixture = httpsServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (req, res) => {
       const url = new URL(req.url!, `https://${req.headers.host}`)
@@ -1627,6 +1638,8 @@ describe('browser_login', () => {
       }
       if (url.pathname.startsWith('/login')) return send('<form method="post"><input name="username" autocomplete="username"><input type="password" name="password"><button>Sign in</button></form>')
       if (url.pathname === '/px') return send('px', { 'set-cookie': 'track=1; Path=/; Secure; SameSite=None' })
+      // A page on the way that sets its own cookie and storage, then goes on to myaccount.google.com.
+      if (url.pathname === '/hop') return send(`<script>localStorage.setItem("zz", "1"); setTimeout(() => { location.href = ${JSON.stringify(myaccountUrl())} }, 300)</script>`, { 'set-cookie': 'zz=1; Path=/; Secure' })
       // The page the sign-in ends on: its own cookie and storage, and a third party's frame setting one.
       send(`<h1>Account</h1><a href="/logout">Sign out</a><iframe src="https://tracker.fixture.test:${(fixture.address() as { port: number }).port}/px"></iframe><script>localStorage.setItem("acct", "1")</script>`,
         { 'set-cookie': 'MA=1; Path=/; Secure' })
@@ -1635,13 +1648,14 @@ describe('browser_login', () => {
     const port = (fixture.address() as { port: number }).port
     const launch = chromium.launch.bind(chromium)
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
-      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.github.com 127.0.0.1'] })
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.google.com 127.0.0.1, MAP *.github.com 127.0.0.1, MAP *.zz 127.0.0.1'] })
       const newContext = browser.newContext.bind(browser)
       vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
       return browser
     })
     const googleStart = `https://accounts.google.com:${port}/login`
     const myaccount = `https://myaccount.google.com:${port}/home`
+    myaccountUrl = () => myaccount
     const google = (urls = [googleStart]) => loginItem({ title: 'Google', urls, totp: null, fields: [{ id: 'username', label: 'Username', value: 'me@gmail.com' }, { id: 'password', label: 'Password', value: 'google-pw' }] })
     try {
       for (const how of ['http', 'script'] as const) {
@@ -1674,6 +1688,20 @@ describe('browser_login', () => {
       expect(named).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(named.session).toBeUndefined()
       const inPath = await browserLogin(google(), { url: `${googleStart}/to/myaccount.google.com` })
       expect(inPath).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(inPath.session).toBeUndefined()
+      // Endings google.<pattern> allows but that aren't Google's own (google.com.zz, google.co.zz): no session.
+      for (const end of ['www.google.com.zz', 'www.google.co.zz']) {
+        target = `https://${end}:${port}/home`
+        const r = await browserLogin(google(), {})
+        expect(r, end).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(r.session, end).toBeUndefined()
+      }
+      // Through such a page on the way to myaccount.google.com: neither its cookie nor its storage goes out.
+      target = `https://www.google.com.zz:${port}/hop`
+      const hopped = await browserLogin(google(), {})
+      expect(hopped).toMatchObject({ status: 'signed_in', url: myaccount })
+      expect(hopped.session!.cookies.map(c => c.name)).not.toContain('zz')
+      expect(hopped.session!.cookies.every(c => /(^|\.)google\.com$/.test(c.domain))).toBe(true)
+      expect(hopped.session!.origins.map(o => o.origin)).toEqual([`https://myaccount.google.com:${port}`])
+      target = myaccount
       // Its own start address without the destination in it: delivered.
       expect(await browserLogin(google(), { url: `${googleStart}/again` })).toMatchObject({ status: 'signed_in', url: myaccount })
       // Google's login that signs in with another provider (its access allows "Sign in with GitHub") is an app's: no session.
