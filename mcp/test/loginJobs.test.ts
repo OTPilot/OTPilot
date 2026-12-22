@@ -61,6 +61,9 @@ type SetupOpts = {
   siteAtExport?: string
   /** What the label adds once the site is added (an extension that writes hasPassword republishing an older label). */
   labelAtExport?: object
+  /** The grant's scope / the item's title once the site is added (another access). */
+  scopeAtExport?: object
+  titleAtExport?: string
   revokedAtExport?: boolean
   expiredAtExport?: boolean
   /** The grant's expiry, as the check before saving lists it. */
@@ -108,7 +111,7 @@ async function setup(opts: SetupOpts = {}) {
     return out
   }
   const row = await grantRow(item, keys.publicKey, { revision: 7, scope: { kind: 'login', ...(opts.provider ? { sso: ['google'] } : {}) } })
-  const amended = opts.siteAtExport ? await grantRow({ ...item, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: row.scope, revision: 8, label: opts.labelAtExport }) : undefined
+  const amended = opts.siteAtExport ? await grantRow({ ...item, title: opts.titleAtExport ?? item.title, urls: [...item.urls, opts.siteAtExport] }, keys.publicKey, { scope: opts.scopeAtExport ?? row.scope, revision: 8, label: opts.labelAtExport }) : undefined
   const otherRow = await grantRow(other, keys.publicKey, { revision: 3 })
   const googleRow = opts.provider ? await grantRow(google, keys.publicKey, { revision: 11 }) : null
   const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
@@ -1061,6 +1064,18 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const c2 = u.call('check_browser_login', { login_id: id })
     await u.flush(); await vi.advanceTimersByTimeAsync(500)
     expect((await c2).structuredContent.reason).toBe('grant_changed')
+  })
+
+  it.each([
+    ['its scope', { scopeAtExport: { kind: '2fa' } }],
+    ['its identity', { titleAtExport: 'Another account' }],
+  ] as const)('hasPassword appearing together with a change of %s is another access: grant_changed, no file', async (_, change) => {
+    const t = await setup({ siteAtExport: destination, labelAtExport: { hasPassword: true }, ...change, extra: siteApi({ status: () => ({ body: { status: 'allowed', site_revision: 8 } }) }) })
+    const login_id = (await redirected(t, { reason: 'Read it' })).structuredContent.login_id
+    const check = t.call('check_browser_login', { login_id })
+    await t.flush(); await vi.advanceTimersByTimeAsync(500)
+    expect((await check).structuredContent.reason).toBe('grant_changed')
+    expect(t.files()).toEqual([])
   })
 
   it('an agent that never explains the new site frees the slot after 90 s without checks', async () => {

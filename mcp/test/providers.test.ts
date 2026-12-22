@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Page, type Route } from 'playwright-core'
-import { browserLogin, fillHooks, keepProviderOwn, methodsWait, onProviderExportDomain, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
+import { browserLogin, fillHooks, keepProviderOwn, ownProviderOf, methodsWait, onProviderExportDomain, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
 import { generateTOTP, Vault, type VaultItem } from '../src/extension.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
@@ -79,6 +79,14 @@ describe('provider hosts', () => {
     }
     expect(Vault.mixedProviders(['accounts.google.com', 'google.co.uk'])).toEqual([])
     expect(Vault.mixedProviders(['app.example', 'google.com.ar']).map(m => m.provider)).toEqual(['google'])
+  })
+
+  it('a provider\'s own login is one whose sites are all on its explicit domains (never a google.* look-alike)', () => {
+    expect(ownProviderOf(['accounts.google.com'])).toBe('google')
+    expect(ownProviderOf(['accounts.google.com', 'myaccount.google.com'])).toBe('google')
+    expect(ownProviderOf(['*.github.com'])).toBe('github')
+    for (const urls of [['accounts.google.com', 'google.com.zz'], ['accounts.google.com', 'google.co.zz'], ['accounts.google.com', 'app.example'], ['mail.google.com']])
+      expect(ownProviderOf(urls), urls.join(' ')).toBeNull()
   })
 
   it('a direct sign-in exports only the provider\'s explicitly listed own domains, never a google.* pattern match', () => {

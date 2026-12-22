@@ -136,15 +136,24 @@ function decideInPage(el: Element, [args, mark]: readonly [typeof DECIDE_ARGS, b
   if (!(el instanceof HTMLInputElement)) return { fill: true, click: false }
   const shown = (x: Element) => (x as HTMLElement).getClientRects().length > 0 && getComputedStyle(x).visibility !== 'hidden'
   const ac = (el.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
+  const acOf = (x: Element) => (x.getAttribute('autocomplete') || '').toLowerCase().split(/\s+/)
   const NATIVE = 'button:not([type]), button[type="submit" i], input[type="submit" i], input[type="image" i]'
   const CONTROLS = 'button, input[type="submit" i], input[type="button" i], input[type="image" i], [role="button"]'
-  const label = (b: Element) => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''}`.replace(/\s+/g, ' ').trim()
-  // A control that counts: not a provider's, a mode switch or a helper (an icon without a name is a helper).
-  const counts = (b: Element) => { const l = label(b); return !!l && !provider.test(l) && !modeSwitch.test(l) && !helper.test(l) }
+  // Every match under `root`, open shadow roots included (a web component's own controls).
+  const deep = (root: ParentNode, sel: string): Element[] => {
+    const out: Element[] = [...root.querySelectorAll(sel)]
+    for (const host of root.querySelectorAll('*')) if (host.shadowRoot) out.push(...deep(host.shadowRoot, sel))
+    return out
+  }
+  const label = (b: Element) => `${(b as HTMLElement).innerText || ''} ${b.getAttribute('value') || ''} ${b.getAttribute('aria-label') || ''} ${b.getAttribute('title') || ''} ${b.getAttribute('alt') || ''}`.replace(/\s+/g, ' ').trim()
   const pathOf = (raw: string | null) => { if (!raw) return ''; try { return new URL(raw, location.href).pathname } catch { return '' } }
+  // Where a control sends the form: its formaction says sign up, whatever (or however little) it reads.
+  const sendsToSignUp = (b: Element) => signUpWords.test(words(pathOf(b.getAttribute('formaction'))))
+  // A control that counts: not a provider's, a mode switch or a helper (an icon without a name is a helper), unless it sends to a sign-up.
+  const counts = (b: Element) => { if (sendsToSignUp(b)) return true; const l = label(b); return !!l && !provider.test(l) && !modeSwitch.test(l) && !helper.test(l) }
   const kind = (b: Element): 'up' | 'in' | 'on' | 'other' => {
     const l = label(b)
-    if (up.test(l) || signUpWords.test(words(pathOf(b.getAttribute('formaction'))))) return 'up'
+    if (up.test(l) || sendsToSignUp(b)) return 'up'
     if (signIn.test(l)) return 'in'
     return movesOn.test(l) ? 'on' : 'other'
   }
@@ -154,38 +163,43 @@ function decideInPage(el: Element, [args, mark]: readonly [typeof DECIDE_ARGS, b
   if (form && signUpWords.test(words(`${pathOf(form.getAttribute('action'))} ${form.id} ${form.getAttribute('name') || ''}`))) return no
   // The block holding the controls that count: its form, else the nearest one holding one (never one with helpers only).
   let scope: Element | null = form
-  if (!scope) for (let n = el.parentElement, i = 0; n && i < 10; n = n.parentElement, i++) if ([...n.querySelectorAll(CONTROLS)].some(b => shown(b) && counts(b))) { scope = n; break }
+  if (!scope) for (let n = el.parentElement, i = 0; n && i < 10; n = n.parentElement, i++) if (deep(n, CONTROLS).some(b => shown(b) && counts(b))) { scope = n; break }
   const area = scope ?? el.parentElement ?? document.body
-  if ([...area.querySelectorAll('input[autocomplete~="new-password" i]')].some(shown)) return no
+  // The fields that go with it: its form's (form.elements: inside it, or anywhere with form=), else the block's.
+  const fields = (form ? [...form.elements, ...deep(form, 'input')] : deep(area, 'input')).filter((x): x is HTMLInputElement => x instanceof HTMLInputElement)
+  if (fields.some(x => shown(x) && acOf(x).includes('new-password'))) return no
   if (new RegExp(pathSrc, 'i').test(location.pathname)) return no
-  // The control that sends it.
-  const natives = form ? [...form.elements].filter(b => b.matches(NATIVE) && shown(b)) : []
+  // The control that sends it: every submit of its form (form.elements leaves out input type=image).
+  const natives = form ? [...new Set([...form.elements, ...document.querySelectorAll('input[type="image" i]')])]
+    .filter(b => b.matches(NATIVE) && (b as HTMLButtonElement).form === form && shown(b)) : []
   const relevant = natives.filter(counts)
   let send: Element | undefined
   if (relevant.length) {
     const kinds = relevant.map(kind)
     if (kinds.includes('up')) return no
     send = relevant[kinds.indexOf('in')] ?? relevant[kinds.indexOf('on')] ?? relevant[0]
-  } else {
-    const around = scope ? [...scope.querySelectorAll(CONTROLS)].filter(b => shown(b) && counts(b)).slice(0, 30) : []
+  }
+  if (!send) {
+    const around = scope ? deep(scope, CONTROLS).filter(b => shown(b) && counts(b)).slice(0, 30) : []
     const kinds = around.map(kind)
     send = around[kinds.indexOf('in')] ?? around[kinds.indexOf('on')]
     if (!send && kinds.includes('up')) return no
-    send ??= around[kinds.indexOf('other')]
   }
+  // The flow's action: a submit of its form, or a control that signs in or moves on. None: a login sent by Enter only (its form).
   const sendKind = send ? kind(send) : undefined
   // Evidence that it signs in.
   const identity = el.type === 'email' || ac.includes('email') || ac.includes('username')
   const code = ac.includes('one-time-code') || (!identity && codeWords.test(words(`${el.name} ${el.id}`)))
-  const password = (x: Element) => x instanceof HTMLInputElement && x.type === 'password' && shown(x) && !(x.getAttribute('autocomplete') || '').toLowerCase().includes('new-password')
-    && !(x.getAttribute('autocomplete') || '').toLowerCase().includes('one-time-code')
-  const evidence = code || sendKind === 'in' || sendKind === 'on' || password(el) || [...area.querySelectorAll('input')].some(password)
-    || ac.includes('username') || ac.includes('current-password') || !!area.querySelector('input[autocomplete~="username" i], input[autocomplete~="current-password" i]')
+  const password = (x: Element) => x instanceof HTMLInputElement && x.type === 'password' && shown(x) && !acOf(x).includes('new-password') && !acOf(x).includes('one-time-code')
+  const marked = ac.includes('username') || ac.includes('current-password') || fields.some(x => shown(x) && (acOf(x).includes('username') || acOf(x).includes('current-password')))
+  // A password beside it is evidence only once the flow's action is known: a
+  // control, or its form itself (a form with no control is sent by Enter).
+  const known = !!send || !!form
+  const evidence = code || sendKind === 'in' || sendKind === 'on' || marked || (known && (password(el) || fields.some(password)))
   if (!evidence) return no
-  // Several native submits: OTPilot clicks the one it chose (Enter would send the first).
-  const click = !!send && natives.length > 1 && natives.includes(send)
-  if (mark && send && click) send.setAttribute('data-otpilot-send', '')
-  return { fill: true, click }
+  // The control OTPilot activates itself (a click on it); none: Enter.
+  if (mark && send) send.setAttribute('data-otpilot-send', '')
+  return { fill: true, click: !!send }
 }
 /** Whether the field may get anything of the login (decideInPage). */
 async function mayFill(field: Locator): Promise<boolean> {
@@ -256,7 +270,7 @@ async function codeField(page: Page): Promise<Locator | null> {
   const shown: Locator[] = []
   for (let i = 0; i < Math.min(await numeric.count(), 5); i++) {
     const el = numeric.nth(i)
-    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 1000 }).catch(() => false)) shown.push(el)
+    if (await el.isVisible().catch(() => false) && await el.isEditable({ timeout: 1000 }).catch(() => false) && (await mayFill(el))) shown.push(el)
   }
   return shown.length === 1 && (await challenge(page)) ? shown[0] : null
 }
@@ -376,7 +390,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   // another site or role stops it (RoleChanged); the same page drawing the
   // field again has it found again, a bounded number of times.
   const retry = async (h: ElementHandle, e: unknown) => {
-    if (e instanceof RoleChanged || e instanceof RedirectLoop) throw e
+    if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
     g.keep()
     if (await g.inDoc(h)) throw e
     debug('the code field was drawn again: looking for it again')
@@ -389,6 +403,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
         const h = await g.bind(all.nth(boxes[i]))
         try {
           await fillHooks.beforeKey?.(page, i)
+          await stillMayFill(h)
           g.keep()
           await h.type(code[i], { delay: 60 })
           break
@@ -400,10 +415,12 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
       if (n >= FILL_TRIES) throw new FieldRedrawn()
       const h = await g.bind(field)
       try {
+        await stillMayFill(h)
         g.keep()
         await h.fill('')
         for (let i = 0; i < code.length; i++) {
           await fillHooks.beforeKey?.(page, i)
+          await stillMayFill(h)
           g.keep()
           await h.type(code[i], { delay: 60 })
         }
@@ -424,7 +441,13 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   if (navigations() > before) return
   let h: ElementHandle
   try { h = await g.bind(field) } catch { return } // moved on, or another page: no Enter
-  if (await g.inDoc(h)) await h.press('Enter').catch(() => {})
+  if (!(await g.inDoc(h))) return
+  // The control the page's form is sent with, as for the password: clicked; Enter only when there is none.
+  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, true] as const).catch(() => ({ fill: false, click: false }))
+  if (!d.fill) return
+  g.keep()
+  if (d.click) await page.locator('[data-otpilot-send]').first().click({ timeout: 5000 }).catch(() => {})
+  else await h.press('Enter').catch(() => {})
 }
 
 /**
@@ -440,6 +463,13 @@ const FILL_TRIES = 3
 
 /** The page changed role (another site, or another document) between OTPilot's check and a fill: nothing goes in. */
 export class RoleChanged extends Error { constructor() { super('The page changed before OTPilot filled it.'); this.name = 'RoleChanged' } }
+/** The form stopped being one OTPilot may fill (it became a sign-up, or its action can't be told) right before a value went in. */
+export class FormChanged extends Error { constructor() { super('The form changed before OTPilot filled it.'); this.name = 'FormChanged' } }
+/** Decides again, on the element itself, right before a value goes in or the form is sent. */
+async function stillMayFill(h: ElementHandle): Promise<void> {
+  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, false] as const).catch(() => ({ fill: false, click: false }))
+  if (!d.fill) throw new FormChanged()
+}
 /** The same page kept drawing the field again: nothing went in. */
 export class FieldRedrawn extends Error { constructor() { super('The sign-in field kept changing before OTPilot could fill it.'); this.name = 'FieldRedrawn' } }
 /** The sign-in kept sending the browser around the same pages. */
@@ -767,6 +797,10 @@ export function ownProviderOf(urls: string[]): SsoProvider | null {
   if (of.size !== 1) return null
   const [p] = [...of]
   if (!p || !Object.hasOwn(SSO_PROVIDERS, p)) return null
+  // Every site on the provider's explicit own domains (its sign-in host, or
+  // PROVIDER_EXPORT_DOMAINS): never what `google.*` lets through (google.com.zz).
+  const hostOf = (u: string) => u.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '').split(/[/?#]/)[0].replace(/:\d+$/, '').toLowerCase().replace(/^\*\./, '')
+  if (!list.every(u => onProviderExportDomain(hostOf(u), p as SsoProvider))) return null
   // It signs in on the provider itself: it covers the provider's sign-in host
   // (a YouTube- or Gmail-only login may still sign in "with Google").
   return SSO_PROVIDERS[p as SsoProvider].hosts.some(h => Vault.loginCoversHost(list, h)) ? p as SsoProvider : null
@@ -985,13 +1019,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const h = await g.bind(field)
       await fillHooks.beforeFill?.(pg)
       try {
+        // The same decision, right before the value goes in (the page may have changed since the field was found).
+        await stillMayFill(h)
         g.keep()
         await h.fill(value)
         if (enter) {
           g.keep()
-          // Several submits: the one OTPilot chose, clicked (Enter would send the first, maybe a provider's).
+          // The control OTPilot chose, clicked (Enter could send another: a provider's first submit, nothing at all); Enter only for a login sent by Enter alone.
           const d = await h.evaluate(decideInPage, [DECIDE_ARGS, true] as const).catch(() => ({ fill: false, click: false }))
-          if (!d.fill) throw new RoleChanged()
+          if (!d.fill) throw new FormChanged()
           g.keep()
           if (d.click) await pg.locator('[data-otpilot-send]').first().click({ timeout: 5000 })
           else await h.press('Enter')
@@ -999,7 +1035,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         resetLoop()
         return
       } catch (e) {
-        if (e instanceof RoleChanged || e instanceof RedirectLoop) throw e
+        if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
         g.keep()
         if (await g.inDoc(h)) throw e
         debug('the sign-in field was drawn again: looking for it again')
@@ -1975,6 +2011,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       note: 'The sign-in kept redirecting between the same pages (a redirect loop), so OTPilot stopped. Ask the user to open the site in their own browser and check its sign-in.' }
     if (e instanceof RoleChanged) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
       note: 'The page changed to another site just before OTPilot filled it, so nothing was filled there. Try again once; if it happens again, ask the user to sign in themselves.' }
+    if (e instanceof FormChanged) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
+      note: 'The form changed into one OTPilot doesn\'t fill (a sign-up, or one whose action it can\'t tell) just before OTPilot filled it, so nothing more went in. Ask the user to sign in themselves.' }
     if (e instanceof FieldRedrawn) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
       note: 'The sign-in field kept changing before OTPilot could fill it, so nothing was submitted. Try again once; if it happens again, ask the user to sign in themselves.' }
     // The person closed the window OTPilot opened: nothing more to do there.
