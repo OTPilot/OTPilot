@@ -403,7 +403,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
         const h = await g.bind(all.nth(boxes[i]))
         try {
           await fillHooks.beforeKey?.(page, i)
-          await stillMayFill(h)
+          await stillMayFill(h, g)
           g.keep()
           await h.type(code[i], { delay: 60 })
           break
@@ -415,12 +415,12 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
       if (n >= FILL_TRIES) throw new FieldRedrawn()
       const h = await g.bind(field)
       try {
-        await stillMayFill(h)
+        await stillMayFill(h, g)
         g.keep()
         await h.fill('')
         for (let i = 0; i < code.length; i++) {
           await fillHooks.beforeKey?.(page, i)
-          await stillMayFill(h)
+          await stillMayFill(h, g)
           g.keep()
           await h.type(code[i], { delay: 60 })
         }
@@ -466,9 +466,12 @@ export class RoleChanged extends Error { constructor() { super('The page changed
 /** The form stopped being one OTPilot may fill (it became a sign-up, or its action can't be told) right before a value went in. */
 export class FormChanged extends Error { constructor() { super('The form changed before OTPilot filled it.'); this.name = 'FormChanged' } }
 /** Decides again, on the element itself, right before a value goes in or the form is sent. */
-async function stillMayFill(h: ElementHandle): Promise<void> {
-  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, false] as const).catch(() => ({ fill: false, click: false }))
-  if (!d.fill) throw new FormChanged()
+async function stillMayFill(h: ElementHandle, g: FillGuard): Promise<void> {
+  g.keep() // another site or role first (RoleChanged), then the form (FormChanged)
+  const d = await h.evaluate(decideInPage, [DECIDE_ARGS, false] as const).catch(() => null)
+  // Unreadable: the page went away meanwhile (RoleChanged then), else the form can't be told.
+  if (!d) g.keep()
+  if (!d?.fill) throw new FormChanged()
 }
 /** The same page kept drawing the field again: nothing went in. */
 export class FieldRedrawn extends Error { constructor() { super('The sign-in field kept changing before OTPilot could fill it.'); this.name = 'FieldRedrawn' } }
@@ -1020,7 +1023,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       await fillHooks.beforeFill?.(pg)
       try {
         // The same decision, right before the value goes in (the page may have changed since the field was found).
-        await stillMayFill(h)
+        await stillMayFill(h, g)
         g.keep()
         await h.fill(value)
         if (enter) {
