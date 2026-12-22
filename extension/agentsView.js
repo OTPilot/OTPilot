@@ -49,6 +49,8 @@ const AG_I = {
   run: AG_SVG('<path d="M4 17l6-6-6-6"/><path d="M12 19h8"/>'),
   lock: AG_SVG('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
   warn: AG_SVG('<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>'),
+  globe: AG_SVG('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
+  key: AG_SVG('<circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L20 3M16 7l3 3"/>'),
 };
 const ACTION_STYLE = { browser_login: ['in', AG_I.signin], login_attempt: ['bad', AG_I.warn], run: ['run', AG_I.run], totp: ['k2', AG_I.lock] };
 
@@ -60,7 +62,13 @@ let _agentsItems = [];      // vault items (decrypted) for names and pickers
 let _agentsSel = null;
 
 const agentAv = (pending, lg) => `<span class="ag-av${pending ? ' pending' : ''}${lg ? ' lg' : ''}">${AGENT_ICON}</span>`;
+// A request's own icon, so asking for an account and asking to add a site to
+// one never look alike: `use` (a key), `site` (a globe).
+const requestAv = (kind, lg) => `<span class="ag-av pending ag-req-av${lg ? ' lg' : ''}" data-ico="${kind}">${kind === 'site' ? AG_I.globe : AG_I.key}</span>`;
 const agentById = id => _agentsData?.agents.find(a => a.id === id);
+// A grant as a row showed it, frozen: what that row's buttons act on (never
+// looked up again by item id, where a list could hold another one).
+const frozenGrant = g => Object.freeze({ ...structuredClone(g), scope: Object.freeze(structuredClone(g.scope)) });
 const itemById = id => _agentsItems.find(i => i.id === id);
 const itemTitle = id => itemById(id)?.title || 'An item not on this device';
 const itemAvatar = item => avatarHTML({ name: item?.title || '?', urls: (item?.urls || []).join('\n') }, 'ag-fav');
@@ -74,6 +82,15 @@ function agentExpiry(iso) {
   if (min < 60) return `${min} min left`;
   const h = Math.round(min / 60);
   return h < 48 ? `${h} h left` : `${Math.round(h / 24)} days left`;
+}
+
+// Time left to answer a request: 10 minutes from when it was asked, or the
+// sign-in's own end for adding a site (whichever comes first).
+function requestLeft(r) {
+  const ends = [Date.parse(r.created_at) + 10 * 60e3, r.site_expires_at ? Date.parse(r.site_expires_at) : NaN].filter(Number.isFinite);
+  if (!ends.length) return '';
+  const min = Math.floor((Math.min(...ends) - Date.now()) / 60e3);
+  return min < 1 ? 'less than a minute left' : `${min} min left`;
 }
 
 function durationToIso(v) {
@@ -242,7 +259,25 @@ document.addEventListener('keydown', e => {
 // its last check and the redraw.
 const AGENTS_WINDOW = new URLSearchParams(location.search).get('window') === '1';
 
+// Renders started one after the other may get their lists in another order:
+// only the latest one draws. And every list (a render's, a refresh's, the
+// window's agentsShow) is numbered when it's asked for: one asked for before
+// the list on screen, or one being drawn, draws nothing and never cancels the
+// newer render (a list fetched before a request came in would hide it, and
+// an old empty one would close the Agents window).
+let _agentsRender = 0;
+let _agentsFetch = 0;   // the number given to the latest list asked for
+let _agentsShown = 0;   // the number of the list on screen
+let _agentsNewest = 0;  // the newest list on screen or being drawn
+
+// `fresh`: { data, seq } a refresh already fetched (a bare list: numbered now).
 async function renderAgentsPanel(fresh = null) {
+  if (fresh && !('seq' in fresh && 'data' in fresh)) fresh = { data: fresh, seq: ++_agentsFetch };
+  // A list asked for before the one on screen: dropped before it takes a
+  // render's turn (it would cancel a newer render, or draw an older list).
+  if (fresh && fresh.seq < Math.max(_agentsShown, _agentsNewest)) return;
+  if (fresh) _agentsNewest = fresh.seq;
+  const seq = ++_agentsRender;
   const detail = document.getElementById('agents-detail');
   const bar = document.querySelector('#agents-panel .ag-bar');
   const session = await SupabaseAuth.getSession().catch(() => null);
@@ -260,12 +295,24 @@ async function renderAgentsPanel(fresh = null) {
   bar.hidden = false;
   try {
     const key = await VaultKeys.getKey();
-    const [data, items] = await Promise.all([fresh || Agents.list(), key ? Agents.vaultItems(key) : []]);
+    const asked = fresh ? fresh.seq : ++_agentsFetch;
+    // Being drawn from now on: an older list arriving meanwhile is dropped
+    // (a fresh list was marked when this render started).
+    if (!fresh) _agentsNewest = Math.max(_agentsNewest, asked);
+    const [data, items] = await Promise.all([fresh ? fresh.data : Agents.list(), key ? Agents.vaultItems(key) : []]);
+    await Agents.grantStates(data.agents, items);
+    if (seq !== _agentsRender) return;
     // A timer redraw: a form opened during those waits stays as it is.
     const panel = document.getElementById('agents-panel');
     if (fresh && panel && agentsBusy(panel)) return;
+    // Checked again: a newer list may have been shown meanwhile.
+    if (seq !== _agentsRender || asked < _agentsShown) return;
+    _agentsShown = asked;
+    _agentsNewest = Math.max(_agentsNewest, asked);
     [_agentsData, _agentsItems] = [data, items];
+    void pruneAdoptedStale(data.requests || []).catch(() => {});
   } catch (e) {
+    if (seq !== _agentsRender) return;
     detail.innerHTML = `<div class="ag-empty"><p>${esc(agentError(e))}</p></div>`;
     return;
   }
@@ -474,15 +521,21 @@ function renderAgentsRequests(detail) {
     ...pending.map(a => `<button type="button" class="ag-row" data-kind="agent" data-id="${esc(a.id)}">${agentAv(true)}
       <span class="ag-grow"><span class="ag-t1">New agent</span><span class="ag-t2">${esc(a.name)} on ${esc(a.machine || 'an unknown computer')} wants to connect · ${esc(noticeAgo(a.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`),
     ...reqs.map(r => {
-      const who = esc(agentById(r.agent_id)?.name || 'An agent');
+      const agent = agentById(r.agent_id);
+      const who = esc(agent?.name || 'An agent');
       if (r.tool === 'npm_recovery') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">npm recovery code</span><span class="ag-t2">${who} asks to use one code · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
-      if (r.tool === 'add_site') return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Add ${esc(r.query)} to ${esc(itemTitle(r.item_id))}</span><span class="ag-t2">its sign-in ended there, ${who} reports · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
+      if (r.tool === 'add_site') {
+        // Shown whatever this device knows of the agent: one it hasn't
+        // checked here is checked in the request itself.
+        const first = siteNeedsHere(agent, r) ? '<span class="ag-pill warn">Allow here first</span>' : '';
+        return `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}" data-type="site">${requestAv('site')}<span class="ag-grow"><span class="ag-t1">${who} asks to add ${esc(r.query)} to ${esc(itemTitle(r.item_id))}</span><span class="ag-t2">Its sign-in ended there · ${esc(requestLeft(r))} · ${esc(noticeAgo(r.created_at))}</span></span>${first}<span class="ag-chev">${AG_I.chev}</span></button>`;
+      }
       return r.item_id
-        ? `<div class="ag-row" data-req="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Use ${esc(itemTitle(r.item_id))} now</span>
-            <span class="ag-t2">${who}${r.tool ? ` · for <code>${esc(r.tool)}</code>` : ''} · ${esc(noticeAgo(r.created_at))}</span></span>
+        ? `<div class="ag-row" data-req="${esc(r.id)}" data-type="use">${requestAv('use')}<span class="ag-grow"><span class="ag-t1">${who} asks to use ${esc(itemTitle(r.item_id))} now</span>
+            <span class="ag-t2">${r.tool ? `For <code>${esc(r.tool)}</code> · ` : ''}${esc(noticeAgo(r.created_at))}</span></span>
             <button type="button" class="ag-btn sm" data-act="deny">Deny</button><button type="button" class="ag-btn sm primary" data-act="allow">Allow once</button></div>`
-        : `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}">${agentAv(true)}<span class="ag-grow"><span class="ag-t1">Account request</span>
-            <span class="ag-t2">${who} asks for ${esc(r.query || 'an account')} · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
+        : `<button type="button" class="ag-row" data-kind="request" data-id="${esc(r.id)}" data-type="use">${requestAv('use')}<span class="ag-grow"><span class="ag-t1">${who} asks to use ${esc(r.query || 'an account')}</span>
+            <span class="ag-t2">Account request · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
     }),
   ];
   detail.innerHTML = `<div class="ag-sec">Waiting for you</div>
@@ -515,10 +568,79 @@ function renderPendingAgent(detail, a) {
   }));
 }
 
+// ── Allowing here what another device allowed ──
+// This device only encrypts to an agent whose code was checked here, and only
+// what was allowed here (agents.js). Grants another device allowed are
+// adopted in one flow, never automatically: 1 · check the agent's code (the
+// one its terminal shows), 2 · "Allow here" for each account, its scope
+// shown: exactly that scope is recorded, and its copy published from this
+// device (an add_site request publishes it itself, with the site).
+function adoptBoxHTML(a, grants, { site } = {}) {
+  if (a.keyChanged) return `<div class="ag-banner bad ag-adopt"><div class="ag-grow ag-t2"><b>This agent's key changed</b> since you approved it on this device. Revoke it and connect it again.</div></div>`;
+  const rows = grants.map((g, i) => {
+    const item = itemById(g.item_id);
+    const exp = agentExpiry(g.expires_at);
+    // No summary of what it allows (a scope this version doesn't know): nothing to allow.
+    const summary = Agents.validScope(g.scope) ? (item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind]) : '';
+    const what = [summary || 'Unknown permissions',
+      exp, g.ask_every_time && 'asks every time', g.commands?.length && `only ${g.commands.join(', ')}`].filter(Boolean).join(' · ');
+    const waits = !site && (_agentsData.requests || []).find(r => r.tool === 'add_site' && r.agent_id === a.id && r.item_id === g.item_id);
+    const action = g.duplicate || !summary ? ''
+      : waits ? `<button type="button" class="ag-btn sm" data-act="adopt-request" data-req="${esc(waits.id)}">Answer its request</button>`
+      : exp === 'expired' ? '<span class="ag-pill bad">Expired</span>'
+      : `<button type="button" class="ag-btn sm primary" data-act="adopt"${a.pinned ? '' : ' disabled'} aria-label="${esc(`Allow ${itemTitle(g.item_id)} here`)}">Allow here</button>`;
+    return `<div class="ag-adopt-row" data-item="${esc(g.item_id)}" data-idx="${i}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
+      <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span>
+        ${g.duplicate ? `<span class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${itemTitle(g.item_id)} twice for ${a.name}, so it can't be allowed here. Remove its access, then add it again.`)}</span>`
+          : !summary ? `<span class="ag-err ag-bad-scope" role="alert">${esc(`OTPilot doesn't recognize what this access to ${itemTitle(g.item_id)} allows, so it isn't allowed here. Remove its access, then add it again.`)}</span>` : ''}</span>
+      ${g.stale ? '<span class="ag-pill warn">Copy out of date</span>' : ''}${action}</div>`;
+  }).join('');
+  const intro = site
+    ? `<div class="ag-t1">First, allow this login on this device</div>
+      <div class="ag-t2">${esc(a.name)} was allowed to use ${esc(itemTitle(grants[0].item_id))} on another device. This device changes what an agent uses only after you check its code here and allow the login. Answer before it ends: <b class="ag-left">${esc(requestLeft(site))}</b>.</div>`
+    : `<div class="ag-t1">Approved on another device</div>
+      <div class="ag-t2">${grants.length ? `This device keeps ${grants.length === 1 ? 'an account' : 'accounts'} current for ${esc(a.name)} only once you allow ${grants.length === 1 ? 'it' : 'them'} here. Until then, edits made here don't reach it.` : 'Before this device updates what it can use, check its code.'}</div>`;
+  return `<div class="ag-adopt${site ? ' ag-adopt-site' : ''}" role="group" aria-label="Allow on this device">${intro}
+    ${a.pinned ? '' : `<div class="ag-adopt-step ag-pin"><div class="ag-lbl">1 · Check its code</div>
+      <div class="ag-t2">Run <code>npx -y @otpilot/mcp@latest status</code> where it runs.</div>
+      <div class="ag-code"><span class="code">${esc(a.code)}</span><span class="ag-t2">Same code in the terminal?</span>
+        <span class="ag-grow"></span><button type="button" class="ag-btn sm primary" data-act="pin">Codes match</button></div></div>`}
+    ${rows ? `<div class="ag-adopt-step">${a.pinned ? '' : '<div class="ag-lbl">2 · Allow each account here</div>'}<div class="ag-card">${rows}</div></div>` : ''}
+  </div>`;
+}
+
+// Each "Allow here" is bound to a frozen copy of the grant its row shows,
+// taken as it's drawn: never looked up again by item id.
+function mountAdoptBox(root, a, grants, { publish = true, request = null } = {}) {
+  const box = root.querySelector('.ag-adopt');
+  if (!box) return;
+  const shown = grants.map(frozenGrant);
+  box.querySelector('[data-act=pin]')?.addEventListener('click', () => agentAct(box, () => Agents.pin(a)));
+  box.querySelectorAll('[data-act=adopt-request]').forEach(b => b.addEventListener('click', () => goAgents({ kind: 'request', id: b.dataset.req })));
+  box.querySelectorAll('.ag-adopt-row [data-act=adopt]').forEach(b => {
+    const g = shown[Number(b.closest('[data-idx]').dataset.idx)];
+    const item = itemById(g.item_id);
+    b.addEventListener('click', () => void agentAct(box, async () => {
+      await Agents.adopt(a, g, item, { publish });
+      // From an add_site request: a copy that was out of date stays so until
+      // the site is added (the agent compares the login it opened).
+      if (request && g.stale) await noteAdoptedStale(request, a, g);
+      if (publish) dropOutdatedNotes();
+    }));
+  });
+}
+
+// A notice saying a copy is out of date (after a save) no longer applies.
+function dropOutdatedNotes() {
+  document.querySelectorAll('.ag-outdated-note').forEach(n => n.remove());
+}
+
 // ── The permissions form: what it can use, for how long, more options ──
 function agentGrantFormHTML(item, current, label = 'What it can use') {
   const scope = current?.scope || Agents.defaultScope(item);
   const isLogin = item.type === 'login';
+  // Never "Sign in with Google" on the Google login itself.
+  const ssoChoices = Agents.ssoChoices(item);
   const hasTotp = !!item.totp?.secret;
   const parts = Agents.partsFor(item);
   const all = VaultShares.parts(item);
@@ -552,8 +674,8 @@ function agentGrantFormHTML(item, current, label = 'What it can use') {
     <div class="ag-opts" role="radiogroup">${opts.map(([v, b, s, dis]) => `<label class="ag-opt${dis ? ' dis' : ''}">
       <input type="radio" name="ag-scope" class="ag-scope" value="${v}"${scope.kind === v ? ' checked' : ''}${dis ? ' disabled' : ''}>
       <span class="ag-grow"><b>${b}</b><span>${esc(s)}</span></span>${def === v ? '<em class="ag-def">Default</em>' : ''}</label>`).join('')}</div>
-    ${isLogin ? `<div class="ag-sso"${scope.kind === 'login' ? '' : ' hidden'}><div class="ag-lbl">Also allow sign-in with</div>
-      <div class="ag-providers">${Object.entries(Agents.SSO_LABELS).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>
+    ${ssoChoices.length ? `<div class="ag-sso"${scope.kind === 'login' ? '' : ' hidden'}><div class="ag-lbl">Also allow sign-in with</div>
+      <div class="ag-providers">${ssoChoices.map(v => [v, Agents.SSO_LABELS[v]]).map(([v, l]) => `<label class="ag-checkline"><input type="checkbox" class="ag-sso-p" value="${v}"${scope.sso?.includes(v) ? ' checked' : ''}> ${esc(l)}</label>`).join('')}</div>
       <span class="ag-note">Requires a separate login for that provider already allowed to this agent. Does not read email codes.</span></div>` : ''}
     <div class="ag-fields"${scope.kind === 'fields' ? '' : ' hidden'}>
       ${nonRcParts.map(p => `<label><input type="checkbox" value="${esc(p.key)}"${chosen.has(p.key) ? ' checked' : ''}> ${esc(p.label)}</label>`).join('')}
@@ -719,18 +841,34 @@ async function renderRecoveryRequest(detail, r, agent) {
 // redirect from one it does: the two hosts as the agent's OTPilot reported
 // them (their relation and the login checked here), its reason, and Deny /
 // Add site.
+// On a device where the agent's code wasn't checked, or the login wasn't
+// allowed for it, the request itself takes the user through both (the grant
+// as the server lists it, its scope shown) before Add site.
 async function renderSiteRequest(detail, r, agent) {
   const who = esc(agent?.name || 'An agent');
-  detail.innerHTML = `<div class="ag-head">${agentAv(true, true)}
-    <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))}</div>
-    <div class="ag-t1 ag-lg ag-wrap">${who} wants to add <b>${esc(r.query)}</b> to the login <b>${esc(itemTitle(r.item_id))}</b></div></div></div>
+  const g = agent?.grants.find(x => x.item_id === r.item_id);
+  const here = !siteNeedsHere(agent, r);
+  const wasStale = here && g && await adoptedStale(r, agent, g);
+  if (!detail.isConnected) return;
+  detail.innerHTML = `<div class="ag-head">${requestAv('site', true)}
+    <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))} · <span class="ag-left">${esc(requestLeft(r))}</span></div>
+    <div class="ag-t1 ag-lg ag-wrap">${who} asks to add <b>${esc(r.query)}</b> to <b>${esc(itemTitle(r.item_id))}</b></div></div></div>
     <div class="ag-site-facts"><div class="ag-note">Checking…</div></div>
+    ${here ? '' : adoptBoxHTML(agent, [g], { site: r })}
+    ${wasStale ? `<div class="ag-warn ag-site-stale" role="note">${esc(`${agent.name}'s copy of ${itemTitle(g.item_id)} was older than the login, which changed since. After you add the site, ${agent.name} may have to sign in again.`)}</div>` : ''}
     ${r.reason ? `<div class="ag-quote">“${esc(r.reason)}”<span>Why the agent needs it</span></div>` : ''}
     <div class="ag-note">Adding it lets OTPilot fill this login on ${esc(r.query)} and its subdomains too, for you and for the agents you allow. The agent then gets the session it signed in to.</div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="deny">Deny</button><span class="ag-grow"></span>
       <button type="button" class="ag-btn primary" data-act="allow" disabled>Add site</button></div>`;
   detail.prepend(backLink('Requests', { kind: 'requests' }));
   const allow = detail.querySelector('[data-act=allow]');
+  if (!here) mountAdoptBox(detail, agent, [g], { publish: false, request: r });
+  // The time left, kept current while the request is on screen.
+  const left = detail.querySelector('.ag-left');
+  const tick = setInterval(() => {
+    if (!left.isConnected) clearInterval(tick);
+    else detail.querySelectorAll('.ag-left').forEach(el => { el.textContent = requestLeft(r); });
+  }, 15_000);
   detail.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(detail, () => Agents.decide(r, 'deny')));
   // An own login written: stamped, shown and synced, also when answering the agent failed afterwards.
   const written = async () => { await stampLocalChange(); await reloadFromVault(await VaultKeys.getKey()); void silentPullSync(); };
@@ -754,7 +892,38 @@ async function renderSiteRequest(detail, r, agent) {
     ${check.wholeSite ? `<div class="ag-warn ag-site-wide">This adds ${esc(check.host)} and all of its subdomains (any site ending in .${esc(check.domain)}): OTPilot will fill this login on every one of them.</div>` : ''}
     ${check.relation === 'other' ? `<div class="ag-warn ag-site-warn">${esc(check.host)} belongs to another service than ${esc(check.from)}. Add it only if you know it's part of the same app.</div>` : ''}
     ${check.ok ? '' : `<div class="ag-err">${esc(check.why)}</div>`}`;
-  allow.disabled = !check.ok;
+  allow.disabled = !check.ok || !here;
+}
+
+// Logins allowed here from an add_site request while the agent's copy was
+// out of date: the request says so before Add site, also after the popup was
+// closed and opened again. Kept in chrome.storage.session per request, with
+// the agent, the item and the grant's revision then; gone with the request.
+const ADOPTED_STALE = 'agentsAdoptedStale';
+async function noteAdoptedStale(r, a, g) {
+  const { [ADOPTED_STALE]: all = {} } = await chrome.storage.session.get(ADOPTED_STALE);
+  all[r.id] = { agent: a.id, item: g.item_id, revision: g.revision };
+  await chrome.storage.session.set({ [ADOPTED_STALE]: all });
+}
+async function adoptedStale(r, a, g) {
+  const e = (await chrome.storage.session.get(ADOPTED_STALE))[ADOPTED_STALE]?.[r.id];
+  return !!e && e.agent === a.id && e.item === g.item_id && e.revision === g.revision;
+}
+// The requests no longer waiting take their note with them.
+async function pruneAdoptedStale(requests) {
+  const { [ADOPTED_STALE]: all } = await chrome.storage.session.get(ADOPTED_STALE);
+  if (!all) return;
+  const waiting = new Set(requests.map(r => r.id));
+  const kept = Object.fromEntries(Object.entries(all).filter(([id]) => waiting.has(id)));
+  if (Object.keys(kept).length !== Object.keys(all).length) await chrome.storage.session.set({ [ADOPTED_STALE]: kept });
+}
+
+// Whether answering an add_site request needs this device first: the
+// agent's code checked here, and its grant of the login allowed here with
+// the scope the server lists.
+function siteNeedsHere(agent, r) {
+  const g = agent?.grants.find(x => x.item_id === r.item_id);
+  return !!agent && !!g && (!agent.pinned || !g.here);
 }
 
 function renderAgentRequest(detail, r) {
@@ -762,9 +931,9 @@ function renderAgentRequest(detail, r) {
   if (r.tool === 'npm_recovery') { void renderRecoveryRequest(detail, r, a); return; }
   if (r.tool === 'add_site') { void renderSiteRequest(detail, r, a); return; }
   const who = esc(a?.name || 'An agent');
-  const head = `<div class="ag-head">${agentAv(true, true)}
-    <div class="ag-grow"><div class="ag-t2">${who} · ${esc(noticeAgo(r.created_at))}</div>
-    <div class="ag-t1 ag-lg ag-wrap">${r.item_id ? `Wants to use <b>${esc(itemTitle(r.item_id))}</b> now` : `Asks for <b>${esc(r.query || 'an account')}</b>`}</div></div></div>
+  const head = `<div class="ag-head">${requestAv('use', true)}
+    <div class="ag-grow"><div class="ag-t2">${r.item_id ? '' : 'Account request · '}${esc(noticeAgo(r.created_at))}</div>
+    <div class="ag-t1 ag-lg ag-wrap">${who} asks to use <b>${esc(r.item_id ? itemTitle(r.item_id) : r.query || 'an account')}</b>${r.item_id ? ' now' : ''}</div></div></div>
     ${r.reason ? `<div class="ag-quote">“${esc(r.reason)}”<span>Reason the agent gave${r.tool ? ` · for <code>${esc(r.tool)}</code>` : ''}</span></div>` : ''}`;
   if (r.item_id) {
     // One use of an "ask every time" grant.
@@ -792,7 +961,16 @@ function renderAgentRequest(detail, r) {
     // its 2FA code, a field; the reason says which): its permissions as they
     // are — a login's 2FA code only widened to the whole sign-in —, and
     // allowing changes that grant.
-    current = a?.grants.find(g => g.item_id === item.id) || null;
+    const has = (a?.grants || []).filter(g => g.item_id === item.id);
+    if (has.length > 1) {
+      // Listed twice: nothing to start from, nothing written.
+      current = null;
+      detail.querySelector('.ag-grant').innerHTML = `<div class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${item.title || 'this account'} twice for ${a.name}, so it can't be changed here. Remove its access from the agent's page, then add it again.`)}</div>`;
+      allow.disabled = true;
+      allow.textContent = 'Allow';
+      return;
+    }
+    current = has[0] ? frozenGrant(has[0]) : null;
     const start = current && { ...current, scope: item.type === 'login' && current.scope.kind === '2fa' ? { kind: 'login' } : current.scope };
     detail.querySelector('.ag-grant').innerHTML = agentGrantFormHTML(item, start, '2 · What it can use');
     mountGrantForm(detail);
@@ -911,14 +1089,20 @@ function renderActiveAgent(detail, a) {
   if (note) _agentsNote = null;
   // Its requests for an account still waiting: an account added here can answer one.
   const asks = (_agentsData.requests || []).filter(r => r.agent_id === a.id && !r.item_id);
-  const grantRow = g => {
+  // Accounts another device allowed (on this device, with their item).
+  const elsewhere = a.grants.filter(g => !g.here && itemById(g.item_id));
+  // Each row opens the grant it shows.
+  const shownGrants = a.grants.map(frozenGrant);
+  const grantRow = (g, i) => {
     const item = itemById(g.item_id);
     const exp = agentExpiry(g.expires_at);
-    const what = [item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
+    const what = [!Agents.validScope(g.scope) ? 'Unknown permissions' : item ? Agents.scopeSummary(item, g.scope) : Agents.SCOPE_LABELS[g.scope.kind],
       exp === 'expired' ? '' : exp || 'until you revoke', g.commands.length && `only ${g.commands.join(', ')}`].filter(Boolean).join(' · ');
-    return `<button type="button" class="ag-row" data-item="${esc(g.item_id)}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
+    return `<button type="button" class="ag-row" data-item="${esc(g.item_id)}" data-idx="${i}">${itemAvatar(item || { title: itemTitle(g.item_id) })}
       <span class="ag-grow"><span class="ag-t1">${esc(itemTitle(g.item_id))}</span><span class="ag-t2">${esc(what)}</span></span>
+      ${g.duplicate ? '<span class="ag-pill bad">Listed twice</span>' : ''}
       ${exp === 'expired' ? '<span class="ag-pill bad">Expired</span>' : ''}
+      ${g.stale ? '<span class="ag-pill warn">Copy out of date</span>' : item && !g.here ? '<span class="ag-pill muted">Not allowed here</span>' : ''}
       ${g.ask_every_time ? '<span class="ag-pill warn">Asks every time</span>' : ''}
       ${item?._shared ? `<span class="ag-pill muted">Shared · ${esc(item._sharedBy)}</span>` : ''}
       <span class="ag-chev">${AG_I.chev}</span></button>`;
@@ -929,10 +1113,7 @@ function renderActiveAgent(detail, a) {
         <div class="ag-t2">${Agents.clientLabel(a) ? `via <b>${esc(Agents.clientLabel(a))}</b> · ` : ''}${esc(a.machine || 'Unknown computer')} · connected ${esc(new Date(a.approved_at || a.created_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}${a.last_used_at ? ` · last used ${esc(noticeAgo(a.last_used_at))}` : ''}</div>${Agents.runtimeLabel(a) ? `<div class="ag-t2 ag-runtime">${esc(Agents.runtimeLabel(a))}</div>` : ''}${a.mcp_outdated && _agentsData.mcp_latest ? `<div class="ag-update">${esc(_agentsData.mcp_latest)} available: restart ${esc(Agents.clientLabel(a) || 'its app')} to load it, or update it if its version is pinned.</div>` : ''}</div>
       <button type="button" class="ag-icbtn" data-act="menu" aria-label="Agent options" aria-haspopup="menu">${AG_I.dots}</button>
     </div>
-    ${a.keyChanged ? `<div class="ag-banner bad"><div class="ag-grow ag-t2"><b>This agent's key changed</b> since you approved it on this device. Revoke it and connect it again.</div></div>`
-      : !a.pinned ? `<div class="ag-banner ag-pin"><div class="ag-grow"><div class="ag-t2">Approved on another device. Before this device updates what it can use, check its code: run <code>npx -y @otpilot/mcp@latest status</code>.</div>
-        <div class="ag-code"><span class="code">${esc(a.code)}</span><span class="ag-t2">Same code in the terminal?</span></div></div>
-        <button type="button" class="ag-btn sm primary" data-act="pin">Codes match</button></div>` : ''}
+    ${a.keyChanged || !a.pinned || elsewhere.length ? adoptBoxHTML(a, elsewhere) : ''}
     ${note ? `<div class="ag-err">${esc(note)}</div>` : ''}
     ${agentStale(a) ? `<div class="ag-banner ag-stale"><div class="ag-grow"><div class="ag-t1">${a.last_used_at ? `Not used since ${esc(new Date(a.last_used_at).toLocaleDateString([], { day: 'numeric', month: 'short' }))}` : 'Never used'}</div>
       <div class="ag-t2">It still holds ${a.grants.length ? plural(a.grants.length, 'account', 'accounts') : 'its connection'}. Revoke it if you don't use it anymore.</div></div>
@@ -943,7 +1124,7 @@ function renderActiveAgent(detail, a) {
       <button type="button" class="ag-btn sm primary" data-act="review">Review</button></div>`).join('')}
     <div class="ag-sec">What it can use${a.grants.length ? ` <span class="ag-count">${a.grants.length}</span>` : ''}
       <button type="button" class="ag-btn link sm" data-act="add"${a.pinned ? '' : ' disabled'}>${AG_I.plus}Add account</button></div>
-    ${a.grants.length ? `<div class="ag-card">${a.grants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
+    ${a.grants.length ? `<div class="ag-card">${shownGrants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
     ${a.last_used_at ? `<div class="ag-card ag-lastuse" data-agent="${esc(a.id)}"></div>`
       : `<div class="ag-card ag-hint"><span class="ag-ai run">${AG_I.terminal}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
         <span class="ag-t2">Add it to Claude Code, Codex, Cursor or Pi to start.</span></span><button type="button" class="ag-btn sm" data-act="setup">Show me how</button></div>`}
@@ -954,17 +1135,18 @@ function renderActiveAgent(detail, a) {
   detail.querySelector('[data-act=menu]').addEventListener('click', e => openAgentMenu(e.currentTarget, a));
   detail.querySelector('[data-act=revoke-stale]')?.addEventListener('click', () => openRevokeDialog(a));
   detail.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
-  detail.querySelector('[data-act=pin]')?.addEventListener('click', () => agentAct(detail, () => Agents.pin(a)));
+  mountAdoptBox(detail, a, elsewhere);
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
     goAgents({ kind: 'request', id: b.closest('[data-req]').dataset.req, agent: a.id });
   }));
-  detail.querySelectorAll('.ag-row[data-item]').forEach(row => row.addEventListener('click', () => {
-    openGrantSheet(a, a.grants.find(g => g.item_id === row.dataset.item));
-  }));
+  detail.querySelectorAll('.ag-row[data-idx]').forEach(row => {
+    const g = shownGrants[Number(row.dataset.idx)];
+    row.addEventListener('click', () => openGrantSheet(a, g));
+  });
   detail.querySelector('[data-act=add]').addEventListener('click', () => openAddSheet(a, asks));
   if (_agentsSel.adding && a.pinned) { _agentsSel.adding = false; openAddSheet(a, asks); }
   // Opened from an item editor's "Edit": that account's permissions.
-  const editing = _agentsSel.editItem && a.grants.find(g => g.item_id === _agentsSel.editItem);
+  const editing = _agentsSel.editItem && shownGrants.find(g => g.item_id === _agentsSel.editItem);
   _agentsSel.editItem = null;
   if (editing) openGrantSheet(a, editing);
 }
@@ -1161,7 +1343,9 @@ function openAddSheet(a, asks = []) {
 function openGrantSheet(a, g) {
   const item = itemById(g.item_id);
   const expired = agentExpiry(g.expires_at) === 'expired';
-  const editable = item && a.pinned;
+  // Listed twice for this agent: only removing it is offered.
+  const twice = g.duplicate || Agents.listedTwice(a).has(g.item_id);
+  const editable = item && a.pinned && !twice;
   const sheet = openAgentsSheet(itemTitle(g.item_id), `
     <div class="ag-sheet-h">${itemAvatar(item || { title: itemTitle(g.item_id) })}<div class="ag-grow"><div class="ag-t1 ag-lg">${esc(itemTitle(g.item_id))}</div>
       <div class="ag-t2">${esc(a.name)} can use it${g.updated_at ? ` since ${esc(new Date(g.updated_at).toLocaleDateString())}` : ''}</div></div>
@@ -1169,7 +1353,9 @@ function openGrantSheet(a, g) {
     <div class="ag-sheet-b">
       ${expired ? '<div class="ag-banner"><i class="ag-dot"></i><div class="ag-grow ag-t2">Expired. Pick how long to renew it for.</div></div>' : ''}
       ${item?.type === 'login' && !item._shared ? Vault.mixedProviders(item.urls || []).map(m => `<div class="ag-banner ps-agent-notice"><i class="ag-dot"></i><div class="ag-grow ag-t2">This login mixes ${esc(m.otherUrls.join(', '))} with ${esc(m.name)}. To let ${esc(a.name)} sign in with ${esc(m.name)}, open it in Vault and choose Separate…</div></div>`).join('') : ''}
-      ${editable ? `<div class="ag-grant">${agentGrantFormHTML(item, g)}</div>`
+      ${editable && !g.here ? `<div class="ag-note ag-elsewhere">Allowed on another device. Saving here also lets this device keep ${esc(a.name)}'s copy current.</div>` : ''}
+      ${twice ? `<div class="ag-err ag-dup" role="alert">${esc(`OTPilot's server lists ${itemTitle(g.item_id)} twice for ${a.name}, so it can't be changed here. Remove its access, then add it again.`)}</div>`
+        : editable ? `<div class="ag-grant">${agentGrantFormHTML(item, g)}</div>`
         : `<div class="ag-note">${item ? 'Check this agent\'s code on this device to change what it can use.' : 'This account isn\'t on this device: you can only remove it here.'}</div>`}
     </div>
     <div class="ag-foot"><button type="button" class="ag-btn danger" data-act="remove">${AG_I.trash}Remove access</button><span class="ag-grow"></span>
@@ -1214,14 +1400,19 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
     return;
   }
   if (agentsBusy(panel)) return;
-  Agents.list().then(fresh => renderAgentsPanel(fresh), () => {});
+  void showAgentsAgain();
 });
+// The list asked for again (numbered first, like a refresh's).
+function showAgentsAgain() {
+  const seq = ++_agentsFetch;
+  return Agents.list().then(data => renderAgentsPanel({ data, seq }), () => {});
+}
 
 // While the Agents view is open, new requests and agents waiting show up on
 // their own (every 10 s): redrawn only when that changed, and never under a
 // form, sheet, menu or dialog the user has open.
 const agentsShape = d => JSON.stringify([
-  (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.mcp_version, a.mcp_outdated, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time])]),
+  (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.mcp_version, a.mcp_outdated, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time, g.here, g.stale])]),
   (d?.requests || []).map(r => r.id),
   d?.usage ? [d.usage.used, d.usage.limit, d.usage.trial_available, d.usage.resets_at] : null,
   d?.limits ? [d.limits.agents, d.limits.uses] : null,
@@ -1231,16 +1422,41 @@ const agentsShape = d => JSON.stringify([
 ]);
 const agentsBusy = panel => panel.querySelector('#agents-layer > *, .ag-grant:not(:empty), .ag-rename')
   || (panel.contains(document.activeElement) && /INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName));
-setInterval(async () => {
+// Under an open form, what waits is still counted: the Requests tab and the
+// rail's dot show a new request, which the next redraw lists.
+function countAgentsWaiting(d) {
+  const n = (d.agents || []).filter(a => a.status === 'pending').length + (d.requests || []).length;
+  updateAgentsDot(n);
+  const tab = document.querySelector('#agents-tabs .ag-tab[data-tab=requests]');
+  if (!tab) return;
+  tab.querySelector('.ag-count')?.remove();
+  if (n) tab.insertAdjacentHTML('beforeend', `<span class="ag-count warn">${n}</span>`);
+}
+
+async function refreshAgentsView() {
   const panel = document.getElementById('agents-panel');
   if (!panel || panel.style.display === 'none' || document.visibilityState !== 'visible' || !_agentsData) return;
-  if (agentsBusy(panel)) return;
+  // Numbered before it's asked for: a refresh answered after a newer list
+  // (another refresh's, or a render's) was asked for draws nothing.
+  const seq = ++_agentsFetch;
   let fresh;
-  try { fresh = await Agents.list(); } catch { return; }
-  // Checked again: a form may have opened while the list loaded.
-  if (agentsShape(fresh) === agentsShape(_agentsData) || agentsBusy(panel) || panel.style.display === 'none') return;
-  renderAgentsPanel(fresh);
-}, 10_000);
+  try {
+    fresh = await Agents.list();
+    if (seq !== _agentsFetch || seq < _agentsShown) return;
+    await Agents.grantStates(fresh.agents, _agentsItems);
+  } catch { return; }
+  // Checked again: a newer list, or a form, may have come meanwhile.
+  if (seq !== _agentsFetch || seq < _agentsShown) return;
+  if (panel.style.display === 'none') return;
+  // The same as on screen: that list is now this one (an older one asked for
+  // before it is dropped too).
+  if (agentsShape(fresh) === agentsShape(_agentsData)) { _agentsShown = _agentsNewest = Math.max(_agentsNewest, seq); return; }
+  if (agentsBusy(panel)) { countAgentsWaiting(fresh); return; }
+  return renderAgentsPanel({ data: fresh, seq });
+}
+setInterval(refreshAgentsView, 10_000);
+// Back to the popup (a window that lost the focus): at once.
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void refreshAgentsView(); });
 
 // ── The editor's "AI agents" section (saved logins) ─────────────────────────
 // Which agents can use this item. Adding one opens a permissions sheet;
@@ -1325,6 +1541,8 @@ async function mountAgentsSection(body) {
   const key = await VaultKeys.getKey();
   const item = key ? (await Agents.vaultItems(key)).find(i => i.id === itemId) : null;
   if (!item || !box.isConnected) return; // not saved yet, or editor closed
+  const states = list => Agents.grantStates(list, [item]).then(() => list);
+  await states(active);
   const draw = () => {
     const withIt = active.filter(a => a.grants.some(g => g.item_id === itemId));
     const without = active.filter(a => a.pinned && !withIt.includes(a));
@@ -1335,7 +1553,9 @@ async function mountAgentsSection(body) {
         const edit = esc(`Edit access for ${identity.label}`), remove = esc(`Remove access for ${identity.label}`);
         return `<div class="ag-card-row" data-agent="${esc(a.id)}">${agentAv(false)}<div class="ag-grow"><div class="ag-t1 ag-wrap">${esc(a.name)}</div>
           <div class="ag-t2 ag-wrap">${esc(identity.machine)}</div>${identity.id ? `<div class="ag-t2 ag-wrap">${esc(identity.id)}</div>` : ''}
-          <div class="ag-t2">${esc(Agents.scopeSummary(item, g.scope))}${g.ask_every_time ? ' · asks every time' : ''}</div></div>
+          <div class="ag-t2">${esc((Agents.validScope(g.scope) && Agents.scopeSummary(item, g.scope)) || 'Unknown permissions')}${g.ask_every_time ? ' · asks every time' : ''}</div>
+          ${g.here ? '' : `<div class="ag-t2 ag-warn ag-elsewhere">${esc(elsewhereText(a, item, g))}</div>
+            <button type="button" class="ag-btn link sm" data-act="allow-here">Allow on this device…</button>`}</div>
           <button type="button" class="ag-btn link sm" data-act="edit" aria-label="${edit}" title="${edit}">Edit</button>
           <button type="button" class="ag-x" aria-label="${remove}" title="${remove}">✕</button></div>`;
       }).join('')}</div>` : ''}
@@ -1348,7 +1568,7 @@ async function mountAgentsSection(body) {
     const act = async fn => {
       const unlock = lockControls(box, 'button, select');
       box.querySelector('.ag-err')?.remove();
-      try { await fn(); active = (await Agents.list()).agents.filter(a => a.status === 'active'); draw(); } catch (e) {
+      try { await fn(); active = await states((await Agents.list()).agents.filter(a => a.status === 'active')); draw(); } catch (e) {
         unlock();
         box.insertAdjacentHTML('beforeend', `<div class="ag-err">${esc(agentError(e))}</div>`);
       }
@@ -1359,6 +1579,11 @@ async function mountAgentsSection(body) {
       // changed in the Agents view's sheet.
       row.querySelector('[data-act=edit]').addEventListener('click', () => {
         _agentsSel = { kind: 'agent', id: row.dataset.agent, editItem: itemId };
+        showView('agents');
+      });
+      // Allowed on another device: adopted on the agent's page (its code first).
+      row.querySelector('[data-act=allow-here]')?.addEventListener('click', () => {
+        _agentsSel = { kind: 'agent', id: row.dataset.agent };
         showView('agents');
       });
     });
@@ -1376,4 +1601,46 @@ async function mountAgentsSection(body) {
     });
   };
   draw();
+}
+
+// What a grant allowed on another device means for this login here.
+function elsewhereText(a, item, g) {
+  return g.stale
+    ? `${a.name} uses an older copy of this login: allow it on this device to update it.`
+    : `Allowed on another device: edits made here won't reach ${a.name} until you allow it here.`;
+}
+
+// After a save: the logins just changed that agents hold through a grant
+// another device allowed (their copies weren't updated) are named in the
+// vault, with the way to allow them here. Grants allowed here were updated
+// as usual (Agents.syncCopies).
+async function noteOutdatedAgentCopies(itemIds) {
+  if (!itemIds.length || !(await SupabaseAuth.getSession().catch(() => null))) return;
+  let agents, byId;
+  try {
+    const key = await VaultKeys.getKey();
+    if (!key) return;
+    const items = (await Agents.vaultItems(key)).filter(i => itemIds.includes(i.id));
+    byId = new Map(items.map(i => [i.id, i]));
+    agents = (await Agents.list()).agents.filter(a => a.status === 'active');
+    await Agents.grantStates(agents, items);
+  } catch { return; }
+  // Just saved here and not allowed here: the agent's copy is older, whatever
+  // the clocks say (no `stale` needed).
+  const found = agents.flatMap(a => a.grants.filter(g => byId.has(g.item_id) && !g.here && !g.duplicate).map(g => ({ a, item: byId.get(g.item_id) })));
+  const host = document.getElementById('acc-detail');
+  if (!found.length || !host) return;
+  host.querySelector('.ag-outdated-note')?.remove();
+  const note = document.createElement('div');
+  note.className = 'ag-banner ag-outdated-note';
+  note.setAttribute('role', 'status');
+  note.innerHTML = `<div class="ag-grow">${found.map(({ a, item }) => `<div class="ag-t2">${esc(`${a.name} uses an older copy of ${item.title || 'this login'}: allow it on this device to update it.`)}</div>`).join('')}</div>
+    <button type="button" class="ag-btn sm primary" data-act="allow-here">Allow here…</button>
+    <button type="button" class="ag-icbtn plain" data-act="dismiss" aria-label="Dismiss">${AG_I.x}</button>`;
+  note.querySelector('[data-act=dismiss]').addEventListener('click', () => note.remove());
+  note.querySelector('[data-act=allow-here]').addEventListener('click', () => {
+    _agentsSel = { kind: 'agent', id: found[0].a.id };
+    showView('agents');
+  });
+  host.prepend(note);
 }

@@ -5,7 +5,7 @@
 // that agent would decrypt).
 export function installFakeAgents(page, { free = false } = {}) {
   return page.evaluate(async ({ free }) => {
-    const S = window.fakeAgents = { agents: new Map(), requests: new Map(), uses: [], rev: 0, free, calls: [] };
+    const S = window.fakeAgents = { agents: new Map(), requests: new Map(), uses: [], rev: 0, free, calls: [], extraGrants: new Map() };
     // Settable from tests: `limits` / `usage` as GET /agents returns them
     // (usage null on paid; delete S.usage to simulate a server without it).
     S.limits = free ? { agents: 1, uses: 10 } : { agents: null, uses: null };
@@ -45,6 +45,17 @@ export function installFakeAgents(page, { free = false } = {}) {
       const sk = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: VaultCrypto.b64d(iv) }, aes, VaultCrypto.b64d(ct)));
       return VaultCrypto.decryptItem(g.record, VaultCrypto.b64e(sk));
     };
+    // The state as JSON, to carry it into a popup opened again (`load`).
+    S.dump = () => JSON.stringify({
+      agents: [...S.agents.values()].map(a => ({ ...a, grants: [...a.grants.entries()] })),
+      requests: [...S.requests.values()], uses: S.uses, rev: S.rev, extraGrants: [...S.extraGrants.entries()],
+    });
+    S.load = json => {
+      const d = JSON.parse(json);
+      S.agents = new Map(d.agents.map(a => [a.id, { ...a, grants: new Map(a.grants) }]));
+      S.requests = new Map(d.requests.map(r => [r.id, r]));
+      Object.assign(S, { uses: d.uses, rev: d.rev, extraGrants: new Map(d.extraGrants) });
+    };
     S.openLabel = async (agentId, itemId) => {
       const g = S.agents.get(agentId).grants.get(itemId);
       const rec = g.record;
@@ -62,10 +73,13 @@ export function installFakeAgents(page, { free = false } = {}) {
       S.calls.push(`${method} ${url.pathname}`);
       const grantsOf = a => [...a.grants.entries()].map(([item_id, g]) => ({
         item_id, scope: g.scope, expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands, revision: g.revision,
+        ...(g.updated_at ? { updated_at: g.updated_at } : {}),
       }));
       if (parts.length === 1 && method === 'GET') {
         return reply(200, {
-          agents: [...S.agents.values()].map(({ jwk, grants, ...a }) => ({ ...a, grants: grantsOf({ grants }) })),
+          // `S.extraGrants` (agentId → rows): what a server could add to the
+          // list, such as a second grant of the same item.
+          agents: [...S.agents.values()].map(({ jwk, grants, ...a }) => ({ ...a, grants: [...grantsOf({ grants }), ...(S.extraGrants.get(a.id) || [])] })),
           requests: [...S.requests.values()].filter(r => r.status === 'pending'),
           activity: S.uses,
           limits: S.limits,
@@ -120,7 +134,7 @@ export function installFakeAgents(page, { free = false } = {}) {
           if (!src || (body.base_revision != null && src.revision !== body.base_revision)) return reply(404, { error: 'not found' });
           a.grants.delete(body.move_from);
         } else if (body.base_revision != null && a.grants.get(itemId)?.revision !== body.base_revision) return reply(404, { error: 'not found' });
-        a.grants.set(itemId, { ...body, revision: ++S.rev });
+        a.grants.set(itemId, { ...body, revision: ++S.rev, updated_at: new Date().toISOString() });
         return reply(200, { item_id: itemId, revision: S.rev });
       }
       return reply(404, {});

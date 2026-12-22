@@ -125,6 +125,8 @@ const ProviderSplit = (() => {
     const signIn = active.filter(a => a.grants.some(g => g.item_id === itemId && g.scope?.kind === 'login'));
     const agents = [], elsewhere = [];
     for (const a of signIn.filter(x => x.pinned)) {
+      // Listed twice: neither grant is one to build on (Agents.grant refuses it).
+      if (Agents.listedTwice(a).has(itemId)) { elsewhere.push(a); continue; }
       const g = a.grants.find(x => x.item_id === itemId);
       const mine = await Agents.approvedScope(a.id, itemId);
       (mine?.kind === 'login' && Agents.sameScope(mine, g.scope) ? agents : elsewhere).push(a);

@@ -75,13 +75,60 @@
   // A password field that a sign-in can use: editable, or read-only as above.
   const isPasswordShown = el => isVisible(el) || isReadonlySignInPassword(el);
 
+  // A field the page turned from a password into text (its "show" eye). It
+  // was one only while it's the same field: a single-page app may reuse the
+  // node for something else (a code, a customer number). So what names it is
+  // noted while it's a password (again on every DOM change while it still is
+  // one) and compared later. It still counts as a password only when it says
+  // so itself (saysPassword): never because nothing changed.
+  const _asPassword = new WeakMap(); // input → identity
+  const labelTextOf = el => [...(el.labels || [])].map(label => {
+    const copy = label.cloneNode(true); // without the controls inside it (the eye)
+    for (const c of copy.querySelectorAll('input, select, textarea, button, [role="button"], svg')) c.remove();
+    return copy.textContent.replace(/\s+/g, ' ').trim();
+  }).join(' ');
+  // Everything that names a field (never an id a framework made up).
+  const textsOf = el => [el.name, generatedId(el.id) ? '' : el.id,
+    el.getAttribute('aria-label') || '', el.getAttribute('placeholder') || '', labelTextOf(el),
+    (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+      .map(id => (document.getElementById(id)?.textContent || '').trim()).join(' ')];
+  const identityOf = el => JSON.stringify([autocompleteOf(el), ...textsOf(el)]);
+  const notePasswords = () => {
+    for (const el of document.querySelectorAll('input[type="password"]')) _asPassword.set(el, identityOf(el));
+  };
+  // (A callback runs after all of a render's changes: a field renamed and
+  // turned into text at once is no password by then, and keeps the old note.)
+  const passwordObserver = new MutationObserver(notePasswords);
+  passwordObserver.observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true, attributes: true,
+    attributeFilter: ['type', 'name', 'id', 'autocomplete', 'aria-label', 'aria-labelledby', 'placeholder', 'for'],
+  });
+  const wasPassword = el => {
+    if (passwordObserver.takeRecords().length) notePasswords();
+    const noted = _asPassword.get(el);
+    return noted !== undefined && noted === identityOf(el);
+  };
+  // Shown as text now, and no code field.
+  const isShownAgain = el => el instanceof HTMLInputElement && el.type === 'text' && wasPassword(el)
+    && !autocompleteOf(el).includes('one-time-code') && !NOT_EXTRA.test(`${textsOf(el).join(' ')} ${autocompleteOf(el)}`);
+  // Its own autocomplete or texts say it holds a password.
+  const saysPassword = el => {
+    const texts = textsOf(el).join(' ');
+    return /(?:current|new)-password/.test(autocompleteOf(el)) || PASSWORD_WORD.test(texts) || PIN_CAMEL.test(texts);
+  };
+  // A password: masked, or shown and saying so. One shown without saying so
+  // is a text field (the username, by the masked-username rule).
+  const isPasswordField = el => el instanceof HTMLInputElement
+    && (el.type === 'password' || (isShownAgain(el) && saysPassword(el)));
+  const passwordInputs = root => [...root.querySelectorAll('input')].filter(isPasswordField);
+
   // A masked username: a password-type field that asks for the username
   // (BBVA's "Usuario"), followed by the real password field. Only by its
   // own hints: autocomplete="username" or a username-like name / label, and
   // nothing that reads like a password or PIN.
   // "pin" as a word between non-letters (account_pin, login-pin, PIN:, not
   // spinner / shipping), or a camelCase part (accountPin).
-  const PASSWORD_WORD = /pass|pwd|clave|contrase|senha|passwort|mot\s*de\s*passe|(?:^|[^a-z])pin(?:[^a-z]|$)|secret/i;
+  const PASSWORD_WORD = /pass|pwd|clave|contrase|senha|passwort|kennwort|mot\s*de\s*passe|(?:^|[^a-z])pin(?:[^a-z]|$)|secret/i;
   const PIN_CAMEL = /[a-z](?:Pin|PIN)(?![a-z])/;
   const readsLikeUsername = el => {
     const ac = autocompleteOf(el);
@@ -102,10 +149,11 @@
     return !(el.value && _readonlyPrefilled.has(el));
   };
   const isMaskedUsername = (el, controls) => {
-    if (!(el instanceof HTMLInputElement) || el.type !== 'password' || !isSignInShown(el) || !readsLikeUsername(el)) return false;
+    if (!(el instanceof HTMLInputElement) || !(el.type === 'password' || isShownAgain(el))
+      || !isSignInShown(el) || !readsLikeUsername(el)) return false;
     const passwords = root => controls
-      ? controls.filter(p => p.type === 'password' && isSignInShown(p))
-      : [...root.querySelectorAll('input[type="password"]')].filter(isSignInShown);
+      ? controls.filter(p => isPasswordField(p) && isSignInShown(p))
+      : passwordInputs(root).filter(isSignInShown);
     let scope = el.form;
     if (!controls) {
       for (let node = el.parentElement, i = 0; !scope && node && i < 5; i++, node = node.parentElement) {
@@ -141,7 +189,7 @@
   // sign-in panels elsewhere on the page aren't one group.
   const passwordGroup = el => {
     // (A masked security answer is in no password group.)
-    const visible = root => [...root.querySelectorAll('input[type="password"]')].filter(f => isVisible(f) && !isMaskedUsername(f) && !isAnswerControl(f));
+    const visible = root => passwordInputs(root).filter(f => isVisible(f) && !isMaskedUsername(f) && !isAnswerControl(f));
     if (el.form) return visible(el.form);
     let node = el.parentElement;
     for (let i = 0; node && i < 5; i++, node = node.parentElement) {
@@ -152,7 +200,7 @@
       const inputs = [...node.querySelectorAll('input')].filter(isVisible);
       const from = inputs.indexOf(group[0]);
       const to = inputs.indexOf(group[group.length - 1]);
-      const split = inputs.slice(from, to).some(i => ['text', 'email', 'tel'].includes(i.type));
+      const split = inputs.slice(from, to).some(i => ['text', 'email', 'tel'].includes(i.type) && !isPasswordField(i));
       return split ? [el] : group;
     }
     return [el];
@@ -163,14 +211,14 @@
     return NEW_PW_PAGE.test(`${action} ${form.id} ${form.getAttribute('name') || ''}`);
   };
   const isNewPassword = (el, controls) => {
-    if (!(el instanceof HTMLInputElement) || el.type !== 'password') return false;
+    if (!isPasswordField(el)) return false;
     if (isMaskedUsername(el, controls) || isAnswerControl(el)) return false;
     const ac = autocompleteOf(el);
     if (ac.includes('new-password')) return true;
     if (ac.includes('current-password')) return false;
     // Current, new, confirmation: the first of three is the current one,
     // whatever the page says.
-    const group = controls ? controls.filter(p => p.type === 'password' && isVisible(p)
+    const group = controls ? controls.filter(p => isPasswordField(p) && isVisible(p)
       && !isMaskedUsername(p, controls) && !isAnswerControl(p)) : passwordGroup(el);
     if (group.length > 2 && group[0] === el) return false;
     const label = el.labels?.[0]?.textContent || '';
@@ -235,7 +283,7 @@
   // username: autocomplete username / email, else a masked username before
   // the password, else the last text field before it.
   function findLoginFields() {
-    const password = [...document.querySelectorAll('input[type="password"]')]
+    const password = passwordInputs(document)
       .find(el => (isVisible(el) || (!el.value && isReadonlySignInPassword(el))) && !isNewPassword(el) && !isMaskedUsername(el)
         && !isAnswerControl(el)); // a masked security answer is no sign-in
     if (!password) return null;
@@ -243,12 +291,12 @@
     const precedes = el => el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING;
     const before = [...scope.querySelectorAll('input')].filter(el =>
       el !== password
-      && ['text', 'email', 'tel'].includes(el.type)
+      && ['text', 'email', 'tel'].includes(el.type) && !isPasswordField(el)
       && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code')
       && precedes(el)
       && !isQuestionOrAnswer(el) && !followsQuestion(el));
-    const masked = [...scope.querySelectorAll('input[type="password"]')].filter(el => el !== password && precedes(el) && isMaskedUsername(el));
+    const masked = [...scope.querySelectorAll('input')].filter(el => el !== password && precedes(el) && isMaskedUsername(el));
     const username = before.find(el => /\b(username|email)\b/.test(autocompleteOf(el)))
       || masked[masked.length - 1] || before[before.length - 1] || null;
     return { username, password };
@@ -460,7 +508,7 @@
     // and no user input is found yet, keep climbing to include one.
     const MAX_LEVELS = 8;
     const SECTION_TAGS = new Set(['section', 'aside', 'article', 'main', 'nav', 'header', 'footer', 'dialog']);
-    const noFormPws = node => [...node.querySelectorAll('input[type="password"]')].filter(el => !el.form);
+    const noFormPws = node => passwordInputs(node).filter(el => !el.form);
     // Reject this ancestor if the anchor and the password live in separate
     // panel subtrees. For Enter-from-text, two branches are only the same
     // group when:
@@ -488,7 +536,7 @@
         // If the anchor is the password itself and there is no user input yet,
         // keep climbing to include the username field.
         const hasUser = [...node.querySelectorAll('input')].some(
-          el => !el.form && ['text', 'email', 'tel'].includes(el.type));
+          el => !el.form && ['text', 'email', 'tel'].includes(el.type) && !isPasswordField(el));
         if (hasUser || pws[0] !== anchor) break;
       }
     }
@@ -501,9 +549,9 @@
     const controls = () => block ? [...block.querySelectorAll('input, select')].filter(el => owns(el)) : [];
     return { form: null, owns, controls };
   };
-  const capturePassword = (el, controls) => el instanceof HTMLInputElement && el.type === 'password'
+  const capturePassword = (el, controls) => isPasswordField(el)
     && isPasswordShown(el) && !isAnswerControl(el) && !isMaskedUsername(el, controls);
-  const userInput = el => el instanceof HTMLInputElement && ['text', 'email', 'tel'].includes(el.type)
+  const userInput = el => el instanceof HTMLInputElement && ['text', 'email', 'tel'].includes(el.type) && !isPasswordField(el)
     && !autocompleteOf(el).includes('one-time-code') && !isSearchField(el) && !isQuestionOrAnswer(el);
   const namesUser = el => /\b(username|email)\b/.test(autocompleteOf(el));
 
@@ -630,6 +678,16 @@
   const isPaymentControl = (el, label) => autocompleteOf(el).split(/\s+/).some(t => t.startsWith('cc-'))
     || PAYMENT_WORD.test(`${el.name || ''} ${el.id || ''} ${label}`);
 
+  // A field that says outright it holds a password (one already shown as text
+  // when the page loaded): never an extra. Only a whole label — "Clave de
+  // cliente", "Clave de elector", "Pass number" are extras —, or, for a field
+  // with no label of its own, a whole name.
+  const PASSWORD_LABEL = /^(?:(?:your|tu|su)\s+)?(?:password|contrase[nñ]a|clave(?:\s+de\s+acceso)?|senha|passwort|kennwort|mot\s+de\s+passe)$/i;
+  const PASSWORD_NAME = /^(?:(?:user|login|txt)[-_]?)?(?:password|passwd|pwd|pass|contrase[nñ]a|clave|senha)\d?$/i;
+  // A select's "Select…" option, left as it is: nothing to remember.
+  const isPlaceholderChoice = (el, value) => el.value === ''
+    || /^[\s\-–—.…*]*$|^[\s\-–—.…*]*(?:select|choose|pick|please|seleccion|elij|elig|escoj|escog|wählen|choisi)/i.test(value);
+
   const cleanLabel = s => String(s || '').replace(/\s+/g, ' ').trim().replace(/[\s:*]+$/, '').slice(0, 60).trim();
   const readableName = s => (s && !generatedId(s) && /[a-z]{2}/i.test(s)
     ? s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_.]+/g, ' ') : '');
@@ -688,8 +746,9 @@
 
   // The extra controls around a sign-in's `anchor` (its password field, or a
   // username step's field): `filled` — the ones the user filled, to save; a
-  // select on its default option comes `atDefault` (the background only
-  // takes it to put a saved field back to the default) —, else the empty
+  // select on its default option comes `atDefault` (the background takes it
+  // to put a saved field back to the default, or to save it along with
+  // another new field) —, else the empty
   // ones, to fill (≤ 20). More than 8 filled (defaults not counted) is no
   // sign-in (a checkout, a profile form): none is saved. Never the username or a password, a hidden field, a checkbox, a
   // radio, a search box, a code / token / captcha, payment data or a
@@ -717,9 +776,14 @@
       const ownId = generatedId(el.id) ? '' : el.id;
       if (!label || /^__/.test(el.name || '') || NOT_EXTRA.test(`${el.name} ${ownId} ${label} ${autocompleteOf(el)}`)
         || /security\s*code/i.test(label) || isPaymentControl(el, label)) continue;
+      const namedOnly = [el.name, el.id].some(s => label === cleanLabel(readableName(s)));
+      if (!select && (wasPassword(el) || PASSWORD_LABEL.test(label)
+        || (namedOnly && (PASSWORD_NAME.test(el.name) || PASSWORD_NAME.test(ownId)))
+        || /(?:current|new)-password/.test(autocompleteOf(el)))) continue;
       if (filled) {
         const value = controlValue(el);
         if (!value || value.length > 256 || /[\r\n]/.test(value)) continue;
+        if (select && atDefault(el) && isPlaceholderChoice(el, value)) continue;
       } else if (select ? !atDefault(el) : el.value !== '') continue;
       const entry = { el, desc: descOf(el, label), label };
       if (filled && select && atDefault(el)) entry.atDefault = true;
@@ -798,7 +862,7 @@
       if (!question || QUESTION_PLACEHOLDER.test(question) || question.length > 200) continue;
       const answer = controls[i + 1];
       if (!answer || answer === password || used.has(answer) || answer instanceof HTMLSelectElement || isQuestionControl(answer)
-        || (answer.type === 'password' && !isAnswerControl(answer))) continue;
+        || (isPasswordField(answer) && !isAnswerControl(answer))) continue;
       if (!usable(answerValue(answer))) continue;
       used.add(el); used.add(answer);
       out.push({ question, answer: answerValue(answer) });
@@ -819,7 +883,7 @@
   // the submit / click / Enter-from-password capture paths.  Identical to main's
   // findSubmittedFields: the scope is the form (when present) or the full document.
   function findSubmittedFields(root = document) {
-    const all = [...root.querySelectorAll('input[type="password"]')].filter(el => el.value && isPasswordShown(el) && !isAnswerControl(el));
+    const all = passwordInputs(root).filter(el => el.value && isPasswordShown(el) && !isAnswerControl(el));
     const filled = all.filter(el => !isMaskedUsername(el));
     if (!filled.length) return null;
     const password = filled.find(el => isNewPassword(el)) || filled[0];
@@ -828,11 +892,11 @@
     const taken = el => questions.controls.has(el) || isQuestionOrAnswer(el) || followsQuestion(el);
     const precedes = el => el.compareDocumentPosition(filled[0]) & Node.DOCUMENT_POSITION_FOLLOWING;
     const before = [...scope.querySelectorAll('input')].filter(el =>
-      ['text', 'email', 'tel'].includes(el.type) && el.value
+      ['text', 'email', 'tel'].includes(el.type) && el.value && !isPasswordField(el)
       && !autocompleteOf(el).includes('one-time-code')
       && precedes(el)
       && !taken(el));
-    const masked = all.filter(el => isMaskedUsername(el) && precedes(el));
+    const masked = [...scope.querySelectorAll('input')].filter(el => el.value && precedes(el) && !isAnswerControl(el) && isMaskedUsername(el));
     const usernameEl = before.find(el => /\b(username|email)\b/.test(autocompleteOf(el)))
       || masked[masked.length - 1] || before[before.length - 1];
     const fields = { username: usernameEl?.value || '', password: password.value };
@@ -1138,7 +1202,7 @@
   // A visible password field: the form is past (or on) its password step.
   // A hidden one is a later step of the same form, still to come.
   // (A read-only sign-in password or a masked username counts.)
-  const hasVisiblePassword = root => [...root.querySelectorAll('input[type="password"]')].some(isPasswordShown);
+  const hasVisiblePassword = root => passwordInputs(root).some(isPasswordShown);
 
   // submit / click / Enter-from-password: document-scoped username step (same as main).
   function findUsernameStep(root = document) {
@@ -1222,7 +1286,7 @@
   // Group has a visible password field (even if empty): mirrors
   // findUsernameStep's hasVisiblePassword(root) cut from main.
   const groupHasVisiblePw = group => group.controls().some(
-    el => el instanceof HTMLInputElement && el.type === 'password' && isPasswordShown(el));
+    el => isPasswordField(el) && isPasswordShown(el));
 
   document.addEventListener('submit', e => {
     if (e.target instanceof HTMLFormElement) {
@@ -1256,7 +1320,7 @@
   document.addEventListener('keydown', e => {
     const anchor = e.target;
     if (e.key !== 'Enter' || !(anchor instanceof HTMLInputElement)) return;
-    if (anchor.type === 'password') {
+    if (isPasswordField(anchor)) {
       // Enter from the password field: exact main behaviour.
       captureMain(anchor.form || document);
       return;
@@ -1280,7 +1344,7 @@
     }, 0);
   }, true);
 
-  const passwordFormShowing = () => [...document.querySelectorAll('input[type="password"]')].some(isPasswordShown);
+  const passwordFormShowing = () => passwordInputs(document).some(isPasswordShown);
   // In a frame, the background asks this before offering the frame's sign-in
   // on its page (frameStillAsking): the same rule, read-only keypad PINs
   // included (one that held a value at first sight is a display).
@@ -1356,7 +1420,7 @@
     const isNew = offer.kind === 'new';
     let _saveByEnter = null; // set after done is created; called by Enter in nameInput
     body.innerHTML = `<div class="otpilot-save-title" style="margin-bottom:4px;">${title}</div>`
-      + (offer.username ? `<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(offer.username)}</div>` : '<div style="height:6px"></div>');
+      + (offer.username ? `<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Username: ${esc(offer.username)}</div>` : '<div style="height:6px"></div>');
     // For a new login, show an editable name field pre-filled with the
     // suggested name. The name is not secret and lives in the page DOM.
     let nameInput = null;
@@ -1418,7 +1482,7 @@
       const also = document.createElement('div');
       also.className = 'otpilot-save-extras';
       Object.assign(also.style, { color: 'var(--ink-3, #94a3b8)', fontSize: '12px', margin: '-4px 0 10px' });
-      also.textContent = `${offer.extrasOnly ? 'Saves' : 'Also saves'}: ${extraLabels.join(', ')}`;
+      also.textContent = `Also remembers for next time: ${extraLabels.join(', ')}`;
       body.appendChild(also);
     }
 
@@ -1571,7 +1635,7 @@
     use.className = 'otpilot-gen-use';
     use.addEventListener('click', trusted(() => {
       const scope = field.form || document;
-      const targets = [...scope.querySelectorAll('input[type="password"]')].filter(f => isNewPassword(f) && isVisible(f));
+      const targets = passwordInputs(scope).filter(f => isNewPassword(f) && isVisible(f));
       _filling = true;
       try { for (const f of targets.length ? targets : [field]) fillInputValue(f, value); } finally { _filling = false; }
       closeDropdown();
@@ -2002,6 +2066,30 @@
     if (svg) { svg.setAttribute('width', '100%'); svg.setAttribute('height', '100%'); }
   }
 
+  // Empty extra inputs of the sign-in form that a saved login fills: they get
+  // the badge too. The background decides which and answers positions only;
+  // nothing is asked while locked. Asked again when the form or the logins
+  // change.
+  let _extraAsk = null; // { key, indices }
+  function extraBadgeFields(login) {
+    if (!login || _pageLogins?.state !== 'unlocked' || !_pageLogins.logins.length) return [];
+    const targets = extraFields(login.password || login.username, login.username, { filled: false });
+    if (!targets.some(t => t.el instanceof HTMLInputElement)) return [];
+    const fields = targets.map(t => t.desc);
+    // (The same form and logins: not asked again when the list is re-read, as
+    // opening the dropdown does.)
+    const key = JSON.stringify([fields, _pageLogins.logins.map(l => l.id)]);
+    if (_extraAsk?.key !== key) {
+      const ask = _extraAsk = { key, indices: [] };
+      chrome.runtime.sendMessage({ action: 'vaultExtraControls', fields }).then(res => {
+        if (_extraAsk !== ask || !Array.isArray(res?.indices) || !res.indices.length) return;
+        ask.indices = res.indices;
+        syncBadges();
+      }, () => { if (_extraAsk === ask) _extraAsk = null; }); // asked again next time
+    }
+    return (_extraAsk?.indices || []).map(i => targets[i]?.el).filter(el => el instanceof HTMLInputElement);
+  }
+
   // The fields that get a badge now: the sign-in fields (or a two-step
   // sign-in's username field) once the vault is set up — with no login for
   // the site, its dropdown says so —, and every visible new-password field.
@@ -2009,7 +2097,8 @@
     const out = new Map();
     const login = _pageLogins ? findFillFields() : null;
     for (const f of [login?.username, login?.password]) if (f) out.set(f, ['login', () => openLogins(f, true)]);
-    for (const f of document.querySelectorAll('input[type="password"]')) {
+    for (const f of extraBadgeFields(login)) out.set(f, ['extra', () => openLogins(f, true)]);
+    for (const f of passwordInputs(document)) {
       if (isNewPassword(f) && isVisible(f)) out.set(f, ['generate', () => suggestPassword(f, { force: true })]);
     }
     // A security question's answer field, once the vault is set up.
@@ -2090,6 +2179,7 @@
       if (changes.autoSignInOnLoad && changes.autoSignInOnLoad.newValue !== true) interruptAutoSignIn();
       if (!changes.vaultIndex) return;
       _pageLogins = null;
+      _extraAsk = null;
       _checkedFor = null;
       _answerState = null; // set up / locked / unlocked meanwhile
       if (!_dismissed) check();
@@ -2121,7 +2211,7 @@
     if (event.type === 'click' ? !target.closest?.('button, input, [role="button"], [type="submit"]')
       : !target.matches?.('input, select, textarea')) return;
     if (event.type !== 'click' && target instanceof HTMLInputElement
-        && (target.type === 'password' || autocompleteOf(target).split(/\s+/).includes('username'))) {
+        && (isPasswordField(target) || autocompleteOf(target).split(/\s+/).includes('username'))) {
       interruptAutoSignIn();
       return;
     }
@@ -2420,6 +2510,7 @@
     if (msg?.action === 'otpilotFrameCapture') _capturedAt = Date.now();
   });
   noteReadonlyPasswords();
+  notePasswords();
   check();
   offerSave();
   continueLaunch();

@@ -3208,6 +3208,14 @@ async function saveSharedEntry(entry) {
   sharedItems = await sharedItemsFromLocal();
   const fresh = sharedItems.filter(s => s.item.id === entry._id).map(sharedEntryOf);
   patchEntries([entry._id], fresh);
+  if (!res.conflict) sharedEntrySaved(entry._id);
+}
+
+// A shared login written: AI agents' copies follow it, and the agents
+// holding it through another device's approval are named, as for a personal save.
+function sharedEntrySaved(id) {
+  refreshAgentCopies();
+  void noteOutdatedAgentCopies([id]);
 }
 
 // An editor's save of an item shared with them: written to the share, which
@@ -3221,6 +3229,7 @@ async function saveShareCopy(entry) {
   else setStatus(`Saved — ${entry.collectionName} sees it too`);
   sharedItems = [...sharedItems.filter(s => !s.share), ...await sharedWithMe(true)];
   patchEntries([entry._id], sharedItems.filter(s => s.item.id === entry._id).map(sharedEntryOf));
+  if (!res.conflict) sharedEntrySaved(entry._id);
 }
 
 async function deleteSharedEntry(entry) {
@@ -3458,6 +3467,9 @@ async function saveAccounts(intended) {
 
   // Non-login items are written as items; the rest of this works on logins.
   const others = planOtherItems(draft);
+  // What this save changed: AI agents holding one through another device
+  // are told about below (noteOutdatedAgentCopies).
+  const savedIds = others.put.map(i => i.id);
   if (others.put.length || others.remove.length) {
     const key = await VaultKeys.getKey();
     if (!key) { setStatus('OTPilot is locked', false); return; }
@@ -3485,6 +3497,7 @@ async function saveAccounts(intended) {
       JSON.stringify(old.links || []) !== JSON.stringify(acc.links || []) ||
       (acc.extraPasswordHistory || []).length > 0; // a merge set passwords aside
     acc._updatedAt = changed ? now : (old._updatedAt ?? now);
+    if (changed && acc._id) savedIds.push(acc._id);
   }
 
   const newTombs = { ...tombstones };
@@ -3512,6 +3525,7 @@ async function saveAccounts(intended) {
   _justSavedMessage = true;
   showView('accounts', { openAccountIdx: -1, preserveSearch: true });
   setStatus('Saved');
+  void noteOutdatedAgentCopies(savedIds);
 }
 
 // ── View switching ────────────────────────────────────────────────────────────
