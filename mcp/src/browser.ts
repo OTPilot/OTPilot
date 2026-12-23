@@ -467,6 +467,13 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
  */
 type FillGuard = { keep(): void; bind(field: Locator): Promise<ElementHandle>; inDoc(h: ElementHandle): Promise<boolean> }
 const FILL_TRIES = 3
+/** Longer values (a generated passphrase, a token) go in at once: typing them would take too long. */
+const TYPED_MAX = 128
+/** Cookies and storage keys of analytics and bot checks: they come and go on their own, and say nothing about being signed in. */
+const TRACKING = /^(_ga|_gid|_gat|_gcl|_fb|_hj|_uet|_clck|_clsk|__cf|_cf|cf_|__stripe|hmt|hc_|ajs_|amp_|amplitude|mp_|intercom|optimizely|ph_|visitor|_dd_)/i
+/** A password field on screen that the page holds (disabled, read-only) while it works on a submit. */
+const heldPassword = (page: Page) => page.evaluate(() => [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')]
+  .some(i => (i.disabled || i.readOnly || !!i.closest('fieldset[disabled]')) && i.getClientRects().length > 0 && getComputedStyle(i).visibility !== 'hidden')).catch(() => false)
 
 /** The page changed role (another site, or another document) between OTPilot's check and a fill: nothing goes in. */
 export class RoleChanged extends Error { constructor() { super('The page changed before OTPilot filled it.'); this.name = 'RoleChanged' } }
@@ -546,6 +553,10 @@ export const unsolvedCheck = (page: Page) => page.evaluate(passwordSelector => {
   return [...scope.querySelectorAll('input[name="cf-turnstile-response"], input[name="cf_challenge_response"], input[name*="turnstile" i], textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"]')]
     .some(el => !(el as HTMLInputElement).value)
 }, PASSWORD).catch(() => false)
+
+/** The same, for a check outside every form (Stripe's invisible hCaptcha): read only once a sign-in went unanswered. */
+const unsolvedOutside = (page: Page) => page.evaluate(() => [...document.querySelectorAll('textarea[name="g-recaptcha-response"], textarea[name="h-captcha-response"], input[name="cf-turnstile-response"]')]
+  .some(el => !el.closest('form') && !(el as HTMLInputElement).value)).catch(() => false)
 
 /**
  * A second step after the password: the address (/two-factor, /mfa, /webauthn…)
@@ -1062,6 +1073,49 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     return { keep, bind, inDoc }
   }
+  // Typed key by key, as a person does: some sites ignore a value that lands at once, or take it for a
+  // script's. The decision is made again before every key, so a form that changes gets no more of it.
+  // A field that didn't end up holding the value (it formats what's typed) gets it whole.
+  const typeValue = async (h: ElementHandle, g: FillGuard, value: string) => {
+    g.keep()
+    await h.fill('')
+    if (value.length <= TYPED_MAX) {
+      for (const key of value) {
+        await stillMayFill(h, g)
+        g.keep()
+        await h.type(key, { delay: 15 })
+      }
+      if ((await h.inputValue()) === value) return
+      await stillMayFill(h, g)
+      g.keep()
+    }
+    await h.fill(value)
+  }
+  // The last submit, to tell a sign-in from a form that only went quiet: where it was sent, from which
+  // field, and what the site had stored by then (compared here, never reported).
+  let sent: { url: string; field: ElementHandle | null; stored: string } | null = null
+  const storedNow = async (pg: Page) => {
+    const cookies = (await pg.context().cookies().catch(() => []))
+      .filter(c => covers(`https://${c.domain.replace(/^\./, '')}/`) || covers(pg.url()) && new URL(pg.url()).hostname.endsWith(c.domain.replace(/^\./, '')))
+      .filter(c => !TRACKING.test(c.name)).map(c => `${c.domain} ${c.path} ${c.name}=${c.value}`).sort()
+    const local = await pg.evaluate(() => Object.entries(localStorage).map(([k, v]) => [k, v] as const)).catch(() => [] as const)
+    return JSON.stringify([cookies, local.filter(([k]) => !TRACKING.test(k)).map(([k, v]) => `${k}=${v}`).sort()])
+  }
+  const markSent = async (pg: Page, h: ElementHandle | null) => {
+    sent = { url: pg.url(), field: h, stored: await storedNow(pg) }
+    await pg.evaluate(() => { (window as unknown as { __otpilotSent?: boolean }).__otpilotSent = true }).catch(() => {})
+  }
+  // Nothing says the last submit worked: still the same document at the same address, and the submitted field
+  // is still on screen (disabled while the site works on it counts), or the site never answered, or nothing
+  // new was stored. A sign-out control says it did.
+  const unanswered = async (pg: Page) => {
+    if (!sent || pg.url() !== sent.url || !accountAt(pg.url())) return false
+    if (!(await pg.evaluate(() => (window as unknown as { __otpilotSent?: boolean }).__otpilotSent === true).catch(() => false))) return false
+    if (await showsSignOut(pg).catch(() => false)) return false
+    if (await sent.field?.isVisible().catch(() => false)) return true
+    if (await heldPassword(pg)) return true
+    return !!wait.slow || (await storedNow(pg)) === sent.stored
+  }
   const fillAs = async (g: FillGuard, pg: Page, field: Locator, value: string, enter = false) => {
     for (let n = 0; n < FILL_TRIES; n++) {
       const h = await g.bind(field)
@@ -1070,7 +1124,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // The same decision, right before the value goes in (the page may have changed since the field was found).
         await stillMayFill(h, g)
         g.keep()
-        await h.fill(value)
+        await typeValue(h, g, value)
+        if (enter) await markSent(pg, h)
         // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
         if (enter) await activate(pg, h, g)
         resetLoop()
@@ -1654,6 +1709,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         const code = await generateTOTP(acct.totp!.secret, acct.totp!.period || 30, acct.totp!.digits || 6)
         sent.push(code)
         noteSecrets(code)
+        await markSent(page, await otp.elementHandle({ timeout: 2000 }).catch(() => null))
         await typeCode(page, otp, code, () => navsStarted, guard, () => calls.size)
         resetLoop()
         filledSomething = true
@@ -1794,6 +1850,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     const pending = async () => (await asking()) || (!!accountAt(page.url())
       && ((lastStepAt(page.url()) === 'username' && !!(await firstVisible(page, USER))) || (await botCheck(page)) || (await secondStep())))
+      || (lastSubmission !== 'username' && await unanswered(page))
     const stillShowing = async (): Promise<StillShowing | undefined> => {
       if (!accountAt(page.url())) return undefined
       if ((await botCheck(page)) || (await unsolvedCheck(page))) return 'bot_check'
@@ -1937,7 +1994,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // A bot check that showed up once something was sent (a captcha under the form).
       const checked = filledSomething && !note && covers(page.url()) && (await botCheck(page))
       // A check in the form that never passed (Cloudflare's Turnstile): what kept the submit waiting.
-      const unsolved = filledSomething && !note && !checked && !!accountAt(page.url()) && (await unsolvedCheck(page))
+      const quiet = filledSomething && !note && !checked && lastSubmission !== 'username' && await unanswered(page)
+      const unsolved = filledSomething && !note && !checked && !!accountAt(page.url()) && ((await unsolvedCheck(page)) || (quiet && await unsolvedOutside(page)))
       if (unsolved) {
         why = 'bot_check'
         note = 'The sign-in form has a bot check (Cloudflare Turnstile or a captcha). Ask the user to sign in themselves.'
@@ -1961,13 +2019,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         intervention: intervention ?? (checked || unsolved ? 'captcha' : undefined), appVisible,
         url: bare(page.url()),
         title: '',
-        why: why ?? (!filledSomething ? 'no_form' : checked ? 'bot_check' : slow ? 'no_answer' : 'still_asking'),
+        why: why ?? (!filledSomething ? 'no_form' : checked ? 'bot_check' : slow || (quiet && !still) ? 'no_answer' : 'still_asking'),
         note: note || (checked
           ? 'The site showed a bot check (captcha) once the sign-in was sent. Ask the user to sign in themselves.'
           : slow
           ? `The site didn't answer the sign-in within ${Math.round(submitWait.busyMs / 1000)} s (it may be waking up). Check the site before trying again; nothing was resubmitted.`
           : still
           ? stillNote(still, !headless)
+          : quiet
+          ? 'The sign-in was sent, but the site stayed on the same page and nothing shows it signed in, so no session was saved. Ask the user to sign in themselves, or to check the site before trying again; nothing was resubmitted.'
           : filledSomething
           ? (headless
             ? 'The site is still asking for credentials or a code (wrong password, a captcha, or a step OTPilot doesn\'t handle). Ask the user to sign in.'

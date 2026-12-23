@@ -628,6 +628,19 @@ beforeAll(async () => {
     if (url.pathname === '/hung') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw">
       <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key === 'Enter') fetch('/hung-login', { method: 'POST' }) })</script>`)
     if (url.pathname === '/hung-login') { hungLogins++; return } // never answered
+    // The form stays on screen, held (disabled) while the site works on it, and never answers: ?check adds an
+    // invisible captcha outside the form, its response empty.
+    if (url.pathname === '/held') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"><button type="button">Sign in</button></form>
+      ${url.searchParams.has('check') ? '<textarea name="h-captcha-response" style="display:none"></textarea>' : ''}
+      <script>document.querySelector('button').addEventListener('click', () => { document.cookie = 'visitor=1'; for (const e of document.querySelectorAll('form *')) e.disabled = true; if (!${url.searchParams.has('quiet')}) fetch('/hung-login', { method: 'POST' }) })</script>`)
+    // The form goes away on a submit, but nothing signs in: same page, no session (?signed: it does sign in, on the same address).
+    if (url.pathname === '/vanish') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
+      <script>document.querySelector('button').addEventListener('click', () => { ${url.searchParams.has('signed') ? "document.cookie = 'session=same';" : ''} document.body.innerHTML = '<p>One moment</p>' })</script>`)
+    // Signs in only what was typed key by key, with real keys.
+    if (url.pathname === '/keys' && req.method === 'POST') return html('<h1>Dashboard</h1>', { 'set-cookie': `typed=${encodeURIComponent([form.get('keys'), form.get('email'), form.get('pw')].join('|'))}; Path=/` })
+    if (url.pathname === '/keys') return html(`<form method="post" action="/keys"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><input type="hidden" name="keys"><button>Sign in</button></form>
+      <script>const n = {}; addEventListener('keydown', e => { if (e.isTrusted && e.key.length === 1) n[e.target.name] = (n[e.target.name] || 0) + 1 }, true)
+        document.forms[0].addEventListener('submit', () => { document.forms[0].keys.value = n.email + ',' + n.pw })</script>`)
     if (url.pathname === '/nothing') return html('<h1>Welcome</h1><p>No form here.</p>')
     // Slow to answer, then rejects: the form stays filled, with an error.
     if (url.pathname === '/cold-reject') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p id="err"></p>
@@ -2123,6 +2136,30 @@ describe('browser_login', () => {
       expect(r.note).toMatch(/didn't answer.*nothing was resubmitted/)
       expect(hungLogins).toBe(1)
       expect(Date.now() - started).toBeGreaterThanOrEqual(submitWait.busyMs)
+    }, 60_000)
+
+    // Stripe: the form stays, disabled, while an invisible check decides, and nothing ever comes.
+    it.each([['held', 'no_answer'], ['held?quiet', 'no_answer'], ['held?check', 'bot_check'], ['vanish', 'no_answer']])('never says signed in without a sign of it: %s', async (path, why) => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}${path}`, show: false })
+      expect(r).toMatchObject({ status: 'needs_user', why })
+      expect(r.session).toBeUndefined()
+    }, 60_000)
+
+    it('a sign-in that stays on the same address counts once a session shows up', async () => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}vanish?signed`, show: false })
+      expect(r.status).toBe('signed_in')
+      expect(r.session!.cookies.map(c => c.name)).toContain('session')
+    }, 60_000)
+
+    it('types the username and password key by key', async () => {
+      if (!browserOk) return
+      const item = loginItem({ urls: ['127.0.0.1'] })
+      const r = await browserLogin(item, { url: `${base}keys`, show: false })
+      expect(r.status).toBe('signed_in')
+      const [user, pw] = ['username', 'password'].map(id => item.fields.find(f => f.id === id)!.value)
+      expect(decodeURIComponent(r.session!.cookies.find(c => c.name === 'typed')!.value)).toBe(`${user.length},${pw.length}|${user}|${pw}`)
     }, 60_000)
 
     it('one that answers late with a rejection is a rejection, not a site that never answered', async ctx => {
