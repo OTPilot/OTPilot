@@ -892,7 +892,7 @@ export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
 
 /** Test seam: runs after a field's page was checked and before it is filled (never set outside tests). */
-export const fillHooks: { beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void> } = {}
+export const fillHooks: { beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
 
 /** How many times a page may come back, and how many pages may go by, before it is a redirect loop. */
 export const loopLimits = { sameUrl: 4, pages: 40 }
@@ -1077,68 +1077,93 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   // Typed key by key, as a person does: some sites ignore a value that lands at once, or take it for a
   // script's. The decision is made again before every key, so a form that changes gets no more of it.
   // A field that didn't end up holding the value (it formats what's typed) gets it whole.
-  const typeValue = async (h: ElementHandle, g: FillGuard, value: string) => {
+  // A key that landed elsewhere (the page moved the focus) ends the typing: the value then goes into the
+  // field itself, and so does one the field didn't take as typed (it formats what's typed).
+  const typeValue = async (pg: Page, h: ElementHandle, g: FillGuard, value: string) => {
     g.keep()
     await h.fill('')
     if (value.length <= TYPED_MAX) {
+      let typed = ''
       for (const key of value) {
+        await fillHooks.beforeType?.(pg, typed.length)
         await stillMayFill(h, g)
         g.keep()
         await h.type(key, { delay: 15 })
+        typed += key
+        if (typed !== value && (await h.inputValue()) !== typed) break
       }
-      if ((await h.inputValue()) === value) return
+      if (typed === value && (await h.inputValue()) === value) return
       await stillMayFill(h, g)
       g.keep()
     }
     await h.fill(value)
   }
   // The last submit, to tell a sign-in from a form that only went quiet: where it was sent, from which
-  // field, and what the site had stored by then (compared here, never reported).
-  let lastSent: { url: string; field: ElementHandle | null; stored: string } | null = null
+  // field, and what the site had stored and accepted by then (compared here, never reported).
+  let lastSent: { url: string; field: ElementHandle | null; stored: string; accepted: number } | null = null
+  // Requests of the page's own that change something (not GET) which the login's sites answered well.
+  let accepted = 0
   const storedNow = async (pg: Page) => {
-    const cookies = (await pg.context().cookies().catch(() => []))
-      .filter(c => covers(`https://${c.domain.replace(/^\./, '')}/`) || covers(pg.url()) && new URL(pg.url()).hostname.endsWith(c.domain.replace(/^\./, '')))
+    // Only what this page's address gets (Playwright applies the cookies' own domain and path rules).
+    const cookies = (await pg.context().cookies(pg.url()).catch(() => []))
       .filter(c => !TRACKING.test(c.name)).map(c => `${c.domain} ${c.path} ${c.name}=${c.value}`).sort()
     const local = await pg.evaluate(() => Object.entries(localStorage).map(([k, v]) => [k, v] as const)).catch(() => [] as const)
     return JSON.stringify([cookies, local.filter(([k]) => !TRACKING.test(k)).map(([k, v]) => `${k}=${v}`).sort()])
   }
   const markSent = async (pg: Page, h: ElementHandle | null) => {
-    lastSent = { url: pg.url(), field: h, stored: await storedNow(pg) }
+    lastSent = { url: pg.url(), field: h, stored: await storedNow(pg), accepted }
     await pg.evaluate(() => { (window as unknown as { __otpilotSent?: boolean }).__otpilotSent = true }).catch(() => {})
   }
-  // Nothing says the last submit worked: still the same document at the same address, and the submitted field
-  // is still on screen (disabled while the site works on it counts), or the site never answered, or nothing
-  // new was stored. A sign-out control says it did.
+  // Nothing says the last submit worked. A password form still on screen says it didn't, wherever the page
+  // says it is (disabled while the site works on it counts). Otherwise, on the same document and address:
+  // the site never answered, or it stored nothing new and accepted nothing. A sign-out control says it did.
   const unanswered = async (pg: Page) => {
-    if (!lastSent || pg.url() !== lastSent.url || !accountAt(pg.url())) return false
-    if (!(await pg.evaluate(() => (window as unknown as { __otpilotSent?: boolean }).__otpilotSent === true).catch(() => false))) return false
+    if (!lastSent || !accountAt(pg.url())) return false
     if (await showsSignOut(pg).catch(() => false)) return false
-    if (await lastSent.field?.isVisible().catch(() => false)) return true
     if (await heldPassword(pg)) return true
-    return !!wait.slow || (await storedNow(pg)) === lastSent.stored
+    if (!(await pg.evaluate(() => (window as unknown as { __otpilotSent?: boolean }).__otpilotSent === true).catch(() => false))) return false
+    if (await lastSent.field?.isVisible().catch(() => false)) return true
+    if (pg.url() !== lastSent.url) return false
+    return !!wait.slow || (accepted === lastSent.accepted && (await storedNow(pg)) === lastSent.stored)
   }
   const fillAs = async (g: FillGuard, pg: Page, field: Locator, value: string, enter = false) => {
-    for (let n = 0; n < FILL_TRIES; n++) {
-      const h = await g.bind(field)
-      await fillHooks.beforeFill?.(pg)
-      try {
-        // The same decision, right before the value goes in (the page may have changed since the field was found).
-        await stillMayFill(h, g)
-        g.keep()
-        await typeValue(h, g, value)
-        if (enter) await markSent(pg, h)
-        // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
-        if (enter) await activate(pg, h, g)
-        resetLoop()
-        return
-      } catch (e) {
-        if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
-        g.keep()
-        if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
-        debug('the sign-in field was drawn again: looking for it again')
+    // A form that sends itself on the last key: a navigation, or a request carrying the value (looked for here, never kept).
+    const before = navsStarted
+    let carried = false
+    const forms = [value, encodeURIComponent(value), new URLSearchParams({ v: value }).toString().slice(2), JSON.stringify(value).slice(1, -1)]
+    const watch = (r: import('playwright-core').Request) => { if (r.method() !== 'GET') { const d = r.postData() ?? ''; if (forms.some(f => d.includes(f))) carried = true } }
+    const sentItself = () => enter && value.length > 3 && (carried || navsStarted > before)
+    if (enter) pg.on('request', watch)
+    try {
+      for (let n = 0; n < FILL_TRIES; n++) {
+        const h = await g.bind(field)
+        await fillHooks.beforeFill?.(pg)
+        try {
+          // The same decision, right before the value goes in (the page may have changed since the field was found).
+          await stillMayFill(h, g)
+          g.keep()
+          if (enter) await markSent(pg, h)
+          await typeValue(pg, h, g, value)
+          if (enter) {
+            await pg.waitForTimeout(150) // a request the last key set off is seen by now
+            if (sentItself()) { resetLoop(); return }
+            if (lastSent) lastSent.accepted = accepted // what typing set off (a check of the username) says nothing
+            // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
+            await activate(pg, h, g)
+          }
+          resetLoop()
+          return
+        } catch (e) {
+          if (e instanceof RoleChanged || e instanceof RedirectLoop) throw e
+          if (sentItself()) { g.keep(); resetLoop(); return } // the page moved on by itself: never typed or sent again
+          if (e instanceof FormChanged) throw e
+          g.keep()
+          if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
+          debug('the sign-in field was drawn again: looking for it again')
+        }
       }
-    }
-    throw new FieldRedrawn()
+      throw new FieldRedrawn()
+    } finally { pg.off('request', watch) }
   }
   const input = opts.url ?? item.urls[0]
   if (!input) throw new Error('This login has no website saved, so OTPilot does not know where to sign in.')
@@ -1262,6 +1287,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       if (nav(r)) { navs = Math.max(0, navs - 1); debug('navigation settled') }
     }
     page.on('requestfinished', answered)
+    page.on('requestfinished', r => {
+      if (!call(r) || r.method() === 'GET' || !covers(r.url())) return
+      void r.response().then(x => { if (x && x.status() < 400) accepted++ }).catch(() => {})
+    })
     page.on('requestfailed', answered)
     try {
       // A page that never loads because it keeps redirecting ends here too.
@@ -1868,9 +1897,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const url = page.url()
       if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) ||
           (prompt.hadSignOut && new URL(prompt.url).origin === new URL(url).origin)) return false
-      // After a captcha the password OTPilot sent is what signed in: the page moving on with a new session says so too.
-      const captchaPassed = intervention === 'captcha' && !!lastSent && url !== lastSent.url && (await storedNow(page)) !== lastSent.stored
-      return (captchaPassed || await showsSignOut(page)) && !(await manualStep(page))
+      return await showsSignOut(page) && !(await manualStep(page))
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
         && !(await siteSays(page)) && page.url() === url
     }

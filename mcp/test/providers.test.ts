@@ -38,7 +38,7 @@ function withSite(handler: (route: Route, url: URL, method: string, body: URLSea
 }
 const send = (route: Route, body: string, cookie?: string) => route.fulfill({ contentType: 'text/html', body: html(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) }).then(() => true)
 
-afterEach(() => { vi.restoreAllMocks(); fillHooks.beforeFill = undefined; fillHooks.beforeKey = undefined; vi.unstubAllEnvs() })
+afterEach(() => { vi.restoreAllMocks(); fillHooks.beforeFill = undefined; fillHooks.beforeKey = undefined; fillHooks.beforeType = undefined; vi.unstubAllEnvs() })
 
 const APP = 'https://app.example', GATE = 'https://gateway.example', GOOGLE = 'https://accounts.google.com'
 const GOOGLE_PW = 'google-pass-1'
@@ -351,6 +351,39 @@ describe.skipIf(!browserOk)('the same page drawing a field again, and a page tha
     const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
     expect(posts).toEqual(['pw:app-pass-1', 'otp'])
     expect(r).toMatchObject({ status: 'signed_in', url: `${APP}/home` })
+  }, 120_000)
+
+  it('a page that becomes another site while the password is typed gets none of it', async () => {
+    const posts: string[] = []
+    site(posts)
+    let left = 0, elsewhere = ''
+    fillHooks.beforeType = async (pg, i) => {
+      if (i !== 4 || left || !(await pg.evaluate(() => (document.activeElement as HTMLInputElement)?.name === 'pw'))) return
+      left++
+      await pg.goto('https://other.example/2fa', { waitUntil: 'domcontentloaded' })
+      await pg.evaluate(() => { (window as any).keys = ''; addEventListener('keydown', e => { (window as any).keys += e.key }, true) })
+      setTimeout(() => { void pg.evaluate(() => (window as any).keys).then(k => { elsewhere = k }, () => {}) }, 250)
+    }
+    const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
+    await new Promise(res => setTimeout(res, 400))
+    expect(left).toBe(1)
+    expect(elsewhere).toBe('')
+    expect(posts).toEqual([])
+    expect(r).toMatchObject({ status: 'needs_user', why: 'site_error', note: expect.stringMatching(/changed to another site/) })
+  }, 120_000)
+
+  it('a password field the page draws again while it is typed is filled whole, and sent once', async () => {
+    const posts: string[] = []
+    site(posts)
+    let done = false
+    fillHooks.beforeType = async (pg, i) => {
+      if (i !== 4 || done || !(await pg.evaluate(() => (document.activeElement as HTMLInputElement)?.name === 'pw'))) return
+      done = true; await redraw(pg, '[name=pw]')
+    }
+    const r = await browserLogin(app({ totp: { secret: SECRET } }), { url: `${APP}/login`, show: false })
+    expect(done).toBe(true)
+    expect(posts).toEqual(['pw:app-pass-1', 'otp'])
+    expect(r.status).toBe('signed_in')
   }, 120_000)
 
   it('a page that becomes another site while the code is typed gets no more of it', async () => {
