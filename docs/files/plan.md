@@ -77,8 +77,7 @@ use case that started this.
   drop zone, **"Drop a file or choose one"**. The popup already uses
   `<input type=file>` (imports), so choosing works; drag & drop onto the Vault
   view works too.
-- **Detection on drop** (`fileKinds.js`, pure): decides the type and prefills
- . Starting set:
+- **Detection on drop** (`fileKinds.js`, pure): decides the type and prefills. Starting set:
 
   | File | Becomes | Prefilled |
   |---|---|---|
