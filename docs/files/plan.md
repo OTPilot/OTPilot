@@ -3,7 +3,6 @@
 Save the small secret **files** developers keep losing track of: SSH keys, the
 App Store Connect `.p8`, a `.p12` signing certificate, a Google service-account
 JSON, `google-services.json`, a `.mobileprovision`, a kubeconfig, an `.env`.
-Mockups: [`mockups.html`](mockups.html).
 
 Status: phase 1 built (extension: `vault.js` file kind + `ssh` / `file` types, `sshKeys.js`, `fileKinds.js`, the popup's file fields; MCP: file references in `run`). Large attachments (phase 2) not started.
 
@@ -57,7 +56,7 @@ The bytes travel inside the item like any other field value:
   Typical sizes: `.p8` 0.3 KB, ed25519 key 0.4 KB, RSA-4096 3.3 KB, `.p12`
   3–6 KB, service-account JSON 2.4 KB, `.mobileprovision` 8–20 KB, `.jks`
   2–5 KB, `.ovpn` with certs ~10 KB. Over the cap: a clear refusal, never a
-  silent truncation (mockup 8).
+  silent truncation.
 - **Local quota**: add the `unlimitedStorage` permission (no install warning);
   `chrome.storage.local` is otherwise 10 MB for the whole vault.
 - Free plan: an SSH key / secure file is an item like any other (Free has no item limit).
@@ -75,11 +74,10 @@ use case that started this.
 ## Where it shows
 
 - **"+ Add" picker**: SSH key and Secure file leave "Soon"; below the types a
-  drop zone, **"Drop a file or choose one"** (mockup 1). The popup already uses
+  drop zone, **"Drop a file or choose one"**. The popup already uses
   `<input type=file>` (imports), so choosing works; drag & drop onto the Vault
   view works too.
-- **Detection on drop** (`fileKinds.js`, pure): decides the type and prefills
-  (mockup 2). Starting set:
+- **Detection on drop** (`fileKinds.js`, pure): decides the type and prefills. Starting set:
 
   | File | Becomes | Prefilled |
   |---|---|---|
@@ -92,18 +90,18 @@ use case that started this.
 
 - **Item editor**: a file field is a **file chip** (extension badge, name,
   size, short SHA-256) with Download · Copy (text files only) · Show (text,
-  monospace, masked until clicked) · Replace · Remove (mockups 3, 5, 6).
-- **SSH key editor** (mockup 3): Private key (file), Public key (plain, Copy),
+  monospace, masked until clicked) · Replace · Remove.
+- **SSH key editor**: Private key (file), Public key (plain, Copy),
   Fingerprint `SHA256:…` and key type (computed, read-only), Passphrase,
   Comment, "Used on" (hosts, e.g. github.com). Actions: Copy public key,
   Download as `id_ed25519` (with the `chmod 600` hint), **Generate**.
-- **Generate SSH key** (mockup 4): Ed25519 (default, WebCrypto) or RSA 4096,
+- **Generate SSH key**: Ed25519 (default, WebCrypto) or RSA 4096,
   comment, optional passphrase; writes the OpenSSH private key format. Then
   "Add to GitHub / GitLab" opens the provider's new-key page.
-- **Any item gets "+ File"** among the custom field kinds (mockup 6): the Apple
+- **Any item gets "+ File"** among the custom field kinds: the Apple
   Developer login keeps its `.p8` and `.p12` in a "Files" section; Related
   items link a standalone SSH key to the server it opens.
-- **Vault list** (mockup 7): type filter chips include SSH keys / Files; rows
+- **Vault list**: type filter chips include SSH keys / Files; rows
   show `ed25519 · SHA256:9f…` or `AuthKey_….p8 · 257 B`; search matches file
   names.
 - **Home**: unchanged (login-centric). A login's related SSH key / file shows
@@ -129,7 +127,7 @@ otpilot.run(command: "git push deploy main",
   and `redact.ts` scrubs the file's text (and its base64 body lines) from the
   output like any other secret.
 - Grant scope: a file field is a share part (`f:<fieldId>`) already, so "Fields"
-  scope covers it; the editor's AI agents section lists it (mockup 9).
+  scope covers it; the editor's AI agents section lists it.
 - Later: an `ssh` tool / a local ssh-agent socket served by the MCP that signs
   without ever writing the key to disk.
 
