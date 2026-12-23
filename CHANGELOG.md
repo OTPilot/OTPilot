@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased — v2.1.20
+## Unreleased — v2.1.21
+
+### Extension
+
+<!-- Add extension changes here from now on. -->
+
+## v2.1.20 (submitted to the Chrome Web Store)
 
 - **Agent sign-in redirects:** when a completed sign-in redirects to a new host, OTPilot can ask to add that host to the login. Review the starting site, destination and agent’s reason in Agents → Requests. Another service gets a warning, and so does a whole domain (it also covers every subdomain); a different tenant of the same hosting service (the Public Suffix List's private section, which the bundled list now marks) is refused. If the request ends after the login was changed, the error says the site was added. A host that would mix the login with a sign-in provider (Google, GitHub), or give it a second one, is refused: keep the provider in its own login (a login already mixed is told to be separated first). No session file exists until approval. Requires the API update, then the extension, then the MCP.
 
 ### Extension
-
-<!-- Add upcoming extension changes here until 2.1.20 is published. -->
 
 - **AI agents on a second device**: OTPilot only encrypts to an agent whose code was checked on this device, and only what was allowed here; what the server lists is never taken as permission. An account another device allowed is now adopted here in one flow instead of being skipped in silence: the agent's page shows **Approved on another device** with its code to check, then **Allow here** for each account, its scope shown (exactly that scope is recorded, never wider, and its copy published from this device). An account's row says **Not allowed here**, or **Copy out of date** when the login changed after the agent's copy was written. Each **Allow here** adopts the grant its row shows (a copy taken when it's drawn), and each account row opens the grant it shows. Access whose permissions this version doesn't recognize shows "Unknown permissions" and is never allowed, adopted or encrypted to. An account the server lists twice for one agent is never offered, adopted, rewritten, changed or given a site: its sheet offers only Remove access.
 - **Adding a site from a new device**: an agent's request to add a site to a login goes through the same steps in the request itself (check the code, allow the login here, then Add site), with the time left to answer (and, if the agent's copy was out of date, that it may have to sign in again), instead of failing with "Check this agent's code on this device first" and "allowed on another device". While it waits, copies are never rewritten underneath it.
