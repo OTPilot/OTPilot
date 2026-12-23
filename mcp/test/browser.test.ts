@@ -653,9 +653,9 @@ beforeAll(async () => {
     if (url.pathname === '/check-user') { res.writeHead(200); return res.end('{}') }
     // The form goes away without signing in, while a request from before the submit is answered after it.
     if (url.pathname === '/background') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
-      <script>document.forms[0].pw.addEventListener('input', e => { if (e.target.value.length === 3) fetch('/late-ok', { method: 'POST' }) })
+      <script>document.forms[0].pw.addEventListener('input', e => { if (e.target.value.length === 3) fetch('/late-ok${url.searchParams.has('early') ? '?early' : ''}', { method: 'POST' }) })
         document.querySelector('button').addEventListener('click', () => { document.body.innerHTML = '<p>One moment</p>' })</script>`)
-    if (url.pathname === '/late-ok') { await new Promise(r => setTimeout(r, 900)); res.writeHead(200); return res.end('{}') }
+    if (url.pathname === '/late-ok') { if (!url.searchParams.has('early')) await new Promise(r => setTimeout(r, 900)); res.writeHead(200); return res.end('{}') }
     // Moves the focus to another field while the password is typed.
     if (url.pathname === '/thief') return html(`<form method="post" action="/thief-login"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button><input name="search"></form>
       <script>document.forms[0].pw.addEventListener('keydown', () => { if (document.forms[0].pw.value.length === 3) document.forms[0].search.focus() })</script>`)
@@ -2195,7 +2195,7 @@ describe('browser_login', () => {
     }, 60_000)
 
     // Stripe: the form stays, disabled, while an invisible check decides, and nothing ever comes.
-    it.each([['held', 'no_answer'], ['held?quiet', 'no_answer'], ['held?moves', 'no_answer'], ['held?quiet&reload', 'no_answer'], ['held?check', 'bot_check'], ['vanish', 'no_answer'], ['background', 'no_answer']])('never says signed in without a sign of it: %s', async (path, why) => {
+    it.each([['held', 'no_answer'], ['held?quiet', 'no_answer'], ['held?moves', 'no_answer'], ['held?quiet&reload', 'no_answer'], ['held?check', 'bot_check'], ['vanish', 'no_answer'], ['background', 'no_answer'], ['background?early', 'no_answer']])('never says signed in without a sign of it: %s', async (path, why) => {
       if (!browserOk) return
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}${path}`, show: false })
       expect(r).toMatchObject({ status: 'needs_user', why })

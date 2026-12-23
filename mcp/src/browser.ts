@@ -1147,7 +1147,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           if (enter) {
             await pg.waitForTimeout(150) // a request the last key set off is seen by now
             if (sentItself()) { resetLoop(); return }
-            if (lastSent) lastSent = { ...lastSent } // what typing set off (a check of the username) says nothing
+            if (lastSent) lastSent = { ...lastSent, accepted: false } // what typing set off (a check of the username) says nothing
             // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
             await activate(pg, h, g)
           }
