@@ -53,10 +53,10 @@ test('"Open & sign in" in the account works too, and a two-step sign-in gets bot
 
 test('a form whose Login is an <input type="button"> is signed in with that button, never a native submit', async ({ context, extensionId }) => {
   const popup = await popupWith(context, extensionId, [
-    { name: 'XTB', email: 'alberto@example.com', secret: '', urls: `${SITE}/login-input-button.html`, password: 'xtb-pass' },
+    { name: 'XTB', email: 'ana@example.com', secret: '', urls: `${SITE}/login-input-button.html`, password: 'xtb-pass' },
   ]);
   const site = await launchFromRow(context, popup, 'XTB');
-  await expect(site.locator('#who')).toHaveText('alberto@example.com:xtb-pass');
+  await expect(site.locator('#who')).toHaveText('ana@example.com:xtb-pass');
   expect(site.url()).not.toContain('submitted=1');
 });
 

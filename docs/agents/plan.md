@@ -103,9 +103,8 @@ Routes:
   offer candidates), `syncAgentCopies(key)` after every save / sync (popup and
   background), revoke.
 - Popup: rail item **Agents** (between Team and Settings, dot when pending),
-  views per mockups 1–4 and 7; **AI agents** section in the item editor
-  (mockup 5); free-plan limit card.
-- Notices: agent pairings / requests in the bell (mockup 6) and the toolbar
+  views; **AI agents** section in the item editor; free-plan limit card.
+- Notices: agent pairings / requests in the bell and the toolbar
   badge; while one is pending, `refreshNotices` polls every 15 s for 5 min
   instead of waiting for the 5-min alarm.
 - Pinned agent keys: an E2E record re-wrapped with the vault (like

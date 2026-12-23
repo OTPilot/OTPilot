@@ -16,7 +16,7 @@ const ITEM = {
   tags: ['trabajo'],
   urls: ['github.com'],
   fields: [
-    { id: 'username', label: 'Usuario', kind: 'text', value: 'alberto@example.com' },
+    { id: 'username', label: 'Usuario', kind: 'text', value: 'ana@example.com' },
     { id: 'password', label: 'Contraseña', kind: 'password', value: 'k7#Vq-Tz9!pLw2' },
   ],
   totp: { secret: 'JBSWY3DPEHPK3PXP', digits: 6, period: 30, algorithm: 'SHA1' },

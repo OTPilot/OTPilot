@@ -977,7 +977,7 @@ test('a request with a long account name fits the popup (no sideways scroll)', a
   await page.setViewportSize({ width: 600, height: 560 });
   await page.evaluate(async () => {
     const a = await fakeAgents.addAgent({ name: 'AI agent', status: 'active' });
-    fakeAgents.addRequest(a.id, { query: 'feature-deploy-login.test-globex.example', reason: 'Sign in to the Django admin', tool: 'request_access' });
+    fakeAgents.addRequest(a.id, { query: 'feature-deploy-long-branch-name-hardening.test-globex.example', reason: 'Sign in to the Django admin', tool: 'request_access' });
   });
   await page.click('#nav-agents');
   await page.locator('#agents-detail').getByRole('button', { name: 'Review' }).click();
@@ -1018,8 +1018,8 @@ test('a request for a site with no matches still lets the user search and allow 
 test('an Apple ID request finds relevant logins and can search outside its suggestions', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   const entries = [
-    ['Madrid', 'raices.madrid.org'], ['Mi DIGI', 'midigi.digimobil.es'], ['Iboux', 'iboux.com'],
-    ['ABANCA', 'abanca.com'], ['BBVA', 'bbva.es'],
+    ['Gridley', 'portal.gridley.example'], ['Midigital', 'my.midigital.example'], ['Umbrella', 'umbrella.example'],
+    ['First Bank', 'firstbank.example'], ['Solid Bank', 'solidbank.example'],
     ['Media', 'apple.com'], ['Apple ID', 'idmsa.apple.com'], ['Developer', 'appleid.apple.com'],
     ['App Store Connect', ''],
   ];
@@ -1051,8 +1051,8 @@ test('an Apple ID request finds relevant logins and can search outside its sugge
   await search.fill('not-in-the-vault');
   await expect(pick).toContainText('No accounts match your search');
   await search.fill('rid');
-  await expect(titles).toHaveText(['Madrid']);
-  await expect(pick.locator('.ag-warn')).toContainText('Saved for raices.madrid.org, not appstoreconnect.apple.com');
+  await expect(titles).toHaveText(['Gridley']);
+  await expect(pick.locator('.ag-warn')).toContainText('Saved for portal.gridley.example, not appstoreconnect.apple.com');
   await search.clear();
   await expect(titles).toHaveText(suggested);
   await expect(apple).toHaveClass('sel');
