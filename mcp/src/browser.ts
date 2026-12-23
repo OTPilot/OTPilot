@@ -535,8 +535,9 @@ const botCheck = (page: Page) => page.evaluate(() =>
   /just a moment|attention required|verify (?:that )?you are human|prove you(?:’|'| a)re human|are you a robot/i.test(`${document.title} ${(document.body?.innerText || '').slice(0, 3000)}`)
   // Only a check that shows: a solved or invisible captcha frame left in the page isn't one.
   || [...document.querySelectorAll('iframe[src*="challenges.cloudflare.com"], iframe[src*="recaptcha"], iframe[src*="hcaptcha"], #challenge-form, #challenge-stage')]
-    .filter(el => !/size=invisible/.test(el.getAttribute('src') || '')) // reCAPTCHA v3's badge
-    .some(el => { const r = el.getBoundingClientRect(); return r.width > 30 && r.height > 30 && getComputedStyle(el).visibility !== 'hidden' }),
+    // An "invisible" check still puts its puzzle on screen when it isn't sure (Stripe): that one is big. Its badge isn't.
+    .some(el => { const r = el.getBoundingClientRect(); const min = /size=invisible/.test(el.getAttribute('src') || '') ? 200 : 30
+      return r.width > min && r.height > min && r.bottom > 0 && r.right > 0 && getComputedStyle(el).visibility !== 'hidden' && Number(getComputedStyle(el).opacity) > 0 }),
 ).catch(() => false)
 
 /**
@@ -913,7 +914,7 @@ const debugPage = (url: string) => /^https?:\/\//i.test(url) ? bare(url) : '(non
 const canShow = () => process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
 
 /** How long a visible window waits for the person to clear a bot check. */
-const HUMAN_MS = 35_000
+export const humanWait = { ms: 180_000 }
 
 /**
  * Signs in to `item`'s site and returns the session (filtered, in memory).
@@ -956,7 +957,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   // person's to clear, so it waits for them (never submitting again).
   // One deadline for all the waiting on the person, wherever it starts.
   let humanUntil = 0
-  const humanLeft = () => (humanUntil ||= Date.now() + HUMAN_MS) - Date.now()
+  const humanLeft = () => (humanUntil ||= Date.now() + humanWait.ms) - Date.now()
   // Main-frame navigations still waiting for their response: a submit's
   // response is what sets the session cookie, so nothing is looked at or
   // saved while one is under way.
@@ -1093,7 +1094,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   }
   // The last submit, to tell a sign-in from a form that only went quiet: where it was sent, from which
   // field, and what the site had stored by then (compared here, never reported).
-  let sent: { url: string; field: ElementHandle | null; stored: string } | null = null
+  let lastSent: { url: string; field: ElementHandle | null; stored: string } | null = null
   const storedNow = async (pg: Page) => {
     const cookies = (await pg.context().cookies().catch(() => []))
       .filter(c => covers(`https://${c.domain.replace(/^\./, '')}/`) || covers(pg.url()) && new URL(pg.url()).hostname.endsWith(c.domain.replace(/^\./, '')))
@@ -1102,19 +1103,19 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return JSON.stringify([cookies, local.filter(([k]) => !TRACKING.test(k)).map(([k, v]) => `${k}=${v}`).sort()])
   }
   const markSent = async (pg: Page, h: ElementHandle | null) => {
-    sent = { url: pg.url(), field: h, stored: await storedNow(pg) }
+    lastSent = { url: pg.url(), field: h, stored: await storedNow(pg) }
     await pg.evaluate(() => { (window as unknown as { __otpilotSent?: boolean }).__otpilotSent = true }).catch(() => {})
   }
   // Nothing says the last submit worked: still the same document at the same address, and the submitted field
   // is still on screen (disabled while the site works on it counts), or the site never answered, or nothing
   // new was stored. A sign-out control says it did.
   const unanswered = async (pg: Page) => {
-    if (!sent || pg.url() !== sent.url || !accountAt(pg.url())) return false
+    if (!lastSent || pg.url() !== lastSent.url || !accountAt(pg.url())) return false
     if (!(await pg.evaluate(() => (window as unknown as { __otpilotSent?: boolean }).__otpilotSent === true).catch(() => false))) return false
     if (await showsSignOut(pg).catch(() => false)) return false
-    if (await sent.field?.isVisible().catch(() => false)) return true
+    if (await lastSent.field?.isVisible().catch(() => false)) return true
     if (await heldPassword(pg)) return true
-    return !!wait.slow || (await storedNow(pg)) === sent.stored
+    return !!wait.slow || (await storedNow(pg)) === lastSent.stored
   }
   const fillAs = async (g: FillGuard, pg: Page, field: Locator, value: string, enter = false) => {
     for (let n = 0; n < FILL_TRIES; n++) {
@@ -1867,7 +1868,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const url = page.url()
       if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) ||
           (prompt.hadSignOut && new URL(prompt.url).origin === new URL(url).origin)) return false
-      return await showsSignOut(page) && !(await manualStep(page))
+      // After a captcha the password OTPilot sent is what signed in: the page moving on with a new session says so too.
+      const captchaPassed = intervention === 'captcha' && !!lastSent && url !== lastSent.url && (await storedNow(page)) !== lastSent.stored
+      return (captchaPassed || await showsSignOut(page)) && !(await manualStep(page))
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
         && !(await siteSays(page)) && page.url() === url
     }

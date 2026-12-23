@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
-import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait } from '../src/browser.js'
+import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait, humanWait } from '../src/browser.js'
 import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
 import { generateTOTP } from '../src/extension.js'
 import { loginItem } from './helpers.js'
@@ -137,6 +137,7 @@ const validCode = async (code: string | null) => !!code
 const page = (body: string) => `<!doctype html><html><head><title>Acme</title></head><body>${body}</body></html>`
 
 beforeAll(async () => {
+  humanWait.ms = 35_000 // nobody is here to act: don't wait the full 3 minutes
   // Use the real private-session preflight and writer on every OS. A Windows
   // fixture must sit under a private profile directory, not a shared temp.
   fixtureHome = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'otpilot-browser-home-'))
@@ -633,6 +634,15 @@ beforeAll(async () => {
     if (url.pathname === '/held') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"><button type="button">Sign in</button></form>
       ${url.searchParams.has('check') ? '<textarea name="h-captcha-response" style="display:none"></textarea>' : ''}
       <script>document.querySelector('button').addEventListener('click', () => { document.cookie = 'visitor=1'; for (const e of document.querySelectorAll('form *')) e.disabled = true; if (!${url.searchParams.has('quiet')}) fetch('/hung-login', { method: 'POST' }) })</script>`)
+    // Stripe: a submit holds the form, the "invisible" check shows its puzzle, the person clears it (after 3 s here), then the
+    // 2FA code (or, with ?nocode, the dashboard, with no sign-out in sight). ?never: nobody clears it.
+    if (url.pathname === '/puzzle') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"><button type="button">Sign in</button></form>
+      <iframe src="/puzzle-frame?provider=hcaptcha&size=invisible" style="visibility:hidden;position:fixed;top:0;left:0;width:300px;height:400px"></iframe>
+      <script>document.querySelector('button').addEventListener('click', () => { for (const e of document.querySelectorAll('form *')) e.disabled = true
+        const f = document.querySelector('iframe'); f.style.visibility = 'visible'
+        if (!${url.searchParams.has('never')}) setTimeout(() => { f.remove(); ${url.searchParams.has('nocode') ? "document.cookie = 'session=puzzle; path=/'; location.href = '/puzzle-home'" : "location.href = '/pass-ok'"} }, 3000) })</script>`)
+    if (url.pathname === '/puzzle-frame') return html('pick the buses')
+    if (url.pathname === '/puzzle-home') return html('<h1>Balance</h1>')
     // The form goes away on a submit, but nothing signs in: same page, no session (?signed: it does sign in, on the same address).
     if (url.pathname === '/vanish') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
       <script>document.querySelector('button').addEventListener('click', () => { ${url.searchParams.has('signed') ? "document.cookie = 'session=same';" : ''} document.body.innerHTML = '<p>One moment</p>' })</script>`)
@@ -2136,6 +2146,25 @@ describe('browser_login', () => {
       expect(r.note).toMatch(/didn't answer.*nothing was resubmitted/)
       expect(hungLogins).toBe(1)
       expect(Date.now() - started).toBeGreaterThanOrEqual(submitWait.busyMs)
+    }, 60_000)
+
+    it.each(['puzzle', 'puzzle?nocode', 'puzzle?never'])('a check that shows its puzzle is told at once and waited for: %s', async path => {
+      if (!browserOk) return
+      const launch = chromium.launch.bind(chromium)
+      const stub = vi.spyOn(chromium, 'launch').mockImplementation(opts => launch({ ...opts, headless: true }))
+      vi.stubEnv('DISPLAY', ':99')
+      const human = humanWait.ms
+      humanWait.ms = path.endsWith('never') ? 4000 : 20_000
+      const started = Date.now()
+      let toldAfter = 0
+      try {
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: true,
+          progress: (stage, step) => { if (stage === 'intervention' && step === 'captcha') toldAfter ||= Date.now() - started } })
+        expect(toldAfter).toBeGreaterThan(0)
+        expect(toldAfter).toBeLessThan(8000)
+        if (path.endsWith('never')) { expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' }); expect(r.session).toBeUndefined() }
+        else { expect(r.status).toBe('signed_in'); expect(r.session!.cookies.map(c => c.name)).toContain('session') }
+      } finally { humanWait.ms = human; stub.mockRestore(); vi.unstubAllEnvs() }
     }, 60_000)
 
     // Stripe: the form stays, disabled, while an invisible check decides, and nothing ever comes.

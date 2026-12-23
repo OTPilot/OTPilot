@@ -8,12 +8,13 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Page, type Route } from 'playwright-core'
-import { browserLogin, fillHooks, keepProviderOwn, ownProviderOf, methodsWait, onProviderExportDomain, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
+import { browserLogin, fillHooks, humanWait, keepProviderOwn, ownProviderOf, methodsWait, onProviderExportDomain, providerAt, providerDomainAt, SSO_PROVIDERS } from '../src/browser.js'
 import { generateTOTP, Vault, type VaultItem } from '../src/extension.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
 
 const browserOk = await browserAvailable()
+humanWait.ms = 35_000 // nobody is here to act
 const html = (body: string) => `<!doctype html><html><head><title>Fixture</title></head><body>${body}</body></html>`
 const go = (to: string, cookie?: string) => ({ contentType: 'text/html', body: html(`<script>location.replace(${JSON.stringify(to)})</script>`), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
 
