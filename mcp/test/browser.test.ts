@@ -6,7 +6,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
-import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait } from '../src/browser.js'
+import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait, humanWait } from '../src/browser.js'
 import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
 import { generateTOTP } from '../src/extension.js'
 import { loginItem } from './helpers.js'
@@ -117,6 +117,7 @@ const probePages: Record<string, string> = {
 let ghSignupPosts = 0
 let coldLogins = 0
 let hungLogins = 0
+let lastKeyPosts = 0
 let autoSubmits = 0
 let appOptionVisits = 0
 let otherFactorVisits = 0
@@ -137,6 +138,7 @@ const validCode = async (code: string | null) => !!code
 const page = (body: string) => `<!doctype html><html><head><title>Acme</title></head><body>${body}</body></html>`
 
 beforeAll(async () => {
+  humanWait.ms = 35_000 // nobody is here to act: don't wait the full 3 minutes
   // Use the real private-session preflight and writer on every OS. A Windows
   // fixture must sit under a private profile directory, not a shared temp.
   fixtureHome = mkdtempSync(join(process.platform === 'win32' ? homedir() : tmpdir(), 'otpilot-browser-home-'))
@@ -628,6 +630,54 @@ beforeAll(async () => {
     if (url.pathname === '/hung') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw">
       <script>document.querySelector('[name=pw]').addEventListener('keydown', e => { if (e.key === 'Enter') fetch('/hung-login', { method: 'POST' }) })</script>`)
     if (url.pathname === '/hung-login') { hungLogins++; return } // never answered
+    // The form stays on screen, held (disabled) while the site works on it, and never answers: ?check adds an
+    // invisible captcha outside the form, its response empty.
+    if (url.pathname === '/held') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"><button type="button">Sign in</button></form>
+      ${url.searchParams.has('check') ? '<textarea name="h-captcha-response" style="display:none"></textarea>' : ''}
+      <script>document.querySelector('button').addEventListener('click', () => { document.cookie = 'visitor=1'; for (const e of document.querySelectorAll('form *')) e.disabled = true
+        ${url.searchParams.has('moves') ? "history.replaceState({}, '', '/held-working')" : ''}${url.searchParams.has('reload') ? "location.href = '/held-page'" : ''}
+        if (!${url.searchParams.has('quiet')}) fetch('/hung-login', { method: 'POST' }) })</script>`)
+    if (url.pathname === '/held-page') return html('<form><input name="email" value="x" disabled><input type="password" name="pw" disabled></form>')
+    // A page app signing in the session it already had: same address, same cookie, only the server knows (its answer says so).
+    if (url.pathname === '/samesession') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
+      <script>document.querySelector('button').addEventListener('click', () => fetch('/samesession-login', { method: 'POST' }).then(r => { if (r.ok) document.body.innerHTML = '<h1>Inbox</h1>' }))</script>`, { 'set-cookie': 'sid=kept; Path=/' })
+    if (url.pathname === '/samesession-login') { res.writeHead(200); return res.end('{}') }
+    // Sends itself on the last key of the password, and keeps the form on screen while it waits.
+    if (url.pathname === '/lastkey') return html(`<form onsubmit="event.preventDefault(); go()"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button></form>
+      <script>const go = () => fetch('/lastkey-login', { method: 'POST', body: JSON.stringify({ pw: document.forms[0].pw.value }) }).then(() => { location.href = '/puzzle-home' })
+        document.forms[0].pw.addEventListener('keyup', e => { if (e.target.value === 'hunter2-secret') go() })</script>`)
+    if (url.pathname === '/lastkey-login') { lastKeyPosts++; await new Promise(r => setTimeout(r, 1200)); res.writeHead(200, { 'set-cookie': 'session=lastkey; Path=/' }); return res.end() }
+    // Checks the username with the server while it's typed (its whole value in a POST), and still needs Next.
+    if (url.pathname === '/checks-user') return html(`<form method="post" action="/user"><input name="email" type="email" autocomplete="username"><button>Next</button></form>
+      <script>document.forms[0].email.addEventListener('input', e => fetch('/check-user', { method: 'POST', body: JSON.stringify({ email: e.target.value }) }))</script>`)
+    if (url.pathname === '/check-user') { res.writeHead(200); return res.end('{}') }
+    // The form goes away without signing in, while a request from before the submit is answered after it.
+    if (url.pathname === '/background') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
+      <script>document.forms[0].pw.addEventListener('input', e => { if (e.target.value.length === 3) fetch('/late-ok${url.searchParams.has('early') ? '?early' : ''}', { method: 'POST' }) })
+        document.querySelector('button').addEventListener('click', () => { document.body.innerHTML = '<p>One moment</p>' })</script>`)
+    if (url.pathname === '/late-ok') { if (!url.searchParams.has('early')) await new Promise(r => setTimeout(r, 900)); res.writeHead(200); return res.end('{}') }
+    // Moves the focus to another field while the password is typed.
+    if (url.pathname === '/thief') return html(`<form method="post" action="/thief-login"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button><input name="search"></form>
+      <script>document.forms[0].pw.addEventListener('keydown', () => { if (document.forms[0].pw.value.length === 3) document.forms[0].search.focus() })</script>`)
+    if (url.pathname === '/thief-login') return html('<h1>Home</h1>', { 'set-cookie': `thief=${encodeURIComponent(form.get('pw') + '|' + form.get('search'))}; Path=/` })
+    // Stripe: a submit holds the form, the "invisible" check shows its puzzle, the person clears it (after 3 s here), then the
+    // 2FA code (or, with ?refused, a page saying no, with a new cookie). ?never: nobody clears it.
+    if (url.pathname === '/puzzle') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw" autocomplete="current-password"><button type="button">Sign in</button></form>
+      <iframe src="/puzzle-frame?provider=hcaptcha&size=invisible" style="visibility:hidden;position:fixed;top:0;left:0;width:300px;height:400px"></iframe>
+      <script>document.querySelector('button').addEventListener('click', () => { for (const e of document.querySelectorAll('form *')) e.disabled = true
+        const f = document.querySelector('iframe'); f.style.visibility = 'visible'
+        if (!${url.searchParams.has('never')}) setTimeout(() => { f.remove(); ${url.searchParams.has('refused') ? "document.cookie = 'csrf=renewed; path=/'; location.href = '/puzzle-refused'" : "location.href = '/pass-ok'"} }, 3000) })</script>`)
+    if (url.pathname === '/puzzle-frame') return html('pick the buses')
+    if (url.pathname === '/puzzle-home') return html('<h1>Balance</h1>')
+    if (url.pathname === '/puzzle-refused') return html('<h1>Unable to sign in</h1>')
+    // The form goes away on a submit, but nothing signs in: same page, no session (?signed: it does sign in, on the same address).
+    if (url.pathname === '/vanish') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
+      <script>document.querySelector('button').addEventListener('click', () => { ${url.searchParams.has('signed') ? "document.cookie = 'session=same';" : ''} document.body.innerHTML = '<p>One moment</p>' })</script>`)
+    // Signs in only what was typed key by key, with real keys.
+    if (url.pathname === '/keys' && req.method === 'POST') return html('<h1>Dashboard</h1>', { 'set-cookie': `typed=${encodeURIComponent([form.get('keys'), form.get('email'), form.get('pw')].join('|'))}; Path=/` })
+    if (url.pathname === '/keys') return html(`<form method="post" action="/keys"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><input type="hidden" name="keys"><button>Sign in</button></form>
+      <script>const n = {}; addEventListener('keydown', e => { if (e.isTrusted && e.key.length === 1) n[e.target.name] = (n[e.target.name] || 0) + 1 }, true)
+        document.forms[0].addEventListener('submit', () => { document.forms[0].keys.value = n.email + ',' + n.pw })</script>`)
     if (url.pathname === '/nothing') return html('<h1>Welcome</h1><p>No form here.</p>')
     // Slow to answer, then rejects: the form stays filled, with an error.
     if (url.pathname === '/cold-reject') return html(`<input name="email" type="email" autocomplete="username"><input type="password" name="pw"><p id="err"></p>
@@ -2123,6 +2173,79 @@ describe('browser_login', () => {
       expect(r.note).toMatch(/didn't answer.*nothing was resubmitted/)
       expect(hungLogins).toBe(1)
       expect(Date.now() - started).toBeGreaterThanOrEqual(submitWait.busyMs)
+    }, 60_000)
+
+    it.each(['puzzle', 'puzzle?refused', 'puzzle?never'])('a check that shows its puzzle is told at once and waited for: %s', async path => {
+      if (!browserOk) return
+      const launch = chromium.launch.bind(chromium)
+      const stub = vi.spyOn(chromium, 'launch').mockImplementation(opts => launch({ ...opts, headless: true }))
+      vi.stubEnv('DISPLAY', ':99')
+      const human = humanWait.ms
+      humanWait.ms = path.endsWith('never') ? 4000 : 20_000
+      const started = Date.now()
+      let toldAfter = 0
+      try {
+        const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}${path}`, show: true,
+          progress: (stage, step) => { if (stage === 'intervention' && step === 'captcha') toldAfter ||= Date.now() - started } })
+        expect(toldAfter).toBeGreaterThan(0)
+        expect(toldAfter).toBeLessThan(8000)
+        if (path !== 'puzzle') { expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' }); expect(r.session).toBeUndefined() }
+        else { expect(r.status).toBe('signed_in'); expect(r.session!.cookies.map(c => c.name)).toContain('session') }
+      } finally { humanWait.ms = human; stub.mockRestore(); vi.unstubAllEnvs() }
+    }, 60_000)
+
+    // Stripe: the form stays, disabled, while an invisible check decides, and nothing ever comes.
+    it.each([['held', 'no_answer'], ['held?quiet', 'no_answer'], ['held?moves', 'no_answer'], ['held?quiet&reload', 'no_answer'], ['held?check', 'bot_check'], ['vanish', 'no_answer'], ['background', 'no_answer'], ['background?early', 'no_answer']])('never says signed in without a sign of it: %s', async (path, why) => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}${path}`, show: false })
+      expect(r).toMatchObject({ status: 'needs_user', why })
+      expect(r.session).toBeUndefined()
+    }, 60_000)
+
+    it('a sign-in that stays on the same address counts once a session shows up', async () => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}vanish?signed`, show: false })
+      expect(r.status).toBe('signed_in')
+      expect(r.session!.cookies.map(c => c.name)).toContain('session')
+    }, 60_000)
+
+    it('a page app signing in the session it already had counts (same address, same cookie)', async () => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}samesession`, show: false })
+      expect(r.status).toBe('signed_in')
+      expect(r.session!.cookies.map(c => c.name)).toContain('sid')
+    }, 60_000)
+
+    it('a username the site checks while it is typed is still sent', async () => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}checks-user`, show: false })
+      expect(r.status).toBe('signed_in')
+    }, 60_000)
+
+    it('a form that sends itself on the last key is sent once', async () => {
+      if (!browserOk) return
+      lastKeyPosts = 0
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}lastkey`, show: false })
+      expect(lastKeyPosts).toBe(1)
+      expect(r.status).toBe('signed_in')
+    }, 60_000)
+
+    it('a page that moves the focus gets at most one key elsewhere, and the field gets the whole password', async () => {
+      if (!browserOk) return
+      const item = loginItem({ urls: ['127.0.0.1'] })
+      const r = await browserLogin(item, { url: `${base}thief`, show: false })
+      const [pw, search] = decodeURIComponent(r.session!.cookies.find(c => c.name === 'thief')!.value).split('|')
+      expect(pw).toBe(item.fields.find(f => f.id === 'password')!.value)
+      expect(search.length).toBeLessThanOrEqual(1)
+    }, 60_000)
+
+    it('types the username and password key by key', async () => {
+      if (!browserOk) return
+      const item = loginItem({ urls: ['127.0.0.1'] })
+      const r = await browserLogin(item, { url: `${base}keys`, show: false })
+      expect(r.status).toBe('signed_in')
+      const [user, pw] = ['username', 'password'].map(id => item.fields.find(f => f.id === id)!.value)
+      expect(decodeURIComponent(r.session!.cookies.find(c => c.name === 'typed')!.value)).toBe(`${user.length},${pw.length}|${user}|${pw}`)
     }, 60_000)
 
     it('one that answers late with a rejection is a rejection, not a site that never answered', async ctx => {

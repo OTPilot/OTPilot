@@ -76,6 +76,12 @@
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
 
+### MCP (`@otpilot/mcp`, unreleased)
+
+- **"Signed in" only with a sign of it.** A form that stays on screen disabled, or goes away, while the site never answers was taken for a sign-in, and the agent got a session that wasn't signed in. When the page is still the one the password or code was sent from, OTPilot now needs a new session, an answer accepting it or a sign-out control; otherwise it answers `no_answer` (or `bot_check` when a captcha is waiting) and saves nothing.
+- **Captchas shown by an "invisible" check** (Stripe) are seen as soon as they appear: the agent is told to ask the user at once. A visible window waits up to 3 minutes for the person (it was 35 seconds), then OTPilot goes on with the 2FA code by itself.
+- **Usernames and passwords are typed key by key**, like 2FA codes: some sites ignore a value that lands at once. The page is checked again before every key.
+
 ### MCP (`@otpilot/mcp` 0.3.19)
 
 - **Clearer next steps.** A sign-in that stops at a provider points to the change to make in OTPilot, instead of telling the user to open the provider. A login with no password saved also suggests allowing "Sign in with Google / GitHub", for sites the user signs in to that way.

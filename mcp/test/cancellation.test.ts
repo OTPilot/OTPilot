@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium, type Page } from 'playwright-core'
-import { submitWait } from '../src/browser.js'
+import { humanWait, submitWait } from '../src/browser.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Api, ApiError } from '../src/api.js'
@@ -35,7 +35,7 @@ class HeldApi extends Api {
 }
 
 let fixture: { base: string; server: Server }
-beforeAll(async () => { if (browserOk) fixture = await signInFixture() })
+beforeAll(async () => { humanWait.ms = 35_000; if (browserOk) fixture = await signInFixture() })
 afterAll(async () => { if (fixture) await new Promise<void>(r => fixture.server.close(() => r())) })
 
 async function setup(holdExport: boolean, item = loginItem({ urls: ['127.0.0.1'], totp: undefined })) {
