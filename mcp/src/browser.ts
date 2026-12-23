@@ -1100,9 +1100,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   }
   // The last submit, to tell a sign-in from a form that only went quiet: where it was sent, from which
   // field, and what the site had stored and accepted by then (compared here, never reported).
-  let lastSent: { url: string; field: ElementHandle | null; stored: string; accepted: number } | null = null
-  // Requests of the page's own that change something (not GET) which the login's sites answered well.
-  let accepted = 0
+  type Sent = { url: string; field: ElementHandle | null; stored: string; accepted?: boolean }
+  let lastSent: Sent | null = null
   const storedNow = async (pg: Page) => {
     // Only what this page's address gets (Playwright applies the cookies' own domain and path rules).
     const cookies = (await pg.context().cookies(pg.url()).catch(() => []))
@@ -1111,7 +1110,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return JSON.stringify([cookies, local.filter(([k]) => !TRACKING.test(k)).map(([k, v]) => `${k}=${v}`).sort()])
   }
   const markSent = async (pg: Page, h: ElementHandle | null) => {
-    lastSent = { url: pg.url(), field: h, stored: await storedNow(pg), accepted }
+    lastSent = { url: pg.url(), field: h, stored: await storedNow(pg) }
     await pg.evaluate(() => { (window as unknown as { __otpilotSent?: boolean }).__otpilotSent = true }).catch(() => {})
   }
   // Nothing says the last submit worked. A password form still on screen says it didn't, wherever the page
@@ -1124,14 +1123,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     if (!(await pg.evaluate(() => (window as unknown as { __otpilotSent?: boolean }).__otpilotSent === true).catch(() => false))) return false
     if (await lastSent.field?.isVisible().catch(() => false)) return true
     if (pg.url() !== lastSent.url) return false
-    return !!wait.slow || (accepted === lastSent.accepted && (await storedNow(pg)) === lastSent.stored)
+    return !!wait.slow || (!lastSent.accepted && (await storedNow(pg)) === lastSent.stored)
   }
-  const fillAs = async (g: FillGuard, pg: Page, field: Locator, value: string, enter = false) => {
-    // A form that sends itself on the last key: a navigation, or a request carrying the value (looked for here, never kept).
+  const fillAs = async (g: FillGuard, pg: Page, field: Locator, value: string, enter = false, secret = false) => {
+    // A form that sends itself on the last key: a navigation, or a request carrying the password (looked for here,
+    // never kept). A username in a request is only the site checking it while it's typed.
     const before = navsStarted
     let carried = false
     const forms = [value, encodeURIComponent(value), new URLSearchParams({ v: value }).toString().slice(2), JSON.stringify(value).slice(1, -1)]
-    const watch = (r: import('playwright-core').Request) => { if (r.method() !== 'GET') { const d = r.postData() ?? ''; if (forms.some(f => d.includes(f))) carried = true } }
+    const watch = (r: import('playwright-core').Request) => { if (secret && r.method() !== 'GET') { const d = r.postData() ?? ''; if (forms.some(f => d.includes(f))) carried = true } }
     const sentItself = () => enter && value.length > 3 && (carried || navsStarted > before)
     if (enter) pg.on('request', watch)
     try {
@@ -1147,7 +1147,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           if (enter) {
             await pg.waitForTimeout(150) // a request the last key set off is seen by now
             if (sentItself()) { resetLoop(); return }
-            if (lastSent) lastSent.accepted = accepted // what typing set off (a check of the username) says nothing
+            if (lastSent) lastSent = { ...lastSent } // what typing set off (a check of the username) says nothing
             // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
             await activate(pg, h, g)
           }
@@ -1281,15 +1281,19 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       if (nav(r)) { navs++; navsStarted++; debug('navigation started') }
       if (call(r)) calls.add(r)
+      // One of the page's own that changes something (not GET), to the login's sites, set off after a submit: its answer can say it worked.
+      const submit = lastSent as Sent | null // set in fillAs: TypeScript can't see it from here
+      if (submit && call(r) && r.method() !== 'GET' && covers(r.url())) startedFor.set(r, submit)
     })
+    const startedFor = new WeakMap<import('playwright-core').Request, Sent>()
     const answered = (r: import('playwright-core').Request) => {
       calls.delete(r)
       if (nav(r)) { navs = Math.max(0, navs - 1); debug('navigation settled') }
     }
     page.on('requestfinished', answered)
     page.on('requestfinished', r => {
-      if (!call(r) || r.method() === 'GET' || !covers(r.url())) return
-      void r.response().then(x => { if (x && x.status() < 400) accepted++ }).catch(() => {})
+      const submit = startedFor.get(r)
+      if (submit) void r.response().then(x => { if (x && x.status() < 400) submit.accepted = true }).catch(() => {})
     })
     page.on('requestfailed', answered)
     try {
@@ -1761,7 +1765,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         const delivery = await fieldDelivery(pass, false)
         if (delivery) { await stopForHuman(delivery); break }
         opts.progress?.('password')
-        await fillAs(guard, page, pass, password, true)
+        await fillAs(guard, page, pass, password, true, true)
         filledSomething = true
         recordSubmission(steps, 'password')
         if (!(await submitted(page, pass, acct.totp?.secret ? OTP : null))) break

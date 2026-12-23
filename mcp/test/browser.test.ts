@@ -647,6 +647,15 @@ beforeAll(async () => {
       <script>const go = () => fetch('/lastkey-login', { method: 'POST', body: JSON.stringify({ pw: document.forms[0].pw.value }) }).then(() => { location.href = '/puzzle-home' })
         document.forms[0].pw.addEventListener('keyup', e => { if (e.target.value === 'hunter2-secret') go() })</script>`)
     if (url.pathname === '/lastkey-login') { lastKeyPosts++; await new Promise(r => setTimeout(r, 1200)); res.writeHead(200, { 'set-cookie': 'session=lastkey; Path=/' }); return res.end() }
+    // Checks the username with the server while it's typed (its whole value in a POST), and still needs Next.
+    if (url.pathname === '/checks-user') return html(`<form method="post" action="/user"><input name="email" type="email" autocomplete="username"><button>Next</button></form>
+      <script>document.forms[0].email.addEventListener('input', e => fetch('/check-user', { method: 'POST', body: JSON.stringify({ email: e.target.value }) }))</script>`)
+    if (url.pathname === '/check-user') { res.writeHead(200); return res.end('{}') }
+    // The form goes away without signing in, while a request from before the submit is answered after it.
+    if (url.pathname === '/background') return html(`<form onsubmit="return false"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>
+      <script>document.forms[0].pw.addEventListener('input', e => { if (e.target.value.length === 3) fetch('/late-ok', { method: 'POST' }) })
+        document.querySelector('button').addEventListener('click', () => { document.body.innerHTML = '<p>One moment</p>' })</script>`)
+    if (url.pathname === '/late-ok') { await new Promise(r => setTimeout(r, 900)); res.writeHead(200); return res.end('{}') }
     // Moves the focus to another field while the password is typed.
     if (url.pathname === '/thief') return html(`<form method="post" action="/thief-login"><input name="email" type="email" autocomplete="username"><input type="password" name="pw"><button>Sign in</button><input name="search"></form>
       <script>document.forms[0].pw.addEventListener('keydown', () => { if (document.forms[0].pw.value.length === 3) document.forms[0].search.focus() })</script>`)
@@ -2186,7 +2195,7 @@ describe('browser_login', () => {
     }, 60_000)
 
     // Stripe: the form stays, disabled, while an invisible check decides, and nothing ever comes.
-    it.each([['held', 'no_answer'], ['held?quiet', 'no_answer'], ['held?moves', 'no_answer'], ['held?quiet&reload', 'no_answer'], ['held?check', 'bot_check'], ['vanish', 'no_answer']])('never says signed in without a sign of it: %s', async (path, why) => {
+    it.each([['held', 'no_answer'], ['held?quiet', 'no_answer'], ['held?moves', 'no_answer'], ['held?quiet&reload', 'no_answer'], ['held?check', 'bot_check'], ['vanish', 'no_answer'], ['background', 'no_answer']])('never says signed in without a sign of it: %s', async (path, why) => {
       if (!browserOk) return
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}${path}`, show: false })
       expect(r).toMatchObject({ status: 'needs_user', why })
@@ -2205,6 +2214,12 @@ describe('browser_login', () => {
       const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}samesession`, show: false })
       expect(r.status).toBe('signed_in')
       expect(r.session!.cookies.map(c => c.name)).toContain('sid')
+    }, 60_000)
+
+    it('a username the site checks while it is typed is still sent', async () => {
+      if (!browserOk) return
+      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}checks-user`, show: false })
+      expect(r.status).toBe('signed_in')
     }, 60_000)
 
     it('a form that sends itself on the last key is sent once', async () => {
