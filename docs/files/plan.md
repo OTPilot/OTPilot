@@ -3,7 +3,6 @@
 Save the small secret **files** developers keep losing track of: SSH keys, the
 App Store Connect `.p8`, a `.p12` signing certificate, a Google service-account
 JSON, `google-services.json`, a `.mobileprovision`, a kubeconfig, an `.env`.
-Mockups: [`mockups.html`](mockups.html).
 
 Status: phase 1 built (extension: `vault.js` file kind + `ssh` / `file` types, `sshKeys.js`, `fileKinds.js`, the popup's file fields; MCP: file references in `run`). Large attachments (phase 2) not started.
 

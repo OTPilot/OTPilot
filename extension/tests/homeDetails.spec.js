@@ -13,7 +13,7 @@ async function home(context, extensionId) {
   await page.reload();
   await waitForVault(page);
   await writeAccounts(page, [
-    { name: 'Banco Galicia', email: 'alberto.p', secret: '', urls: 'onlinebanking.bancogalicia.com.ar', password: 'pw-1234',
+    { name: 'Banco Galicia', email: 'ana.p', secret: '', urls: 'onlinebanking.bancogalicia.com.ar', password: 'pw-1234',
       notes: 'Branch 089 — Palermo',
       customFields: [
         { label: 'CBU', value: '0070089020004021339812', kind: 'text', section: 'Bank details' },

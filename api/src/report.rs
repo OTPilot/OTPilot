@@ -172,13 +172,13 @@ mod tests {
     #[test]
     fn scrub_removes_what_identifies_someone() {
         let s = scrub(
-            r#"deleting user row 3f2c1a9e-1b2c-4d5e-8f90-123456789abc: invite https://otpilot.app/accept/abc?x=1 for ana@acme.io at /Users/corey/x "Bank" daeqe970qhaua.cloudfront.net 4111111111111111 otpa_secret123"#,
+            r#"deleting user row 3f2c1a9e-1b2c-4d5e-8f90-123456789abc: invite https://otpilot.app/accept/abc?x=1 for ana@acme.io at /Users/ana/x "Bank" d111111abcdef8.cloudfront.net 4111111111111111 otpa_secret123"#,
         );
         for gone in [
             "3f2c1a9e",
             "otpilot.app/accept",
             "ana@acme.io",
-            "/Users/corey",
+            "/Users/ana",
             "Bank",
             "cloudfront",
             "4111",

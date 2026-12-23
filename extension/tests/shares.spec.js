@@ -143,7 +143,7 @@ test('an item Bob shared with me shows in my vault; with edit I can save it, and
   await expect(tab.locator('input[name="password"]')).toHaveValue('team-pass');
 });
 
-// The editor's Sharing section, then the share page (docs/sharing/share-ux-options.html, option A).
+// The editor's Sharing section, then the share page.
 async function openEditor(page, name = 'DigitalOcean') {
   await page.click('#nav-settings');
   await page.locator('.acc-head', { hasText: name }).click();

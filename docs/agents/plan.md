@@ -3,7 +3,7 @@
 The user manages everything in the extension. An AI agent (Claude Code, Codex,
 Cursor, any MCP client) never uses the extension: it only talks to the
 **OTPilot MCP server** running on the user's computer, whose tools never return
-a secret. Mockups: [`mockups.html`](mockups.html). Launch creatives:
+a secret. Launch creatives:
 [`launch-ad.html`](launch-ad.html).
 
 ## Decisions

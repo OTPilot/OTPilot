@@ -66,7 +66,7 @@ test('a file value round-trips its name, type and bytes, and reads as text only 
 test('SSH keys from ssh-keygen: public key, fingerprint and comment, passphrase-protected ones too', async ({ context, extensionId }) => {
   test.skip(!hasSshKeygen, 'needs ssh-keygen');
   const keys = keygen({
-    ed: { type: 'ed25519', comment: 'alberto@mac' },
+    ed: { type: 'ed25519', comment: 'ana@mac' },
     rsa: { type: 'rsa', bits: 3072, comment: 'deploy key' },
     ec: { type: 'ecdsa', bits: 256, comment: 'ec@host' },
     locked: { type: 'ed25519', comment: 'locked', passphrase: 'correct horse' },

@@ -977,20 +977,20 @@ test('a request with a long account name fits the popup (no sideways scroll)', a
   await page.setViewportSize({ width: 600, height: 560 });
   await page.evaluate(async () => {
     const a = await fakeAgents.addAgent({ name: 'AI agent', status: 'active' });
-    fakeAgents.addRequest(a.id, { query: 'feature-deploy-sec-618-619-hardening.test-counterpart.com', reason: 'Sign in to the Django admin', tool: 'request_access' });
+    fakeAgents.addRequest(a.id, { query: 'feature-deploy-login.test-globex.example', reason: 'Sign in to the Django admin', tool: 'request_access' });
   });
   await page.click('#nav-agents');
   await page.locator('#agents-detail').getByRole('button', { name: 'Review' }).click();
-  await expect(page.locator('#agents-detail')).toContainText('test-counterpart.com');
+  await expect(page.locator('#agents-detail')).toContainText('test-globex.example');
   expect(await page.evaluate(() => document.body.scrollWidth)).toBeLessThanOrEqual(600);
 });
 
 test('a request for a site with no matches still lets the user search and allow another account', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
-  await writeAccounts(page, [...ACCOUNTS, { name: 'QA counterpart', email: 'qa@cp.io', password: 'qa-pass', urls: 'qa-counterpart.test-counterpart.com' }]);
+  await writeAccounts(page, [...ACCOUNTS, { name: 'QA globex', email: 'qa@globex.example', password: 'qa-pass', urls: 'qa-globex.test-globex.example' }]);
   await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
-  const ranked = await page.evaluate(async () => Agents.candidates('https://feature-x.test-counterpart.com/admin', await Agents.vaultItems(await VaultKeys.getKey())).map(i => i.title));
-  expect(ranked).toEqual(['QA counterpart']);
+  const ranked = await page.evaluate(async () => Agents.candidates('https://feature-x.test-globex.example/admin', await Agents.vaultItems(await VaultKeys.getKey())).map(i => i.title));
+  expect(ranked).toEqual(['QA globex']);
   expect(await page.evaluate(async () => Agents.candidates('api.github.com', await Agents.vaultItems(await VaultKeys.getKey())).map(i => i.title))).toEqual(['GitHub']);
 
   await page.evaluate(async () => {
@@ -1123,14 +1123,14 @@ test('agent request suggestions prefer title words to hosts and usernames, not a
 
 test('a request suggests matches, says which the agent has and which are saved for another host', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
-  await writeAccounts(page, [...ACCOUNTS, { name: 'QA counterpart', email: 'qa@cp.io', password: 'qa-pass', urls: 'qa-counterpart.test-counterpart.com' }]);
+  await writeAccounts(page, [...ACCOUNTS, { name: 'QA globex', email: 'qa@globex.example', password: 'qa-pass', urls: 'qa-globex.test-globex.example' }]);
   await page.evaluate(async () => reloadFromVault(await VaultKeys.getKey()));
   await page.evaluate(async () => {
     const a = await fakeAgents.addAgent({ name: 'AI agent', status: 'active' });
     await Agents.pin({ id: a.id, public_key: a.public_key });
-    const qa = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'QA counterpart');
+    const qa = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'QA globex');
     await Agents.grant(a, qa, { scope: { kind: 'login' } });
-    fakeAgents.addRequest(a.id, { query: 'feature-deploy.test-counterpart.com' });
+    fakeAgents.addRequest(a.id, { query: 'feature-deploy.test-globex.example' });
   });
   await page.click('#nav-agents');
   await page.click('.ag-tab[data-tab=requests]');
@@ -1138,7 +1138,7 @@ test('a request suggests matches, says which the agent has and which are saved f
   const pick = page.locator('#agents-detail .ag-pick');
   await expect(pick.locator('button')).toHaveCount(1);
   await expect(pick).toContainText('Already allowed');
-  await expect(pick).toContainText('Saved for qa-counterpart.test-counterpart.com, not feature-deploy.test-counterpart.com');
+  await expect(pick).toContainText('Saved for qa-globex.test-globex.example, not feature-deploy.test-globex.example');
 });
 
 test('a share revoked while the popup was closed: the next copy sync asks the server and removes the grant', async ({ context, extensionId }) => {
