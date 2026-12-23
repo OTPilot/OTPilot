@@ -470,7 +470,7 @@ test('custom fields go in named sections, added by kind, kept on save and reopen
   await section.locator('.cf-section-name').fill('Bank details');
   // The new section starts with a row; a Hidden one is added from its chips.
   await section.locator('.cf-row').first().locator('.cf-label').fill('CBU');
-  await section.locator('.cf-row').first().locator('.cf-value').fill('0070089020004021339812');
+  await section.locator('.cf-row').first().locator('.cf-value').fill('1234567890123456789012');
   await section.locator('.cf-add-kind[data-kind="password"]').click();
   await expect(section.locator('.cf-row').last().locator('.cf-label')).toBeFocused();
   await section.locator('.cf-row').last().locator('.cf-label').fill('Phone PIN');
@@ -487,7 +487,7 @@ test('custom fields go in named sections, added by kind, kept on save and reopen
     .filter(f => f.custom).map(f => [f.section || '', f.label, f.value, f.kind]));
   await expect.poll(stored).toEqual([
     ['', 'Branch', 'Palermo', 'text'],
-    ['Bank details', 'CBU', '0070089020004021339812', 'text'],
+    ['Bank details', 'CBU', '1234567890123456789012', 'text'],
     ['Bank details', 'Phone PIN', '4321', 'password'],
   ]);
 
@@ -505,7 +505,7 @@ test('custom fields go in named sections, added by kind, kept on save and reopen
   await page.click('#btn-save-all');
   await expect.poll(stored).toEqual([
     ['', 'Branch', 'Palermo', 'text'],
-    ['Galicia', 'CBU', '0070089020004021339812', 'text'],
+    ['Galicia', 'CBU', '1234567890123456789012', 'text'],
     ['Galicia', 'Phone PIN', '4321', 'password'],
   ]);
   await page.locator('.acc-head', { hasText: 'Bank' }).click();

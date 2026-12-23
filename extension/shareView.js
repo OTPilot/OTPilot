@@ -1,6 +1,6 @@
 'use strict';
 
-// Sharing in the popup (docs/sharing/share-ux-options.html, option A), in the
+// Sharing in the popup (docs/sharing.md), in the
 // style of the Agents view: who has an item (a list, each row opening its
 // sheet), sharing with someone new (a sheet in two steps: who, then what
 // they get), and a confirmation before anything is taken away. Used by the

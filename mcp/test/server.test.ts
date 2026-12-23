@@ -55,7 +55,7 @@ describe('MCP server', () => {
     const own = await call('run', { command: 'echo hi', env: { X: 'Staging/password' } })
     expect(own).toMatchObject({ isError: true, text: expect.stringContaining('matches several accounts') })
     // The API client failing in a way OTPilot didn't write: reported, without the user's data.
-    boom = new TypeError('fetch failed for https://api.otpilot.app/agent/grants (alberto@acme.io) at /Users/corey/x')
+    boom = new TypeError('fetch failed for https://api.otpilot.app/agent/grants (ana@acme.io) at /Users/ana/x')
     const { call: call2 } = await connect([], (m, p, b) => {
       if (p === '/agent/events') { events.push(b); return { body: { ok: true } } }
       if (p === '/agent/requests' && boom) throw boom
@@ -683,9 +683,9 @@ describe('support reports', () => {
     expect(scrubError('"GitHub" has no website saved')).toBe('"…" has no website saved')
     expect(scrubError('https://acme.example/login?u=x isn\'t one of "Acme"\'s saved sites')).toBe('<url> isn\'t one of "…"\'s saved sites')
     expect(scrubError('The site sent the browser to evil.example.com, which isn\'t one of "Bank"\'s sites')).toBe('The site sent the browser to <host>, which isn\'t one of "…"\'s sites')
-    expect(scrubError("browserType.launch: Executable doesn't exist at C:\\Users\\corey\\AppData\\chrome.exe")).toBe("browserType.launch: Executable doesn't exist at <path>")
+    expect(scrubError("browserType.launch: Executable doesn't exist at C:\\Users\\ana\\AppData\\chrome.exe")).toBe("browserType.launch: Executable doesn't exist at <path>")
     expect(scrubError("locator.fill: waiting for locator('input[name=\"user\"]')")).toBe('locator.fill: waiting for locator("…")')
-    expect(scrubError('spawn /Users/corey/bin/uv ENOENT')).toBe('spawn <path> ENOENT')
+    expect(scrubError('spawn /Users/ana/bin/uv ENOENT')).toBe('spawn <path> ENOENT')
     expect(scrubError('x'.repeat(400))).toHaveLength(300)
   })
 

@@ -86,18 +86,18 @@ test('a single-page app that signs in without navigating gets the offer once the
 
 test('a sign-in whose Login is an <input type="button"> (xStation) is captured: the site\'s 2FA-only login gets its password', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, [
-    { name: 'XTB', email: 'alberto@example.com', secret: TEST_SECRET, urls: 'localhost' },
+    { name: 'XTB', email: 'ana@example.com', secret: TEST_SECRET, urls: 'localhost' },
   ]);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-input-button.html`);
-  await site.fill('input[name="xslogin"]', 'alberto@example.com');
+  await site.fill('input[name="xslogin"]', 'ana@example.com');
   await site.fill('input[name="xspass"]', 'xtb-pass');
   await site.click('input[type="button"]');
   await expect(site.locator('h1')).toHaveText('Dashboard');
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toContainText('Update the password for XTB?');
   await offer.getByRole('button', { name: 'Update' }).click();
-  await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.username, l.password])).toEqual([['XTB', 'alberto@example.com', 'xtb-pass']]);
+  await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.username, l.password])).toEqual([['XTB', 'ana@example.com', 'xtb-pass']]);
 });
 
 test('a sign-in whose button reads "Conéctate" (type="button", norauto.es) is captured', async ({ context, extensionId }) => {

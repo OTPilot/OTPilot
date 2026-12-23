@@ -11,7 +11,7 @@ async function vaultPage(context, extensionId) {
 
 const V1 = {
   name: 'GitHub',
-  email: 'alberto@example.com',
+  email: 'ana@example.com',
   secret: 'JBSWY3DPEHPK3PXP',
   urls: 'github.com\n *.github.com \n',
   autofill: true,
@@ -51,7 +51,7 @@ test('a v1 account converts to a v2 login', async ({ context, extensionId }) => 
 
   expect(item.type).toBe('login');
   expect(item.title).toBe('GitHub');
-  expect(item.fields.find(f => f.id === 'username').value).toBe('alberto@example.com');
+  expect(item.fields.find(f => f.id === 'username').value).toBe('ana@example.com');
   expect(item.fields.find(f => f.id === 'password').value).toBe('');
   expect(item.urls).toEqual(['github.com', '*.github.com']);
   expect(item.tags).toEqual(['Work']);
@@ -87,7 +87,7 @@ test('counts_for_limit (legacy wire field): false only for 2FA-only logins', asy
     const withNotes = { ...Vault.fromV1Account(acc), notes: 'recovery codes: 1234 5678' };
     const withHistory = { ...Vault.fromV1Account(acc), passwordHistory: [{ value: 'old', changedAt: '2026-01-01' }] };
     const usernameOnly = Vault.newItem('login', { title: 'Forum' });
-    usernameOnly.fields.find(f => f.id === 'username').value = 'alberto';
+    usernameOnly.fields.find(f => f.id === 'username').value = 'ana';
     return {
       twoFaOnly: Vault.countsForLimit(twoFaOnly),
       withPassword: Vault.countsForLimit(withPassword),

@@ -1,6 +1,6 @@
 'use strict';
 
-// The popup's Team view (docs/sharing/share-ux-options.html, section 3), in
+// The popup's Team view (docs/sharing.md), in
 // the style of the Agents view. Two tabs:
 // - Members: the team (plan, seats, its ⋯ menu), each person (→ a sheet with
 //   their collections and what I share with them directly; the owner removes
@@ -846,7 +846,7 @@ async function convertOne(c, source, revision, key) {
   return status === 200 ? 'ok' : status === 409 ? 'conflict' : status === 404 ? 'gone' : 'error';
 }
 
-// ── Before there's a team (docs/sharing/team-upsell-options.html, A) ──
+// ── Before there's a team ──
 // The tab is always in the rail. Without a team it says what Team does and
 // how much it costs, with Start a team (the web's checkout); with a Team plan
 // but no team yet, a name to create it; an invitation waiting goes on top.

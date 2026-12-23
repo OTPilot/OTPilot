@@ -1,7 +1,6 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
 
-// The Team tab is always in the rail (docs/sharing/team-upsell-options.html,
-// option A): without a team it says what Team does and how much it costs;
+// The Team tab is always in the rail: without a team it says what Team does and how much it costs;
 // with an invitation, Accept / Decline on top; with a Team plan but no team,
 // a name to create it. The editor's Sharing section points to it.
 

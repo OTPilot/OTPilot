@@ -1,7 +1,7 @@
 'use strict';
 
-// The popup's Agents view (2.1, docs/agents/plan.md; layout: option D of
-// docs/agents/agents-ux-a-d.html). Three tabs:
+// The popup's Agents view (2.1, docs/agents/plan.md).
+// Three tabs:
 // - Agents: the connected agents (a notice when something waits) → an agent
 //   (what it can use; tapping an account opens its permissions in a sheet,
 //   "+ Add account" another sheet) → its ⋯ menu (rename, add it to Claude
