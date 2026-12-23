@@ -6,7 +6,7 @@
 
 <!-- Add extension changes here from now on. -->
 
-## v2.1.20 (submitted to the Chrome Web Store)
+## v2.1.20
 
 - **Agent sign-in redirects:** when a completed sign-in redirects to a new host, OTPilot can ask to add that host to the login. Review the starting site, destination and agent’s reason in Agents → Requests. Another service gets a warning, and so does a whole domain (it also covers every subdomain); a different tenant of the same hosting service (the Public Suffix List's private section, which the bundled list now marks) is refused. If the request ends after the login was changed, the error says the site was added. A host that would mix the login with a sign-in provider (Google, GitHub), or give it a second one, is refused: keep the provider in its own login (a login already mixed is told to be separated first). No session file exists until approval. Requires the API update, then the extension, then the MCP.
 
@@ -76,7 +76,9 @@
 
 - Pricing, the AI agents page, the privacy policy and `llms.txt` state the audit log retention (Free 7 days, Personal 30, Team 90).
 
-### MCP (`@otpilot/mcp`, unreleased)
+### MCP (`@otpilot/mcp` 0.3.19)
+
+- **Clearer next steps.** A sign-in that stops at a provider points to the change to make in OTPilot, instead of telling the user to open the provider. A login with no password saved also suggests allowing "Sign in with Google / GitHub", for sites the user signs in to that way.
 
 - **Sign-in providers by origin.** Each page's role (the site, or the provider it signs in with) is decided by its origin and checked again right before every fill or submit; the fill is bound to the page that was checked, so another site in between gets nothing (the same page drawing the field again has it found again, a few times at most). A provider's sign-in page matches only its exact host (`accounts.google.com`, `github.com`), never a look-alike.
 - **Redirects to the provider.** A site (or a gateway in front of it) that sends the browser to the provider by itself, without a "Sign in with" button, is followed like the button: the provider's account fills there when the user allowed it, and the session is saved only once the sign-in is back on one of the login's sites.
