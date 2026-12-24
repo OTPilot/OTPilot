@@ -25,6 +25,22 @@ export function useBrowser(): Browser {
   return useSyncExternalStore(subscribeNever, detectBrowser, serverBrowser)
 }
 
+/** A phone or tablet: no extensions there. An iPad asking for the desktop site
+ *  says Macintosh, but it has a touch screen. */
+export function detectMobile(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  return /Android|iPhone|iPad|iPod|Mobile/.test(ua)
+    || (ua.includes('Macintosh') && navigator.maxTouchPoints > 1)
+}
+
+const serverMobile = () => false
+
+/** `detectMobile`, hydration-safe like `useBrowser`. */
+export function useMobile(): boolean {
+  return useSyncExternalStore(subscribeNever, detectMobile, serverMobile)
+}
+
 export type BrowserMeta = {
   name: string
   available: boolean

@@ -5,15 +5,26 @@ import { apiFetch } from '../../lib/api'
 import {
   TRIAL_DAYS, TRIAL_ENDING_DAYS, formatTrialEnd, trialDaysLeft, type UserData,
 } from '../../lib/plan'
+import { FREE_AGENT_USES } from '../../lib/agents'
 import { track } from '../../lib/analytics'
 
 /** The Personal trial on the dashboard: days left while it runs, or the offer
- *  to start it (Free accounts that never had one). Nothing otherwise. */
-export default function TrialCard({ user, showSubscribe = true }: { user: UserData; showSubscribe?: boolean }) {
+ *  to start it (Free accounts that never had one). Nothing otherwise. `brief`:
+ *  one line that doesn't ask to pay (while the getting-started card shows),
+ *  except in the trial's last days. */
+export default function TrialCard({ user, showSubscribe = true, brief = false }: {
+  user: UserData
+  showSubscribe?: boolean
+  brief?: boolean
+}) {
   if (user.trial_active && user.trial_ends_at) {
+    const left = trialDaysLeft(user.trial_ends_at)
+    if (brief && left > TRIAL_ENDING_DAYS) {
+      return <p className="text-sm text-zinc-500">Personal trial: {left} days left. No card needed.</p>
+    }
     return <RunningTrial endsAt={user.trial_ends_at} showSubscribe={showSubscribe} />
   }
-  if (user.trial_available) return <TrialOffer />
+  if (user.trial_available) return <TrialOffer brief={brief} />
   return null
 }
 
@@ -32,7 +43,7 @@ function RunningTrial({ endsAt, showSubscribe }: { endsAt: string; showSubscribe
           {left <= 1 ? 'Ends within a day' : `${left} days left`}
         </p>
         <p className="text-sm text-zinc-400 mt-1">
-          Ends {formatTrialEnd(endsAt)}. After that sync pauses; your data stays on your devices.
+          Ends {formatTrialEnd(endsAt)}. After that sync pauses and AI agents get {FREE_AGENT_USES} uses a month; your data stays on your devices.
         </p>
       </div>
       {showSubscribe && (
@@ -53,7 +64,7 @@ function RunningTrial({ endsAt, showSubscribe }: { endsAt: string; showSubscribe
   )
 }
 
-function TrialOffer() {
+function TrialOffer({ brief }: { brief: boolean }) {
   const queryClient = useQueryClient()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -74,6 +85,18 @@ function TrialOffer() {
     } finally {
       setBusy(false)
     }
+  }
+
+  if (brief) {
+    return (
+      <p className="text-sm text-zinc-500">
+        Personal: 30 days of sync, free, no card.{' '}
+        <button onClick={start} disabled={busy} className="text-teal-300 underline hover:text-teal-200 disabled:opacity-50">
+          {busy ? 'Starting…' : 'Start free trial'}
+        </button>
+        {error && <span className="block text-xs text-red-400 mt-1">{error}</span>}
+      </p>
+    )
   }
 
   return (
