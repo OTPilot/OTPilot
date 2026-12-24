@@ -257,7 +257,8 @@ document.addEventListener('keydown', e => {
 
 // `fresh`: the list already fetched (the timer's), so nothing changes between
 // its last check and the redraw.
-const AGENTS_WINDOW = new URLSearchParams(location.search).get('window') === '1';
+// (`view=agents`: popup.html?window=1 alone is the welcome page's window.)
+const AGENTS_WINDOW = ['view=agents', 'window=1'].every(p => location.search.slice(1).split('&').includes(p));
 
 // Renders started one after the other may get their lists in another order:
 // only the latest one draws. And every list (a render's, a refresh's, the

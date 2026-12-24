@@ -6,6 +6,7 @@ EXTENSION_FILES := \
   manifest.json \
   popup.html popup.js theme-boot.js theme.css unlock.html unlock.js generator.js \
   dashboardUnlock.html dashboardUnlock.js \
+  welcome.html welcome.js \
   background.js \
   jsqr.js content.js forms.js saveOffer.css frameForms.js totp.js emailCodes.js email-reader.js googleAuthMigration.js \
   supabase.js cloudSync.js keys.js sharing.js vaultCollections.js vaultShares.js agents.js loginActivity.js agentsView.js providerSplit.js shareView.js teamView.js \

@@ -1038,7 +1038,7 @@ test('an unsaved new item is found by its typed title', async ({ context, extens
 test('Home with only non-login items, no search or filter, keeps the original empty text', async ({ context, extensionId }) => {
   const page = await vault(context, extensionId, { items: SEARCH_ITEMS });
   await page.click('#nav-home');
-  await expect(page.locator('#home-list .lc-empty')).toHaveText('No accounts yet — add one in Settings');
+  await expect(page.locator('#home-list .lc-empty')).toHaveText('No logins yet — add one with the + button');
   await page.fill('#home-search', 'zzzz');
   await expect(page.locator('#home-list .lc-empty')).toHaveText('Nothing matches "zzzz"');
 });

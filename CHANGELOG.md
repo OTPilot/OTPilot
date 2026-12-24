@@ -6,6 +6,10 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Welcome page**: a new install opens a page once that shows how to pin OTPilot (and marks it when Chrome says it's on the toolbar), with **Open OTPilot**. Never on an update.
+- **An empty vault says what to do**: Home offers **Import from another manager**, signing in to a site as usual (OTPilot offers to save it) or adding one by hand, and **Sign in to sync** when signed out. If your account already has saved data and this browser has no recovery key, **Restore your saved logins** comes first. After the first import or save, you land on Home with it.
+- Texts that sent you to Settings to add an account now point to the + button.
+
 ## v2.1.20
 
 - **Agent sign-in redirects:** when a completed sign-in redirects to a new host, OTPilot can ask to add that host to the login. Review the starting site, destination and agent’s reason in Agents → Requests. Another service gets a warning, and so does a whole domain (it also covers every subdomain); a different tenant of the same hosting service (the Public Suffix List's private section, which the bundled list now marks) is refused. If the request ends after the login was changed, the error says the site was added. A host that would mix the login with a sign-in provider (Google, GitHub), or give it a second one, is refused: keep the provider in its own login (a login already mixed is told to be separated first). No session file exists until approval. Requires the API update, then the extension, then the MCP.

@@ -173,6 +173,7 @@ async function loadState() {
       obfuscated     = d.obfuscated ?? true;
       filters = loadFilters(d.listFilters, d.categoryFilter);
       iconCache      = d.iconCache ?? {};
+      _vaultLoaded   = !!key;
       localChangedAt = d.localChangedAt ?? null;
       lastSyncedAt   = d.lastSyncedAt   ?? null;
       tombstones     = d.tombstones     ?? {};
@@ -625,6 +626,93 @@ function selectSharedForTab() {
 }
 let _sharedTabMatch = null;
 
+// ── Empty vault: "Add your first login" ──────────────────────────────────────
+// Home with nothing of the user's own and nothing shared with them shows the
+// ways to add a first login instead of an empty list. Until that's known
+// (vault read, shared items, the first sync, whether the account has data to
+// restore) the columns stay blank, so it never flashes.
+let _vaultLoaded = false;
+let _liveCodes = 0;        // live 2FA codes shared with me (#shared-section)
+let _emptyState = null;    // { signedIn, restore } once decided
+let _emptySeq = 0;
+// The save or import under way started from an empty vault: back to Home after.
+let _firstLoginFlow = false;
+const EMPTY_WAIT_MS = 5000;
+// What still loads at popup open and could put something on Home.
+let _homeReady = Promise.resolve();
+
+const ownEmpty = () => !accounts.length && !otherItems.length;
+const within = (promise, fallback) => Promise.race([promise, new Promise(r => setTimeout(r, EMPTY_WAIT_MS, fallback))]);
+
+function renderHomeEmpty(query) {
+  const view = document.getElementById('home-view');
+  const empty = _vaultLoaded && !query && ownEmpty() && !sharedItems.length && !_liveCodes;
+  const show = empty && !!_emptyState;
+  view.classList.toggle('home-pending', !_vaultLoaded || (empty && !_emptyState));
+  view.classList.toggle('home-empty-on', show);
+  document.getElementById('home-empty').hidden = !show;
+  if (!show) return;
+  const { signedIn, restore } = _emptyState;
+  document.getElementById('he-restore').hidden = !restore;
+  document.getElementById('he-import').classList.toggle('primary', !restore);
+  document.getElementById('he-signin').hidden = signedIn;
+}
+
+async function decideHomeEmpty() {
+  const seq = ++_emptySeq;
+  await within(_homeReady);
+  let signedIn = false, restore = false;
+  try {
+    signedIn = !!(await chrome.storage.local.get('cloudSession')).cloudSession;
+    if (signedIn && ownEmpty()) {
+      let { userPlan } = await chrome.storage.local.get('userPlan');
+      if (!userPlan) userPlan = (await within(CloudSync.syncUser()))?.plan;
+      // Sync was never set up here: the account's saved data comes first, or
+      // an import would make a second copy of it. Unknown (offline) counts as
+      // data, as in the Sync view.
+      if (canSync(userPlan) && !(await CloudSync.getSyncKey())) {
+        restore = await within(CloudSync.serverHasData().catch(() => true), true);
+      }
+      if (['team_lite', 'team_pro'].includes(userPlan) && !_teamPlan) await within(refreshSharedItems());
+    }
+  } catch { /* offline: offer what works without the account */ }
+  if (seq !== _emptySeq) return;
+  _emptyState = { signedIn, restore };
+  renderAccountBar();
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  const session = changes.cloudSession;
+  if ((session && !!session.oldValue !== !!session.newValue) || changes.syncEnabled) {
+    _emptyState = null;
+    if (_vaultLoaded) decideHomeEmpty();
+  }
+});
+
+document.getElementById('he-restore').addEventListener('click', () => showView('sync'));
+document.getElementById('he-signin-link').addEventListener('click', () => showView('sync'));
+document.getElementById('he-import').addEventListener('click', () => {
+  _firstLoginFlow = true;
+  showView('settings');
+  document.getElementById('row-settings-csv-import').click();
+  document.getElementById('csv-import-pick').focus();
+});
+document.getElementById('he-add').addEventListener('click', e => {
+  e.stopPropagation(); // the document click closes add menus
+  _firstLoginFlow = true;
+  showView('accounts');
+  toggleAddMenu('add-type-menu', addToDraft);
+  document.querySelector('#add-type-menu .add-type')?.focus();
+});
+
+// Back to Home on the first login, with it selected.
+function showFirstLogin(message) {
+  selectOwn(0);
+  showView('home');
+  setStatus(message);
+}
+
 function renderAccountBar() {
   // Home lists shared logins too: they count for the 2FA filter.
   renderFilters({ button: document.getElementById('home-filter'), chips: document.getElementById('home-cat-bar'), list: [...accounts, ...homeShared()], onChange: renderAccountBar });
@@ -642,6 +730,7 @@ function renderAccountBar() {
   // Shared logins carry no tags of this user's: hidden while a tag is picked.
   const shared = allShared.filter(a => !filters.tags.length && matchesFilters(a, { types: false })).filter(matchesQuery);
   const total = accounts.length + allShared.length;
+  renderHomeEmpty(q);
 
   // While searching, non-login items (own + shared) match too.
   const vaultItems = !q ? [] : [
@@ -659,7 +748,7 @@ function renderAccountBar() {
   if (!entries.length && !shared.length && !vaultItems.length) {
     const empty = document.createElement('div');
     empty.className = 'lc-empty';
-    empty.textContent = q ? `Nothing matches "${q}"` : !total ? 'No accounts yet — add one in Settings' : 'No account matches the filters';
+    empty.textContent = q ? `Nothing matches "${q}"` : !total ? 'No logins yet — add one with the + button' : 'No account matches the filters';
     list.appendChild(empty);
     return;
   }
@@ -824,9 +913,9 @@ async function refreshDisplay() {
     nameLabel.textContent = '';
     display.textContent = '••• •••';
     display.className = 'dim';
-    countdown.textContent = accounts.length > 0
+    countdown.textContent = accounts.length > 0 || homeShared().length
       ? 'No account for this page'
-      : 'Add an account in Settings';
+      : 'Add a login with the + button';
     bar.style.width = '0%';
     btnCopy.disabled = true;
     btnFill.disabled = true;
@@ -3518,6 +3607,11 @@ async function saveAccounts(intended) {
   renderAccountBar();
   activeTabIconHint().then(requestIcons); // pick up icons for any newly-added domains
   startTimer();
+  if (_firstLoginFlow && accounts.length) {
+    showFirstLogin('Saved. Your first login is ready.');
+    void noteOutdatedAgentCopies(savedIds);
+    return;
+  }
   // Land on Accounts with nothing selected — reopening the just-saved
   // account read as "did this even do anything?" (same form, same fields).
   // The empty-state message confirms the save instead. Search stays as the
@@ -3617,6 +3711,8 @@ function showView(view, opts = {}) {
   _loginSettingsReturn = view === 'settings' && (opts.fromLogin === true || _loginSettingsReturn);
   if (typeof closeAgentsOverlays === 'function') closeAgentsOverlays(); // a sheet of the view being left
   if (view !== 'settings') { clearRevealedKey(); hideCsvExport(); }
+  if (view !== 'settings' && view !== 'accounts') _firstLoginFlow = false;
+  if (view === 'home' && _vaultLoaded && ownEmpty()) decideHomeEmpty();
   document.getElementById('home-view').style.display      = view === 'home'     ? '' : 'none';
   document.getElementById('settings-panel').style.display = view === 'accounts' ? '' : 'none';
   document.getElementById('config-panel').style.display   = view === 'settings' ? '' : 'none';
@@ -3896,6 +3992,7 @@ document.getElementById('nav-team').addEventListener('click',     () => showView
 document.getElementById('btn-quick-add').addEventListener('click', e => {
   e.stopPropagation();
   toggleAddMenu('quick-add-menu', type => {
+    if (document.getElementById('home-view').style.display !== 'none' && !document.getElementById('home-empty').hidden) _firstLoginFlow = true;
     // Already in the vault: keep its unsaved edits (showView rebuilds the list).
     if (document.getElementById('settings-panel').style.display === 'none') showView('accounts');
     addToDraft(type);
@@ -4486,6 +4583,9 @@ async function importCsvEntries(chosen) {
   const merged = toSave.length - created.length;
   hideCsvReview();
   csvImportStatus(`Imported ${added} login${added === 1 ? '' : 's'}${notes ? ` and ${notes} secure note${notes === 1 ? '' : 's'}` : ''}${merged ? `, added ${merged} to existing logins` : ''}.`);
+  if (_firstLoginFlow && added && accounts.length) {
+    showFirstLogin(`Imported ${added} login${added === 1 ? '' : 's'}`);
+  }
 }
 
 // ── Export everything as CSV (not encrypted) ───────────────────────────────
@@ -5924,20 +6024,22 @@ async function silentPullSync() {
   await syncActiveIndexToUrl();
   // The user may have opened Accounts while the vault was still loading.
   refreshAccountsUI();
-  refreshSharedItems(); // team collections: pulled in the background, list redrawn when they land
+  const sharedLoad = refreshSharedItems(); // team collections: pulled in the background, list redrawn when they land
   requestIcons(); // resolve+cache site favicons, then re-render when ready
   startTimer();
   if (justAuthenticated) tryAutoFillCurrentTab();
   chrome.storage.local.remove('pendingServerSync');
   // Keep the user row current (plan + team public key) on every open, so a
   // logged-in member can receive shares even before setting up personal sync.
-  (async () => {
+  const userSync = (async () => {
     try { if (await SupabaseAuth.getSession()) await CloudSync.syncUser(); } catch { /* ignore */ }
     renderNotices(); // after sync-user, which may have joined a team
     refreshAgentCopies();
   })();
-  silentPullSync(); // fire-and-forget
-  renderSharedCodes(); // team "Shared with you" section (no-op if not in a team)
+  const firstSync = silentPullSync(); // runs in the background
+  const liveCodes = renderSharedCodes(); // team "Shared with you" section (no-op if not in a team)
+  _homeReady = Promise.allSettled([sharedLoad, userSync, firstSync, liveCodes]);
+  decideHomeEmpty();
   loadMySharedCodes().then(refreshSharedBadges); // "shared with team" badges (owner side)
 
   // If the user is logged in but has no local sync key, go to Sync automatically.
@@ -6000,11 +6102,16 @@ async function renderSharedCodes() {
   const stale = () => seq !== _sharedRenderSeq;
 
   let team, codes;
+  const setLiveCodes = n => {
+    if (_liveCodes === n) return;
+    _liveCodes = n;
+    renderAccountBar();
+  };
   try {
     team = await Sharing.getMyTeam();
     if (stale()) return;
     // The Team tab is always there: without a team it says what Team does.
-    if (!team || !team.id) { section.style.display = 'none'; return; }
+    if (!team || !team.id) { section.style.display = 'none'; setLiveCodes(0); return; }
     // Team name in the sync panel.
     const nameEl = document.getElementById('sync-team-name');
     if (nameEl && team.name) {
@@ -6016,6 +6123,7 @@ async function renderSharedCodes() {
   } catch { if (!stale()) section.style.display = 'none'; return; }
   if (stale()) return;
 
+  setLiveCodes(codes.length);
   if (!codes.length) { section.style.display = 'none'; return; }
 
   // Notify on newly-shared codes (diff against the last known id set).
