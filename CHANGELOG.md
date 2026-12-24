@@ -6,6 +6,12 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Sign-ins that never started show in Activity**: when an agent's sign-in ends before the site is reached (not approved yet, denied, cancelled, no browser, no private session folder or a session that couldn't be saved, OTPilot unreachable, a browser failure, a login with no usable website or nothing to sign in with), Agents → Activity now lists it, with what to do. One that never reached the password reads as not started, and none raises a page reminder. An agent's "last used" isn't moved by those that opened nothing; an agent that has only tried links to its Activity.
+
+### MCP and API
+
+- `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
+
 ## v2.1.20
 
 - **Agent sign-in redirects:** when a completed sign-in redirects to a new host, OTPilot can ask to add that host to the login. Review the starting site, destination and agent’s reason in Agents → Requests. Another service gets a warning, and so does a whole domain (it also covers every subdomain); a different tenant of the same hosting service (the Public Suffix List's private section, which the bundled list now marks) is refused. If the request ends after the login was changed, the error says the site was added. A host that would mix the login with a sign-in provider (Google, GitHub), or give it a second one, is refused: keep the provider in its own login (a login already mixed is told to be separated first). No session file exists until approval. Requires the API update, then the extension, then the MCP.

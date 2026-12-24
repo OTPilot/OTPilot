@@ -113,6 +113,10 @@ export class LoginJob<A, R> {
   delivered = false
   /** Called once if the job ends undelivered after its credentials opened (cancelled by the agent, expired). */
   onEnd?: (why: 'cancelled' | 'expired') => void
+  /** Called once if the job ends (cancelled, abandoned, expired, shutdown) before its credentials opened. */
+  onUnopened?: () => void
+  private isOpen = false
+  get unopened(): boolean { return !this.isOpen }
   readonly controller = new AbortController()
   readonly signal = this.controller.signal
   /** The work, settled once its browser is closed. */
@@ -137,6 +141,7 @@ export class LoginJob<A, R> {
   /** The credentials are open: the safety cap starts now. Nothing for a job already ended. */
   opened(onEnd?: (why: 'cancelled' | 'expired') => void): void {
     if (this.state !== 'running' && this.state !== 'ready') return
+    this.isOpen = true
     if (onEnd) this.onEnd = onEnd
     if (this.cap) return
     this.capAt = Date.now() + jobTimes.capMs
@@ -386,6 +391,7 @@ export class LoginJobs<A, R> {
     const onEnd = job.onEnd
     job.onEnd = undefined
     if (report && onEnd) { try { onEnd(why) } catch { /* best effort */ } }
+    if (job.unopened) { try { job.onUnopened?.() } catch { /* best effort */ } }
   }
 
   /** A state change: timers follow it, waiters look again. */

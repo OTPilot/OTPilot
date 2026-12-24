@@ -428,3 +428,30 @@ test("in the Agents window, an older empty list from agentsShow can't cancel a n
   expect(page.isClosed()).toBe(false);
   await expect(page.locator('.ag-tab[data-tab=requests] .ag-count')).toHaveText('2');
 });
+
+test('a sign-in that never started reads as not started, has help and raises no page card', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  const got = await page.evaluate(() => {
+    const now = new Date().toISOString();
+    const reasons = ['no private folder for the session', 'no browser to sign in with', 'the browser failed',
+      'the user hasn\'t approved it yet', 'the user denied it', 'OTPilot couldn\'t be reached', 'ended before it started'];
+    const uses = reasons.map((why, i) => ({ id: `u${i}`, agent_id: 'ag1', item_id: `item${i}`, action: 'login_attempt', detail: `private.example · ${why}`, created_at: now }));
+    return {
+      help: uses.map(u => LoginActivity.help(u)),
+      verbs: uses.map(u => activityVerb(u)),
+      counts: uses.map(u => LoginActivity.counts(u)),
+      noItem: activityVerb({ ...uses[3], item_id: null }),
+      keys: LoginActivity.recentKeys(uses),
+      rows: activityRowsHTML([uses[3]], false),
+    };
+  });
+  for (const help of got.help) expect(help).toMatch(/\w/);
+  const notStarted = 'Didn’t start signing in to';
+  expect(got.verbs).toEqual(['No session saved for', notStarted, 'Tried to sign in to', notStarted, notStarted, notStarted, notStarted]);
+  expect(got.counts).toEqual([false, true, true, false, false, false, false]);
+  expect(got.noItem).toBe('Didn’t start a sign-in');
+  expect(got.rows).toContain(notStarted);
+  expect(got.rows).not.toContain('Tried to sign in');
+  expect(got.keys).toEqual([]);
+});
