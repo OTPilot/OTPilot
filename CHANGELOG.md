@@ -10,7 +10,7 @@
 
 ### API and web
 
-- **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
+- **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
 ## v2.1.20
 

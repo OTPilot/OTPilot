@@ -442,7 +442,7 @@ pub async fn send_welcome_email(
 }
 
 /// What happens when a trial ends, said in every trial email.
-const TRIAL_AFTER: &str = "When the trial ends you go back to Free. Nothing is deleted.";
+const TRIAL_AFTER: &str = "When the trial ends you go back to Free. Everything you saved is kept.";
 
 fn long_date(at: DateTime<Utc>) -> String {
     at.format("%B %-d, %Y").to_string()
@@ -510,13 +510,14 @@ fn trial_reminder(ends: DateTime<Utc>, now: DateTime<Utc>) -> Mail {
     };
     let date = long_date(ends);
     let limit = crate::routes::agents::FREE_AGENT_USES;
+    let (free_days, personal_days) = (crate::retention::FREE_DAYS, crate::retention::PERSONAL_DAYS);
     Mail {
         subject: format!("Your OTPilot trial ends {when}"),
         eyebrow: "Trial ending",
         title: format!("Your trial ends {when}"),
         paras: vec![
             format!("On {date} your account goes back to Free. Everything you saved stays on your devices, and filling passwords and 2FA codes keeps working."),
-            format!("Two things change on Free: sync between your browsers pauses, and AI agents are limited to 1 agent and {limit} uses a month."),
+            format!("On Free, sync between your browsers pauses, AI agents get {limit} uses a month, and agent activity is kept for {free_days} days instead of {personal_days}."),
             "Personal keeps both going: sync on every browser and unlimited agent uses.".into(),
         ],
         details: vec![
@@ -637,7 +638,7 @@ fn trial_offer(until: DateTime<Utc>) -> Mail {
             ("Until", date),
         ],
         cta: ("Get 50% off", format!("{SITE}/dashboard/billing?offer=1")),
-        footnote: Some("Staying on Free is fine too: everything you saved keeps working on each device, with 1 AI agent and 10 agent uses a month.".into()),
+        footnote: Some(format!("Staying on Free is fine too: everything you saved keeps working on each device, with {} AI agent uses a month.", crate::routes::agents::FREE_AGENT_USES)),
         ..Default::default()
     }
 }
@@ -952,7 +953,8 @@ mod tests {
         assert_eq!(mail.subject, "Your OTPilot trial ends in 3 days");
         let text = mail.text();
         assert!(text.contains("sync between your browsers pauses"));
-        assert!(text.contains("1 agent and 10 uses a month"));
+        assert!(text.contains("AI agents get 10 uses a month"));
+        assert!(text.contains("kept for 7 days instead of 30"));
         assert!(text.contains("unlimited agent uses"));
         assert!(!text.contains("Only sync"));
         assert!(!text.contains("items") && !text.contains("Synced"));

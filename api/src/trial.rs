@@ -128,8 +128,7 @@ struct ActivationDue {
     trial_ends_at: Option<DateTime<Utc>>,
 }
 
-/// A user an email is due for, with what it says (counted in the claiming
-/// UPDATE itself: no per-user query can fail after the claim).
+/// A user an email is due for, as claimed by the UPDATE itself.
 #[derive(sqlx::FromRow)]
 struct Due {
     id: Uuid,
@@ -260,8 +259,8 @@ async fn send_offers(state: &AppState) -> Result<()> {
 /// The getting-started email: once, 3 days after signing up, to an account
 /// with at most one vault item. Never says how many they have — the count
 /// only decides who gets it. A device row means the extension signed in.
-/// A vault synced only through the 1.x `accounts` blob can't be counted
-///, so it gets no email rather than one about a first login.
+/// A vault synced only through the 1.x `accounts` blob can't be counted,
+/// so it gets no email rather than one about a first login.
 async fn activation(state: &AppState) -> Result<()> {
     let due = sqlx::query_as::<_, ActivationDue>(
         "UPDATE users SET activation_sent_at = NOW()

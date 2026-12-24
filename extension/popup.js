@@ -5266,7 +5266,7 @@ async function renderHomeBanner() {
     ending: {
       tone: 'warn',
       title: b.left <= 1 ? 'Your trial ends within a day' : `Your trial ends in ${b.left} days`,
-      sub: b.endsAt ? `On ${trialDate(b.endsAt)} sync pauses and AI agents get 10 uses a month. Nothing is deleted.` : '',
+      sub: b.endsAt ? `On ${trialDate(b.endsAt)} sync pauses and AI agents get 10 uses a month. Your items stay on this device.` : '',
       go: 'Keep Personal', x: b.left > 1 ? 'Later' : null,
     },
     ended: {
