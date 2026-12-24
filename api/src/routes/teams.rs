@@ -715,8 +715,21 @@ async fn accept_invite(
     Path(token): Path<String>,
 ) -> Result<Json<Value>> {
     let email = auth.email.clone().unwrap_or_default().to_lowercase();
+    // Opening the link again (another computer, after signing up from it):
+    // already done, nothing to repeat.
+    let ok = |team_id: Uuid| Ok(Json(json!({ "ok": true, "team_id": team_id })));
+    if let Some(team_id) = already_joined(&state.db, &token, auth.id, &email).await? {
+        return ok(team_id);
+    }
     // Accept any matching, unexpired, unaccepted invite for this user's email.
-    let team_id = accept_invite_inner(&state.db, &token, auth.id, &email).await?;
+    let team_id = match accept_invite_inner(&state.db, &token, auth.id, &email).await {
+        Ok(team_id) => team_id,
+        // Accepted by another request meanwhile.
+        Err(e) => match already_joined(&state.db, &token, auth.id, &email).await? {
+            Some(team_id) => return ok(team_id),
+            None => return Err(e),
+        },
+    };
     audit(
         &state.db,
         team_id,
@@ -726,7 +739,26 @@ async fn accept_invite(
         json!({}),
     )
     .await;
-    Ok(Json(json!({ "ok": true, "team_id": team_id })))
+    ok(team_id)
+}
+
+/// The team of an invite this user already accepted and is still in.
+async fn already_joined(
+    db: &sqlx::PgPool,
+    token: &str,
+    user_id: Uuid,
+    email: &str,
+) -> Result<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT i.team_id FROM pending_invites i
+         JOIN team_members m ON m.team_id = i.team_id AND m.user_id = $2
+         WHERE i.token = $1 AND i.accepted_at IS NOT NULL AND lower(i.email) = lower($3)",
+    )
+    .bind(token)
+    .bind(user_id)
+    .bind(email)
+    .fetch_optional(db)
+    .await?)
 }
 
 /// The invitee turns an invitation down (from the extension): it's deleted,
@@ -1701,6 +1733,73 @@ mod db_tests {
         let pool = db.pool.clone();
         let app = router().with_state(test_state(pool.clone()));
         (app, pool, db)
+    }
+
+    #[tokio::test]
+    async fn accepting_an_invite_again_is_ok_only_while_still_that_member() {
+        let (app, db, _g) = app().await;
+        let owner = create_user(&db, "team_lite").await;
+        let member = create_user(&db, "free").await;
+        // Two seats: the accepted member fills the team.
+        let t = team(&db, owner, &[], 2).await;
+        sqlx::query(
+            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('ana@acme.example', $1, $2, 'tok')",
+        )
+        .bind(t)
+        .bind(owner)
+        .execute(&db)
+        .await
+        .unwrap();
+        let accept = |user: Uuid, email: &'static str| {
+            let app = app.clone();
+            async move {
+                call_with_email(
+                    &app,
+                    user,
+                    Some(email),
+                    Method::POST,
+                    "/teams/accept/tok",
+                    None,
+                )
+                .await
+            }
+        };
+        let accepts = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_logs WHERE action = 'accept'")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        };
+
+        for _ in 0..2 {
+            let (s, body) = accept(member, "ana@acme.example").await;
+            assert_eq!(s, StatusCode::OK);
+            assert_eq!(body["team_id"], t.to_string());
+        }
+        assert_eq!(accepts().await, 1);
+        // Also once the link expired.
+        sqlx::query("UPDATE pending_invites SET expires_at = NOW() - interval '1 day'")
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(accept(member, "Ana@acme.example").await.0, StatusCode::OK);
+
+        // Someone else, or another address: as before.
+        let other = create_user(&db, "free").await;
+        for (who, email) in [(other, "ana@acme.example"), (member, "leo@acme.example")] {
+            assert_eq!(accept(who, email).await.0, StatusCode::BAD_REQUEST);
+        }
+        // Removed since: the old link doesn't bring them back.
+        sqlx::query("DELETE FROM team_members WHERE user_id = $1")
+            .bind(member)
+            .execute(&db)
+            .await
+            .unwrap();
+        assert_eq!(
+            accept(member, "ana@acme.example").await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(accepts().await, 1);
     }
 
     async fn team(db: &sqlx::PgPool, owner: Uuid, members: &[Uuid], seats: i32) -> Uuid {

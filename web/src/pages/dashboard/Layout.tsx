@@ -9,6 +9,7 @@ import { noteAccount } from '../../lib/accountSwitch'
 import Logo from '../../components/Logo'
 import { setUserPlan, classifyAndTrackAuth, handlePurchaseReturn } from '../../lib/analytics'
 import type { UserData } from '../../lib/plan'
+import { REFRESH_MIN_MS } from '../../lib/onboarding'
 
 const navItems = [
   { to: '/dashboard',          label: 'Overview',  end: true },
@@ -54,6 +55,8 @@ export default function DashboardLayout() {
       return r.json()
     },
     enabled: !!user,
+    // Coming back to the tab doesn't ask again right away.
+    staleTime: REFRESH_MIN_MS,
   })
   const { data: team } = useQuery<{ owner_id: string } | null>({
     queryKey: ['team'],
