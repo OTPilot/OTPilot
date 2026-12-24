@@ -12,6 +12,8 @@ export type UserData = {
   created_at: string
   last_sync_at: string | null
   accounts_count: number
+  /** Something is saved in the cloud (an older API doesn't say). */
+  has_saved_items?: boolean
   syncs_this_month: number
   devices_count: number
   /** End of the Personal trial (also once over: it was used). */

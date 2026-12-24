@@ -2,6 +2,8 @@ import { Link } from 'react-router-dom'
 import { useAuth } from '../../lib/useAuth'
 import { useUserPlan } from '../../lib/plan'
 import TrialCard from './TrialCard'
+import OnboardingCard from './OnboardingCard'
+import { useOnboarding } from './useOnboarding'
 
 function formatRelative(iso: string) {
   const diffMs = Date.now() - new Date(iso).getTime()
@@ -19,7 +21,8 @@ function formatMemberSince(iso: string) {
 
 export default function Overview() {
   const { user } = useAuth()
-  const { data: userData } = useUserPlan()
+  const { data: userData, refetch } = useUserPlan()
+  const onboarding = useOnboarding(user?.id, userData, refetch)
 
   const PLAN_LABELS: Record<string, string> = {
     free: 'Free',
@@ -35,12 +38,18 @@ export default function Overview() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-bold text-zinc-100">Overview</h1>
-        <p className="text-sm text-zinc-500 mt-1">Welcome back, {user?.email}</p>
-      </div>
+      {onboarding.status === 'show' ? (
+        <OnboardingCard email={user?.email} steps={onboarding.steps} onHide={onboarding.hide} />
+      ) : (
+        <div>
+          <h1 className="text-xl font-bold text-zinc-100">Overview</h1>
+          <p className="text-sm text-zinc-500 mt-1">Welcome back, {user?.email}</p>
+        </div>
+      )}
 
-      {userData && <TrialCard user={userData} />}
+      {userData && onboarding.status !== 'checking' && (
+        <TrialCard user={userData} brief={onboarding.status === 'show'} />
+      )}
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
         <StatCard label="Plan"             value={planLabel}                                          to="/dashboard/billing" />

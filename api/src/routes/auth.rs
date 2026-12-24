@@ -30,6 +30,10 @@ struct SyncUserResponse {
     created_at: chrono::DateTime<Utc>,
     last_sync_at: Option<chrono::DateTime<Utc>>,
     accounts_count: i32,
+    /// Something is saved in the cloud: a vault item of their own (2.x), or
+    /// accounts in the last 1.x blob pushed. `accounts_count` alone misses
+    /// 2.x vaults without 2FA codes (they never push the blob's count).
+    has_saved_items: bool,
     syncs_this_month: i64,
     devices_count: i64,
     /// End of the Personal trial (also once it's over: it was used).
@@ -221,6 +225,11 @@ async fn sync_user(
                 SELECT accounts_count FROM sync_logs
                 WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1
             ), 0) AS accounts_count,
+            (EXISTS (SELECT 1 FROM vault_items v WHERE v.owner_id = u.id AND v.deleted_at IS NULL)
+             OR COALESCE((
+                SELECT accounts_count > 0 FROM sync_logs
+                WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1
+             ), false)) AS has_saved_items,
             (SELECT COUNT(*) FROM sync_logs
              WHERE user_id = u.id
                AND created_at >= date_trunc('month', NOW())) AS syncs_this_month,
@@ -891,6 +900,58 @@ mod db_tests {
             body2["is_new_user"], false,
             "subsequent sync-user calls must report is_new_user: false"
         );
+    }
+
+    #[tokio::test]
+    async fn sync_user_says_whether_anything_is_saved_in_the_cloud() {
+        let db = test_db().await;
+        let app = router().with_state(test_state(db.pool.clone()));
+        let (user, other) = (
+            create_user(&db.pool, "personal").await,
+            create_user(&db.pool, "personal").await,
+        );
+        let saved = |who| {
+            let app = app.clone();
+            async move {
+                let (s, body) = call(&app, who, Method::POST, "/auth/sync-user", None).await;
+                assert_eq!(s, StatusCode::OK);
+                body["has_saved_items"].as_bool().expect("has_saved_items")
+            }
+        };
+        assert!(!saved(user).await);
+
+        // A 2.x vault item of their own; nobody else's.
+        let item = Uuid::new_v4();
+        sqlx::query("INSERT INTO vault_items (id, owner_id, encrypted_item) VALUES ($1, $2, 'x')")
+            .bind(item)
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(saved(user).await);
+        assert!(!saved(other).await);
+
+        // Deleted: only the tombstone is left.
+        sqlx::query("UPDATE vault_items SET deleted_at = NOW(), encrypted_item = '' WHERE id = $1")
+            .bind(item)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert!(!saved(user).await);
+
+        // A 1.x client: the count of its last push.
+        for (count, expected) in [(2, true), (0, false)] {
+            sqlx::query(
+                "INSERT INTO sync_logs (user_id, device_id, action, accounts_count, created_at)
+                 VALUES ($1, 'd', 'push', $2, clock_timestamp())",
+            )
+            .bind(user)
+            .bind(count)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(saved(user).await, expected);
+        }
     }
 
     #[tokio::test]

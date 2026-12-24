@@ -210,7 +210,7 @@ Deleted accounts are tracked client-side as tombstones `{ [accountName]: ISO }` 
 ### API routes
 | Method | Path | Description |
 |---|---|---|
-| POST | `/auth/sync-user` | Upsert user row, register device, return plan + stats |
+| POST | `/auth/sync-user` | Upsert user row, register device, return plan + stats (`has_saved_items`: a live vault item of their own or accounts in the last 1.x push; `accounts_count` only counts the latter) |
 | DELETE | `/users/me` | Hard-delete account, in order: set `users.deletion_started_at` (from then on checkouts and team creation are refused, and a checkout completion that still arrives cancels its subscription instead of granting), cancel every subscription the user pays for now in Stripe (Personal + the team's they own; each recorded as cancelled once Stripe confirms, so a failure stops with a 503 naming what was already cancelled and a retry continues; no `STRIPE_SECRET_KEY` with a subscription to cancel is a failure, never a silent success), dissolve the team they own, leave the team they're in, then set `pending_deletion_at` (rollback guard) and delete the Supabase auth user and the DB row. Cascades (migration 0019) take invites they sent, codes they shared and shares to them; `teams.owner_id` has no ON DELETE on purpose (teams are dissolved explicitly first) |
 | GET | `/users/me/deletion` | What deleting would do (subscriptions cancelled, owned team + member count, team left), for the dashboard's confirmation |
 | GET | `/accounts` | Return encrypted blob + `updated_at` |
@@ -293,7 +293,7 @@ Deleted accounts are tracked client-side as tombstones `{ [accountName]: ISO }` 
 | `/` | `Landing.tsx` | Marketing page |
 | `/auth/login` | `Login.tsx` | Google OAuth + magic link |
 | `/auth/callback` | `Callback.tsx` | Supabase redirect handler |
-| `/dashboard` | `Overview.tsx` | Plan info, sync stats; calls `POST /auth/sync-user` (`useUserPlan` in `lib/plan.ts`, shared with Billing). `TrialCard` shows the Personal trial's days left, or the offer to start it |
+| `/dashboard` | `Overview.tsx` | Plan info, sync stats; calls `POST /auth/sync-user` (`useUserPlan` in `lib/plan.ts`, shared with Billing). `TrialCard` shows the Personal trial's days left, or the offer to start it. Until OTPilot works for the account, the getting-started card (`OnboardingCard` / `useOnboarding`, steps in `lib/onboarding.ts`: install → sign in → save a login, the same as the welcome email) replaces the heading and the trial is one line (full again in its last 3 days); it asks the extension (`hello`) and `sync-user` again when the tab comes back, and "Hide" is kept per account in `localStorage`. `AcceptInvite` doesn't redirect to the team unless the extension here has that account: it says to install it (`InstallExtension`) |
 | `/dashboard/billing` | `Billing.tsx` | Stripe upgrade; during the trial "Subscribe" (the first charge waits for the trial's end when ≥ 49 h are left, `trialCarriesOver`) |
 | `/dashboard/devices` | `Devices.tsx` | Device management (disconnect / erase) |
 | `/dashboard/team` | `Team.tsx` + `TeamSharing.tsx` | Members, invites, 2FA codes (2-of-2), and 2.0 collections + item sharing (`TeamSharing`): membership / roles / removing work on plain server data; names, titles, creating collections, adding members and sharing need the vault, unlocked in the tab with the recovery key (`lib/teamVault.ts` `unlock`: checks it against the synced v1 blob, which carries the team private key) or by the extension signed in to the same account, after the user allows it there (`lib/extensionBridge.ts` → `unlockWithKeys`; store ids, or `VITE_EXTENSION_IDS` for a dev build) |
@@ -342,7 +342,7 @@ All analytics code lives in `web/src/lib/analytics.ts` (the only file that calls
 | Event | Where fired | Key params |
 |---|---|---|
 | `page_view` | `AnalyticsRouter` on every React Router navigation | `page_location`, `page_path`, `page_referrer`, `page_type` |
-| `extension_install_click` | Every "Add to Chrome" CTA | `location` (hero, pricing, guide, ai_agents_hero, ai_agents_footer, automation_hero, automation_footer, goodbye) |
+| `extension_install_click` | Every "Add to Chrome" CTA | `location` (hero, pricing, guide, ai_agents_hero, ai_agents_footer, automation_hero, automation_footer, goodbye, onboarding, invite) |
 | `sign_up` | `classifyAndTrackAuth()` on successful sync-user response (is_new_user=true); fires in DashboardLayout, AgentConnect, AcceptInvite | `method: 'google'\|'email'` |
 | `login` | Same as above, is_new_user=false | `method` |
 | `trial_start` | With `sign_up` when trial_active on a new account; also from `TrialCard` on explicit POST /billing/trial | — |

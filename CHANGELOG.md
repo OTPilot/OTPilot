@@ -6,6 +6,17 @@
 
 <!-- Add extension changes here from now on. -->
 
+### Web
+
+- **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
+- **Accepting a team invitation** without OTPilot signed in to that account now says what's left (install it, or sign in) instead of jumping to the team page.
+
+### API
+
+- **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last.
+- **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.
+- `POST /auth/sync-user` returns `has_saved_items` (something is saved in the cloud, also for 2.x vaults without 2FA codes). Deploy the API before or with the web.
+
 ## v2.1.20
 
 - **Agent sign-in redirects:** when a completed sign-in redirects to a new host, OTPilot can ask to add that host to the login. Review the starting site, destination and agent’s reason in Agents → Requests. Another service gets a warning, and so does a whole domain (it also covers every subdomain); a different tenant of the same hosting service (the Public Suffix List's private section, which the bundled list now marks) is refused. If the request ends after the login was changed, the error says the site was added. A host that would mix the login with a sign-in provider (Google, GitHub), or give it a second one, is refused: keep the provider in its own login (a login already mixed is told to be separated first). No session file exists until approval. Requires the API update, then the extension, then the MCP.
