@@ -494,27 +494,14 @@ pub async fn send_trial_reminder_email(
     from: &str,
     to: &str,
     ends: DateTime<Utc>,
-    items: Option<i64>,
-    devices: i64,
 ) -> bool {
-    send(
-        enabled,
-        api_key,
-        from,
-        to,
-        trial_reminder(ends, Utc::now(), items, devices),
-    )
-    .await
+    send(enabled, api_key, from, to, trial_reminder(ends, Utc::now())).await
 }
 
-/// `items` is None when unknown (a vault synced only by a 1.x client, whose
-/// blob the server can't count): the email then claims nothing about it.
-fn trial_reminder(
-    ends: DateTime<Utc>,
-    now: DateTime<Utc>,
-    items: Option<i64>,
-    devices: i64,
-) -> Mail {
+/// What Free changes, sync and AI agents alike: an email that says only sync
+/// stops misleads whoever uses agents. The same for everyone: it never says
+/// what their account holds or how much they use it.
+fn trial_reminder(ends: DateTime<Utc>, now: DateTime<Utc>) -> Mail {
     let days = days_left(ends, now);
     let when = if days == 1 {
         "tomorrow".to_string()
@@ -522,32 +509,21 @@ fn trial_reminder(
         format!("in {days} days")
     };
     let date = long_date(ends);
-    let progress = match (items, devices) {
-        (None, _) => "Personal keeps your vault backed up and in sync across your browsers, end-to-end encrypted.".to_string(),
-        (Some(0), _) => "Sync hasn't stored anything yet: turn it on in the extension to try it before the trial ends.".to_string(),
-        (Some(i), d) if d >= 2 => format!("Since you started, OTPilot has kept {i} {} in sync across {d} browsers.", plural(i, "item")),
-        (Some(i), _) => format!("Since you started, OTPilot has backed up {i} {}, end-to-end encrypted.", plural(i, "item")),
-    };
-    let mut details = vec![("Ends", date.clone())];
-    if let Some(items) = items.filter(|&i| i > 0) {
-        details.push((
-            "Synced",
-            format!(
-                "{items} {} · {devices} {}",
-                plural(items, "item"),
-                plural(devices, "device")
-            ),
-        ));
-    }
-    details.push(("Personal", "$3/month or $30/year".into()));
+    let limit = crate::routes::agents::FREE_AGENT_USES;
     Mail {
         subject: format!("Your OTPilot trial ends {when}"),
         eyebrow: "Trial ending",
         title: format!("Your trial ends {when}"),
-        paras: vec![progress, format!("On {date} sync pauses unless you subscribe.")],
-        details,
-        cta: ("Keep sync", format!("{SITE}/dashboard/billing")),
-        footnote: Some("If you don't subscribe, everything stays on your devices and keeps working. Only sync stops.".into()),
+        paras: vec![
+            format!("On {date} your account goes back to Free. Everything you saved stays on your devices, and filling passwords and 2FA codes keeps working."),
+            format!("Two things change on Free: sync between your browsers pauses, and AI agents are limited to 1 agent and {limit} uses a month."),
+            "Personal keeps both going: sync on every browser and unlimited agent uses.".into(),
+        ],
+        details: vec![
+            ("Trial ends", date),
+            ("Personal", "$3/month or $30/year".into()),
+        ],
+        cta: ("Keep Personal", format!("{SITE}/dashboard/billing")),
         aside: Some(("Paying yearly?", "Two months free", format!("{SITE}/dashboard/billing"))),
         ..Default::default()
     }
@@ -586,14 +562,6 @@ fn trial_ended() -> Mail {
                 .into(),
         ),
         ..Default::default()
-    }
-}
-
-fn plural(n: i64, word: &str) -> String {
-    if n == 1 {
-        word.to_string()
-    } else {
-        format!("{word}s")
     }
 }
 
@@ -658,9 +626,9 @@ fn trial_offer(until: DateTime<Utc>) -> Mail {
     Mail {
         subject: "Half price on your first year of OTPilot Personal".into(),
         eyebrow: "An offer for you",
-        title: "Turn sync back on for $15".into(),
+        title: "A year of Personal for $15".into(),
         paras: vec![
-            "Your trial ended a week ago. If keeping your codes and passwords in sync across your browsers was useful, your first year of Personal is half price.".into(),
+            "Your trial ended a week ago. If sync across your browsers or unlimited AI agent uses were useful, your first year of Personal is half price.".into(),
             format!("The discount is applied for you when you choose yearly on the billing page, until {date}. No code to enter."),
         ],
         details: vec![
@@ -669,7 +637,7 @@ fn trial_offer(until: DateTime<Utc>) -> Mail {
             ("Until", date),
         ],
         cta: ("Get 50% off", format!("{SITE}/dashboard/billing?offer=1")),
-        footnote: Some("Staying on Free is fine too: everything keeps working on each device.".into()),
+        footnote: Some("Staying on Free is fine too: everything you saved keeps working on each device, with 1 AI agent and 10 agent uses a month.".into()),
         ..Default::default()
     }
 }
@@ -978,26 +946,19 @@ mod tests {
     }
 
     #[test]
-    fn the_reminder_says_what_was_synced() {
+    fn the_reminder_says_everything_free_changes_and_nothing_about_the_vault() {
         let now = Utc::now();
-        let ends = now + chrono::Duration::hours(71);
-        let mail = trial_reminder(ends, now, Some(38), 2);
+        let mail = trial_reminder(now + chrono::Duration::hours(71), now);
         assert_eq!(mail.subject, "Your OTPilot trial ends in 3 days");
-        assert!(mail.paras[0].contains("38 items in sync across 2 browsers"));
-        assert!(mail
-            .details
-            .iter()
-            .any(|(k, v)| *k == "Synced" && v == "38 items · 2 devices"));
+        let text = mail.text();
+        assert!(text.contains("sync between your browsers pauses"));
+        assert!(text.contains("1 agent and 10 uses a month"));
+        assert!(text.contains("unlimited agent uses"));
+        assert!(!text.contains("Only sync"));
+        assert!(!text.contains("items") && !text.contains("Synced"));
 
-        let tomorrow = trial_reminder(now + chrono::Duration::hours(20), now, Some(0), 1);
+        let tomorrow = trial_reminder(now + chrono::Duration::hours(20), now);
         assert_eq!(tomorrow.title, "Your trial ends tomorrow");
-        assert!(tomorrow.paras[0].contains("hasn't stored anything"));
-        assert!(!tomorrow.details.iter().any(|(k, _)| *k == "Synced"));
-
-        // A 1.x-only vault: no count, so no claim that nothing synced.
-        let unknown = trial_reminder(ends, now, None, 1);
-        assert!(!unknown.paras[0].contains("hasn't stored"));
-        assert!(!unknown.details.iter().any(|(k, _)| *k == "Synced"));
     }
 
     #[test]

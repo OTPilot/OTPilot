@@ -5,6 +5,7 @@ import { apiFetch } from '../../lib/api'
 import {
   TRIAL_DAYS, TRIAL_ENDING_DAYS, formatTrialEnd, trialDaysLeft, type UserData,
 } from '../../lib/plan'
+import { FREE_AGENT_USES } from '../../lib/agents'
 import { track } from '../../lib/analytics'
 
 /** The Personal trial on the dashboard: days left while it runs, or the offer
@@ -32,7 +33,7 @@ function RunningTrial({ endsAt, showSubscribe }: { endsAt: string; showSubscribe
           {left <= 1 ? 'Ends within a day' : `${left} days left`}
         </p>
         <p className="text-sm text-zinc-400 mt-1">
-          Ends {formatTrialEnd(endsAt)}. After that sync pauses; your data stays on your devices.
+          Ends {formatTrialEnd(endsAt)}. After that sync pauses and AI agents get {FREE_AGENT_USES} uses a month; your data stays on your devices.
         </p>
       </div>
       {showSubscribe && (

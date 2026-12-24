@@ -72,7 +72,7 @@ test('the last days of the trial show a reminder, hideable until the last day', 
   const page = await homeWith(context, extensionId, { accounts: codes(1), local: trial(2.5 * DAY) });
   const banner = page.locator('#home-banner');
   await expect(banner).toContainText('Your trial ends in 3 days');
-  await expect(banner).toContainText('sync pauses. Nothing is deleted.');
+  await expect(banner).toContainText('sync pauses and AI agents get 10 uses a month. Nothing is deleted.');
   await expect(banner).toHaveClass(/warn/);
   await banner.getByRole('button', { name: 'Later' }).click();
   await expect(banner).toBeHidden();
