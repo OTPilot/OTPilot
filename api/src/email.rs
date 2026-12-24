@@ -471,16 +471,15 @@ fn setup_steps() -> Vec<Step> {
 
 fn welcome(about: Welcome) -> Mail {
     let mut small = Vec::new();
-    if let Some(ends) = about.trial_ends {
-        small.push(format!(
-            "You have Personal free until {}. No card.",
-            long_date(ends)
-        ));
-        if !about.in_team {
+    // Someone in a team has the team's plan: nothing about a trial.
+    if !about.in_team {
+        if let Some(ends) = about.trial_ends {
+            small.push(format!(
+                "You have Personal free until {}. No card.",
+                long_date(ends)
+            ));
             small.push(TRIAL_AFTER.to_string());
         }
-    }
-    if !about.in_team {
         small.push("Working with others? You can add a team later.".to_string());
     }
     let mut steps = setup_steps();
@@ -1103,7 +1102,7 @@ mod tests {
             ..Default::default()
         })
         .text();
-        assert!(text.contains("You have Personal free until"));
+        assert!(!text.contains("Personal free until"));
         assert!(!text.contains("add a team later"));
         assert!(!text.contains("back to Free"));
         assert!(text.contains("Add OTPilot to Chrome"));
