@@ -2407,3 +2407,20 @@ test('a save here names the agents holding the login through another device, eve
   await page.click('#btn-save-all');
   await expect(page.locator('#acc-detail .ag-outdated-note')).toContainText('Claude Code uses an older copy of GitHub');
 });
+
+test('an agent that only tried says so and links to its Activity, not to how to set it up', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const id = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    await Agents.pin(a);
+    fakeAgents.addUse(a.id, { action: 'login_attempt', detail: 'app.example · the user denied it' });
+    return a.id;
+  });
+  await page.click('#nav-agents');
+  await openAgent(page, id);
+  const detail = page.locator('#agents-detail');
+  await expect(detail.locator('.ag-hint')).toContainText('Not used yet');
+  await expect(detail.locator('[data-act=setup]')).toHaveCount(0);
+  await detail.locator('[data-act=tried]').click();
+  await expect(detail.locator('.ag-log')).toContainText('Didn’t start a sign-in');
+});

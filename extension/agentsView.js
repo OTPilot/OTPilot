@@ -992,6 +992,8 @@ function activityDay(d) {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
+const activityVerb = u => LoginActivity.title(u) || AGENT_ACTIONS[u.action] || u.action;
+
 function activityRowsHTML(items, withAgent) {
   let day = '';
   return items.map(u => {
@@ -1003,7 +1005,7 @@ function activityRowsHTML(items, withAgent) {
     const sub = [withAgent && (agentById(u.agent_id)?.name || 'An agent'), u.detail].filter(Boolean);
     const help = LoginActivity.help(u);
     return `${head}<div class="ag-log"><span class="ag-ai ${cls}">${icon}</span>
-      <span class="ag-grow"><span class="ag-t1">${esc(AGENT_ACTIONS[u.action] || u.action)}${u.item_id ? ` <b>${esc(itemTitle(u.item_id))}</b>` : ''}</span>
+      <span class="ag-grow"><span class="ag-t1">${esc(activityVerb(u))}${u.item_id ? ` <b>${esc(itemTitle(u.item_id))}</b>` : ''}</span>
       ${sub.length ? `<span class="ag-t2">${sub.map(esc).join(' · ')}</span>` : ''}${help ? `<span class="ag-t2 ag-login-help">${esc(help)}</span>` : ''}</span>
       <time>${esc(d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</time></div>`;
   }).join('');
@@ -1126,6 +1128,9 @@ function renderActiveAgent(detail, a) {
       <button type="button" class="ag-btn link sm" data-act="add"${a.pinned ? '' : ' disabled'}>${AG_I.plus}Add account</button></div>
     ${a.grants.length ? `<div class="ag-card">${shownGrants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
     ${a.last_used_at ? `<div class="ag-card ag-lastuse" data-agent="${esc(a.id)}"></div>`
+      : (_agentsData.activity || []).some(u => u.agent_id === a.id)
+        ? `<div class="ag-card ag-hint"><span class="ag-ai bad">${AG_I.warn}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
+        <span class="ag-t2">It tried: Activity says what stopped it.</span></span><button type="button" class="ag-btn sm" data-act="tried">See activity</button></div>`
       : `<div class="ag-card ag-hint"><span class="ag-ai run">${AG_I.terminal}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
         <span class="ag-t2">Add it to Claude Code, Codex, Cursor or Pi to start.</span></span><button type="button" class="ag-btn sm" data-act="setup">Show me how</button></div>`}
     ${SAFE_NOTE}`;
@@ -1135,6 +1140,7 @@ function renderActiveAgent(detail, a) {
   detail.querySelector('[data-act=menu]').addEventListener('click', e => openAgentMenu(e.currentTarget, a));
   detail.querySelector('[data-act=revoke-stale]')?.addEventListener('click', () => openRevokeDialog(a));
   detail.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
+  detail.querySelector('[data-act=tried]')?.addEventListener('click', () => goAgents({ kind: 'activity', agent: a.id }));
   mountAdoptBox(detail, a, elsewhere);
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
     goAgents({ kind: 'request', id: b.closest('[data-req]').dataset.req, agent: a.id });
@@ -1156,10 +1162,11 @@ async function mountLastUse(box, a) {
   const draw = () => {
     const box2 = document.querySelector(`.ag-lastuse[data-agent="${CSS.escape(a.id)}"]`);
     if (!box2) return;
-    const u = _agentActivity.get(a.id)?.items?.[0];
+    // A sign-in that never used the account isn't what "last used" refers to.
+    const u = _agentActivity.get(a.id)?.items?.find(x => LoginActivity.counts(x));
     const [cls, icon] = (u && ACTION_STYLE[u.action]) || ['', AG_I.pulse];
     box2.innerHTML = `<span class="ag-ai ${cls}">${icon}</span><span class="ag-grow"><span class="ag-t2">Last used ${esc(noticeAgo(a.last_used_at))}</span>
-      ${u ? `<span class="ag-t1">${esc(AGENT_ACTIONS[u.action] || u.action)}${u.item_id ? ` <b>${esc(itemTitle(u.item_id))}</b>` : ''}${u.detail ? ` · ${esc(u.detail)}` : ''}</span>` : ''}</span>
+      ${u ? `<span class="ag-t1">${esc(activityVerb(u))}${u.item_id ? ` <b>${esc(itemTitle(u.item_id))}</b>` : ''}${u.detail ? ` · ${esc(u.detail)}` : ''}</span>` : ''}</span>
       <button type="button" class="ag-btn link sm" data-act="activity">All activity ›</button>`;
     box2.querySelector('[data-act=activity]').addEventListener('click', () => goAgents({ kind: 'activity', agent: a.id }));
   };

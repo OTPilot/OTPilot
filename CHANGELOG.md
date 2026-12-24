@@ -6,6 +6,8 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Sign-ins that never started show in Activity**: when an agent's sign-in ends before the site is reached (not approved yet, denied, cancelled, no browser, no private session folder or a session that couldn't be saved, OTPilot unreachable, a browser failure, a login with no usable website or nothing to sign in with), Agents → Activity now lists it, with what to do. One that never reached the password reads as not started, and none raises a page reminder. An agent's "last used" isn't moved by those that opened nothing; an agent that has only tried links to its Activity.
+
 ### Web
 
 - **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login (accounts created in the last 30 days, or without any device yet). The stat tiles wait until then. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
@@ -18,6 +20,10 @@
 - **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
 - **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
+
+### MCP and API
+
+- `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
 
 ## v2.1.20
 
@@ -68,10 +74,8 @@
 - **Agent sign-in reasons**: daily agent usage counts (`agent_usage_daily`) get fixed codes for five more reasons a sign-in didn't finish: `recovery_code_required` (until now counted as `other`), `export_refused`, `cancelled`, `expired` and `grant_changed` (migration `0036_agent_use_reasons.sql`; uses still in the activity log that were counted as `other` move to their code). The MCP's matching sentences (`LOGIN_WHY`) ship in a later `@otpilot/mcp` release, after this API is deployed.
 - **Agent uses ran out**: a Free account that reaches its 10 agent uses in a month gets one email saying so, when they come back (the 1st, UTC) and where to upgrade (queued after the 10th use commits, at most once per UTC month).
 
-
 - **Welcome email**: its button is now "Add OTPilot to Chrome" (the Chrome Web Store), with a line on installing the extension and signing in with the same email; the dashboard moves to the small link below. The trial variant keeps it too.
 - **Getting-started email**: once, 3 days after signing up, to an account with at most one vault item (migration `0034_activation_email.sql`, claimed by `activation_sent_at` so it never goes twice). It shows how to add a login, a 2FA code, import and connect an AI agent, with pictures; it never says what the vault holds. No extension installed yet: the button is the Chrome Web Store. In a trial: its end date.
-
 
 - **Audit log retention**: a daily job (`retention.rs`) keeps agent activity 7 days on Free, 30 on Personal (and the trial) and 90 on Team, by the user's current plan; team activity 90 days; daily agent usage counts (no sites or commands) 12 months; agent error reports for support 30 days. `GET /agents` returns `activity_days`.
 
@@ -165,7 +169,6 @@
 
 - **A bot check inside the sign-in form is reported as one** (Cloudflare's Turnstile: its response field `cf_challenge_response` / `cf-turnstile-response`, or a reCAPTCHA / hCaptcha response, still empty): `bot_check`, with what to do (a window with `show_browser: true`, or the user signs in), instead of "the site didn't answer in 60 s (it may be waking up)" (seen on dash.cloudflare.com). The skill tells the agent to relay the note's reason to the user. `OTPILOT_DEBUG` lists a stuck page's fields (kinds, names, filled or empty; never a value).
 
-
 ## v2.1.17
 
 ### Web
@@ -195,7 +198,6 @@
 ### MCP (`@otpilot/mcp` 0.3.11)
 
 - **`browser_login` says what the site said** instead of "still asking": sign-ins temporarily limited (too many attempts, unusual activity: `limited`, and the agent is told not to retry, which makes it last longer) or a wrong username / password (`wrong_password`). A site answering the browser with an error status before its sign-in (x.com with a headless browser) is retried in a visible window, like a bot check (`site_error`), instead of failing with Playwright's error.
-
 
 ## v2.1.16
 
@@ -247,7 +249,6 @@
 - The privacy policy lists what's kept about the AI agents you connect (the app and OTPilot version they run, the operating system, their activity and errors, never a value).
 - The public pages (home, AI agents, security, guides) no longer show everything twice. Every prerendered page left its prerendered copy in place and drew a second one beside it, which showed once the two differed: signed in, the menu showed two shifted, overlapping copies ("Solutions Solutions", "Pricing Pricing"). The page now takes over the prerendered copy.
 
-
 ## v2.1.15
 
 ### API
@@ -270,7 +271,6 @@
 ### Repo
 
 - Agent guidance lives in `AGENTS.md` (read by pi, Codex, Cursor…); `CLAUDE.md` only imports it (`@AGENTS.md`), so Claude Code reads the same file.
-
 
 ## v2.1.14
 
@@ -299,7 +299,6 @@
 - `browser_login` on a site slow to answer the sign-in (a backend waking up, often the first sign-in after a few hours) waits while the page is still working on it (its sign-in request not answered yet, a busy or disabled submit), up to 60 s instead of giving up at 20 s. The password is still submitted once. One that never answers says so, and that calling again once is fine.
 - A sign-in that doesn't finish says why in the agent's activity in the extension ("Tried to sign in to … · the site didn't answer in time", "no sign-in form", "bot check", "2FA step it can't fill", "still asking (wrong password?)", "window closed"). Never a value.
 
-
 ## v2.1.13
 
 ### Extension
@@ -317,7 +316,6 @@
 - Already connected: nothing to do. With a single agent on the computer, the plain server, `status` and `disconnect` find it whatever its profile; a `--profile` finds the agent connected under that name (the Claude Code plugin's `--profile claude-code` finds "Claude Code"). With several agents and none fitting, they list the ones saved and say which `--profile` to add — never another agent's identity.
 - `connect` says to press **Codes match · Continue** on the page it opens (until then nothing shows in the extension), reminds you after a minute if you haven't, and then says to approve it in the extension.
 - The Claude Code plugin is 0.3.2 too (`/plugin update otpilot` brings the updated setup steps in the skill).
-
 
 ## v2.1.12
 
@@ -347,7 +345,6 @@
 - The connect page tells the extension when an agent waits, so its card shows at once. The trial's days left never exceed 30.
 - The agent setup guide has a Pi tab (`pi mcp add otpilot -- npx -y @otpilot/mcp@latest`).
 
-
 ## v2.1.11
 
 ### Extension
@@ -370,7 +367,6 @@
 ### Web
 
 - Pricing, FAQ and the AI agents page describe the Free agent limits (1 agent, 10 uses a month) and no item limit.
-
 
 ## v2.1.10
 
@@ -396,13 +392,11 @@
 
 - Home redesign: a security section (what stays on your device and what the server sees), team 2FA sharing, AI agents in the hero, a Solutions menu. Fixes a rendering error on browsers other than Chrome.
 
-
 ## v2.1.9
 
 ### Extension
 
 - Chrome Web Store name: "OTPilot – Password Manager, 2FA Authenticator & AI Agents" (another listing uses "OTPilot Authenticator"); the toolbar still reads "OTPilot".
-
 
 ## v2.1.8
 
@@ -421,14 +415,12 @@
 - Dashboard: the trial's days left on Overview and Billing, or the offer to start it; subscribing during the trial says when the first charge happens.
 - Pricing, FAQ and llms.txt: the 30-day trial.
 
-
 ## v2.1.7
 
 ### Extension
 
 - Site icons: sites that had no icon before the server could find theirs (e.g. bbva.es, belo.app) get it right after the update, instead of a day later.
 - Site icons: a secure note or any item without a website shows the icon of a login it's related to (the first linked login with an icon), in the vault and on Home; it follows links and deletions as you edit.
-
 
 ## v2.1.6
 
@@ -439,7 +431,6 @@
 ### API
 
 - Site icons: more sites get theirs — fetched like a browser (some sites refused the old fetcher), from the CDN a site points to, and from a favicon service as a last resort; sites with no icon so far are asked again.
-
 
 ## v2.1.5
 
@@ -453,7 +444,6 @@
 - Locked vault: the badge's dropdown shows "Unlock OTPilot to fill…" with an Unlock button that opens the master-password prompt.
 - A login saved from a page keeps the address its sign-in started on (e.g. `app.rippling.com/sign-in/id`, never the query), so "Open & sign in" goes straight there.
 - Per-login Advanced settings: **Auto-fill** (off: no offer on its own and no automatic 2FA code — fill from the badge or the popup) and **Sign in automatically** (submit after filling the login or its 2FA code; on by default).
-
 
 ## v2.1.0
 
@@ -479,7 +469,6 @@
 ### Web
 
 - `/ai-agents` (feature page and setup for Claude Code, Codex, Cursor), `/agents/connect` (claim an agent after checking its code), a landing section, NEW lines in pricing, and comparison pages (AI agents vs 1Password and Bitwarden, 1Password and LastPass alternatives).
-
 
 ## v2.0.0
 
@@ -735,7 +724,6 @@ OTPilot becomes a **password manager with built-in 2FA**: one encrypted vault fo
 ### E2E test suite
 
 - **E2E test suite** — Playwright tests cover the popup UI (setup screen, OTP display, accounts view, search), content script setup detection (overlay appears/disappears correctly), and the autofill flow (OTP field filled and highlighted via extension message). Tests run automatically on every pull request via GitHub Actions (`xvfb-run` for headed Chrome on Linux).
-
 
 ## v0.0.5
 

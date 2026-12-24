@@ -21,6 +21,13 @@ export class ApiError extends Error {
   }
 }
 
+/** Failures that never got a reply: the network, or a request that timed out. */
+const noReply = new WeakSet<object>()
+
+/** OTPilot couldn't be reached: no reply, or a server error (5xx). Never a definite answer. */
+export const unreachable = (e: unknown): boolean =>
+  e instanceof ApiError ? e.status >= 500 : typeof e === 'object' && e !== null && noReply.has(e)
+
 export class Api {
   constructor(public base: string, private token?: string) {}
 
@@ -37,6 +44,10 @@ export class Api {
         ...(this.token ? { authorization: `Bearer ${this.token}` } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
+    }).catch(e => {
+      // The caller cancelling says nothing about the server.
+      if (!signal?.aborted && typeof e === 'object' && e !== null) noReply.add(e)
+      throw e
     })
     const json = (await res.json().catch(() => null)) as T
     if (!res.ok) throw new ApiError(res.status, json)
