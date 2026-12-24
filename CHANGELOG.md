@@ -9,6 +9,9 @@
 - **Welcome page**: a new install opens a page once that shows how to pin OTPilot (and marks it when Chrome says it's on the toolbar), with **Open OTPilot**. Never on an update.
 - **An empty vault says what to do**: Home offers **Import from another manager**, signing in to a site as usual (OTPilot offers to save it) or adding one by hand, and **Sign in to sync** when signed out. If your account already has saved data and this browser has no recovery key, **Restore your saved logins** comes first. After the first import or save, you land on Home with it.
 - Texts that sent you to Settings to add an account now point to the + button.
+- **Restoring brings everything down first**: "Restored" now means every saved item is here (password-only logins and notes too), with **Try again** if the download fails. Home says it's getting your saved logins instead of showing an empty vault meanwhile.
+- An account whose data is only in the per-item vault is asked for its recovery key (never given a new one), and a server error is never taken as "no data".
+- Importing while your saved logins aren't restored yet asks first. When two copies of a login are paired by sync, the password that loses is kept in the password history.
 
 ## v2.1.20
 

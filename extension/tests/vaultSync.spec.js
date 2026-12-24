@@ -882,3 +882,30 @@ test('doSync: 401 from the API clears the session with reason "expired"', async 
   expect(result.sessionCleared).toBe(true);
   expect(result.signOutReason).toBe('expired');
 });
+
+test('pairing two copies of a login keeps the password that loses in the history', async ({ context, extensionId }) => {
+  for (const [newer, older] of [['here', 'server'], ['server', 'here']]) {
+    const page = await setup(context, extensionId);
+    await page.evaluate(async ([newerSide]) => {
+      const key = await VaultKeys.getKey();
+      const login = (password, updatedAt) => {
+        const item = Vault.newItem('login');
+        item.title = 'Bank';
+        Vault.getField(item, 'password').value = password;
+        item.updatedAt = updatedAt;
+        return item;
+      };
+      const [recent, stale] = ['2026-05-02T00:00:00.000Z', '2026-05-01T00:00:00.000Z'];
+      await VaultStore.save([login('pw-here', newerSide === 'here' ? recent : stale)], key);
+      await fakeServer.remoteSave(login('pw-server', newerSide === 'here' ? stale : recent));
+    }, [newer]);
+    await sync(page);
+    const result = await page.evaluate(async () => {
+      const local = (await VaultStore.readAll(await VaultKeys.getKey())).items;
+      const remote = await fakeServer.read(local[0].id);
+      return [...local, remote].map(i => [Vault.getValue(i, 'password'), i.passwordHistory.map(h => h.value)]);
+    });
+    expect(result).toEqual([[`pw-${newer}`, [`pw-${older}`]], [`pw-${newer}`, [`pw-${older}`]]]);
+    await page.close();
+  }
+});

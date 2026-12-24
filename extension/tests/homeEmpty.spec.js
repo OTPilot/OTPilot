@@ -20,6 +20,7 @@ async function fakeApi(context, { blob = null } = {}) {
     const json = body => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
     if (path === '/auth/sync-user') return json({ plan: 'personal' });
     if (path === '/accounts') return json(blob);
+    if (path === '/vault/items') return json({ items: [], revision: 0, more: false });
     return route.fulfill({ status: 404, body: '' });
   });
 }
@@ -110,7 +111,6 @@ test('signed in with saved data and no recovery key: restore comes first', async
   await expect(empty(page).locator('.he-opt:visible b').first()).toHaveText('Restore your saved logins');
   await expect(page.locator('#he-import')).not.toHaveClass(/primary/);
   await expect(page.locator('#he-signin')).toBeHidden();
-  await page.screenshot({ path: '/tmp/alta/ext-home-empty-restore.png' });
   await page.locator('#he-restore').click();
   await expect(page.locator('#sv-restore')).toBeVisible();
 });
@@ -132,7 +132,6 @@ test('fits the popup in every theme', async ({ context, extensionId }) => {
     await expect(empty(page)).toBeVisible();
     await expect(page.locator('body')).toHaveAttribute('data-theme', theme);
     expect(await empty(page).evaluate(el => [el.scrollWidth <= el.clientWidth, el.scrollHeight <= el.clientHeight])).toEqual([true, true]);
-    await page.screenshot({ path: `/tmp/alta/ext-home-empty-${theme}.png` });
     await page.close();
   }
 });

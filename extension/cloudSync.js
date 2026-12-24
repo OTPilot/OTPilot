@@ -215,12 +215,27 @@ const CloudSync = (() => {
     } catch { return !!trialOffer?.enabled; }
   }
 
-  // Returns true if the server has an encrypted blob for this user.
+  // The first item of the per-item vault that isn't a deletion, or null.
+  async function firstServerItem() {
+    for (let since = 0;;) {
+      const res = await apiFetch(`/vault/items?since=${since}`);
+      if (!res.ok) throw new Error(`vault list ${res.status}`);
+      const body = await res.json();
+      const item = (body.items || []).find(i => !i.deleted);
+      if (item) return item;
+      if (!body.more) return null;
+      since = body.revision;
+    }
+  }
+
+  // Whether the account has anything saved: the v1 blob or, since a device may
+  // never have written one, an item of the per-item vault. Throws when the
+  // server doesn't say (500, 429…): that is never "no data".
   async function serverHasData() {
     const res = await apiFetch('/accounts');
-    if (!res.ok) return false;
-    const body = await res.json();
-    return body !== null;
+    if (!res.ok) throw new Error(`accounts ${res.status}`);
+    if ((await res.json()) !== null) return true;
+    return !!(await firstServerItem());
   }
 
   // Pull + decrypt. Returns { accounts, tombstones } or null if server has no data.
@@ -388,7 +403,7 @@ const CloudSync = (() => {
 
   return {
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled,
-    serverHasData, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
+    serverHasData, firstServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
     api: apiFetch, // authenticated API call, for vaultSync.js
   };

@@ -14,6 +14,7 @@
 //   cursor  — highest server revision pulled
 //   synced  — { [id]: { rev, fp } }: the server revision each item was last
 //             synced at, and the fingerprint of the local record then.
+//   pulled  — a pull reached the server's last page at least once
 // A record whose fingerprint differs from `synced[id].fp` changed locally.
 // The fingerprint is the pair of IVs, fresh on every encryption.
 const VaultSync = (() => {
@@ -27,7 +28,7 @@ const VaultSync = (() => {
 
   async function loadState() {
     const s = (await chrome.storage.local.get(STATE))[STATE];
-    return { cursor: s?.cursor ?? 0, synced: s?.synced ?? {}, readRev: s?.readRev ?? 0, stale: s?.stale ?? {} };
+    return { cursor: s?.cursor ?? 0, synced: s?.synced ?? {}, readRev: s?.readRev ?? 0, stale: s?.stale ?? {}, pulled: !!s?.pulled };
   }
 
   function saveState(state) {
@@ -64,6 +65,15 @@ const VaultSync = (() => {
   const twinKey = item => (item?.type === 'login'
     ? `${item.totp?.secret || ''}\u0000${item.title || ''}\u0000${Vault.getValue(item, 'username')}`
     : null);
+
+  // `winner`'s password history with `loser`'s password added, or null when
+  // there's nothing to keep.
+  function keptPassword(winner, loser) {
+    const password = Vault.getValue(loser, 'password');
+    const history = winner.passwordHistory || [];
+    if (!password || password === Vault.getValue(winner, 'password') || history.some(h => h.value === password)) return null;
+    return [{ value: password, changedAt: loser.updatedAt || new Date().toISOString() }, ...history].slice(0, 5);
+  }
 
   // ── Pull ────────────────────────────────────────────────────────────────
 
@@ -227,15 +237,19 @@ const VaultSync = (() => {
           const shares = [...(theirs.shares || []), ...(ours?.shares || []).filter(s => !(theirs.shares || []).some(t => t.id === s.id))];
           // Related items linked on either side stay linked too.
           const links = [...new Set([...(theirs.links || []), ...(ours?.links || [])])].filter(id => id !== r.id && id !== twinId);
-          const extra = { ...(shares.length ? { shares } : {}), ...(links.length ? { links } : {}) };
+          // Nor is the password of the side that loses dropped: it goes to
+          // the history of the one that stays.
+          const oursWins = !!ours && (ours.updatedAt || '') > (theirs.updatedAt || '');
+          const history = ours && keptPassword(oursWins ? ours : theirs, oursWins ? theirs : ours);
+          const extra = { ...(shares.length ? { shares } : {}), ...(links.length ? { links } : {}), ...(history ? { passwordHistory: history } : {}) };
           touched.add(r.id);
-          if (ours && (ours.updatedAt || '') > (theirs.updatedAt || '')) {
+          if (oursWins) {
             const rec = await VaultCrypto.encryptItem({ ...ours, id: r.id, ...extra }, key);
             await tx.put(r.id, rec);
             state.synced[r.id] = { rev: r.revision, fp: null }; // pushes ours
-          } else if (shares.length > (theirs.shares || []).length || links.length > (theirs.links || []).length) {
+          } else if (history || shares.length > (theirs.shares || []).length || links.length > (theirs.links || []).length) {
             await tx.put(r.id, await VaultCrypto.encryptItem({ ...theirs, ...extra }, key));
-            state.synced[r.id] = { rev: r.revision, fp: null }; // pushes the merged shares / links
+            state.synced[r.id] = { rev: r.revision, fp: null }; // pushes what was merged in
           } else {
             await tx.put(r.id, r.record);
             state.synced[r.id] = { rev: r.revision, fp: fp(r.record) };
@@ -481,6 +495,7 @@ const VaultSync = (() => {
       const stats = { pulled: 0, pushed: 0, deleted: 0, unreadable: 0, remapped: {} };
       const state = await loadState();
       await pull(state, key, stats);
+      if (!state.pulled) { state.pulled = true; await saveStateFor(state, key); }
       await push(state, key, stats);
       // Items that got a new id go up now, not on the next sync.
       if (stats.rehomed) await push(state, key, stats);

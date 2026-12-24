@@ -1240,6 +1240,13 @@
     .home-wrap { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
     .home-wrap.home-pending .app-split { visibility: hidden; }
     .home-wrap.home-empty-on .app-split { display: none; }
+    .home-wait { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; font-size: 13px; color: var(--ink-3); text-align: center; animation: he-late 0s .3s both; }
+    .home-wait[hidden] { display: none; }
+    .home-wait button { padding: 8px 16px; font: inherit; font-weight: 700; cursor: pointer; border-radius: 8px; border: 1px solid var(--accent-2); background: transparent; color: var(--accent-2); }
+    .home-wait button[hidden] { display: none; }
+    .home-wait button:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+    @keyframes he-late { from { visibility: hidden; } to { visibility: visible; } }
+    #home-view:focus, #he-title:focus, #sync-panel:focus, .app-single-col:focus { outline: none; }
     .home-empty { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 34px 16px; }
     .home-empty[hidden] { display: none; }
     .home-empty h2 { font-size: 19px; font-weight: 700; color: var(--ink-0); }
@@ -1718,8 +1725,12 @@
 <!-- Home view -->
 <div id="home-view" class="home-wrap home-pending">
   <div id="home-banner" class="home-banner" hidden></div>
+  <div id="home-wait" class="home-wait" role="status" hidden>
+    <p id="home-wait-text"></p>
+    <button type="button" id="home-wait-retry" hidden>Try again</button>
+  </div>
   <section id="home-empty" class="home-empty" aria-labelledby="he-title" hidden>
-    <h2 id="he-title">Add your first login</h2>
+    <h2 id="he-title" tabindex="-1">Add your first login</h2>
     <p class="he-sub">Pick the way that suits you.</p>
     <button type="button" class="he-opt primary" id="he-restore" hidden>
       <span class="he-ic" aria-hidden="true">↻</span>

@@ -92,11 +92,12 @@ export const test = base.extend({
   },
 });
 
-async function closeWelcome(context) {
-  for (const end = Date.now() + 10_000; Date.now() < end; await new Promise(r => setTimeout(r, 50))) {
+export async function closeWelcome(context) {
+  for (const end = Date.now() + 15_000; Date.now() < end; await new Promise(r => setTimeout(r, 50))) {
     const page = context.pages().find(p => p.url().endsWith('/welcome.html'));
     if (page) return page.close();
   }
+  throw new Error('a new install did not open welcome.html');
 }
 
 export { expect } from '@playwright/test';

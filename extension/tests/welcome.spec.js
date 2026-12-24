@@ -50,12 +50,10 @@ test('marks the pin step only when Chrome says it is pinned', async ({ context }
   await page.evaluate(() => { chrome.action.getUserSettings = async () => ({ isOnToolbar: true }); });
   await expect(pin).toHaveClass(/done/);
   await expect(page.locator('#pinned')).toContainText('pinned');
-  await page.screenshot({ path: '/tmp/alta/ext-welcome-pinned.png' });
   // No such API: no mark.
   await page.evaluate(() => { chrome.action.getUserSettings = undefined; });
   await expect(pin).not.toHaveClass(/done/);
   await expect(page.locator('#pinned')).toBeEmpty();
-  await page.screenshot({ path: '/tmp/alta/ext-welcome.png' });
 });
 
 test('Open OTPilot opens the popup, or a window when that fails', async ({ context }) => {

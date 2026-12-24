@@ -633,24 +633,48 @@ let _sharedTabMatch = null;
 // restore) the columns stay blank, so it never flashes.
 let _vaultLoaded = false;
 let _liveCodes = 0;        // live 2FA codes shared with me (#shared-section)
-let _emptyState = null;    // { signedIn, restore } once decided
+// Once decided: { signedIn, restore, getting }. `getting`: sync is on and this
+// browser never got a whole copy — 'loading', 'failed' or 'signin'.
+let _emptyState = null;
 let _emptySeq = 0;
 // The save or import under way started from an empty vault: back to Home after.
 let _firstLoginFlow = false;
-const EMPTY_WAIT_MS = 5000;
+// The longest Home waits, all steps together, before it says what it knows.
+const EMPTY_WAIT_MS = 6000;
 // What still loads at popup open and could put something on Home.
 let _homeReady = Promise.resolve();
+// A sync that may bring the first copy of the vault is running.
+let _firstPulling = false;
+let _autoPulled = false;
 
 const ownEmpty = () => !accounts.length && !otherItems.length;
-const within = (promise, fallback) => Promise.race([promise, new Promise(r => setTimeout(r, EMPTY_WAIT_MS, fallback))]);
+const pulledOnce = async () => !!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled;
+const WAIT_TEXT = {
+  loading: 'Getting your saved logins…',
+  failed: "Couldn't get your saved logins yet.",
+  signin: 'Sign in to get your saved logins.',
+};
 
 function renderHomeEmpty(query) {
   const view = document.getElementById('home-view');
   const empty = _vaultLoaded && !query && ownEmpty() && !sharedItems.length && !_liveCodes;
-  const show = empty && !!_emptyState;
-  view.classList.toggle('home-pending', !_vaultLoaded || (empty && !_emptyState));
-  view.classList.toggle('home-empty-on', show);
+  const show = empty && !!_emptyState && !_emptyState.getting;
+  const waiting = empty && !show;
+  view.classList.toggle('home-pending', !_vaultLoaded);
+  view.classList.toggle('home-empty-on', show || waiting);
   document.getElementById('home-empty').hidden = !show;
+  const wait = document.getElementById('home-wait');
+  wait.hidden = !waiting;
+  if (waiting) {
+    const getting = _emptyState?.getting;
+    const text = getting ? WAIT_TEXT[getting] : 'Loading…';
+    const label = document.getElementById('home-wait-text');
+    if (label.textContent !== text) label.textContent = text; // announced once
+    wait.setAttribute('aria-busy', String(!getting || getting === 'loading'));
+    const retry = document.getElementById('home-wait-retry');
+    retry.hidden = !getting;
+    retry.textContent = getting === 'signin' ? 'Sign in' : 'Try again';
+  }
   if (!show) return;
   const { signedIn, restore } = _emptyState;
   document.getElementById('he-restore').hidden = !restore;
@@ -660,25 +684,69 @@ function renderHomeEmpty(query) {
 
 async function decideHomeEmpty() {
   const seq = ++_emptySeq;
-  await within(_homeReady);
-  let signedIn = false, restore = false;
+  const late = new Promise(r => setTimeout(r, EMPTY_WAIT_MS));
+  const within = (promise, fallback) => Promise.race([promise, late.then(() => fallback)]);
+  const settled = await within(_homeReady.then(() => true), false);
+  let signedIn = false, restore = false, getting = null;
   try {
     signedIn = !!(await chrome.storage.local.get('cloudSession')).cloudSession;
-    if (signedIn && ownEmpty()) {
+    if (ownEmpty()) {
       let { userPlan } = await chrome.storage.local.get('userPlan');
-      if (!userPlan) userPlan = (await within(CloudSync.syncUser()))?.plan;
-      // Sync was never set up here: the account's saved data comes first, or
-      // an import would make a second copy of it. Unknown (offline) counts as
-      // data, as in the Sync view.
-      if (canSync(userPlan) && !(await CloudSync.getSyncKey())) {
+      if (signedIn && !userPlan) userPlan = (await within(CloudSync.syncUser()))?.plan;
+      if (await CloudSync.isSyncEnabled()) {
+        if (!userPlan || canSync(userPlan)) {
+          // Not asked from another view: a new key being set up syncs there.
+          if (signedIn && !_autoPulled && !_syncInProgress && !(await pulledOnce()) &&
+              document.getElementById('home-view').style.display !== 'none') {
+            _autoPulled = true;
+            await within(silentPullSync());
+          }
+          if (_firstPulling || !(await pulledOnce())) {
+            getting = !signedIn ? 'signin' : (_syncInProgress || !settled) ? 'loading' : 'failed';
+          }
+        }
+      } else if (signedIn && canSync(userPlan)) {
+        // Sync was never set up here: the account's saved data comes first, or
+        // an import would make a second copy of it. Unknown (offline, a server
+        // error) counts as data, as in the Sync view.
         restore = await within(CloudSync.serverHasData().catch(() => true), true);
       }
       if (['team_lite', 'team_pro'].includes(userPlan) && !_teamPlan) await within(refreshSharedItems());
     }
   } catch { /* offline: offer what works without the account */ }
   if (seq !== _emptySeq) return;
-  _emptyState = { signedIn, restore };
+  _emptyState = { signedIn, restore, getting };
   renderAccountBar();
+}
+
+document.getElementById('home-wait-retry').addEventListener('click', async () => {
+  if (_emptyState?.getting === 'signin') { showView('sync'); return; }
+  _emptyState = { ..._emptyState, getting: 'loading' };
+  renderAccountBar();
+  await CloudSync.syncUser().catch(() => {});
+  await silentPullSync();
+  await decideHomeEmpty();
+});
+
+// Whether importing now could end up beside (or over) what the account holds
+// and this browser hasn't got yet.
+async function restorePending() {
+  const { cloudSession, userPlan } = await chrome.storage.local.get(['cloudSession', 'userPlan']);
+  if (!cloudSession || !canSync(userPlan)) return false;
+  if ((await CloudSync.isSyncEnabled()) && (await pulledOnce())) return false;
+  return CloudSync.serverHasData().catch(() => true);
+}
+
+// Asked before any import; false when it shouldn't go on.
+async function importAllowed() {
+  if (!(await restorePending())) return true;
+  const answer = await askConfirm({
+    title: 'Restore your saved logins first?',
+    text: 'Your account already has saved logins. Restore them first, or importing may leave duplicates or older passwords.',
+    confirm: 'Restore', alt: 'Import anyway', danger: false,
+  });
+  if (answer === true) showView((await CloudSync.isSyncEnabled()) ? 'home' : 'sync');
+  return answer === 'alt';
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -707,8 +775,10 @@ document.getElementById('he-add').addEventListener('click', e => {
 });
 
 // Back to Home on the first login, with it selected.
-function showFirstLogin(message) {
-  selectOwn(0);
+function showFirstLogin(id, message) {
+  _firstLoginFlow = false;
+  const index = accounts.findIndex(a => a._id === id);
+  if (index >= 0) selectOwn(index);
   showView('home');
   setStatus(message);
 }
@@ -3552,6 +3622,8 @@ async function saveAccounts(intended) {
     setStatus('The list changed while saving — save again', false);
     return;
   }
+  // Back to Home only for what really is the first login.
+  if (!ownEmpty() || sharedItems.length) _firstLoginFlow = false;
   draft = mergeDraftWithCurrent();
 
   // Non-login items are written as items; the rest of this works on logins.
@@ -3598,6 +3670,7 @@ async function saveAccounts(intended) {
 
   draft.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   accounts = draft;
+  const saved = draft;
   activeIndex = Math.min(activeIndex, Math.max(accounts.length - 1, 0));
   await saveState();
   await stampLocalChange();
@@ -3607,8 +3680,8 @@ async function saveAccounts(intended) {
   renderAccountBar();
   activeTabIconHint().then(requestIcons); // pick up icons for any newly-added domains
   startTimer();
-  if (_firstLoginFlow && accounts.length) {
-    showFirstLogin('Saved. Your first login is ready.');
+  if (_firstLoginFlow && saved.length) {
+    showFirstLogin(saved[0]._id, 'Saved. Your first login is ready.');
     void noteOutdatedAgentCopies(savedIds);
     return;
   }
@@ -3707,7 +3780,25 @@ function planOtherItems(merged) {
 let _loginSettingsReturn = false;
 const returnFromLoginSettings = () => showView('accounts', { resumeLogin: _loginSettingsReturn });
 
+// A view switch that hid the focused control moves the focus into the new view.
+function keepFocus(view, had) {
+  if (!had || had === document.body || had.checkVisibility({ visibilityProperty: true })) return;
+  const now = document.activeElement; // the caller may have moved it itself
+  if (now && now !== had && now !== document.body && now.checkVisibility({ visibilityProperty: true })) return;
+  const ids = view === 'home' ? ['he-title', 'home-search', 'home-view']
+    : [{ accounts: 'settings-panel', settings: 'config-panel' }[view] || `${view}-panel`];
+  for (const id of ids) {
+    const el = document.getElementById(id);
+    if (!el || !el.checkVisibility({ visibilityProperty: true })) continue;
+    if (!el.matches('input, button')) el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+    return;
+  }
+}
+
 function showView(view, opts = {}) {
+  const had = document.activeElement;
+  queueMicrotask(() => keepFocus(view, had));
   _loginSettingsReturn = view === 'settings' && (opts.fromLogin === true || _loginSettingsReturn);
   if (typeof closeAgentsOverlays === 'function') closeAgentsOverlays(); // a sheet of the view being left
   if (view !== 'settings') { clearRevealedKey(); hideCsvExport(); }
@@ -4418,7 +4509,15 @@ document.getElementById('import-select-all').addEventListener('change', e => {
     .forEach(cb => { cb.checked = e.target.checked; });
 });
 
+let _askingImport = false;
 document.getElementById('import-picker-confirm').addEventListener('click', async () => {
+  if (_askingImport) return;
+  _askingImport = true;
+  try {
+    if (!(await importAllowed())) return;
+  } finally {
+    _askingImport = false;
+  }
   if (pendingImportItems) {
     const chosen = [...document.querySelectorAll('#import-picker-list input:checked:not(:disabled)')]
       .map(cb => pendingImportItems[+cb.dataset.idx]);
@@ -4542,6 +4641,7 @@ document.getElementById('csv-import-confirm').addEventListener('click', async ()
   const btn = document.getElementById('csv-import-confirm');
   btn.disabled = true;
   try {
+    if (!(await importAllowed())) return;
     // The lock that serializes user-initiated adds (editor Save, the page's
     // Save login), then the vault lock inside: same order everywhere.
     await navigator.locks.request('otpilot-item-limit', () => importCsvEntries(chosen));
@@ -4583,8 +4683,9 @@ async function importCsvEntries(chosen) {
   const merged = toSave.length - created.length;
   hideCsvReview();
   csvImportStatus(`Imported ${added} login${added === 1 ? '' : 's'}${notes ? ` and ${notes} secure note${notes === 1 ? '' : 's'}` : ''}${merged ? `, added ${merged} to existing logins` : ''}.`);
-  if (_firstLoginFlow && added && accounts.length) {
-    showFirstLogin(`Imported ${added} login${added === 1 ? '' : 's'}`);
+  if (items.length) _firstLoginFlow = false;
+  if (_firstLoginFlow && added) {
+    showFirstLogin(created.find(i => i.type === 'login').id, `Imported ${added} login${added === 1 ? '' : 's'}`);
   }
 }
 
@@ -5230,6 +5331,8 @@ async function renderSyncPanel() {
   const syncKey = await CloudSync.getSyncKey();
 
   if (!syncKey) {
+    _pendingRestore = null;
+    restoreButton('Restore accounts');
     const { syncDisconnectedRemotely } = await chrome.storage.local.get('syncDisconnectedRemotely');
     let targetView = 'sv-restore';
     try {
@@ -5704,6 +5807,7 @@ async function doSync() {
   _syncInProgress = true;
   syncSetStatus('syncing', 'Syncing…');
   try {
+    if (!(await pulledOnce())) _firstPulling = true;
     // 2.0: the vault syncs item by item (/vault/items); the v1 blob only keeps
     // 1.x devices in step during the transition. Blobs written by 2.0 devices
     // carry writer 'v2' and are ignored here (their items already arrived);
@@ -5749,8 +5853,15 @@ async function doSync() {
     }
     syncSetStatus('error', msg);
   } finally {
-    _syncInProgress = false;
+    syncDone();
   }
+}
+
+// Home may be waiting for the first copy of the vault.
+function syncDone() {
+  _syncInProgress = false;
+  _firstPulling = false;
+  if (_emptyState?.getting && ownEmpty()) decideHomeEmpty();
 }
 
 // Sign-in button
@@ -5832,6 +5943,7 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   const keyB64 = input.value.trim();
   const password = document.getElementById('sync-restore-password').value;
   errEl.textContent = '';
+  if (_pendingRestore) { await finishRestore(); return; } // Try again: the key is in
   if (!keyB64) { errEl.textContent = 'Paste your recovery key.'; return; }
   if (!password) { errEl.textContent = 'Enter your master password.'; return; }
   // Validate the key against the server's data before adopting it: adopting
@@ -5839,6 +5951,12 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   let pullResult;
   try {
     pullResult = await CloudSync.pull(keyB64);
+    // No v1 blob: the key is checked against an item of the vault instead.
+    const item = !pullResult && await CloudSync.firstServerItem();
+    if (item) {
+      await VaultCrypto.decryptItem(item.record, keyB64);
+      pullResult = { accounts: [], tombstones: {}, writer: 'v2' };
+    }
   } catch {
     errEl.textContent = 'Invalid key or decryption failed.';
     return;
@@ -5856,9 +5974,11 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   }
   const previousKey = await VaultKeys.getKey();
   if (!previousKey) return; // locked meanwhile: the lock screen is up
+  _firstPulling = true; // before Home hears that sync is on
   try {
     await CloudSync.saveSyncKey(keyB64, password);
   } catch (e) {
+    _firstPulling = false;
     errEl.textContent = e.message === 'wrong password' ? 'Incorrect master password.' : 'Could not save the key. Try again.';
     return;
   }
@@ -5867,40 +5987,80 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   // network work that could fail, so the stale-Emergency-Kit warning can't be lost.
   const keyReplaced = keyB64 !== previousKey;
   if (keyReplaced) await VaultLock.recoveryKeyReplaced();
-  try {
-    const { accounts: remoteAccounts, tombstones: remoteTombs } = pullResult;
-
-    // On reconnect the server is the source of truth.
-    // Add any local-only accounts not present or deleted on the server,
-    // but discard local tombstones — offline deletions must not override synced data.
-    // Password-only logins aren't part of the v1 blob (v1Exportable): they're
-    // kept as they are, whatever the blob's names or tombstones say.
-    const passwordOnly  = accounts.filter(a => !a.secret);
-    const remote        = v1Exportable(remoteAccounts);
-    const remoteNames   = new Set(remote.map(a => a.name));
-    const remoteDeleted = new Set(Object.keys(remoteTombs));
-    const localOnly     = v1Exportable(accounts).filter(a => !remoteNames.has(a.name) && !remoteDeleted.has(a.name));
-    const merged        = [...remote, ...localOnly];
-    const mergedTombs   = remoteTombs;
-
-    accounts   = [...merged, ...passwordOnly];
-    tombstones = mergedTombs;
-    await saveState();
-    await saveTombstones();
-    renderAccountBar();
-    const now = new Date().toISOString();
-    await CloudSync.push(merged, mergedTombs, now);
-    await writeLastSyncedAt(now);
-    syncShowView('sv-active');
-    syncSetStatus('ok', 'Restored');
-    // Show the new key now if the vault is still unlocked; otherwise the
-    // recorded change shows it after the next unlock.
-    if (keyReplaced && await showRecoveryKit(KEY_REPLACED_NOTE) && (await VaultLock.state()) === 'unlocked') hideLockOverlay();
-  } catch {
-    errEl.textContent = 'Could not finish syncing. Check your connection and try again.';
-    await CloudSync.deleteSyncKey();
-  }
+  _pendingRestore = { pullResult, keyReplaced };
+  await finishRestore();
 });
+
+// A restore whose key is saved and whose logins still have to come down.
+let _pendingRestore = null;
+
+function restoreButton(label, disabled = false) {
+  const btn = document.getElementById('btn-restore-key');
+  btn.textContent = label;
+  btn.disabled = disabled;
+}
+
+async function finishRestore() {
+  const { pullResult, keyReplaced } = _pendingRestore;
+  const errEl = document.getElementById('sync-restore-err');
+  errEl.textContent = '';
+  restoreButton('Restoring…', true);
+  _syncInProgress = true; // no other sync meanwhile
+  _firstPulling = true;
+  try {
+    await downloadRestored(pullResult);
+  } catch {
+    errEl.textContent = 'Could not finish syncing. Your recovery key was accepted: check your connection and try again.';
+    restoreButton('Try again');
+    syncDone();
+    return;
+  }
+  syncDone();
+  _pendingRestore = null;
+  restoreButton('Restore accounts');
+  syncShowView('sv-active');
+  syncSetStatus('ok', 'Restored');
+  // Show the new key now if the vault is still unlocked; otherwise the
+  // recorded change shows it after the next unlock.
+  if (keyReplaced && await showRecoveryKit(KEY_REPLACED_NOTE) && (await VaultLock.state()) === 'unlocked') hideLockOverlay();
+}
+
+// Every item of the account first (/vault/items), then the v1 blob if a 1.x
+// device wrote it: merged into an empty vault first, its logins would be newer
+// copies of the real items, without their passwords.
+async function downloadRestored({ accounts: remoteAccounts, tombstones: remoteTombs, writer }) {
+  const key = await VaultKeys.getKey();
+  if (!key) throw new Error('vault is locked');
+  Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
+  await reloadFromVault(key);
+  if (writer === 'v2') {
+    tombstones = remoteTombs;
+    await saveTombstones();
+    await writeLastSyncedAt(new Date().toISOString());
+    return;
+  }
+  // On reconnect the server is the source of truth.
+  // Add any local-only accounts not present or deleted on the server,
+  // but discard local tombstones — offline deletions must not override synced data.
+  // Password-only logins aren't part of the v1 blob (v1Exportable): they're
+  // kept as they are, whatever the blob's names or tombstones say.
+  const passwordOnly  = accounts.filter(a => !a.secret);
+  const remote        = v1Exportable(remoteAccounts);
+  const remoteNames   = new Set(remote.map(a => a.name));
+  const remoteDeleted = new Set(Object.keys(remoteTombs));
+  const localOnly     = v1Exportable(accounts).filter(a => !remoteNames.has(a.name) && !remoteDeleted.has(a.name));
+  const merged        = [...remote, ...localOnly];
+
+  accounts   = [...merged, ...passwordOnly];
+  tombstones = remoteTombs;
+  await saveState();
+  await saveTombstones();
+  const now = new Date().toISOString();
+  await CloudSync.push(merged, remoteTombs, now);
+  await writeLastSyncedAt(now);
+  Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
+  await reloadFromVault(key);
+}
 
 // Restore: start fresh (replaces server data, encrypted with this device's vault key)
 document.getElementById('btn-overwrite-server').addEventListener('click', async () => {
@@ -6120,7 +6280,7 @@ async function renderSharedCodes() {
     }
     // Codes shared through a collection open with its key (loaded by refreshSharedItems).
     codes = await Sharing.getSharedCodes(team.id, cid => collections.find(c => c.id === cid)?.key || null);
-  } catch { if (!stale()) section.style.display = 'none'; return; }
+  } catch { if (!stale()) { section.style.display = 'none'; setLiveCodes(0); } return; }
   if (stale()) return;
 
   setLiveCodes(codes.length);
