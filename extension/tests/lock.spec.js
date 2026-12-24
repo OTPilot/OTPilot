@@ -236,6 +236,7 @@ test('restoring a recovery key needs the master password and keeps the key wrapp
   const restore = (key, pw) => page.evaluate(([k, p]) => {
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => ({});
+    CloudSync.getServerMeta = async () => null;
     document.getElementById('sync-restore-input').value = k;
     document.getElementById('sync-restore-password').value = p;
     document.getElementById('sync-restore-err').textContent = '';
@@ -266,6 +267,8 @@ test('restoring a recovery key keeps password-only logins out of the v1 blob and
   await page.evaluate(k => {
     // The server blob: GitHub, and a 1.x tombstone named like the password-only login.
     CloudSync.pull = async () => ({ accounts: [{ name: 'GitHub', email: '', secret: 'JBSWY3DPEHPK3PXP', urls: '' }], tombstones: { Bank: '2099-01-01T00:00:00.000Z' } });
+    CloudSync.getServerMeta = async () => ({ ...await CloudSync.pull(), updatedAt: '2026-01-01T00:00:00.000Z' });
+    VaultSync.sync = async () => ({ remapped: {} });
     window.pushed = null;
     SupabaseAuth.getAccessToken = async () => 'token';
     window.fetch = async (url, opts) => {
@@ -291,6 +294,7 @@ test('a restore that finishes after the vault locked does not reopen it', async 
     // The server answers only after the vault has locked.
     CloudSync.pull = async () => { await VaultLock.lock(); return { accounts: [], tombstones: {} }; };
     CloudSync.push = async () => ({});
+    CloudSync.getServerMeta = async () => null;
     document.getElementById('sync-restore-input').value = k;
     document.getElementById('sync-restore-password').value = pw;
     document.getElementById('btn-restore-key').click();

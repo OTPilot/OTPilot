@@ -344,6 +344,41 @@ const VaultAccounts = (() => {
     return index;
   }
 
+  // A restore over a 1.x device's blob: the vault just downloaded is the
+  // truth, and the blob only adds the 2FA codes it lacks. No stored item is
+  // ever changed or deleted, so nothing can be lost; what a 1.x device edited
+  // (a name, the websites) on a code the vault has is not brought over.
+  // Skipped: a secret some item holds, and a login a tombstone says was
+  // deleted (the blob's, by name, or this browser's `deletedIds`). One with
+  // the name and username of a login is added as "<name> (conflict)". Retried,
+  // the secrets are there, so nothing is added twice.
+  async function addMissing(accounts, key, { tombstones = {}, deletedIds = [] } = {}) {
+    const secretOf = s => String(s || '').replace(/\s+/g, '').toUpperCase();
+    await VaultMigration.migrate();
+    await VaultStore.transaction(async tx => {
+      if ((await VaultKeys.getKey()) !== key) throw new Error('the vault key changed');
+      const items = [];
+      for (const rec of Object.values(await tx.listRecords())) {
+        try { items.push(await VaultCrypto.decryptItem(rec, key)); } catch { /* unreadable */ }
+      }
+      const secrets = new Set(items.map(i => secretOf(i.totp?.secret)));
+      const logins = items.filter(i => i.type === 'login').map(toAccount);
+      let position = Math.max(-1, ...items.map(i => i.position ?? 0));
+      const added = [];
+      for (const { _id, links, ...acc } of accounts) {
+        const secret = secretOf(acc.secret);
+        if (!secret || secrets.has(secret) || deletedIds.includes(_id)) continue;
+        if (tombstones[acc.name] && tombstones[acc.name] >= (acc._updatedAt || '')) continue;
+        const taken = logins.some(l => l.name === acc.name && l.email === (acc.email || ''));
+        const item = applyAccount(Vault.newItem('login'), taken ? { ...acc, name: `${acc.name} (conflict)` } : acc, ++position);
+        item.updatedAt = acc._updatedAt || new Date().toISOString();
+        added.push(item);
+      }
+      await putItems(tx, added, key);
+    });
+    await rebuildIndex(key);
+  }
+
   // One new item of any type from a page (an API key). The read, the checks
   // and the write run under one vault lock, with `key` still the vault key
   // (else nothing is written and this throws). `check(items)` gets every
@@ -453,5 +488,5 @@ const VaultAccounts = (() => {
     return ok;
   }
 
-  return { customFieldsOf, withCustomFields, fillDesc, load, loadOthers, save, add, addItem, changeItem, changeItems, removeItem, update, writeIndex, rebuildIndex, indexIsStale, readIndex, toAccount, normalizeTags };
+  return { customFieldsOf, withCustomFields, fillDesc, load, loadOthers, save, add, addItem, addMissing, changeItem, changeItems, removeItem, update, writeIndex, rebuildIndex, indexIsStale, readIndex, toAccount, normalizeTags };
 })();

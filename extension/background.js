@@ -2399,8 +2399,21 @@ async function setUninstallSurvey() {
   } catch { /* best effort */ }
 }
 
+// A new install opens the welcome page (where OTPilot is, how to pin it) once:
+// never on an update or a browser update, nor when something is already saved.
+const HAS_DATA_KEYS = ['vaultKey', 'vaultKeyWrapped', 'vaultMeta', 'accounts', 'auth', 'syncKey', 'cloudSession'];
+
+async function openWelcome(reason) {
+  if (reason !== 'install') return;
+  const stored = await chrome.storage.local.get(null);
+  if (stored.welcomeShown || Object.keys(stored).some(k => HAS_DATA_KEYS.includes(k) || k.startsWith('vi:'))) return;
+  await chrome.storage.local.set({ welcomeShown: true });
+  await chrome.tabs.create({ url: chrome.runtime.getURL(`welcome.html`) });
+}
+
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === 'install') await chrome.storage.local.set({ installedAt: Date.now() });
+  await openWelcome(reason).catch(() => {});
   if (reason === 'update') await forgetMissingIcons();
   setUninstallSurvey();
 });

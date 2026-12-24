@@ -102,7 +102,8 @@ const CloudSync = (() => {
     // Also forget per-item sync progress, here rather than via VaultSync so it
     // happens in every context (the background worker runs remote
     // 'disconnect' commands and doesn't load vaultSync.js).
-    await chrome.storage.local.remove([ENABLED, LEGACY_KEY, SYNC_STATE]);
+    // (an unfinished restore goes with it: popup.js).
+    await chrome.storage.local.remove([ENABLED, LEGACY_KEY, SYNC_STATE, 'restoreUnfinished']);
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -215,12 +216,30 @@ const CloudSync = (() => {
     } catch { return !!trialOffer?.enabled; }
   }
 
-  // Returns true if the server has an encrypted blob for this user.
+  // The item of the per-item vault with the highest revision (deletions don't
+  // count), or null.
+  async function newestServerItem() {
+    let newest = null;
+    for (let since = 0;;) {
+      const res = await apiFetch(`/vault/items?since=${since}`);
+      if (!res.ok) throw new Error(`vault list ${res.status}`);
+      const body = await res.json();
+      for (const item of body.items || []) {
+        if (!item.deleted && !(newest?.revision > item.revision)) newest = item;
+      }
+      if (!body.more) return newest;
+      since = body.revision;
+    }
+  }
+
+  // Whether the account has anything saved: the v1 blob or, since a device may
+  // never have written one, an item of the per-item vault. Throws when the
+  // server doesn't say (500, 429…): that is never "no data".
   async function serverHasData() {
     const res = await apiFetch('/accounts');
-    if (!res.ok) return false;
-    const body = await res.json();
-    return body !== null;
+    if (!res.ok) throw new Error(`accounts ${res.status}`);
+    if ((await res.json()) !== null) return true;
+    return !!(await newestServerItem());
   }
 
   // Pull + decrypt. Returns { accounts, tombstones } or null if server has no data.
@@ -388,7 +407,7 @@ const CloudSync = (() => {
 
   return {
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled,
-    serverHasData, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
+    serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
     api: apiFetch, // authenticated API call, for vaultSync.js
   };

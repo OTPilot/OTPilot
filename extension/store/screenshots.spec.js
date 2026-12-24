@@ -11,7 +11,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { mkdtempSync, rmSync, readFileSync, readdirSync, mkdirSync } from 'fs';
 import { tmpdir } from 'os';
-import { seedUnlocked, writeAccounts, waitForVault, TEST_SECRET } from '../tests/fixtures.js';
+import { closeWelcome, seedUnlocked, writeAccounts, waitForVault, TEST_SECRET } from '../tests/fixtures.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extensionPath = path.resolve(__dirname, '..');
@@ -36,6 +36,7 @@ const test = base.extend({
         '--unsafely-treat-insecure-origin-as-secure=http://northwind.example:8765',
       ],
     });
+    await closeWelcome(context); // every fresh profile is a new install
     await use(context);
     await context.close();
     rmSync(dir, { recursive: true, force: true });

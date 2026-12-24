@@ -192,7 +192,8 @@ function openAgentsSheet(label, html) {
 // A yes / no question in a dialog, on top of whatever is open (a sheet stays
 // under it): { title, text, confirm, danger = true } → true when confirmed.
 // Escape, Cancel or a click outside answer no.
-function askConfirm({ title, text = '', confirm = 'OK', danger = true }) {
+// `alt`: a second action (resolves 'alt'); the main one then gets the focus.
+function askConfirm({ title, text = '', confirm = 'OK', danger = true, alt = '' }) {
   return new Promise(resolve => {
     // The view's layer, else (a view without one) a layer of its own.
     let host = agentsLayer(), own = null;
@@ -206,13 +207,14 @@ function askConfirm({ title, text = '', confirm = 'OK', danger = true }) {
     wrap.className = 'ag-ask';
     wrap.innerHTML = `<div class="ag-dim"></div><div class="ag-modal ag-confirm" role="alertdialog" aria-modal="true">
       <div class="ag-t1 ag-lg ag-wrap"></div>${text ? '<p></p>' : ''}
-      <div class="ag-btns"><span class="ag-grow"></span><button type="button" class="ag-btn" data-act="cancel">Cancel</button>
+      <div class="ag-btns"><span class="ag-grow"></span><button type="button" class="ag-btn" data-act="cancel">Cancel</button>${alt ? '<button type="button" class="ag-btn" data-act="alt"></button>' : ''}
         <button type="button" class="ag-btn ${danger ? 'dangerfill' : 'primary'}" data-act="confirm"></button></div></div>`;
     const modal = wrap.querySelector('.ag-modal');
     modal.setAttribute('aria-label', title);
     modal.querySelector('.ag-t1').textContent = title;
     if (text) modal.querySelector('p').textContent = text;
     modal.querySelector('[data-act=confirm]').textContent = confirm;
+    if (alt) modal.querySelector('[data-act=alt]').textContent = alt;
     const done = ok => {
       wrap.remove();
       if (own) own.remove();
@@ -222,6 +224,7 @@ function askConfirm({ title, text = '', confirm = 'OK', danger = true }) {
     wrap.querySelector('.ag-dim').addEventListener('click', () => done(false));
     modal.querySelector('[data-act=cancel]').addEventListener('click', () => done(false));
     modal.querySelector('[data-act=confirm]').addEventListener('click', () => done(true));
+    modal.querySelector('[data-act=alt]')?.addEventListener('click', () => done('alt'));
     // Escape answers this question only (the sheet under it stays); Tab
     // stays in it.
     wrap.addEventListener('keydown', e => {
@@ -235,7 +238,7 @@ function askConfirm({ title, text = '', confirm = 'OK', danger = true }) {
       all[next]?.focus();
     });
     host.appendChild(wrap);
-    modal.querySelector('[data-act=cancel]').focus();
+    modal.querySelector(`[data-act=${alt ? 'confirm' : 'cancel'}]`).focus();
   });
 }
 
@@ -257,7 +260,8 @@ document.addEventListener('keydown', e => {
 
 // `fresh`: the list already fetched (the timer's), so nothing changes between
 // its last check and the redraw.
-const AGENTS_WINDOW = new URLSearchParams(location.search).get('window') === '1';
+// (`view=agents`: popup.html?window=1 alone is the welcome page's window.)
+const AGENTS_WINDOW = ['view=agents', 'window=1'].every(p => location.search.slice(1).split('&').includes(p));
 
 // Renders started one after the other may get their lists in another order:
 // only the latest one draws. And every list (a render's, a refresh's, the

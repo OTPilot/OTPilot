@@ -9,7 +9,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const extensionPath = path.resolve(__dirname, '..');
 
 export const test = base.extend({
-  context: async ({}, use, testInfo) => {
+  // Every fresh profile is a new install, which opens welcome.html in a tab of
+  // its own (background.js openWelcome): closed before the test starts, so it
+  // never takes a test's focus or counts among its pages. `keepWelcome` keeps it.
+  keepWelcome: [false, { option: true }],
+
+  context: async ({ keepWelcome }, use, testInfo) => {
     // Fresh isolated profile per test — prevents session-restore from stale tabs
     // and lock conflicts when tests run in parallel.
     const userDataDir = mkdtempSync(path.join(tmpdir(), 'otpilot-test-'));
@@ -43,6 +48,7 @@ export const test = base.extend({
     const watch = page => page.on('console', m => logs.push(`[${page.url()}] ${m.type()}: ${m.text()}`));
     context.pages().forEach(watch);
     context.on('page', watch);
+    if (!keepWelcome) await closeWelcome(context);
     await use(context);
     if (testInfo.status !== testInfo.expectedStatus) {
       for (const [i, page] of context.pages().entries()) {
@@ -85,6 +91,14 @@ export const test = base.extend({
     await use(id);
   },
 });
+
+export async function closeWelcome(context) {
+  for (const end = Date.now() + 15_000; Date.now() < end; await new Promise(r => setTimeout(r, 50))) {
+    const page = context.pages().find(p => p.url().endsWith('/welcome.html'));
+    if (page) return page.close();
+  }
+  throw new Error('a new install did not open welcome.html');
+}
 
 export { expect } from '@playwright/test';
 
