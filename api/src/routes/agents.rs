@@ -2853,7 +2853,69 @@ mod tests {
         ("the user denied it", "approval_denied"),
         ("OTPilot couldn't be reached", "api_error"),
         ("ended before it started", "not_started"),
+        ("the session couldn't be saved", "session_save_error"),
+        ("no website it can sign in at", "no_website"),
+        ("nothing to sign in with", "no_credentials"),
     ];
+
+    #[tokio::test]
+    async fn the_unseen_codes_migration_keeps_the_counts_there_were() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "personal").await;
+        let (agent, token) = connect(&app, ana).await;
+        let run = |sql: &'static str| {
+            let pool = db.pool.clone();
+            async move {
+                let mut tx = pool.begin().await.unwrap();
+                sqlx::raw_sql(sql).execute(&mut *tx).await.unwrap();
+                tx.commit().await.unwrap();
+            }
+        };
+        let record = |detail: &'static str| {
+            let body = json!({ "action": "login_attempt", "detail": detail });
+            let (app, token) = (&app, &token);
+            async move {
+                let (s, _) = mcp(app, token, Method::POST, "/agent/uses", Some(body)).await;
+                assert_eq!(s, StatusCode::OK);
+            }
+        };
+        let counts = || async {
+            sqlx::query_as::<_, (String, i32)>(
+                "SELECT reason, uses FROM agent_usage_daily WHERE agent_id = $1 ORDER BY reason",
+            )
+            .bind(agent)
+            .fetch_all(&db.pool)
+            .await
+            .unwrap()
+        };
+        // The schema before 0038, with days already counted.
+        run(include_str!("../../migrations/0036_agent_use_reasons.sql")).await;
+        for detail in [
+            "a.example · bot check",
+            "a.example · bot check",
+            "a.example · the access changed during sign-in",
+            "a.example · the browser failed",
+        ] {
+            record(detail).await;
+        }
+        let before = counts().await;
+        assert_eq!(
+            before,
+            vec![
+                ("bot_check".into(), 2),
+                ("grant_changed".into(), 1),
+                ("other".into(), 1),
+            ]
+        );
+        run(include_str!(
+            "../../migrations/0038_agent_unseen_logins.sql"
+        ))
+        .await;
+        assert_eq!(counts().await, before);
+        record("a.example · the browser failed").await;
+        assert!(counts().await.contains(&("browser_error".into(), 1)));
+    }
 
     #[tokio::test]
     async fn an_attempt_that_used_nothing_leaves_last_used_and_the_free_uses() {
@@ -2891,6 +2953,14 @@ mod tests {
         let (_, body) = call(&app, ana, Method::GET, "/agents", None).await;
         assert_eq!(body["usage"]["used"], json!(0));
         assert_eq!(body["activity"].as_array().unwrap().len(), 6);
+        // A session that couldn't be saved came after a sign-in: a use.
+        sqlx::query("UPDATE agents SET last_used_at = NULL WHERE id = $1")
+            .bind(agent)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        record("a.example · the session couldn't be saved").await;
+        assert!(last_used().await.is_some());
     }
 
     #[tokio::test]

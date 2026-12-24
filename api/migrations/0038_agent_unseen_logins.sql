@@ -1,6 +1,7 @@
--- Codes (agent_usage_daily.reason) for sign-ins that never got an answer from
--- the site, so far not logged at all: session_error, browser_missing,
--- browser_error, approval_pending, approval_denied, api_error, not_started.
+-- Codes (agent_usage_daily.reason) for sign-ins that ended without an answer
+-- from the site, so far not logged at all: session_error, browser_missing,
+-- browser_error, approval_pending, approval_denied, api_error, not_started,
+-- session_save_error, no_website, no_credentials.
 -- Nothing to recount: no MCP sent these sentences before.
 
 -- Same order as 0033 (the order a live /agent/uses writes): writers wait
@@ -18,7 +19,7 @@ ALTER TABLE agent_usage_daily ADD CONSTRAINT agent_usage_daily_check
            'code_sent', 'limited', 'wrong_password', 'site_error',
            'recovery_code_required', 'export_refused', 'cancelled', 'expired', 'grant_changed',
            'session_error', 'browser_missing', 'browser_error', 'approval_pending', 'approval_denied',
-           'api_error', 'not_started'))
+           'api_error', 'not_started', 'session_save_error', 'no_website', 'no_credentials'))
          OR (action <> 'login_attempt' AND reason = ''));
 
 -- Keep in sync with LOGIN_WHY in mcp/src/server.ts (mcp/test/loginWhy.test.ts
@@ -54,6 +55,9 @@ LANGUAGE sql IMMUTABLE AS $$
       WHEN 'the user denied it' THEN 'approval_denied'
       WHEN 'OTPilot couldn''t be reached' THEN 'api_error'
       WHEN 'ended before it started' THEN 'not_started'
+      WHEN 'the session couldn''t be saved' THEN 'session_save_error'
+      WHEN 'no website it can sign in at' THEN 'no_website'
+      WHEN 'nothing to sign in with' THEN 'no_credentials'
       ELSE 'other'
     END
   END

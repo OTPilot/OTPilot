@@ -437,6 +437,31 @@ describe('MCP server', () => {
     }
   }, 30_000)
 
+  it.skipIf(process.platform === 'win32')('a redirect off the login\'s sites before anything is filled is recorded', async ctx => {
+    try { await (await chromium.launch({ channel: 'chrome', headless: true })).close() } catch { ctx.skip() }
+    const site = createServer((req, res) => {
+      const port = (site.address() as { port: number }).port
+      if (req.url === '/') { res.writeHead(302, { location: `http://localhost:${port}/elsewhere` }); return res.end() }
+      res.setHeader('content-type', 'text/html')
+      res.end('<title>Elsewhere</title><h1>Elsewhere</h1>')
+    })
+    await new Promise<void>(resolve => site.listen(0, '127.0.0.1', resolve))
+    const home = mkdtempSync(join(tmpdir(), 'otpilot-export-'))
+    vi.stubEnv('HOME', home)
+    try {
+      const port = (site.address() as { port: number }).port
+      const { call, uses } = await connect([{ item: loginItem({ title: 'Acme', urls: [`127.0.0.1:${port}/`] }) }])
+      const r = await call('browser_login', { account: 'Acme', show_browser: false })
+      expect(r).toMatchObject({ isError: true, text: expect.stringContaining('redirected outside') })
+      expect(uses).toMatchObject([{ action: 'login_attempt', detail: '127.0.0.1 · sign-in ended on an uncovered host' }])
+    } finally {
+      site.closeAllConnections()
+      await new Promise<void>(resolve => site.close(() => resolve()))
+      vi.unstubAllEnvs()
+      rmSync(home, { recursive: true, force: true })
+    }
+  }, 30_000)
+
   it.skipIf(process.platform === 'win32')('returns local diagnostics and progress through the MCP transport', async ctx => {
     try { await (await chromium.launch({ channel: 'chrome', headless: true })).close() } catch { ctx.skip() }
     const secretMarker = 'PRIVATE_FIXTURE_MARKER'

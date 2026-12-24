@@ -5,7 +5,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Api, ApiError } from '../src/api.js'
@@ -13,9 +13,10 @@ import { NoBrowser, type LoginResult } from '../src/browser.js'
 import { generateKeyPair } from '../src/ecies.js'
 import { openRetry, pollEvery } from '../src/grants.js'
 import { jobTimes } from '../src/loginJobs.js'
-import { buildServer, shutdownServer, wait, whenIdle } from '../src/server.js'
+import { buildServer, REPEAT_MS, shutdownServer, wait, whenIdle } from '../src/server.js'
 import { NoSessionDir } from '../src/sessionStore.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
+import type { VaultItem } from '../src/extension.js'
 
 type Reply = { status?: number; body: unknown } | undefined
 type Handler = (method: string, path: string, body: any) => Reply | Promise<Reply>
@@ -46,6 +47,9 @@ type Opts = {
   writeSession?: () => string
   /** Answers POST /agent/uses (default: at once). */
   uses?: () => Promise<Reply> | Reply
+  /** The login, changed; `real`: with the real browserLogin. */
+  item?: Partial<VaultItem>
+  real?: boolean
 }
 
 async function setup(opts: Opts = {}) {
@@ -53,7 +57,7 @@ async function setup(opts: Opts = {}) {
   homes.push(home)
   const keys = await generateKeyPair()
   // A title and a path that must never reach the log: only the host does.
-  const item = loginItem({ title: 'Acme Payroll', urls: ['https://app.example/private/path'], totp: undefined })
+  const item = loginItem({ title: 'Acme Payroll', urls: ['https://app.example/private/path'], totp: undefined, ...opts.item })
   const other = loginItem({ title: 'Acme Wiki', urls: ['wiki.example'], totp: undefined })
   const rows = [
     await grantRow(item, keys.publicKey, { askEveryTime: opts.askEveryTime, scope: opts.codeOnly ? { kind: '2fa' } : { kind: 'login' } }),
@@ -81,7 +85,7 @@ async function setup(opts: Opts = {}) {
   const api = new Stand('http://fake')
   const server = buildServer({
     api, creds: { apiUrl: '', agentId: 'unseen-test', name: 'Claude', token: 't', publicKey: keys.publicKey, privateJwk: keys.privateJwk },
-    sessionHome: home, signIn: (opts.signIn ?? signedIn) as any,
+    sessionHome: home, signIn: (opts.real ? undefined : opts.signIn ?? signedIn) as any,
     ...(opts.sessionDir ? { sessionDir: opts.sessionDir } : {}),
     ...(opts.writeSession ? { writeSession: opts.writeSession } : {}),
   })
@@ -95,14 +99,15 @@ async function setup(opts: Opts = {}) {
     await whenIdle(server)
     return r
   }
-  return { server, client, call, login, uses, api, item }
+  const logins = async (n: number, account?: string) => { for (let i = 0; i < n; i++) await login(account) }
+  return { server, client, call, login, logins, uses, api, item }
 }
 
 const attempt = (item: { id: string } | null, why: string) =>
   ({ item_id: item?.id ?? null, action: 'login_attempt', detail: `${item ? 'app.example' : 'Sign-in'} · ${why}` })
 
 /** A server that answers every approval request with `status`. */
-const approvals = (status: 'pending' | 'denied'): Handler => (m, p) => {
+const approvals = (status: 'pending' | 'denied' | 'allowed'): Handler => (m, p) => {
   if (m === 'POST' && p === '/agent/requests') return { body: { id: 'req-1' } }
   if (p === '/agent/requests/req-1') return { body: { status } }
 }
@@ -117,16 +122,106 @@ describe.skipIf(process.platform === 'win32')('sign-ins that never reached the s
     expect(t.api.calls).not.toContain('POST /agent/grants/open')
   })
 
-  it('session_error without a login to name: "Sign-in", no item, nothing the agent typed', async () => {
-    const t = await setup({ sessionDir: noFolder })
+  it('session_error with the list not loading: "Sign-in", no item, nothing the agent typed', async () => {
+    const t = await setup({ sessionDir: noFolder, api: (_, p) => (p === '/agent/grants' ? { status: 503, body: {} } : undefined) })
     await t.login('https://typed.example/secret?token=1')
     await expect.poll(() => t.uses).toEqual([attempt(null, 'no private folder for the session')])
   })
 
-  it('session_error: the session can\'t be saved after signing in', async () => {
+  it('session_error with the list loaded and no one account: nothing', async () => {
+    const t = await setup({ sessionDir: noFolder })
+    await t.login('Acme')
+    await t.login('Payments console')
+    expect(t.api.calls.filter(c => c === 'GET /agent/grants')).toHaveLength(2)
+    expect(t.uses).toEqual([])
+  })
+
+  it('session_save_error: the session can\'t be saved after signing in', async () => {
     const t = await setup({ writeSession: noFolder })
+    await t.logins(2)
+    expect(t.uses).toEqual([attempt(t.item, 'the session couldn\'t be saved')])
+  })
+
+  it.each([
+    ['session_error', { sessionDir: noFolder }, 'no private folder for the session'],
+    ['browser_missing', { signIn: async () => { throw new NoBrowser() } }, 'no browser to sign in with'],
+    ['api_error', { api: (_: string, p: string) => (p === '/agent/grants/open' ? { status: 500, body: {} } : undefined) }, 'OTPilot couldn\'t be reached'],
+  ] as [string, Opts, string][])('a loop of %s is logged once every 10 minutes', async (_, opts, why) => {
+    const t = await setup(opts)
+    await t.logins(3)
+    expect(t.uses).toEqual([attempt(t.item, why)])
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + REPEAT_MS)
+    try { await t.login() } finally { clock.mockRestore() }
+    expect(t.uses).toHaveLength(2)
+  })
+
+  it('one that never arrived is sent again the next time', async () => {
+    let down = true
+    const t = await setup({ signIn: async () => { throw new NoBrowser() }, uses: () => (down ? { status: 503, body: {} } : { body: {} }) })
     await t.login()
-    expect(t.uses).toEqual([attempt(t.item, 'no private folder for the session')])
+    down = false
+    await t.logins(2)
+    expect(t.uses).toHaveLength(2)
+  })
+
+  it.each([
+    ['no website', { urls: [] }, {}, 'no website it can sign in at'],
+    ['a saved address OTPilot won\'t use', { urls: ['http://app.example'] }, {}, 'no website it can sign in at'],
+    ['nothing to sign in with', { fields: [{ id: 'username', label: 'Username', value: 'ops@acme.io' }] }, {}, 'nothing to sign in with'],
+  ] as [string, Partial<VaultItem>, object, string][])('after the open: %s', async (_, item, __, why) => {
+    const t = await setup({ real: true, item })
+    expect((await t.login()).isError).toBe(true)
+    const host = item.urls && !item.urls.length ? 'Sign-in' : 'app.example'
+    expect(t.uses).toEqual([{ item_id: t.item.id, action: 'login_attempt', detail: `${host} · ${why}` }])
+    expect(t.api.calls).not.toContain('POST /agent/events')
+  })
+
+  it('a url the agent sent that isn\'t the login\'s is not logged', async () => {
+    const t = await setup({ real: true })
+    expect((await t.call('browser_login', { account: 'Acme Payroll', url: 'https://other.example' })).isError).toBe(true)
+    await whenIdle(t.server)
+    expect(t.uses).toEqual([])
+  })
+
+  it.each([
+    ['grant_changed: not granted any more at the open', { status: 404, body: { code: 'not_granted' } }, 'the access changed during sign-in'],
+    ['api_error: rate limited at the open', { status: 429, body: {} }, 'OTPilot couldn\'t be reached'],
+  ])('%s', async (_, reply, why) => {
+    const t = await setup({ api: (_m, p) => (p === '/agent/grants/open' ? reply : undefined) })
+    await t.login()
+    expect(t.uses).toEqual([attempt(t.item, why)])
+  })
+
+  it('approval_pending: the approval ran out before the open', async () => {
+    const allowed = approvals('allowed')
+    const t = await setup({ askEveryTime: true, api: (m, p, b) => (p === '/agent/grants/open'
+      ? { status: 409, body: { code: 'approval_needed', item_ids: b.item_ids } } : allowed(m, p, b)) })
+    await t.login()
+    expect(t.uses).toEqual([attempt(t.item, 'the user hasn\'t approved it yet')])
+  })
+
+  it('approval_pending: too many requests already waiting', async () => {
+    const t = await setup({ codeOnly: true, api: (m, p) => (m === 'POST' && p === '/agent/requests' ? { status: 429, body: {} } : undefined) })
+    await t.login()
+    expect(t.uses).toEqual([attempt(t.item, 'the user hasn\'t approved it yet')])
+  })
+
+  it('cancelled between the open and the job knowing it: one not_started', async () => {
+    jobTimes.answerMs = 100
+    let release!: () => void
+    const held = new Promise<void>(r => { release = r })
+    let answered = false
+    const t = await setup({ api: async (_, p) => {
+      if (p === '/agent/grants/open') { await held; answered = true }
+      return undefined
+    } })
+    const r = await t.call('browser_login', { account: 'Acme Payroll' })
+    await t.call('cancel_browser_login', { login_id: r.structuredContent.login_id })
+    release()
+    await whenIdle(t.server)
+    expect(answered).toBe(true)
+    expect(t.uses).toEqual([attempt(t.item, 'ended before it started')])
   })
 
   it('browser_missing', async () => {

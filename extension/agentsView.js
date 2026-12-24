@@ -1128,6 +1128,9 @@ function renderActiveAgent(detail, a) {
       <button type="button" class="ag-btn link sm" data-act="add"${a.pinned ? '' : ' disabled'}>${AG_I.plus}Add account</button></div>
     ${a.grants.length ? `<div class="ag-card">${shownGrants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
     ${a.last_used_at ? `<div class="ag-card ag-lastuse" data-agent="${esc(a.id)}"></div>`
+      : (_agentsData.activity || []).some(u => u.agent_id === a.id)
+        ? `<div class="ag-card ag-hint"><span class="ag-ai bad">${AG_I.warn}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
+        <span class="ag-t2">It tried: Activity says what stopped it.</span></span><button type="button" class="ag-btn sm" data-act="tried">See activity</button></div>`
       : `<div class="ag-card ag-hint"><span class="ag-ai run">${AG_I.terminal}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
         <span class="ag-t2">Add it to Claude Code, Codex, Cursor or Pi to start.</span></span><button type="button" class="ag-btn sm" data-act="setup">Show me how</button></div>`}
     ${SAFE_NOTE}`;
@@ -1137,6 +1140,7 @@ function renderActiveAgent(detail, a) {
   detail.querySelector('[data-act=menu]').addEventListener('click', e => openAgentMenu(e.currentTarget, a));
   detail.querySelector('[data-act=revoke-stale]')?.addEventListener('click', () => openRevokeDialog(a));
   detail.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
+  detail.querySelector('[data-act=tried]')?.addEventListener('click', () => goAgents({ kind: 'activity', agent: a.id }));
   mountAdoptBox(detail, a, elsewhere);
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
     goAgents({ kind: 'request', id: b.closest('[data-req]').dataset.req, agent: a.id });

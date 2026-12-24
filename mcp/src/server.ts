@@ -10,8 +10,8 @@ import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
 import { diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, unreachable, VERSION } from './api.js'
-import { browserLogin, loginUrl, NoBrowser, NoSessionDir, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
-import { allows, ApprovalDenied, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
+import { browserLogin, loginUrl, NoBrowser, NoSessionDir, SignInRefused, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, NotOpened, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
 import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publisher, type WaitResult } from './loginJobs.js'
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js'
@@ -70,10 +70,11 @@ type Ctx = {
 /**
  * What one server remembers between calls: the account requests a tool made
  * (`asked`), the "ask every time" approvals still waiting (`waiting`) and the
- * requests whose wait is already in the activity log (`pendingReported`).
+ * requests whose wait is already in the activity log (`pendingReported`) and
+ * when each failure that may repeat in a loop was last logged (`repeated`).
  * Never shared between servers.
  */
-type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string> }
+type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number> }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
@@ -96,8 +97,18 @@ function describe(g: Grant): string {
   return `- "${g.title}"${g.urls.length ? ` (${g.urls.join(', ')})` : ''}: ${bits.join('; ')}`
 }
 
-/** Why a browser_login ended without the site ever answering: before the credentials opened, or in OTPilot or the browser. */
-export type UnseenWhy = 'session_error' | 'browser_missing' | 'browser_error' | 'approval_pending' | 'approval_denied' | 'api_error' | 'not_started'
+/**
+ * Why a browser_login ended other than by what the site answered: before the
+ * credentials opened, or in OTPilot or the browser.
+ */
+export type UnseenWhy = 'session_error' | 'session_save_error' | 'browser_missing' | 'browser_error' | 'approval_pending' | 'approval_denied' | 'api_error' | 'not_started' | 'no_website' | 'no_credentials'
+
+/**
+ * Failures of the machine or the network: a loop of them would push the real
+ * uses out of the activity log, so each is logged once per account every 10 min.
+ */
+const REPEATING: ReadonlySet<string> = new Set<UnseenWhy>(['session_error', 'session_save_error', 'browser_missing', 'api_error'])
+export const REPEAT_MS = 10 * 60_000
 
 /**
  * Why a sign-in didn't finish, as the extension's activity log shows it after
@@ -131,6 +142,9 @@ export const LOGIN_WHY: Record<LoginWhy | UnseenWhy, string> = {
   approval_denied: 'the user denied it',
   api_error: 'OTPilot couldn\'t be reached',
   not_started: 'ended before it started',
+  session_save_error: 'the session couldn\'t be saved',
+  no_website: 'no website it can sign in at',
+  no_credentials: 'nothing to sign in with',
 }
 
 /** The host a sign-in is logged under: the login's first website, never its title, a URL or what the agent typed. */
@@ -242,7 +256,7 @@ async function askUser(ctx: Ctx, asked: Map<string, string>, key: string, query:
         id = (await ctx.api.post<{ id: string }>('/agent/requests', { query: query.slice(0, 200), reason: reason.slice(0, 500), tool }, signal)).id
       } catch (e) {
         if (signal?.aborted) return { id: '', answer: 'pending' as const, itemId: null }
-        if (e instanceof ApiError && e.status === 429) throw new Error('Too many requests from this agent are already waiting for the user. Ask them to answer them in the OTPilot extension (Agents), then try again.')
+        if (e instanceof ApiError && e.status === 429) throw new NotOpened('approval_pending', 'Too many requests from this agent are already waiting for the user. Ask them to answer them in the OTPilot extension (Agents), then try again.')
         throw e
       }
       asked.set(key, id)
@@ -279,7 +293,7 @@ async function ensureGrant(ctx: Ctx, mem: Memory, ref: string, need: Need, tool:
   const key = `${found?.itemId ?? ref.trim().toLowerCase()}|${what}`
   const r = await askUser(ctx, mem.asked, key, found?.title || ref.trim(), `${ask}${reason ? ` ${reason}` : ''}`, tool, wait.ms, signal)
   if (r.answer === 'pending') throw new PendingApproval(r.id, found ? `${what} of "${found.title}"` : `access to "${ref.trim()}"`)
-  if (r.answer === 'denied') throw new ApprovalDenied(found ? `The user didn't allow ${what} of "${found.title}" (or didn't answer in time). Don't ask again for it.` : `The user denied access to "${ref.trim()}" (or didn't answer in time). Don't ask again for it.`)
+  if (r.answer === 'denied') throw new NotOpened('approval_denied', found ? `The user didn't allow ${what} of "${found.title}" (or didn't answer in time). Don't ask again for it.` : `The user denied access to "${ref.trim()}" (or didn't answer in time). Don't ask again for it.`)
   const fresh = cache.grants = await loadGrants(ctx.api, ctx.creds.privateJwk)
   const now = (r.itemId && fresh.find(g => g.itemId === r.itemId)) || matchGrant(fresh, found?.itemId ?? ref)
   if (!now) throw new Error(`The user answered with an account that doesn't match "${ref}". Call list_accounts to see its name.`)
@@ -367,14 +381,25 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   const life: Lifecycle = { reports: new Set() }
   lifecycles.set(server, life)
-  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set() }
+  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map() }
   // Records a use (best effort, sent once), kept until done so a shutdown waits for it.
-  const record = (itemId: string | null, action: string, detail: string, timeoutMs = 30_000): Promise<void> => {
-    const p: Promise<void> = ctx.api.call('POST', '/agent/uses', { item_id: itemId, action, detail: detail.slice(0, 200) }, timeoutMs)
-      .then(() => {}, () => {})
-      .finally(() => life.reports.delete(p))
+  const keep = (work: Promise<unknown>): Promise<void> => {
+    const p: Promise<void> = work.then(() => {}, () => {}).finally(() => life.reports.delete(p))
     life.reports.add(p)
     return p
+  }
+  const record = (itemId: string | null, action: string, detail: string, timeoutMs = 30_000) =>
+    keep(ctx.api.call('POST', '/agent/uses', { item_id: itemId, action, detail: detail.slice(0, 200) }, timeoutMs))
+  /** A sign-in that didn't finish, under its fixed sentence. */
+  const attempted = (itemId: string | null, caption: string, why: LoginWhy | UnseenWhy, timeoutMs?: number): Promise<void> => {
+    const detail = `${caption} · ${LOGIN_WHY[why]}`
+    if (!REPEATING.has(why)) return record(itemId, 'login_attempt', detail, timeoutMs)
+    const key = `${why}|${itemId ?? ''}`
+    if (Date.now() - (mem.repeated.get(key) ?? -Infinity) < REPEAT_MS) return Promise.resolve()
+    mem.repeated.set(key, Date.now())
+    // One that never arrived added nothing to the log: the next one is sent.
+    return keep(ctx.api.call('POST', '/agent/uses', { item_id: itemId, action: 'login_attempt', detail }, timeoutMs)
+      .catch(() => { mem.repeated.delete(key) }))
   }
   // Which client this session runs in (its MCP clientInfo, e.g. claude-code):
   // the extension shows it, so the user can tell agents apart. Best effort.
@@ -492,7 +517,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     const changed = () => {
       if (!step.commit(status({ ...fail('The access to this login changed in OTPilot during the sign-in (removed, edited or expired), so the session was not saved. Check it with the user in OTPilot before signing in again.'),
         structuredContent: loginDiagnostic('save_session', 'grant_changed', 0) }, 'failed'))) return
-      void record(ready.itemId, 'login_attempt', `${ready.caption} · ${LOGIN_WHY.grant_changed}`)
+      void attempted(ready.itemId, ready.caption, 'grant_changed')
     }
     try { purgeExpired(ready.outDir) } catch { /* non-fatal */ }
     // Everything the answer needs, before the file exists: nothing can fail
@@ -509,8 +534,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         structuredContent: { status: 'signed_in', storage_state: path, expires_at: expiresAt } })
       body('')
     } catch {
-      step.commit(status({ ...fail('Could not finish signing in: OTPilot could not prepare the session\'s answer, so the session was not saved.'),
-        structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))
+      if (step.commit(status({ ...fail('Could not finish signing in: OTPilot could not prepare the session\'s answer, so the session was not saved.'),
+        structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))) void attempted(ready.itemId, ready.caption, 'session_save_error')
       return
     }
     // Synchronous from here to the commit: the last checks (this call still
@@ -521,7 +546,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     let sessionPath: string
     try { sessionPath = (ctx.writeSession ?? writeSessionAtomic)(ready.outDir, ready.session) } catch {
       if (step.commit(status({ ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))) {
-        void record(ready.itemId, 'login_attempt', `${ready.caption} · ${LOGIN_WHY.session_error}`)
+        void attempted(ready.itemId, ready.caption, 'session_save_error')
       }
       return
     }
@@ -552,7 +577,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       if (found) return found
       try { return (grants && matchGrant(grants, account)) || undefined } catch { return undefined } // ambiguous
     }
-    const unseen = (why: UnseenWhy, g = listed()) => record(g?.itemId ?? null, 'login_attempt', `${hostCaption(g?.urls[0])} · ${LOGIN_WHY[why]}`, REPORT_MS)
+    const unseen = (why: LoginWhy | UnseenWhy, g = listed()) => attempted(g?.itemId ?? null, hostCaption(g?.urls[0]), why, REPORT_MS)
     job.onUnopened = () => { if (job.claimReport()) void unseen('not_started') }
     /** Why it ended before the credentials opened, for the log; nothing for an answer that isn't one of these (no such account, a limit, a revoked agent…). */
     const endedUnopened = (e: unknown) => {
@@ -562,9 +587,9 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         if (mem.pendingReported.has(e.requestId)) return
         mem.pendingReported.add(e.requestId)
         if (job.claimReport()) void unseen('approval_pending')
-      } else if (e instanceof ApprovalDenied) {
-        if (job.claimReport()) void unseen('approval_denied')
-      } else if (unreachable(e)) {
+      } else if (e instanceof NotOpened) {
+        if (job.claimReport()) void unseen(e.why)
+      } else if (unreachable(e) || (e instanceof ApiError && e.status === 429)) {
         if (job.claimReport()) void unseen('api_error')
       }
     }
@@ -575,11 +600,12 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       let outDir: string
       try { outDir = (ctx.sessionDir ?? agentSessionDir)(ctx.creds.agentId, ctx.sessionHome) } catch {
         if (job.claimReport()) {
-          // Named after its login when the labels can be listed; the answer doesn't wait.
-          const p: Promise<void> = loadGrants(ctx.api, ctx.creds.privateJwk).catch(() => undefined)
-            .then(grants => unseen('session_error', listed(grants)))
-            .finally(() => life.reports.delete(p))
-          life.reports.add(p)
+          // Named after its login when the labels can be listed; the answer
+          // doesn't wait. No such account (or several): nothing is logged.
+          void keep(loadGrants(ctx.api, ctx.creds.privateJwk).catch(() => undefined).then(grants => {
+            const g = listed(grants)
+            if (!grants || g) return unseen('session_error', g)
+          }))
         }
         return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
       }
@@ -602,7 +628,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const caption = hostCaption(items.get(grant.itemId)!.urls[0])
       // The credentials are open: the safety cap starts, and a sign-in the agent
       // cancels or stops checking from now on is recorded with its reason.
-      job.opened(why => { if (job.claimReport()) void record(grant.itemId, 'login_attempt', `${caption} · ${LOGIN_WHY[why === 'expired' && job.site ? 'export_refused' : why]}`) })
+      job.opened(why => { if (job.claimReport()) void attempted(grant.itemId, caption, why === 'expired' && job.site ? 'export_refused' : why) })
       if (signal.aborted) return cancelled().answer
       const item = items.get(grant.itemId)!
       const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
@@ -639,8 +665,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
-        const why = e instanceof NoBrowser ? 'browser_missing' : unexpected(e) ? 'browser_error' : null
-        if (why && job.claimReport()) void record(grant.itemId, 'login_attempt', `${caption} · ${LOGIN_WHY[why]}`, REPORT_MS)
+        const why = e instanceof SignInRefused ? e.why : e instanceof NoBrowser ? 'browser_missing' : unexpected(e) ? 'browser_error' : null
+        if (why && job.claimReport()) void attempted(grant.itemId, caption, why, REPORT_MS)
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
       // The browser is closed by now.
@@ -734,7 +760,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         return { ready: { session: result.session, note: result.note, secrets, caption, outDir, used, itemId: grant.itemId } }
       }
       // A cancel stops the wait, not the report.
-      if (job.claimReport()) await unlessAborted(record(grant.itemId, 'login_attempt', result.why ? `${caption} · ${LOGIN_WHY[result.why]}` : caption, REPORT_MS), signal)
+      if (job.claimReport()) await unlessAborted(result.why ? attempted(grant.itemId, caption, result.why, REPORT_MS) : record(grant.itemId, 'login_attempt', caption, REPORT_MS), signal)
       const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
         ? await reportMissing(ctx, mem, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
       // The kind of step the page asks the person for, in fixed words.

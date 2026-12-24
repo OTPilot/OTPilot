@@ -285,6 +285,15 @@ export class NoBrowser extends Error {
   constructor() { super('No browser to sign in with: install Google Chrome, or run "npx playwright install chromium".') }
 }
 
+/**
+ * A sign-in OTPilot stopped with an answer of its own, after the credentials
+ * opened: `why` is what the activity log says. Its name stays `Error` (not an
+ * unexpected one).
+ */
+export class SignInRefused extends Error {
+  constructor(public why: 'export_refused' | 'site_error' | 'no_website' | 'no_credentials', message: string) { super(message) }
+}
+
 type BrowserHandle = { browser: Browser; pid?: number }
 
 async function launch(headless: boolean): Promise<BrowserHandle> {
@@ -702,7 +711,7 @@ async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanS
     if (hints.some(text => /\bphone\b/i.test(text) && (!affirmativeApp.test(text) || alternative.test(text)))) return 'delivered_code'
     return undefined
   }, { codeContext, maskedOtpSelector: MASKED_OTP, appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => {
-    throw new Error('The sign-in field changed before OTPilot could identify it. Check the site yourself.')
+    throw new SignInRefused('site_error', 'The sign-in field changed before OTPilot could identify it. Check the site yourself.')
   })
 }
 
@@ -1171,10 +1180,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     } finally { pg.off('request', watch) }
   }
   const input = opts.url ?? item.urls[0]
-  if (!input) throw new Error('This login has no website saved, so OTPilot does not know where to sign in.')
+  if (!input) throw new SignInRefused('no_website', 'This login has no website saved, so OTPilot does not know where to sign in.')
+  // What's wrong with a saved address is logged; what's wrong with a `url` the agent sent isn't.
+  const unusable = (message: string) => opts.url === undefined || !item.urls.length ? new SignInRefused('no_website', message) : new Error(message)
   let start: string
-  try { start = loginUrl(input) } catch { throw new Error('The saved sign-in address is invalid.') }
-  if (!covers(start)) throw new Error('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
+  try { start = loginUrl(input) } catch { throw unusable('The saved sign-in address is invalid.') }
+  if (!covers(start)) throw unusable('The address is not one of the login’s saved sites over HTTPS; OTPilot only signs in there (HTTP is allowed on loopback).')
   // A start the agent chose (its url, unless it is one of the saved addresses as is).
   const agentChose = opts.url !== undefined && !item.urls.some(u => { try { return loginUrl(u) === start } catch { return false } })
   // A direct sign-in on a provider: the provider's own login (no app beside
@@ -1214,7 +1225,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return undefined
   }
   opts.progress?.('open_page')
-  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new Error('This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
+  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new SignInRefused('no_credentials', 'This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
   // Check if already aborted before launching.
@@ -1451,7 +1462,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           note = providerNote(p, ssoAllowed.has(p))
           break
         }
-        if (!filledSomething && !ssoClicked) throw new Error('The site redirected outside the login’s saved sites. Nothing was filled.')
+        if (!filledSomething && !ssoClicked) throw new SignInRefused('export_refused', 'The site redirected outside the login’s saved sites. Nothing was filled.')
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
       debug(`drive: ${acct === item ? 'site' : 'provider'} at ${debugPage(page.url())}`)

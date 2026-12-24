@@ -26,14 +26,19 @@ const LoginActivity = (() => {
     'the user hasn\'t approved it yet': 'The agent’s request wasn’t answered yet. Check Requests, or ask the agent to try again.',
     'the user denied it': 'The request was denied or ran out unanswered. If you want it to sign in, ask it to try again and allow it.',
     'OTPilot couldn\'t be reached': 'Check the connection on the agent’s computer, then ask it to try again.',
-    'ended before it started': 'The sign-in was cancelled, or its app closed or stopped waiting, before it started. Ask the agent to try again if you still need it.',
+    'ended before it started': 'The sign-in was cancelled, or its app closed or stopped waiting, before OTPilot could go on with it. Ask the agent to try again if you still need it. On the Free plan, one stopped at the last moment may already have counted as a use.',
+    'the session couldn\'t be saved': 'The agent signed in, but its session couldn’t be saved on its computer, so it didn’t get it. Check who owns the .otpilot folder in its home folder, then ask it to try again.',
+    'no website it can sign in at': 'Check the login’s websites in Vault: it needs an https address (http only on the agent’s own computer).',
+    'nothing to sign in with': 'The login gives this agent no password, 2FA code or sign-in provider. Check what it holds and what the agent may use.',
   });
-  // Reasons where nothing was signed in to with the login: the entry reads as
-  // not started (or not saved), never as the password having been used.
+  // What an entry says instead of "Tried to sign in to": not started where the
+  // password never went in, not saved where the session was lost.
   const unused = Object.freeze({
     'no private folder for the session': ['No session saved for', 'No session saved'],
+    'the session couldn\'t be saved': ['Couldn’t save the session for', 'Couldn’t save a session'],
     ...Object.fromEntries(['no browser to sign in with', 'the user hasn\'t approved it yet', 'the user denied it',
-      'OTPilot couldn\'t be reached', 'ended before it started'].map(why => [why, ['Didn’t start signing in to', 'Didn’t start a sign-in']])),
+      'OTPilot couldn\'t be reached', 'ended before it started',
+      'no website it can sign in at', 'nothing to sign in with'].map(why => [why, ['Didn’t start signing in to', 'Didn’t start a sign-in']])),
   });
   // Of those, the ones that leave the agent's "last used" as it was (the API's NOT_A_USE).
   const notAUse = new Set(['no private folder for the session', 'the user hasn\'t approved it yet', 'the user denied it',

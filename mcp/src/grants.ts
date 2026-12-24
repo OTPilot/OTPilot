@@ -48,8 +48,14 @@ export class PendingApproval extends Error {
   }
 }
 
-/** The user said no in OTPilot (or the request ran out unanswered, which reads the same). */
-export class ApprovalDenied extends Error {}
+/**
+ * A call that ends before any copy is opened, with an answer of OTPilot's:
+ * `why` is what the activity log says. `approval_denied`: the user said no (or
+ * the request ran out unanswered, which reads the same).
+ */
+export class NotOpened extends Error {
+  constructor(public why: 'approval_denied' | 'approval_pending' | 'grant_changed', message: string) { super(message) }
+}
 
 /** The grants (labels only: a listed copy is never opened) and the Free plan's uses. */
 export async function listGrants(api: Api, privateJwk: JsonWebKey, signal?: AbortSignal): Promise<{ grants: Grant[]; usage: Usage | null; mcpLatest: string | null }> {
@@ -273,11 +279,11 @@ async function ask(waiting: Approvals, api: Api, grant: Grant, tool: string, rea
   try {
     req = await api.post<{ id: string }>('/agent/requests', { item_id: grant.itemId, tool, reason }, signal)
   } catch (e) {
-    if (e instanceof ApiError && e.status === 404) throw new Error(`"${grant.title}" is no longer allowed.`)
+    if (e instanceof ApiError && e.status === 404) throw new NotOpened('grant_changed', `"${grant.title}" is no longer allowed.`)
     // The agent's waiting requests are at the server's cap (this call's own
     // ones so far stay, released, for a retry to reuse).
     if (e instanceof ApiError && e.status === 429) {
-      throw new Error(`Too many approval requests from this agent are already waiting for the user (at most ${MAX_PENDING_REQUESTS} at a time). Ask the user to answer them in the OTPilot extension (Agents), or wait ${REQUEST_MINUTES} minutes for them to expire, then try again.`)
+      throw new NotOpened('approval_pending', `Too many approval requests from this agent are already waiting for the user (at most ${MAX_PENDING_REQUESTS} at a time). Ask the user to answer them in the OTPilot extension (Agents), or wait ${REQUEST_MINUTES} minutes for them to expire, then try again.`)
     }
     throw e
   }
@@ -318,7 +324,7 @@ async function waitAll(waiting: Approvals, api: Api, claims: Claim[], waitMs: nu
     const denied = open.find((c, i) => answers[i].status === 'denied')
     if (denied) {
       forget(waiting, denied.grant.itemId, denied.w)
-      throw new ApprovalDenied(`The user denied using "${denied.grant.title}" this time.`)
+      throw new NotOpened('approval_denied', `The user denied using "${denied.grant.title}" this time.`)
     }
     if (open.every(c => c.ready)) return
     await sleep(Math.min(pollEvery.ms, Math.max(0, until - Date.now())))
@@ -412,12 +418,12 @@ export async function openGrants(
           continue
         }
         keep()
-        throw new Error(`The user's approval to use ${titles(held) || 'this account'} expired before it was used. Try again.`)
+        throw new NotOpened('approval_pending', `The user's approval to use ${titles(held) || 'this account'} expired before it was used. Try again.`)
       }
       keep()
       if (e instanceof ApiError && e.status === 404) {
         if (e.code === 'not_granted') {
-          throw new Error(`${titles(named(e)) || 'This account'} is no longer allowed. Call list_accounts, or request_access to ask the user again.`)
+          throw new NotOpened('grant_changed', `${titles(named(e)) || 'This account'} is no longer allowed. Call list_accounts, or request_access to ask the user again.`)
         }
         throw new Error('The OTPilot server doesn\'t support this version of the MCP yet. Try again in a few minutes.')
       }

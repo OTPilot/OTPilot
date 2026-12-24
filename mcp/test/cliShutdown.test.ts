@@ -118,12 +118,13 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: stdin closed', () => {
   }, 90_000)
 })
 
-describe.skipIf(!browserOk)('otpilot-mcp serve: the client leaves as soon as it has its answer', () => {
-  it('the successful sign-in is still recorded', async () => {
+describe.skipIf(!browserOk)('otpilot-mcp serve: stopped with a use still being recorded', () => {
+  /** A sign-in answered while POST /agent/uses takes `delayMs` (Infinity: never answers), then `stop`. */
+  async function signInThenStop(delayMs: number, stop: (child: ChildProcess) => void) {
     const keys = await generateKeyPair()
     const grant = await grantRow(loginItem({ urls: ['127.0.0.1'], totp: undefined }), keys.publicKey)
-    // /agent/uses answers slowly, so it's still under way when the client leaves.
     const recorded: any[] = []
+    let asked = 0
     const server = createServer(async (req, res) => {
       let data = ''
       for await (const c of req) data += c
@@ -131,8 +132,10 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: the client leaves as soon as it 
       if (req.url === '/agent/grants') return send({ body: { grants: [grant] } })
       if (req.url === '/agent/grants/open') return send(openFrom([grant as never], JSON.parse(data)))
       if (req.url === '/agent/uses') {
-        await new Promise(r => setTimeout(r, 1500))
-        if (!res.destroyed && !req.socket.destroyed) recorded.push(JSON.parse(data))
+        asked++
+        if (delayMs === Infinity) return
+        await new Promise(r => setTimeout(r, delayMs))
+        if (!req.socket.destroyed) recorded.push(JSON.parse(data))
         return send({ body: {} })
       }
       send({ body: {} })
@@ -145,15 +148,36 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: the client leaves as soon as it 
       cli.send({ id: 2, method: 'tools/call', params: { name: 'browser_login', arguments: { account: 'Staging', url: site.base } } })
       await within(answered, 60_000)
       expect(out).toContain('Signed in to the website')
-      cli.child.stdin!.end()
-      expect(await within(cli.exited, SHUTDOWN_WAIT_MS + 2_000)).toBe(0)
-      await expect.poll(() => recorded).toMatchObject([{ action: 'browser_login', detail: '127.0.0.1' }])
+      await expect.poll(() => asked).toBe(1)
+      const stopped = Date.now()
+      stop(cli.child)
+      const code = await within(cli.exited, SHUTDOWN_WAIT_MS + 2_000)
+      return { code, took: Date.now() - stopped, recorded }
     } finally {
       cli.child.kill('SIGKILL')
       server.closeAllConnections()
       server.close()
       rmSync(cli.home, { recursive: true, force: true })
     }
+  }
+
+  it('stdin closed: the successful sign-in is still recorded', async () => {
+    const r = await signInThenStop(1500, c => c.stdin!.end())
+    expect(r.code).toBe(0)
+    await expect.poll(() => r.recorded).toMatchObject([{ action: 'browser_login', detail: '127.0.0.1' }])
+  }, 90_000)
+
+  it('SIGTERM: it is recorded too', async () => {
+    const r = await signInThenStop(1500, c => c.kill('SIGTERM'))
+    expect(r.code).toBe(0)
+    await expect.poll(() => r.recorded).toMatchObject([{ action: 'browser_login' }])
+  }, 90_000)
+
+  it('/agent/uses never answering: it exits 0 at the limit', async () => {
+    const r = await signInThenStop(Infinity, c => c.stdin!.end())
+    expect(r.code).toBe(0)
+    expect(r.took).toBeGreaterThanOrEqual(SHUTDOWN_WAIT_MS - 500)
+    expect(r.recorded).toEqual([])
   }, 90_000)
 })
 
