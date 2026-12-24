@@ -20,7 +20,24 @@ const LoginActivity = (() => {
     'cancelled before it finished': 'The sign-in was cancelled before it finished. Ask the agent to try again if you still need it.',
     'the agent didn\'t check back in time': 'The agent stopped waiting for the sign-in. Ask it to try again if you still need it.',
     'the access changed during sign-in': 'This agent’s access to the login changed while it was signing in. Check what it can use, then ask it to try again.',
+    'no private folder for the session': 'OTPilot couldn’t keep the session file private on the agent’s computer. Check who owns the .otpilot folder in its home folder, then ask it to try again.',
+    'no browser to sign in with': 'Install Google Chrome on the agent’s computer, then ask it to try again.',
+    'the browser failed': 'The browser on the agent’s computer failed. Open Chrome there once to check it works, then ask it to try again.',
+    'the user hasn\'t approved it yet': 'The agent’s request wasn’t answered yet. Check Requests, or ask the agent to try again.',
+    'the user denied it': 'The request was denied or ran out unanswered. If you want it to sign in, ask it to try again and allow it.',
+    'OTPilot couldn\'t be reached': 'Check the connection on the agent’s computer, then ask it to try again.',
+    'ended before it started': 'The sign-in was cancelled, or its app closed or stopped waiting, before it started. Ask the agent to try again if you still need it.',
   });
+  // Reasons where nothing was signed in to with the login: the entry reads as
+  // not started (or not saved), never as the password having been used.
+  const unused = Object.freeze({
+    'no private folder for the session': ['No session saved for', 'No session saved'],
+    ...Object.fromEntries(['no browser to sign in with', 'the user hasn\'t approved it yet', 'the user denied it',
+      'OTPilot couldn\'t be reached', 'ended before it started'].map(why => [why, ['Didn’t start signing in to', 'Didn’t start a sign-in']])),
+  });
+  // Of those, the ones that leave the agent's "last used" as it was (the API's NOT_A_USE).
+  const notAUse = new Set(['no private folder for the session', 'the user hasn\'t approved it yet', 'the user denied it',
+    'OTPilot couldn\'t be reached', 'ended before it started']);
   const actionable = new Set([
     'bot check', '2FA step it can\'t fill', 'no 2FA code allowed', 'stopped at the sign-in provider',
     'the site sent a code by email or SMS', 'the site asks for a recovery code',
@@ -46,5 +63,7 @@ const LoginActivity = (() => {
     }
     return [...keys];
   }
-  return { help: use => help[reason(use)] || '', recentKeys };
+  // What the entry says instead of "Tried to sign in to", or ''.
+  const title = use => unused[reason(use)]?.[use.item_id ? 0 : 1] || '';
+  return { help: use => help[reason(use)] || '', title, counts: use => !notAUse.has(reason(use)), recentKeys };
 })();

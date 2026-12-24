@@ -48,6 +48,9 @@ export class PendingApproval extends Error {
   }
 }
 
+/** The user said no in OTPilot (or the request ran out unanswered, which reads the same). */
+export class ApprovalDenied extends Error {}
+
 /** The grants (labels only: a listed copy is never opened) and the Free plan's uses. */
 export async function listGrants(api: Api, privateJwk: JsonWebKey, signal?: AbortSignal): Promise<{ grants: Grant[]; usage: Usage | null; mcpLatest: string | null }> {
   const { grants, usage, mcp_latest } = await api.get<{ grants: GrantRow[]; usage?: Usage | null; mcp_latest?: string | null }>('/agent/grants', undefined, signal)
@@ -315,7 +318,7 @@ async function waitAll(waiting: Approvals, api: Api, claims: Claim[], waitMs: nu
     const denied = open.find((c, i) => answers[i].status === 'denied')
     if (denied) {
       forget(waiting, denied.grant.itemId, denied.w)
-      throw new Error(`The user denied using "${denied.grant.title}" this time.`)
+      throw new ApprovalDenied(`The user denied using "${denied.grant.title}" this time.`)
     }
     if (open.every(c => c.ready)) return
     await sleep(Math.min(pollEvery.ms, Math.max(0, until - Date.now())))

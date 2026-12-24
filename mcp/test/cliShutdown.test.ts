@@ -118,6 +118,45 @@ describe.skipIf(!browserOk)('otpilot-mcp serve: stdin closed', () => {
   }, 90_000)
 })
 
+describe.skipIf(!browserOk)('otpilot-mcp serve: the client leaves as soon as it has its answer', () => {
+  it('the successful sign-in is still recorded', async () => {
+    const keys = await generateKeyPair()
+    const grant = await grantRow(loginItem({ urls: ['127.0.0.1'], totp: undefined }), keys.publicKey)
+    // /agent/uses answers slowly, so it's still under way when the client leaves.
+    const recorded: any[] = []
+    const server = createServer(async (req, res) => {
+      let data = ''
+      for await (const c of req) data += c
+      const send = (r: { status?: number; body: unknown }) => { res.writeHead(r.status ?? 200, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.body)) }
+      if (req.url === '/agent/grants') return send({ body: { grants: [grant] } })
+      if (req.url === '/agent/grants/open') return send(openFrom([grant as never], JSON.parse(data)))
+      if (req.url === '/agent/uses') {
+        await new Promise(r => setTimeout(r, 1500))
+        if (!res.destroyed && !req.socket.destroyed) recorded.push(JSON.parse(data))
+        return send({ body: {} })
+      }
+      send({ body: {} })
+    })
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
+    const cli = await startCli(`http://127.0.0.1:${(server.address() as { port: number }).port}`, keys)
+    try {
+      let out = ''
+      const answered = new Promise<void>(r => cli.child.stdout!.on('data', d => { out += d; if (out.includes('"id":2')) r() }))
+      cli.send({ id: 2, method: 'tools/call', params: { name: 'browser_login', arguments: { account: 'Staging', url: site.base } } })
+      await within(answered, 60_000)
+      expect(out).toContain('Signed in to the website')
+      cli.child.stdin!.end()
+      expect(await within(cli.exited, SHUTDOWN_WAIT_MS + 2_000)).toBe(0)
+      await expect.poll(() => recorded).toMatchObject([{ action: 'browser_login', detail: '127.0.0.1' }])
+    } finally {
+      cli.child.kill('SIGKILL')
+      server.closeAllConnections()
+      server.close()
+      rmSync(cli.home, { recursive: true, force: true })
+    }
+  }, 90_000)
+})
+
 describe.skipIf(!browserOk)('otpilot-mcp status', () => {
   it('prints this MCP\'s version (package.json) before the agent', async () => {
     const keys = await generateKeyPair()

@@ -494,7 +494,8 @@ describe('MCP server', () => {
           account: 'Acme', show_browser: false, ...(origin === 'expected' ? { url: 'https://other.example' } : {}),
         } })
         expect(opens.length).toBeGreaterThan(0)
-        expect(uses).toEqual([])
+        // The browser failing is logged (in fixed words); the other two aren't.
+        expect(uses).toEqual(origin === 'browser' ? [{ item_id: item.id, action: 'login_attempt', detail: '127.0.0.1 · the browser failed' }] : [])
         if (origin === 'expected') {
           expect(r).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('not one of the login’s saved sites') }] })
           expect(events).toEqual([])

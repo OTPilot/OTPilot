@@ -2056,6 +2056,16 @@ struct UseBody {
     detail: String,
 }
 
+/// Reasons (`agent_use_reason`) logged without the account having been used:
+/// they leave the agent's `last_used_at` as it was.
+const NOT_A_USE: [&str; 5] = [
+    "session_error",
+    "approval_pending",
+    "approval_denied",
+    "api_error",
+    "not_started",
+];
+
 /// Records what the agent did (shown in the extension's activity log).
 async fn agent_use(
     State(state): State<AppState>,
@@ -2087,10 +2097,18 @@ async fn agent_use(
     .execute(&mut *tx)
     .await?;
     // Counted by day too: agent_usage_daily, by a trigger on agent_uses.
-    sqlx::query("UPDATE agents SET last_used_at = NOW() WHERE id = $1")
-        .bind(agent.agent_id)
-        .execute(&mut *tx)
-        .await?;
+    // "Last used" means an account was used: not a sign-in that ended before
+    // its credentials were opened or its session could be kept.
+    sqlx::query(
+        "UPDATE agents SET last_used_at = NOW() WHERE id = $1
+           AND agent_use_reason($2, $3) <> ALL($4)",
+    )
+    .bind(agent.agent_id)
+    .bind(&body.action)
+    .bind(text(&body.detail, 200))
+    .bind(&NOT_A_USE[..])
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -2828,7 +2846,52 @@ mod tests {
         ("cancelled before it finished", "cancelled"),
         ("the agent didn't check back in time", "expired"),
         ("the access changed during sign-in", "grant_changed"),
+        ("no private folder for the session", "session_error"),
+        ("no browser to sign in with", "browser_missing"),
+        ("the browser failed", "browser_error"),
+        ("the user hasn't approved it yet", "approval_pending"),
+        ("the user denied it", "approval_denied"),
+        ("OTPilot couldn't be reached", "api_error"),
+        ("ended before it started", "not_started"),
     ];
+
+    #[tokio::test]
+    async fn an_attempt_that_used_nothing_leaves_last_used_and_the_free_uses() {
+        let db = test_db().await;
+        let app = app(db.pool.clone());
+        let ana = create_user(&db.pool, "free").await;
+        let (agent, token) = connect(&app, ana).await;
+        let last_used = || async {
+            sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
+                "SELECT last_used_at FROM agents WHERE id = $1",
+            )
+            .bind(agent)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+        };
+        let record = |detail: &str| {
+            let body = json!({ "action": "login_attempt", "detail": detail });
+            let (app, token) = (&app, &token);
+            async move {
+                let (s, _) = mcp(app, token, Method::POST, "/agent/uses", Some(body)).await;
+                assert_eq!(s, StatusCode::OK);
+            }
+        };
+        for (sentence, code) in LOGIN_WHY_CODES {
+            if NOT_A_USE.contains(code) {
+                record(&format!("Sign-in · {sentence}")).await;
+            }
+        }
+        assert_eq!(last_used().await, None);
+        // The browser was started with the credentials: that is a use.
+        record("a.example · the browser failed").await;
+        assert!(last_used().await.is_some());
+        // None of them spends a Free use (POST /agent/grants/open does).
+        let (_, body) = call(&app, ana, Method::GET, "/agents", None).await;
+        assert_eq!(body["usage"]["used"], json!(0));
+        assert_eq!(body["activity"].as_array().unwrap().len(), 6);
+    }
 
     #[tokio::test]
     async fn every_login_why_sentence_is_counted_under_its_code() {

@@ -280,6 +280,11 @@ async function codeField(page: Page): Promise<Locator | null> {
   return shown.length === 1 && (await challenge(page)) ? shown[0] : null
 }
 
+/** No Chrome, Edge or Chromium on this machine (a browser that fails to start is another error). */
+export class NoBrowser extends Error {
+  constructor() { super('No browser to sign in with: install Google Chrome, or run "npx playwright install chromium".') }
+}
+
 type BrowserHandle = { browser: Browser; pid?: number }
 
 async function launch(headless: boolean): Promise<BrowserHandle> {
@@ -313,7 +318,7 @@ async function launch(headless: boolean): Promise<BrowserHandle> {
     }
   }
   if (failure) throw new Error(`browserType.launch: A browser could not start (${failure}). Try opening Chrome manually and check this machine's browser setup.`)
-  throw new Error('No browser to sign in with: install Google Chrome, or run "npx playwright install chromium".')
+  throw new NoBrowser()
 }
 
 const settle = (page: Page) => page.waitForLoadState('networkidle', { timeout: 10_000 }).catch(() => {})
