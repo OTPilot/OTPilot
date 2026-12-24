@@ -216,20 +216,18 @@ const CloudSync = (() => {
     } catch { return !!trialOffer?.enabled; }
   }
 
-  // Whether an item of the per-item vault (deletions don't count) passes
-  // `test`, asked one by one until one does: true, false, or null with no items.
-  async function someServerItem(test) {
-    let found = null;
+  // The item of the per-item vault with the highest revision (deletions don't
+  // count), or null.
+  async function newestServerItem() {
+    let newest = null;
     for (let since = 0;;) {
       const res = await apiFetch(`/vault/items?since=${since}`);
       if (!res.ok) throw new Error(`vault list ${res.status}`);
       const body = await res.json();
       for (const item of body.items || []) {
-        if (item.deleted) continue;
-        if (await test(item)) return true;
-        found = false;
+        if (!item.deleted && !(newest?.revision > item.revision)) newest = item;
       }
-      if (!body.more) return found;
+      if (!body.more) return newest;
       since = body.revision;
     }
   }
@@ -241,7 +239,7 @@ const CloudSync = (() => {
     const res = await apiFetch('/accounts');
     if (!res.ok) throw new Error(`accounts ${res.status}`);
     if ((await res.json()) !== null) return true;
-    return !!(await someServerItem(() => true));
+    return !!(await newestServerItem());
   }
 
   // Pull + decrypt. Returns { accounts, tombstones } or null if server has no data.
@@ -409,7 +407,7 @@ const CloudSync = (() => {
 
   return {
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled,
-    serverHasData, someServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
+    serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
     api: apiFetch, // authenticated API call, for vaultSync.js
   };

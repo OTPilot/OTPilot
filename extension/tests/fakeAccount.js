@@ -16,7 +16,7 @@ export async function openPopup(context, extensionId, local = {}) {
 }
 
 // Records `items` under a new recovery key, as another device would have.
-// Each: { title, password, secret, notes, history, updatedAt, type }.
+// Each: { title, username, urls, password, secret, notes, history, updatedAt, type }.
 // `blob`: false (never written), true (a 2.0 device's, no accounts) or
 // { writer: null, accounts, tombstones } (a 1.x device's).
 export async function account(context, extensionId, logins, { blob = true } = {}) {
@@ -25,11 +25,15 @@ export async function account(context, extensionId, logins, { blob = true } = {}
   const made = await page.evaluate(async ([list, spec]) => {
     const key = VaultCrypto.b64e(VaultCrypto.generateKey());
     const items = [];
-    for (const [i, { title, password = '', secret = '', notes = '', history = [], updatedAt, type = 'login' }] of list.entries()) {
+    for (const [i, { title, username = '', urls = [], password = '', secret = '', notes = '', history = [], updatedAt, type = 'login' }] of list.entries()) {
       const item = Vault.newItem(type);
       item.title = title;
       item.notes = notes;
-      if (type === 'login') Vault.getField(item, 'password').value = password;
+      if (type === 'login') {
+        Vault.getField(item, 'username').value = username;
+        Vault.getField(item, 'password').value = password;
+        item.urls = urls;
+      }
       if (secret) item.totp = { secret, digits: 6, period: 30, algorithm: 'SHA1' };
       item.passwordHistory = history.map(value => ({ value, changedAt: '2026-01-01T00:00:00.000Z' }));
       if (updatedAt) item.updatedAt = updatedAt;
@@ -53,12 +57,12 @@ export const serverItems = (page, { key, server }) => page.evaluate(async ([k, i
   for (const i of items) {
     if (i.deleted) continue;
     const item = await VaultCrypto.decryptItem(i.record, k);
-    out.push({ id: i.id, title: item.title, password: Vault.getValue(item, 'password'), secret: item.totp?.secret || '', notes: item.notes || '', history: (item.passwordHistory || []).map(h => h.value) });
+    out.push({ id: i.id, title: item.title, username: Vault.getValue(item, 'username'), urls: item.urls || [], password: Vault.getValue(item, 'password'), secret: item.totp?.secret || '', notes: item.notes || '', history: (item.passwordHistory || []).map(h => h.value) });
   }
   return out.sort((a, b) => a.title.localeCompare(b.title));
 }, [key, server.items]);
 
-// Serves `server` ({ blob, items, fail: { path: status }, hold: Promise }) —
+// Serves `server` ({ blob, items, fail: { path | 'METHOD path': status }, hold }) —
 // the object stays live, so a test can change it.
 export async function fakeServer(context, server) {
   await context.route(`${API}/**`, async route => {
@@ -67,7 +71,7 @@ export async function fakeServer(context, server) {
     const path = url.pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     (server.calls ||= []).push(`${request.method()} ${path}`);
-    const failed = server.fail?.[path];
+    const failed = server.fail?.[path] || server.fail?.[`${request.method()} ${path}`];
     if (failed) return json({}, failed);
     if (path === '/auth/sync-user') return json({ plan: 'personal' });
     if (path === '/accounts') {

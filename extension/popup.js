@@ -658,10 +658,10 @@ const wholeCopy = async () => !!(await chrome.storage.local.get(VaultSync.STATE)
 const RESTORE_UNFINISHED = 'restoreUnfinished';
 async function unfinishedRestore() {
   const { [RESTORE_UNFINISHED]: restore, cloudSession } = await chrome.storage.local.get([RESTORE_UNFINISHED, 'cloudSession']);
-  if (!restore) return false;
-  if (!cloudSession || cloudSession.user?.id === restore.user) return true;
+  if (!restore) return null;
+  if (!cloudSession || cloudSession.user?.id === restore.user) return restore;
   await chrome.storage.local.remove(RESTORE_UNFINISHED);
-  return false;
+  return null;
 }
 const WAIT_TEXT = {
   loading: 'Getting your saved logins…',
@@ -5786,50 +5786,21 @@ async function exportV1Blob(serverMeta, fromV1Device) {
   return true;
 }
 
-// Restoring over a 1.x blob, the vault just pulled is the truth and the blob
-// only adds to it: nothing is deleted or replaced by being left out of it.
-// - a login of the blob the vault has (same 2FA secret): its v1 fields, only
-//   when changed after the item;
-// - the same name with another secret: the item stays; the blob's is added
-//   beside it, as "(conflict)", only when it's the newer one;
-// - anything else of the blob is added;
-// - a blob tombstone deletes only an item not changed since (and not one the
-//   blob still has).
-function mergeRestored(vault, blob) {
-  const result = vault.map(a => ({ ...a }));
-  const theirs = v1Exportable(blob.accounts);
-  const names = new Set(theirs.map(a => a.name));
-  const kept = new Set();
-  const added = [];
-  for (const account of theirs) {
-    const at = account._updatedAt || '';
-    const fields = Object.fromEntries(Object.keys(v1Fields(account)).filter(k => k in account).map(k => [k, account[k]]));
-    const same = result.find(a => a.secret === account.secret);
-    if (same) {
-      kept.add(same);
-      if (at > (same._updatedAt || '') && same.name !== `${account.name} (conflict)`) Object.assign(same, fields, { _updatedAt: at });
-      continue;
-    }
-    const namesake = result.find(a => a.secret && a.name === account.name);
-    if (namesake && at <= (namesake._updatedAt || '')) continue;
-    added.push({ ...fields, ...(namesake ? { name: `${account.name} (conflict)` } : {}), ...(at ? { _updatedAt: at } : {}) });
-  }
-  const gone = a => a.secret && !kept.has(a) && !names.has(a.name) && (blob.tombstones[a.name] || '') > (a._updatedAt || '');
-  return [...result.filter(a => !gone(a)), ...added];
-}
-
 // One pass of the v1 transition: merge a blob from a 1.x device, then export.
 async function syncV1Blob(key) {
   const serverMeta = await CloudSync.getServerMeta();
   const restoring = await unfinishedRestore();
   const fromV1Device = !!serverMeta && serverMeta.writer !== 'v2' &&
     (restoring || lastSyncedAt === null || serverMeta.updatedAt > lastSyncedAt);
-  // A restore drops what this browser deleted while signed out.
-  if (restoring) tombstones = { ...(serverMeta?.tombstones || {}) };
-  if (restoring && fromV1Device) {
-    accounts = mergeRestored(accounts, serverMeta);
-    await saveState();
+  // A restore keeps the blob's name tombstones, not this browser's v1 ones.
+  // (Items deleted here while signed out keep their `vt:` tombstone, which
+  // VaultSync uploads: the user deleted those.)
+  if (restoring) {
+    tombstones = { ...(serverMeta?.tombstones || {}) };
     await saveTombstones();
+  }
+  if (restoring && fromV1Device) {
+    await VaultAccounts.addMissing(v1Exportable(serverMeta.accounts), key, { tombstones, deletedIds: restoring.deleted });
     Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
     await reloadFromVault(key);
   } else if (fromV1Device) {
@@ -6009,11 +5980,12 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   let valid;
   try {
     valid = !!(await CloudSync.pull(keyB64));
-    // No v1 blob: the key is checked against the vault's items instead — any
-    // of them (some may be leftovers under an older key).
+    // No v1 blob: the key has to open the vault's latest item (older ones may
+    // be leftovers under an earlier key).
     if (!valid) {
-      valid = await CloudSync.someServerItem(item => VaultCrypto.decryptItem(item.record, keyB64).then(() => true, () => false));
-      if (valid === false) throw new DOMException('no item opens', 'OperationError');
+      const item = await CloudSync.newestServerItem();
+      if (item) await VaultCrypto.decryptItem(item.record, keyB64).catch(() => { throw new DOMException('not this key', 'OperationError'); });
+      valid = !!item;
     }
   } catch (e) {
     // What decrypting or reading a mistyped key throws; anything else is the
@@ -6041,7 +6013,9 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   try {
     // On disk before sync is on: closed at any point from here, the next sync
     // still merges as a restore.
-    await chrome.storage.local.set({ [RESTORE_UNFINISHED]: { user: session?.user?.id ?? null } });
+    // `deleted`: items deleted here, whose tombstones the first sync drops.
+    const deleted = Object.keys(await VaultStore.listTombstones());
+    await chrome.storage.local.set({ [RESTORE_UNFINISHED]: { user: session?.user?.id ?? null, deleted } });
     await chrome.storage.local.remove('v1Export'); // an earlier account's export says nothing here
     await CloudSync.saveSyncKey(keyB64, password);
   } catch (e) {
