@@ -30,6 +30,10 @@ struct SyncUserResponse {
     created_at: chrono::DateTime<Utc>,
     last_sync_at: Option<chrono::DateTime<Utc>>,
     accounts_count: i32,
+    /// What's saved in the cloud: their own live vault items (2.x), or for an
+    /// account that only ever pushed the 1.x blob, its count.
+    /// `accounts_count` misses 2.x logins without a 2FA code.
+    saved_items: i64,
     syncs_this_month: i64,
     devices_count: i64,
     /// End of the Personal trial (also once it's over: it was used).
@@ -84,22 +88,11 @@ async fn sync_user(
 
     // rows_affected == 1 means the row was just inserted → brand-new account.
     let is_new_user = insert.rows_affected() == 1;
+    let mut trial_ends = None;
     if is_new_user {
         // New accounts start with the Personal trial.
-        let trial_ends = if state.trial_enabled {
-            crate::trial::start(&state.db, auth.id).await?
-        } else {
-            None
-        };
-        if let Some(email) = auth.email.as_deref() {
-            crate::email::send_welcome_email(
-                state.send_emails,
-                state.resend_api_key.as_deref(),
-                &state.from_email,
-                email,
-                trial_ends,
-            )
-            .await;
+        if state.trial_enabled {
+            trial_ends = crate::trial::start(&state.db, auth.id).await?;
         }
     } else {
         // Seen as Free right when the trial ends, not at the next hourly pass.
@@ -155,6 +148,27 @@ async fn sync_user(
                         .await;
             }
         }
+    }
+
+    // After the auto-accept: an invited account is welcomed as a member.
+    if let (true, Some(email)) = (is_new_user, auth.email.as_deref()) {
+        let in_team: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_members WHERE user_id = $1)")
+                .bind(auth.id)
+                .fetch_one(&state.db)
+                .await
+                .unwrap_or(false);
+        crate::email::send_welcome_email(
+            &state,
+            email,
+            crate::email::Welcome {
+                trial_ends,
+                // A device id: the extension is who's signing up.
+                extension: body.device_id.is_some(),
+                in_team,
+            },
+        )
+        .await;
     }
 
     let plan: String = sqlx::query_scalar("SELECT plan FROM users WHERE id = $1")
@@ -221,6 +235,14 @@ async fn sync_user(
                 SELECT accounts_count FROM sync_logs
                 WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1
             ), 0) AS accounts_count,
+            CASE WHEN EXISTS (SELECT 1 FROM vault_items v WHERE v.owner_id = u.id)
+                 THEN (SELECT COUNT(*) FROM vault_items v
+                       WHERE v.owner_id = u.id AND v.deleted_at IS NULL)
+                 ELSE COALESCE((
+                     SELECT accounts_count FROM sync_logs
+                     WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1
+                 ), 0)::bigint
+            END AS saved_items,
             (SELECT COUNT(*) FROM sync_logs
              WHERE user_id = u.id
                AND created_at >= date_trunc('month', NOW())) AS syncs_this_month,
@@ -476,7 +498,7 @@ async fn delete_user(State(state): State<AppState>, auth: AuthUser) -> Result<St
 #[cfg(all(test, feature = "db-tests"))]
 mod db_tests {
     use super::*;
-    use crate::test_support::{call, create_user, test_db, test_state, TestDb};
+    use crate::test_support::{call, call_with_email, create_user, test_db, test_state, TestDb};
     use axum::http::Method;
     use std::sync::{Arc, Mutex};
     use uuid::Uuid;
@@ -891,6 +913,119 @@ mod db_tests {
             body2["is_new_user"], false,
             "subsequent sync-user calls must report is_new_user: false"
         );
+    }
+
+    #[tokio::test]
+    async fn sync_user_says_whether_anything_is_saved_in_the_cloud() {
+        let db = test_db().await;
+        let app = router().with_state(test_state(db.pool.clone()));
+        let (user, other) = (
+            create_user(&db.pool, "personal").await,
+            create_user(&db.pool, "personal").await,
+        );
+        let saved = |who| {
+            let app = app.clone();
+            async move {
+                let (s, body) = call(&app, who, Method::POST, "/auth/sync-user", None).await;
+                assert_eq!(s, StatusCode::OK);
+                body["saved_items"].as_i64().expect("saved_items")
+            }
+        };
+        assert_eq!(saved(user).await, 0);
+
+        // A 2.x vault item of their own; nobody else's.
+        let item = Uuid::new_v4();
+        sqlx::query("INSERT INTO vault_items (id, owner_id, encrypted_item) VALUES ($1, $2, 'x')")
+            .bind(item)
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(saved(user).await, 1);
+        assert_eq!(saved(other).await, 0);
+
+        // Deleted: only the tombstone is left.
+        sqlx::query("UPDATE vault_items SET deleted_at = NOW(), encrypted_item = '' WHERE id = $1")
+            .bind(item)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(saved(user).await, 0);
+
+        // A 1.x client, which has no vault items: the count of its last push.
+        for count in [2, 0] {
+            sqlx::query(
+                "INSERT INTO sync_logs (user_id, device_id, action, accounts_count, created_at)
+                 VALUES ($1, 'd', 'push', $2, clock_timestamp())",
+            )
+            .bind(other)
+            .bind(count)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+            assert_eq!(saved(other).await, count);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_welcome_email_knows_where_the_signup_came_from() {
+        let db = test_db().await;
+        let (mailbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = test_state(db.pool.clone());
+        state.welcome_mailbox = Some(mailbox);
+        let app = router().with_state(state);
+        let sign_up = |email: &'static str, body: Option<serde_json::Value>| {
+            let app = app.clone();
+            async move {
+                let user = Uuid::new_v4();
+                let (s, _) = call_with_email(
+                    &app,
+                    user,
+                    Some(email),
+                    Method::POST,
+                    "/auth/sync-user",
+                    body,
+                )
+                .await;
+                assert_eq!(s, StatusCode::OK);
+                user
+            }
+        };
+
+        sign_up("ana@acme.example", None).await;
+        let (_, text) = sent.try_recv().unwrap();
+        assert!(text.contains("Add OTPilot to Chrome"));
+        assert!(text.contains("add a team later"));
+
+        let device = serde_json::json!({
+            "device_id": "d1", "name": "Chrome", "os": "macOS", "browser": "Chrome"
+        });
+        sign_up("leo@acme.example", Some(device)).await;
+        let (_, text) = sent.try_recv().unwrap();
+        assert!(!text.contains("Add OTPilot to Chrome"));
+
+        // Invited before signing up: welcomed once the invite is accepted.
+        let owner = create_user(&db.pool, "team_lite").await;
+        let team: Uuid = sqlx::query_scalar(
+            "INSERT INTO teams (name, owner_id) VALUES ('Acme', $1) RETURNING id",
+        )
+        .bind(owner)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+        )
+        .bind(team)
+        .bind(owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        sign_up("eva@acme.example", None).await;
+        let (to, text) = sent.try_recv().unwrap();
+        assert_eq!(to, "eva@acme.example");
+        assert!(!text.contains("add a team later"));
+        assert!(sent.try_recv().is_err());
     }
 
     #[tokio::test]
