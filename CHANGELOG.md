@@ -8,6 +8,8 @@
 
 - **Sign-ins that never started show in Activity**: when an agent's sign-in ends before the site is reached (not approved yet, denied, cancelled, no browser, no private session folder or a session that couldn't be saved, OTPilot unreachable, a browser failure, a login with no usable website or nothing to sign in with), Agents → Activity now lists it, with what to do. One that never reached the password reads as not started, and none raises a page reminder. An agent's "last used" isn't moved by those that opened nothing; an agent that has only tried links to its Activity.
 
+- **Trial ending**: the Home reminder also says AI agents go back to 10 uses a month on Free, not only that sync pauses.
+
 ### Web
 
 - **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login (accounts created in the last 30 days, or without any device yet). The stat tiles wait until then. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
@@ -20,6 +22,7 @@
 - **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
 - **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
+- **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
 ### MCP and API
 

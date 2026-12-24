@@ -128,26 +128,12 @@ struct ActivationDue {
     trial_ends_at: Option<DateTime<Utc>>,
 }
 
-/// A user an email is due for, with what it says (counted in the claiming
-/// UPDATE itself: no per-user query can fail after the claim).
+/// A user an email is due for, as claimed by the UPDATE itself.
 #[derive(sqlx::FromRow)]
 struct Due {
     id: Uuid,
     email: String,
     trial_ends_at: DateTime<Utc>,
-    /// Synced items (reminder only; NULL for the ended email). None when only
-    /// a 1.x client synced (its `accounts` blob can't be counted).
-    items: Option<i64>,
-    devices: i64,
-}
-
-/// The item count of `Due`, NULL for a vault synced only through `/accounts`.
-fn items_sql() -> String {
-    "CASE WHEN EXISTS (SELECT 1 FROM vault_items v WHERE v.owner_id = users.id)
-                OR NOT EXISTS (SELECT 1 FROM accounts a WHERE a.user_id = users.id)
-         THEN (SELECT COUNT(*) FROM vault_items v
-               WHERE v.owner_id = users.id AND v.deleted_at IS NULL) END AS items"
-        .to_string()
 }
 
 /// Un-claims emails the queue dropped, so the next run sends them.
@@ -174,15 +160,13 @@ pub async fn tick(state: &AppState) -> Result<()> {
         tracing::info!("[trial] {expired} trial(s) ended");
     }
 
-    let reminders = sqlx::query_as::<_, Due>(&format!(
+    let reminders = sqlx::query_as::<_, Due>(
         "UPDATE users SET trial_reminder_sent_at = NOW()
          WHERE plan = 'personal' AND NOT has_personal_cloud
            AND trial_ends_at > NOW() AND trial_ends_at <= NOW() + make_interval(days => $1)
            AND trial_reminder_sent_at IS NULL AND email IS NOT NULL AND deletion_started_at IS NULL
-         RETURNING id, email, trial_ends_at, {},
-           (SELECT COUNT(*) FROM devices d WHERE d.user_id = users.id) AS devices",
-        items_sql()
-    ))
+         RETURNING id, email, trial_ends_at",
+    )
     .bind(REMINDER_DAYS)
     .fetch_all(&state.db)
     .await?;
@@ -194,8 +178,6 @@ pub async fn tick(state: &AppState) -> Result<()> {
             &state.from_email,
             &due.email,
             due.trial_ends_at,
-            due.items,
-            due.devices,
         )
         .await;
         if !queued {
@@ -209,7 +191,7 @@ pub async fn tick(state: &AppState) -> Result<()> {
          WHERE plan = 'free' AND NOT has_personal_cloud
            AND trial_ends_at <= NOW() AND trial_ends_at > NOW() - make_interval(days => $1)
            AND trial_ended_sent_at IS NULL AND email IS NOT NULL AND deletion_started_at IS NULL
-         RETURNING id, email, trial_ends_at, NULL::bigint AS items, 0::bigint AS devices",
+         RETURNING id, email, trial_ends_at",
     )
     .bind(ENDED_EMAIL_DAYS)
     .fetch_all(&state.db)
@@ -277,8 +259,8 @@ async fn send_offers(state: &AppState) -> Result<()> {
 /// The getting-started email: once, 3 days after signing up, to an account
 /// with at most one vault item. Never says how many they have — the count
 /// only decides who gets it. A device row means the extension signed in.
-/// A vault synced only through the 1.x `accounts` blob can't be counted
-/// (`items_sql`), so it gets no email rather than one about a first login.
+/// A vault synced only through the 1.x `accounts` blob can't be counted,
+/// so it gets no email rather than one about a first login.
 async fn activation(state: &AppState) -> Result<()> {
     let due = sqlx::query_as::<_, ActivationDue>(
         "UPDATE users SET activation_sent_at = NOW()
@@ -642,28 +624,5 @@ mod tests {
             .await
             .unwrap();
         assert!(offer_until(&db.pool, user).await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn a_vault_synced_only_by_1x_has_no_count() {
-        let db = test_db().await;
-        let user = create_user(&db.pool, "free").await;
-        let count = |pool: PgPool| async move {
-            sqlx::query_scalar::<_, Option<i64>>(&format!(
-                "SELECT {} FROM users WHERE id = $1",
-                items_sql()
-            ))
-            .bind(user)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
-        assert_eq!(count(db.pool.clone()).await, Some(0));
-        sqlx::query("INSERT INTO accounts (user_id, encrypted_blob) VALUES ($1, 'x')")
-            .bind(user)
-            .execute(&db.pool)
-            .await
-            .unwrap();
-        assert_eq!(count(db.pool.clone()).await, None);
     }
 }
