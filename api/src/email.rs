@@ -518,7 +518,7 @@ fn trial_reminder(ends: DateTime<Utc>, now: DateTime<Utc>) -> Mail {
         paras: vec![
             format!("On {date} your account goes back to Free. Everything you saved stays on your devices, and filling passwords and 2FA codes keeps working."),
             format!("On Free, sync between your browsers pauses, AI agents get {limit} uses a month, and agent activity is kept for {free_days} days instead of {personal_days}."),
-            "Personal keeps both going: sync on every browser and unlimited agent uses.".into(),
+            "With Personal you keep sync on every browser and unlimited agent uses.".into(),
         ],
         details: vec![
             ("Trial ends", date),
