@@ -15,30 +15,48 @@ export async function openPopup(context, extensionId, local = {}) {
   return page;
 }
 
-// Records `logins` under a new recovery key, as another device would have.
-// `blob: false`: an account whose v1 blob was never written.
+// Records `items` under a new recovery key, as another device would have.
+// Each: { title, password, secret, notes, history, updatedAt, type }.
+// `blob`: false (never written), true (a 2.0 device's, no accounts) or
+// { writer: null, accounts, tombstones } (a 1.x device's).
 export async function account(context, extensionId, logins, { blob = true } = {}) {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
-  const made = await page.evaluate(async ([list, withBlob]) => {
+  const made = await page.evaluate(async ([list, spec]) => {
     const key = VaultCrypto.b64e(VaultCrypto.generateKey());
     const items = [];
-    for (const [i, { title, password }] of list.entries()) {
-      const item = Vault.newItem('login');
+    for (const [i, { title, password = '', secret = '', notes = '', history = [], updatedAt, type = 'login' }] of list.entries()) {
+      const item = Vault.newItem(type);
       item.title = title;
-      Vault.getField(item, 'password').value = password;
+      item.notes = notes;
+      if (type === 'login') Vault.getField(item, 'password').value = password;
+      if (secret) item.totp = { secret, digits: 6, period: 30, algorithm: 'SHA1' };
+      item.passwordHistory = history.map(value => ({ value, changedAt: '2026-01-01T00:00:00.000Z' }));
+      if (updatedAt) item.updatedAt = updatedAt;
       items.push({ id: item.id, record: await VaultCrypto.encryptItem(item, key), revision: i + 1, deleted: false });
     }
-    if (!withBlob) return { key, server: { blob: null, items } };
+    if (!spec) return { key, server: { blob: null, items } };
+    const { writer = 'v2', accounts = [], tombstones = {} } = spec === true ? {} : spec;
     const raw = await crypto.subtle.importKey('raw', VaultCrypto.b64d(key), 'AES-GCM', false, ['encrypt']);
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, raw,
-      new TextEncoder().encode(JSON.stringify({ accounts: [], tombstones: {}, writer: 'v2' })));
-    return { key, server: { blob: { encrypted_blob: JSON.stringify({ v: 1, iv: VaultCrypto.b64e(iv), data: VaultCrypto.b64e(new Uint8Array(data)) }), updated_at: new Date().toISOString() }, items } };
+      new TextEncoder().encode(JSON.stringify({ accounts, tombstones, ...(writer ? { writer } : {}) })));
+    return { key, server: { blob: { encrypted_blob: JSON.stringify({ v: 1, iv: VaultCrypto.b64e(iv), data: VaultCrypto.b64e(new Uint8Array(data)) }), updated_at: '2026-06-01T00:00:00.000Z' }, items } };
   }, [logins, blob]);
   await page.close();
   return made;
 }
+
+// What the server holds now, decrypted: live items, sorted by title.
+export const serverItems = (page, { key, server }) => page.evaluate(async ([k, items]) => {
+  const out = [];
+  for (const i of items) {
+    if (i.deleted) continue;
+    const item = await VaultCrypto.decryptItem(i.record, k);
+    out.push({ id: i.id, title: item.title, password: Vault.getValue(item, 'password'), secret: item.totp?.secret || '', notes: item.notes || '', history: (item.passwordHistory || []).map(h => h.value) });
+  }
+  return out.sort((a, b) => a.title.localeCompare(b.title));
+}, [key, server.items]);
 
 // Serves `server` ({ blob, items, fail: { path: status }, hold: Promise }) —
 // the object stays live, so a test can change it.
@@ -48,6 +66,7 @@ export async function fakeServer(context, server) {
     const url = new URL(request.url());
     const path = url.pathname;
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    (server.calls ||= []).push(`${request.method()} ${path}`);
     const failed = server.fail?.[path];
     if (failed) return json({}, failed);
     if (path === '/auth/sync-user') return json({ plan: 'personal' });
@@ -72,6 +91,15 @@ export async function fakeServer(context, server) {
         return { id, revision };
       });
       return json({ created, conflicts: [], taken: [] });
+    }
+    const item = items.find(i => `/vault/items/${i.id}` === path);
+    if (item && request.method() === 'PUT') {
+      Object.assign(item, { record: request.postDataJSON().record, revision: next() });
+      return json({ id: item.id, revision: item.revision });
+    }
+    if (item && request.method() === 'DELETE') {
+      Object.assign(item, { record: null, deleted: true, revision: next() });
+      return json({ id: item.id, revision: item.revision });
     }
     return route.fulfill({ status: 404, body: '' });
   });

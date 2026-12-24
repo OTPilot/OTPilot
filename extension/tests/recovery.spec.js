@@ -206,6 +206,7 @@ test('restoring a different recovery key shows the new key and warns the old kit
   await page.evaluate(([k, pw]) => {
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => ({});
+    CloudSync.getServerMeta = async () => null;
     VaultSync.sync = async () => ({ remapped: {} });
     document.getElementById('sync-restore-input').value = k;
     document.getElementById('sync-restore-password').value = pw;
@@ -224,6 +225,7 @@ test('a restore that locks during the upload never puts the recovery-key screen 
   await page.evaluate(([k, pw]) => {
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => { await VaultLock.lock(); return {}; }; // locks mid-restore
+    CloudSync.getServerMeta = async () => null;
     VaultSync.sync = async () => ({ remapped: {} });
     document.getElementById('sync-restore-input').value = k;
     document.getElementById('sync-restore-password').value = pw;
@@ -253,6 +255,7 @@ test('if the upload after a restore fails, the stale-kit warning still shows nex
   await page.evaluate(([k, pw]) => {
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => { throw new Error('offline'); };
+    CloudSync.getServerMeta = async () => null;
     VaultSync.sync = async () => ({ remapped: {} });
     document.getElementById('sync-restore-input').value = k;
     document.getElementById('sync-restore-password').value = pw;

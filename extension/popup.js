@@ -648,7 +648,21 @@ let _firstPulling = false;
 let _autoPulled = false;
 
 const ownEmpty = () => !accounts.length && !otherItems.length;
-const pulledOnce = async () => !!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled;
+// Every item pulled at least once, and no restore left half done.
+const wholeCopy = async () => !!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled && !(await unfinishedRestore());
+
+// A restore whose key is saved and whose blob isn't merged yet, on disk: every
+// sync until it is merges the blob as a restore (syncV1Blob), however it was
+// started. Another account signing in drops it; so do turning sync off
+// (CloudSync.deleteSyncKey) and signing out.
+const RESTORE_UNFINISHED = 'restoreUnfinished';
+async function unfinishedRestore() {
+  const { [RESTORE_UNFINISHED]: restore, cloudSession } = await chrome.storage.local.get([RESTORE_UNFINISHED, 'cloudSession']);
+  if (!restore) return false;
+  if (!cloudSession || cloudSession.user?.id === restore.user) return true;
+  await chrome.storage.local.remove(RESTORE_UNFINISHED);
+  return false;
+}
 const WAIT_TEXT = {
   loading: 'Getting your saved logins…',
   failed: "Couldn't get your saved logins yet.",
@@ -692,16 +706,17 @@ async function decideHomeEmpty() {
     signedIn = !!(await chrome.storage.local.get('cloudSession')).cloudSession;
     if (ownEmpty()) {
       let { userPlan } = await chrome.storage.local.get('userPlan');
-      if (signedIn && !userPlan) userPlan = (await within(CloudSync.syncUser()))?.plan;
+      // Unknown (offline) stays unknown: it must not look like a plan without sync.
+      if (signedIn && !userPlan) userPlan = (await within(CloudSync.syncUser().catch(() => null)))?.plan;
       if (await CloudSync.isSyncEnabled()) {
         if (!userPlan || canSync(userPlan)) {
           // Not asked from another view: a new key being set up syncs there.
-          if (signedIn && !_autoPulled && !_syncInProgress && !(await pulledOnce()) &&
+          if (signedIn && !_autoPulled && !_syncInProgress && !(await wholeCopy()) &&
               document.getElementById('home-view').style.display !== 'none') {
             _autoPulled = true;
             await within(silentPullSync());
           }
-          if (_firstPulling || !(await pulledOnce())) {
+          if (_firstPulling || !(await wholeCopy())) {
             getting = !signedIn ? 'signin' : (_syncInProgress || !settled) ? 'loading' : 'failed';
           }
         }
@@ -732,8 +747,8 @@ document.getElementById('home-wait-retry').addEventListener('click', async () =>
 // and this browser hasn't got yet.
 async function restorePending() {
   const { cloudSession, userPlan } = await chrome.storage.local.get(['cloudSession', 'userPlan']);
-  if (!cloudSession || !canSync(userPlan)) return false;
-  if ((await CloudSync.isSyncEnabled()) && (await pulledOnce())) return false;
+  if (!cloudSession || (userPlan && !canSync(userPlan))) return false;
+  if ((await CloudSync.isSyncEnabled()) && (await wholeCopy())) return false;
   return CloudSync.serverHasData().catch(() => true);
 }
 
@@ -5771,12 +5786,53 @@ async function exportV1Blob(serverMeta, fromV1Device) {
   return true;
 }
 
+// Restoring over a 1.x blob, the vault just pulled is the truth and the blob
+// only adds to it: nothing is deleted or replaced by being left out of it.
+// - a login of the blob the vault has (same 2FA secret): its v1 fields, only
+//   when changed after the item;
+// - the same name with another secret: the item stays; the blob's is added
+//   beside it, as "(conflict)", only when it's the newer one;
+// - anything else of the blob is added;
+// - a blob tombstone deletes only an item not changed since (and not one the
+//   blob still has).
+function mergeRestored(vault, blob) {
+  const result = vault.map(a => ({ ...a }));
+  const theirs = v1Exportable(blob.accounts);
+  const names = new Set(theirs.map(a => a.name));
+  const kept = new Set();
+  const added = [];
+  for (const account of theirs) {
+    const at = account._updatedAt || '';
+    const fields = Object.fromEntries(Object.keys(v1Fields(account)).filter(k => k in account).map(k => [k, account[k]]));
+    const same = result.find(a => a.secret === account.secret);
+    if (same) {
+      kept.add(same);
+      if (at > (same._updatedAt || '') && same.name !== `${account.name} (conflict)`) Object.assign(same, fields, { _updatedAt: at });
+      continue;
+    }
+    const namesake = result.find(a => a.secret && a.name === account.name);
+    if (namesake && at <= (namesake._updatedAt || '')) continue;
+    added.push({ ...fields, ...(namesake ? { name: `${account.name} (conflict)` } : {}), ...(at ? { _updatedAt: at } : {}) });
+  }
+  const gone = a => a.secret && !kept.has(a) && !names.has(a.name) && (blob.tombstones[a.name] || '') > (a._updatedAt || '');
+  return [...result.filter(a => !gone(a)), ...added];
+}
+
 // One pass of the v1 transition: merge a blob from a 1.x device, then export.
 async function syncV1Blob(key) {
   const serverMeta = await CloudSync.getServerMeta();
+  const restoring = await unfinishedRestore();
   const fromV1Device = !!serverMeta && serverMeta.writer !== 'v2' &&
-    (lastSyncedAt === null || serverMeta.updatedAt > lastSyncedAt);
-  if (fromV1Device) {
+    (restoring || lastSyncedAt === null || serverMeta.updatedAt > lastSyncedAt);
+  // A restore drops what this browser deleted while signed out.
+  if (restoring) tombstones = { ...(serverMeta?.tombstones || {}) };
+  if (restoring && fromV1Device) {
+    accounts = mergeRestored(accounts, serverMeta);
+    await saveState();
+    await saveTombstones();
+    Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
+    await reloadFromVault(key);
+  } else if (fromV1Device) {
     // Entries without a secret in the blob are password-only logins an
     // earlier 2.0 export sent; they're not 1.x accounts.
     const passwordOnly = accounts.filter(a => !a.secret);
@@ -5790,7 +5846,9 @@ async function syncV1Blob(key) {
     Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped); // so the 1.x edits reach other 2.0 devices too
     await reloadFromVault(key);
   }
-  return { serverMeta, exported: await exportV1Blob(serverMeta, fromV1Device) };
+  const exported = await exportV1Blob(serverMeta, fromV1Device);
+  if (restoring && exported) await chrome.storage.local.remove(RESTORE_UNFINISHED);
+  return { serverMeta, exported };
 }
 
 // AI agents' copies follow the vault (agents.js): after a save, a sync, and
@@ -5807,7 +5865,7 @@ async function doSync() {
   _syncInProgress = true;
   syncSetStatus('syncing', 'Syncing…');
   try {
-    if (!(await pulledOnce())) _firstPulling = true;
+    if (!(await wholeCopy())) _firstPulling = true;
     // 2.0: the vault syncs item by item (/vault/items); the v1 blob only keeps
     // 1.x devices in step during the transition. Blobs written by 2.0 devices
     // carry writer 'v2' and are ignored here (their items already arrived);
@@ -5948,20 +6006,24 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   if (!password) { errEl.textContent = 'Enter your master password.'; return; }
   // Validate the key against the server's data before adopting it: adopting
   // re-wraps the local vault to this key, so a typo must never get that far.
-  let pullResult;
+  let valid;
   try {
-    pullResult = await CloudSync.pull(keyB64);
-    // No v1 blob: the key is checked against an item of the vault instead.
-    const item = !pullResult && await CloudSync.firstServerItem();
-    if (item) {
-      await VaultCrypto.decryptItem(item.record, keyB64);
-      pullResult = { accounts: [], tombstones: {}, writer: 'v2' };
+    valid = !!(await CloudSync.pull(keyB64));
+    // No v1 blob: the key is checked against the vault's items instead — any
+    // of them (some may be leftovers under an older key).
+    if (!valid) {
+      valid = await CloudSync.someServerItem(item => VaultCrypto.decryptItem(item.record, keyB64).then(() => true, () => false));
+      if (valid === false) throw new DOMException('no item opens', 'OperationError');
     }
-  } catch {
-    errEl.textContent = 'Invalid key or decryption failed.';
+  } catch (e) {
+    // What decrypting or reading a mistyped key throws; anything else is the
+    // server or the network.
+    errEl.textContent = ['OperationError', 'DataError', 'InvalidCharacterError'].includes(e.name)
+      ? 'Invalid key or decryption failed.'
+      : "Couldn't check your key. Check your connection and try again.";
     return;
   }
-  if (!pullResult) {
+  if (!valid) {
     // Nothing on the server to decrypt, so the key can't be checked.
     errEl.textContent = 'There is no synced data to check this key against. Use "Start fresh" instead.';
     return;
@@ -5975,9 +6037,15 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   const previousKey = await VaultKeys.getKey();
   if (!previousKey) return; // locked meanwhile: the lock screen is up
   _firstPulling = true; // before Home hears that sync is on
+  const session = await SupabaseAuth.getSession();
   try {
+    // On disk before sync is on: closed at any point from here, the next sync
+    // still merges as a restore.
+    await chrome.storage.local.set({ [RESTORE_UNFINISHED]: { user: session?.user?.id ?? null } });
+    await chrome.storage.local.remove('v1Export'); // an earlier account's export says nothing here
     await CloudSync.saveSyncKey(keyB64, password);
   } catch (e) {
+    await chrome.storage.local.remove(RESTORE_UNFINISHED);
     _firstPulling = false;
     errEl.textContent = e.message === 'wrong password' ? 'Incorrect master password.' : 'Could not save the key. Try again.';
     return;
@@ -5987,11 +6055,11 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   // network work that could fail, so the stale-Emergency-Kit warning can't be lost.
   const keyReplaced = keyB64 !== previousKey;
   if (keyReplaced) await VaultLock.recoveryKeyReplaced();
-  _pendingRestore = { pullResult, keyReplaced };
+  _pendingRestore = { keyReplaced };
   await finishRestore();
 });
 
-// A restore whose key is saved and whose logins still have to come down.
+// This popup's restore still to finish (the Try again button).
 let _pendingRestore = null;
 
 function restoreButton(label, disabled = false) {
@@ -6001,14 +6069,14 @@ function restoreButton(label, disabled = false) {
 }
 
 async function finishRestore() {
-  const { pullResult, keyReplaced } = _pendingRestore;
+  const { keyReplaced } = _pendingRestore;
   const errEl = document.getElementById('sync-restore-err');
   errEl.textContent = '';
   restoreButton('Restoring…', true);
   _syncInProgress = true; // no other sync meanwhile
   _firstPulling = true;
   try {
-    await downloadRestored(pullResult);
+    await downloadRestored();
   } catch {
     errEl.textContent = 'Could not finish syncing. Your recovery key was accepted: check your connection and try again.';
     restoreButton('Try again');
@@ -6025,41 +6093,17 @@ async function finishRestore() {
   if (keyReplaced && await showRecoveryKit(KEY_REPLACED_NOTE) && (await VaultLock.state()) === 'unlocked') hideLockOverlay();
 }
 
-// Every item of the account first (/vault/items), then the v1 blob if a 1.x
-// device wrote it: merged into an empty vault first, its logins would be newer
-// copies of the real items, without their passwords.
-async function downloadRestored({ accounts: remoteAccounts, tombstones: remoteTombs, writer }) {
+// Every item of the account first (/vault/items), then the blob (syncV1Blob,
+// as a restore): merged into an empty vault first, a 1.x blob's logins would be
+// newer copies of the real items, without their passwords.
+async function downloadRestored() {
   const key = await VaultKeys.getKey();
   if (!key) throw new Error('vault is locked');
   Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
   await reloadFromVault(key);
-  if (writer === 'v2') {
-    tombstones = remoteTombs;
-    await saveTombstones();
-    await writeLastSyncedAt(new Date().toISOString());
-    return;
-  }
-  // On reconnect the server is the source of truth.
-  // Add any local-only accounts not present or deleted on the server,
-  // but discard local tombstones — offline deletions must not override synced data.
-  // Password-only logins aren't part of the v1 blob (v1Exportable): they're
-  // kept as they are, whatever the blob's names or tombstones say.
-  const passwordOnly  = accounts.filter(a => !a.secret);
-  const remote        = v1Exportable(remoteAccounts);
-  const remoteNames   = new Set(remote.map(a => a.name));
-  const remoteDeleted = new Set(Object.keys(remoteTombs));
-  const localOnly     = v1Exportable(accounts).filter(a => !remoteNames.has(a.name) && !remoteDeleted.has(a.name));
-  const merged        = [...remote, ...localOnly];
-
-  accounts   = [...merged, ...passwordOnly];
-  tombstones = remoteTombs;
-  await saveState();
-  await saveTombstones();
-  const now = new Date().toISOString();
-  await CloudSync.push(merged, remoteTombs, now);
-  await writeLastSyncedAt(now);
-  Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
-  await reloadFromVault(key);
+  let { exported } = await syncV1Blob(key);
+  if (!exported) ({ exported } = await syncV1Blob(key)); // written meanwhile elsewhere
+  if (!exported) throw new Error('the blob changed during the restore');
 }
 
 // Restore: start fresh (replaces server data, encrypted with this device's vault key)
@@ -6092,7 +6136,7 @@ let _stopSyncMode = 'free';
 document.getElementById('btn-free-signout').addEventListener('click', async () => {
   try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
   await SupabaseAuth.signOut();
-  await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export'], r));
+  await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
   localChangedAt = null;
   lastSyncedAt   = null;
   tombstones     = {};
@@ -6116,7 +6160,7 @@ document.getElementById('btn-confirm-stop-sync').addEventListener('click', async
   await SupabaseAuth.signOut();
   if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
   await new Promise(r => chrome.storage.local.remove(
-    ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export'], r
+    ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
   ));
   localChangedAt = null;
   lastSyncedAt   = null;
