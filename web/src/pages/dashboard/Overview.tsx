@@ -21,8 +21,8 @@ function formatMemberSince(iso: string) {
 
 export default function Overview() {
   const { user } = useAuth()
-  const { data: userData, refetch } = useUserPlan()
-  const onboarding = useOnboarding(user?.id, userData, refetch)
+  const { data: userData, refetch, dataUpdatedAt, isError } = useUserPlan()
+  const onboarding = useOnboarding(user?.id, userData, refetch, dataUpdatedAt)
 
   const PLAN_LABELS: Record<string, string> = {
     free: 'Free',
@@ -36,6 +36,10 @@ export default function Overview() {
     : '–'
   const lastSync   = userData?.last_sync_at ? formatRelative(userData.last_sync_at) : 'Never'
 
+  // Nothing until it's known whether the card shows: no heading swapped under
+  // the reader. An account that couldn't be read gets the plain page.
+  if (onboarding.status === 'checking' && !isError) return <div aria-busy="true" />
+
   return (
     <div className="space-y-6">
       {onboarding.status === 'show' ? (
@@ -47,18 +51,20 @@ export default function Overview() {
         </div>
       )}
 
-      {userData && onboarding.status !== 'checking' && (
+      {userData && (
         <TrialCard user={userData} brief={onboarding.status === 'show'} />
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
-        <StatCard label="Plan"             value={planLabel}                                          to="/dashboard/billing" />
-        <StatCard label="Last sync"        value={lastSync} />
-        <StatCard label="Accounts"         value={String(userData?.accounts_count   ?? '–')} />
-        <StatCard label="Devices"          value={String(userData?.devices_count    ?? '–')}          to="/dashboard/devices" />
-        <StatCard label="Syncs this month" value={String(userData?.syncs_this_month ?? '–')} />
-        <StatCard label="Member since"     value={userData ? formatMemberSince(userData.created_at) : '–'} />
-      </div>
+      {onboarding.status !== 'show' && (
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+          <StatCard label="Plan"             value={planLabel}                                          to="/dashboard/billing" />
+          <StatCard label="Last sync"        value={lastSync} />
+          <StatCard label="Saved items"      value={String(userData?.saved_items ?? userData?.accounts_count ?? '–')} />
+          <StatCard label="Devices"          value={String(userData?.devices_count    ?? '–')}          to="/dashboard/devices" />
+          <StatCard label="Syncs this month" value={String(userData?.syncs_this_month ?? '–')} />
+          <StatCard label="Member since"     value={userData ? formatMemberSince(userData.created_at) : '–'} />
+        </div>
+      )}
     </div>
   )
 }

@@ -8,14 +8,16 @@
 
 ### Web
 
-- **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
-- **Accepting a team invitation** without OTPilot signed in to that account now says what's left (install it, or sign in) instead of jumping to the team page.
+- **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login (accounts created in the last 30 days, or without any device yet). The stat tiles wait until then. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
+- **Accepting a team invitation** without OTPilot signed in to that account now says what's left (install it, sign in, or sign out of the other account) instead of jumping to the team page, and notices when you come back with it done. On a phone it points to otpilot.app/dashboard.
+- **Saved items**: the Overview tile that read "Accounts" counts every item saved in the cloud (it showed 0 for logins without a 2FA code).
 
 ### API
 
-- **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last.
+- **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.
+- **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
 - **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.
-- `POST /auth/sync-user` returns `has_saved_items` (something is saved in the cloud, also for 2.x vaults without 2FA codes). Deploy the API before or with the web.
+- `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 
 ## v2.1.20
 

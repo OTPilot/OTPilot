@@ -47,7 +47,7 @@ function Step({ n, title, text, done, active, action }: {
   return (
     <li className="flex gap-3.5 py-4" aria-current={active ? 'step' : undefined}>
       <span className={`shrink-0 w-7 h-7 rounded-full border grid place-items-center text-xs font-bold ${mark}`}>
-        {done ? <span aria-label="Done">✓</span> : n}
+        {done ? <><span aria-hidden="true">✓</span><span className="sr-only">Done</span></> : n}
       </span>
       <div>
         <p className={`text-sm font-semibold ${active ? 'text-zinc-100' : 'text-zinc-400'}`}>{title}</p>

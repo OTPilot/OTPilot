@@ -44,6 +44,8 @@ pub struct AppState {
     pub send_emails: bool,
     #[cfg(all(test, feature = "db-tests"))]
     pub agent_limit_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
+    #[cfg(all(test, feature = "db-tests"))]
+    pub welcome_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
     /// New accounts start the Personal trial, and existing Free ones may
     /// (`PERSONAL_TRIAL`, off by default). Trials already running end and
     /// get their emails either way.
@@ -179,6 +181,8 @@ async fn main() -> anyhow::Result<()> {
         send_emails,
         #[cfg(all(test, feature = "db-tests"))]
         agent_limit_mailbox: None,
+        #[cfg(all(test, feature = "db-tests"))]
+        welcome_mailbox: None,
         trial_enabled,
         supabase_url,
         supabase_service_key,

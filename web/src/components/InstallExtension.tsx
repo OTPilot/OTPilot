@@ -9,7 +9,12 @@ export default function InstallExtension({ location }: { location: 'onboarding' 
   const clicked = () => track('extension_install_click', { location })
 
   if (target.kind === 'mobile') {
-    return <p className="text-sm font-semibold text-zinc-200">Open this page on your computer.</p>
+    return (
+      <p className="text-sm font-semibold text-zinc-200">
+        {/* An invitation's link is for the phone's email: send them to the dashboard. */}
+        {location === 'invite' ? 'Open otpilot.app/dashboard on your computer.' : 'Open this page on your computer.'}
+      </p>
+    )
   }
   if (target.kind === 'unsupported') {
     const link = (label: string, href: string) => (

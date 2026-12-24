@@ -115,6 +115,7 @@ pub fn test_state(db: PgPool) -> AppState {
         from_email: String::new(),
         send_emails: false,
         agent_limit_mailbox: None,
+        welcome_mailbox: None,
         trial_enabled: false,
         supabase_url: SUPABASE_URL.to_string(),
         supabase_service_key: String::new(),

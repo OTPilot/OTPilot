@@ -422,16 +422,34 @@ pub async fn send_item_shared_email(
     send(enabled, api_key, from, to, mail).await;
 }
 
-/// A new account. `trial_ends` when it started with the Personal trial: the
-/// welcome then says so (one email, not a welcome plus a trial one).
-pub async fn send_welcome_email(
-    enabled: bool,
-    api_key: Option<&str>,
-    from: &str,
-    to: &str,
-    trial_ends: Option<DateTime<Utc>>,
-) {
-    send(enabled, api_key, from, to, welcome(trial_ends)).await;
+/// What the welcome email knows about the new account.
+#[derive(Default)]
+pub struct Welcome {
+    /// It started with the Personal trial: the welcome then says so (one
+    /// email, not a welcome plus a trial one).
+    pub trial_ends: Option<DateTime<Utc>>,
+    /// Signed up in the extension, so it has nothing to install.
+    pub extension: bool,
+    /// Signed up from a team invitation, already accepted.
+    pub in_team: bool,
+}
+
+/// A new account.
+pub async fn send_welcome_email(state: &crate::AppState, to: &str, about: Welcome) {
+    let mail = welcome(about);
+    #[cfg(all(test, feature = "db-tests"))]
+    if let Some(mailbox) = &state.welcome_mailbox {
+        mailbox.send((to.to_string(), mail.text())).unwrap();
+        return;
+    }
+    send(
+        state.send_emails,
+        state.resend_api_key.as_deref(),
+        &state.from_email,
+        to,
+        mail,
+    )
+    .await;
 }
 
 /// The three steps to get going, the same as on the dashboard.
@@ -451,24 +469,44 @@ fn setup_steps() -> Vec<Step> {
     ]
 }
 
-fn welcome(trial_ends: Option<DateTime<Utc>>) -> Mail {
-    const TEAM: &str = "Working with others? You can add a team later.";
-    let footnote = match trial_ends {
-        Some(ends) => format!(
-            "You have Personal free until {}. No card. {TRIAL_AFTER} {TEAM}",
+fn welcome(about: Welcome) -> Mail {
+    let mut small = Vec::new();
+    if let Some(ends) = about.trial_ends {
+        small.push(format!(
+            "You have Personal free until {}. No card.",
             long_date(ends)
-        ),
-        None => TEAM.to_string(),
+        ));
+        if !about.in_team {
+            small.push(TRIAL_AFTER.to_string());
+        }
+    }
+    if !about.in_team {
+        small.push("Working with others? You can add a team later.".to_string());
+    }
+    let mut steps = setup_steps();
+    let (intro, cta) = if about.extension {
+        // Only the step left, without its number.
+        steps.drain(..2);
+        steps[0].lead = "Save your first login.";
+        (
+            "Your account is ready and OTPilot is in your browser. One thing left:",
+            ("Open your dashboard", format!("{SITE}/dashboard")),
+        )
+    } else {
+        (
+            "Your account is ready. OTPilot lives in your browser, so start there:",
+            ("Add OTPilot to Chrome", STORE_URL.into()),
+        )
     };
     Mail {
         subject: "Two minutes and your first login is saved".into(),
         eyebrow: "Welcome",
         title: "Two minutes and your first login is saved".into(),
-        paras: vec!["Your account is ready. OTPilot lives in your browser, so start there:".into()],
-        cta: ("Add OTPilot to Chrome", STORE_URL.into()),
+        paras: vec![intro.into()],
+        cta,
         cta_first: true,
-        steps: setup_steps(),
-        footnote: Some(footnote),
+        steps,
+        footnote: (!small.is_empty()).then(|| small.join(" ")),
         ..Default::default()
     }
 }
@@ -1008,7 +1046,10 @@ mod tests {
         let until = DateTime::parse_from_rfc3339("2027-01-23T12:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        let mail = welcome(Some(until));
+        let mail = welcome(Welcome {
+            trial_ends: Some(until),
+            ..Default::default()
+        });
         assert_eq!(mail.subject, "Two minutes and your first login is saved");
         for body in [mail.html(), mail.text()] {
             let at = |part: &str| {
@@ -1026,7 +1067,7 @@ mod tests {
             assert!(order.is_sorted(), "{order:?}");
             assert!(!body.contains("Your dashboard"));
         }
-        let free = welcome(None).text();
+        let free = welcome(Welcome::default()).text();
         assert!(!free.contains("trial") && !free.contains("free until"));
         assert!(free.contains("You can add a team later."));
         if let Ok(dir) = std::env::var("MOCKUP_DIR") {
@@ -1037,6 +1078,41 @@ mod tests {
             )
             .unwrap();
         }
+    }
+
+    #[test]
+    fn the_welcome_email_from_the_extension_has_nothing_to_install() {
+        let mail = welcome(Welcome {
+            extension: true,
+            ..Default::default()
+        });
+        assert_eq!(mail.steps.len(), 1);
+        assert!(mail.cta.1.ends_with("/dashboard"));
+        for body in [mail.html(), mail.text()] {
+            assert!(body.contains("Save your first login."));
+            assert!(!body.contains("Add OTPilot to") && !body.contains(STORE_URL));
+            assert!(!body.contains("sign in with this email") && !body.contains("3. "));
+        }
+    }
+
+    #[test]
+    fn the_welcome_email_to_an_invited_member_talks_of_no_team_later_or_free() {
+        let text = welcome(Welcome {
+            trial_ends: Some(Utc::now()),
+            in_team: true,
+            ..Default::default()
+        })
+        .text();
+        assert!(text.contains("You have Personal free until"));
+        assert!(!text.contains("add a team later"));
+        assert!(!text.contains("back to Free"));
+        assert!(text.contains("Add OTPilot to Chrome"));
+        assert!(welcome(Welcome {
+            in_team: true,
+            ..Default::default()
+        })
+        .footnote
+        .is_none());
     }
 
     #[test]
