@@ -28,6 +28,7 @@
 - **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.
 - **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
 - **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.
+- **Team activity**: an invitation accepted by signing up now shows there, like one accepted from its link.
 - **Welcome email**: no longer lost when the connection drops while signing up.
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.

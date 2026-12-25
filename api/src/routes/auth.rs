@@ -1135,6 +1135,50 @@ mod db_tests {
     }
 
     #[tokio::test]
+    async fn an_invite_accepted_at_signup_is_audited_once() {
+        let db = test_db().await;
+        let app = router().with_state(test_state(db.pool.clone()));
+        let owner = create_user(&db.pool, "team_lite").await;
+        let team: Uuid = sqlx::query_scalar(
+            "INSERT INTO teams (name, owner_id) VALUES ('Acme', $1) RETURNING id",
+        )
+        .bind(owner)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+        )
+        .bind(team)
+        .bind(owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let user = Uuid::new_v4();
+        for _ in 0..2 {
+            call_with_email(
+                &app,
+                user,
+                Some("eva@acme.example"),
+                Method::POST,
+                "/auth/sync-user",
+                None,
+            )
+            .await;
+        }
+        let entries: Vec<(Uuid, Uuid, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+            "SELECT team_id, actor_id, target_id, metadata FROM audit_logs WHERE action = 'accept'",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            entries,
+            vec![(team, user, Some(user), serde_json::json!({}))]
+        );
+    }
+
+    #[tokio::test]
     async fn without_the_flag_there_is_no_trial() {
         let db = test_db().await;
         let app = router()

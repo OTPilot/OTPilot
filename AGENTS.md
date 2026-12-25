@@ -272,7 +272,7 @@ Deleted accounts are tracked client-side as tombstones `{ [accountName]: ISO }` 
 | POST | `/teams/:id/invite` | Invite by email (seat check + Resend email) |
 | DELETE | `/teams/:id/invites/:invite_id` | Owner withdraws an invitation still waiting (frees its seat; 404 once accepted or gone) |
 | POST | `/teams/:id/invites/:invite_id/resend` | Owner sends it again: same link, valid 48 h from now (an expired one only with a free seat), rate-limited with invites |
-| POST | `/teams/accept/:token` | Accept an invite (auto-accepted in `sync-user` only for an account created after it). Accepting one again answers `ok` while the same user is still in that team, with no new audit entry |
+| POST | `/teams/accept/:token` | Accept an invite (auto-accepted in `sync-user` only for an account created after it). The `accept` audit entry is written in the accept transaction, auto-accept included. Accepting one again answers `ok` while the same user is still in that team, with no new audit entry |
 | POST | `/teams/decline/:token` | The invitee declines (deletes the invite, frees its seat). Competes with an accept for the invite row (accept locks team → invite in one transaction), so only one wins |
 | GET | `/notifications` | `{ invites, notices, agents: { pending, requests } }`: pending invites to my email + unread notices + AI agents waiting for me |
 | POST | `/notifications/:id/read` | Dismiss a notice (deleted) |
