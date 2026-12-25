@@ -583,10 +583,11 @@
   const EXTRA_INPUT_TYPES = ['text', 'email', 'tel', 'number'];
   const NOT_EXTRA = /otp|code|token|2fa|mfa|captcha|csrf|xsrf|nonce/i;
   // BBVA's Math.random() ids. Random letters spell anything now and then
-  // ("cvc", "pwd"): never read for words. (Only these: a "cardNumber-12345"
-  // is generated too, and its words count.)
+  // ("cvc", "pwd"): not read for words when the control has a name to go by.
+  // Without one, the id may be all there is ("_cvv2code"), and is read.
+  // (Only this shape: a "cardNumber-12345" is generated too, and counts.)
   const isBase36Id = id => /^_[a-z0-9]{8,}$/i.test(id) && /\d[a-z]/i.test(id);
-  const wordId = el => (isBase36Id(el.id) ? '' : el.id);
+  const wordId = (el, name = el.name) => (name && isBase36Id(el.id) ? '' : el.id);
   // Ids a framework made up (React's :r3:, mui-12, Math.random()'s base 36):
   // they change on every load, so they don't identify the control.
   // BBVA's components: "_" + Math.random() in base 36 (_iimft4p9kg,
@@ -680,8 +681,12 @@
   };
   // Payment data is never an extra sign-in field (a login inside a checkout).
   const PAYMENT_WORD = /card|cvv|cvc|csc|iban|expir/i;
-  const isPaymentControl = (el, label) => autocompleteOf(el).split(/\s+/).some(t => t.startsWith('cc-'))
-    || PAYMENT_WORD.test(`${el.name || ''} ${wordId(el)} ${label}`);
+  // (A slotted control may be named only by its component: BBVA's number.)
+  const isPaymentControl = (el, label) => {
+    const name = el.name || slotParent(el)?.getAttribute('name') || '';
+    return autocompleteOf(el).split(/\s+/).some(t => t.startsWith('cc-'))
+      || PAYMENT_WORD.test(`${name} ${wordId(el, name)} ${label}`);
+  };
 
   // A field that says outright it holds a password (one already shown as text
   // when the page loaded): never an extra. Only a whole label — "Clave de
