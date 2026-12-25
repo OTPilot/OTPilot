@@ -21,4 +21,9 @@ describe('OnboardingCard', () => {
     expect(html).toContain('signed in to a different account')
     expect(html.match(/@/g)).toHaveLength(1)
   })
+
+  it('says step 3 counts only what syncs', () => {
+    expect(render(1)).toContain('Only logins synced to your account tick this step.')
+    expect(render(0)).toContain('Only logins synced to your account tick this step.')
+  })
 })

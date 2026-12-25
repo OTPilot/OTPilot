@@ -1059,6 +1059,48 @@ for (const eyes of [['username'], ['password'], ['username', 'password']]) {
   });
 }
 
+// A random id now and then spells a word ("_cvc…", "_pwd…"): it says nothing
+// about the control, which is still an extra (or the masked username).
+for (const rid of ['cvc', 'pwd']) {
+  test(`random ids that happen to read "${rid}" change nothing in what is offered`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, []);
+    const site = await context.newPage();
+    await site.goto(`${SITE}/login-bbva.html?live=1&ro=200&spa=1&rid=${rid}`);
+    await expect.poll(() => isReadOnly(site, 'password')).toBe(false);
+    await docNumber(site).fill('12345678');
+    await site.fill('input[name="username"]', 'user-77');
+    await site.fill('input[name="password"]', 'clave-1');
+    await site.click('x-button');
+    const offer = offerOf(site);
+    await expect(offer).toContainText('Username: user-77');
+    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  });
+}
+
+// Without a name, such an id is all that names the control: still read.
+for (const field of ['_card1number', '_cvv2code']) {
+  test(`a payment field with no name and the id ${field} is never an extra`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await edgeSite(context, `mode=ids&field=${field}&label=Number`);
+    await site.fill('input[name="user"]', 'ana');
+    await site.fill('input[name="password"]', 'real-pw');
+    await site.fill('input[data-cust]', '4111111111111111');
+    await site.click('button');
+    await accept(offerOf(site));
+    await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
+  });
+}
+
+test('a password with no name and the id _pwd1account is not taken for the username', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await edgeSite(context, 'mode=pwid&field=_pwd1account');
+  await site.fill('input[data-pwid]', 'first-pw');
+  await site.fill('input[name="password"]', 'real-pw');
+  await site.click('button');
+  await accept(offerOf(site));
+  await expect.poll(async () => (await logins(popup)).map(l => l.username)).toEqual(['']);
+});
+
 test('the eye clicked before picking the login: each value still goes to its own field', async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [{ ...bbva, customFields: [], autoLogin: false }]);
   const site = await context.newPage();

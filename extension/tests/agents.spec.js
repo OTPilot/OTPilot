@@ -2424,3 +2424,20 @@ test('an agent that only tried says so and links to its Activity, not to how to 
   await detail.locator('[data-act=tried]').click();
   await expect(detail.locator('.ag-log')).toContainText('Didn’t start a sign-in');
 });
+
+test('an agent that only tried long ago is still told apart, past the latest 50 of all agents', async ({ context, extensionId }) => {
+  const page = await setup(context, extensionId);
+  const id = await page.evaluate(async () => {
+    const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
+    const busy = await fakeAgents.addAgent({ name: 'Codex', status: 'active' });
+    await Agents.pin(a);
+    fakeAgents.addUse(a.id, { action: 'login_attempt', detail: 'app.example · the user denied it' });
+    for (let i = 0; i < 50; i++) fakeAgents.addUse(busy.id, { detail: 'psql' });
+    return a.id;
+  });
+  await page.click('#nav-agents');
+  await openAgent(page, id);
+  const hint = page.locator('#agents-detail .ag-hint');
+  await expect(hint).toContainText('It tried');
+  await expect(hint.locator('[data-act=tried]')).toBeVisible();
+});

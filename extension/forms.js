@@ -133,7 +133,7 @@
   const readsLikeUsername = el => {
     const ac = autocompleteOf(el);
     if (ac.includes('new-password') || ac.includes('current-password')) return false;
-    const hints = `${el.name} ${el.id} ${el.getAttribute('aria-label') || ''} ${el.labels?.[0]?.textContent || ''} ${el.placeholder || ''}`;
+    const hints = `${el.name} ${wordId(el)} ${el.getAttribute('aria-label') || ''} ${el.labels?.[0]?.textContent || ''} ${el.placeholder || ''}`;
     return (ac.split(/\s+/).includes('username') || USERNAME_HINT.test(hints)) && !PASSWORD_WORD.test(hints) && !PIN_CAMEL.test(hints);
   };
   // BBVA renders both its password-type fields read-only for a moment
@@ -643,6 +643,12 @@
   // label? }) — never its value when filling: the background matches.
   const EXTRA_INPUT_TYPES = ['text', 'email', 'tel', 'number'];
   const NOT_EXTRA = /otp|code|token|2fa|mfa|captcha|csrf|xsrf|nonce/i;
+  // BBVA's Math.random() ids. Random letters spell anything now and then
+  // ("cvc", "pwd"): not read for words when the control has a name to go by.
+  // Without one, the id may be all there is ("_cvv2code"), and is read.
+  // (Only this shape: a "cardNumber-12345" is generated too, and counts.)
+  const isBase36Id = id => /^_[a-z0-9]{8,}$/i.test(id) && /\d[a-z]/i.test(id);
+  const wordId = (el, name = el.name) => (name && isBase36Id(el.id) ? '' : el.id);
   // Ids a framework made up (React's :r3:, mui-12, Math.random()'s base 36):
   // they change on every load, so they don't identify the control.
   // BBVA's components: "_" + Math.random() in base 36 (_iimft4p9kg,
@@ -651,7 +657,7 @@
   // Kept equal to background.js generatedId.
   const generatedId = id => /^:|:$|^(mui|react|radix|headlessui|ember|input|field|id)[-_:]?\d+$|[0-9a-f]{8,}|\d{4,}/i.test(id)
     || (/^[a-z0-9]{8,}$/i.test(id) && /\d.*\d/.test(id) && /[a-z]/i.test(id))
-    || (/^_[a-z0-9]{8,}$/i.test(id) && /\d[a-z]/i.test(id));
+    || isBase36Id(id);
 
   // A native control a web component shows its own way (BBVA's Lit fields):
   // in the light DOM under the component, slotted, the component carrying
@@ -736,8 +742,12 @@
   };
   // Payment data is never an extra sign-in field (a login inside a checkout).
   const PAYMENT_WORD = /card|cvv|cvc|csc|iban|expir/i;
-  const isPaymentControl = (el, label) => autocompleteOf(el).split(/\s+/).some(t => t.startsWith('cc-'))
-    || PAYMENT_WORD.test(`${el.name || ''} ${el.id || ''} ${label}`);
+  // (A slotted control may be named only by its component: BBVA's number.)
+  const isPaymentControl = (el, label) => {
+    const name = el.name || slotParent(el)?.getAttribute('name') || '';
+    return autocompleteOf(el).split(/\s+/).some(t => t.startsWith('cc-'))
+      || PAYMENT_WORD.test(`${name} ${wordId(el, name)} ${label}`);
+  };
 
   // A field that says outright it holds a password (one already shown as text
   // when the page loaded): never an extra. Only a whole label — "Clave de
