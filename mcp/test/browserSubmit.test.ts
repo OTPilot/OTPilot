@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { browserLogin, fillHooks, humanWait, submitWait } from '../src/browser.js'
+import { bodyHoldsCode, browserLogin, fillHooks, humanWait, submitWait } from '../src/browser.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
 
@@ -38,6 +38,7 @@ const rejected = (send: string) => `${codeForm()}${onSix(send)}`
 const post = (body: string, query = '') => `fetch('/sent/own${query}', { method: 'POST', body: ${body} })`
 // The site's own statistics, sent on the last digit and answered at once. A made-up token.
 const stats = (body: string) => `${codeForm()}${onSix(`fetch('/sent/stats', { method: 'POST', body: ${body} })`)}`
+const SLASHED = 'abcd/EFGHijkl/mnop/QRSTuvwxyz/abcd'
 const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vLXZpc2l0b3IiLCJzY29wZSI6InN0YXRzIn0.Zm9yLXRlc3RzLW9ubHktbm90LWEtc2VjcmV0'
 // Another site's address for this same server.
 const ELSEWHERE = `'http://localhost:' + location.port + '/sent/telemetry'`
@@ -91,6 +92,15 @@ const PAGES: Record<string, string> = {
   'own-binary': rejected(post("new Uint8Array([0, 159, 146, 150, 7, 1, 255, 3])", '?slow')),
   'own-cipher': rejected(post("JSON.stringify({ payload: 'q7Rk2mZp9XvL4tBn8cJdY1sWf6hGaE3u' })", '?slow')),
   'own-empty': rejected("fetch('/sent/own?slow', { method: 'POST' })"),
+  // Standard base64 (with `/`), with no digit in it: encrypted, for all OTPilot can tell.
+  'own-slash': rejected(post("JSON.stringify({ p: '" + SLASHED + "' })", '?slow')),
+  'own-get-cipher': rejected(`fetch('/sent/own?slow&p=${encodeURIComponent(SLASHED)}')`),
+  'own-get-digits': rejected("fetch('/sent/own?slow&' + new URLSearchParams([...code.value].map((d, i) => ['d' + i, d])))"),
+  'stats-get': `${codeForm()}${onSix(`fetch('/sent/stats?token=${JWT}')`)}`,
+  // Busy past the moment after typing, and a request with a token sent meanwhile.
+  'stats-late-get': `${codeForm()}${onSix(`document.forms[0].setAttribute('aria-busy', 'true'); setTimeout(() => fetch('/sent/stats?slow&token=${JWT}'), 2800); setTimeout(() => document.forms[0].removeAttribute('aria-busy'), 3200)`)}`,
+  // The page polls the same address all along (each answer slow: one is always waiting).
+  'code-shortpoll': `${codeForm()}<script>const poll = () => fetch('/slow-telemetry?n=' + Date.now()); poll(); setInterval(poll, 1000)</script>`,
   'stats-token': stats(`JSON.stringify({ event: 'typed', token: '${JWT}' })`),
   'stats-numbers': stats("JSON.stringify({ samples: Array.from({ length: 400 }, (_, i) => 1234567890 + i * 98765) })"),
   'stats-binary': stats("new Uint8Array([0, 159, 146, 150])"),
@@ -104,7 +114,8 @@ const PAGES: Record<string, string> = {
     <script>const pw = document.forms[0].pw; pw.addEventListener('focus', () => { document.forms[0].action = '/register'; new Image().src = '/sent/flipped' }); pw.addEventListener('input', () => { if (pw.value) new Image().src = '/sent/long-typed' })</script>`,
   // The code step, the code the site emailed, and one that asks to check the inbox and then moves on by itself.
   'race-totp': `<h1>Two-factor authentication</h1>${codeForm()}`,
-  'race-emailed': `<h1>Check your email</h1><p>We sent a code to ana@acme.io.</p><form method="post" action="/sent/emailed"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>`,
+  'race-emailed': `<h1>Check your email</h1><p>We sent a code to ana@acme.io.</p><form method="post" action="/sent/emailed"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>
+    <script>document.querySelector('input').addEventListener('input', () => { new Image().src = '/sent/emailed-typed' })</script>`,
   'boxes-deep': boxes(),
   // Another field between the boxes: not one code widget, so nothing past the first box.
   'boxes-apart': boxes('<input type="text" name="nickname">'),
@@ -194,7 +205,7 @@ describe.skipIf(!browserOk)('a sign-in is sent once', () => {
 })
 
 describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
-  it.each(['code-longpoll', 'code-telemetry', 'code-disabled-while', 'code-busy-elsewhere', 'code-busy-while', 'code-enter-busy-while', 'code-elsewhere', 'code-other-disabled'])('sent despite what else the page does: %s', async page => {
+  it.each(['code-longpoll', 'code-telemetry', 'code-disabled-while', 'code-busy-elsewhere', 'code-busy-while', 'code-enter-busy-while', 'code-elsewhere', 'code-other-disabled', 'code-shortpoll'])('sent despite what else the page does: %s', async page => {
     expect((await code(page)).status).toBe('signed_in')
     expect(await sends('code')).toHaveLength(1)
   })
@@ -210,14 +221,14 @@ describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
     expect(await sends('code')).toHaveLength(0)
   })
 
-  it.each(['own-boxes', 'own-json', 'own-dashes', 'own-multipart', 'own-binary', 'own-cipher', 'own-empty', 'own-after-check', 'own-after-busy'])('never sends again what the page may have sent: %s', async page => {
+  it.each(['own-boxes', 'own-json', 'own-dashes', 'own-multipart', 'own-binary', 'own-cipher', 'own-empty', 'own-after-check', 'own-after-busy', 'own-slash', 'own-get-cipher', 'own-get-digits'])('never sends again what the page may have sent: %s', async page => {
     expect(await code(page)).toMatchObject({ status: 'needs_user' })
     expect(await sends('typed')).not.toHaveLength(0)
     expect(await sends('own')).toHaveLength(1)
     expect(await sends('code')).toHaveLength(0)
   })
 
-  it.each(['stats-token', 'stats-numbers', 'stats-binary'])('the site\'s own answered statistics don\'t keep the code back: %s', async page => {
+  it.each(['stats-token', 'stats-numbers', 'stats-binary', 'stats-get', 'stats-late-get'])('the site\'s own answered statistics don\'t keep the code back: %s', async page => {
     expect((await code(page)).status).toBe('signed_in')
     expect(await sends('stats')).toHaveLength(1)
     expect(await sends('code')).toHaveLength(1)
@@ -260,7 +271,7 @@ describe.skipIf(!browserOk)('a field that changes while it is being identified',
     }
     return () => done
   }
-  afterEach(() => { delete fillHooks.beforeIdentify })
+  afterEach(() => { delete fillHooks.beforeIdentify; delete fillHooks.beforeRead; delete fillHooks.beforeCode })
 
   it('is looked at again, and the code goes in once', async () => {
     const seen = change(false, '')
@@ -279,10 +290,72 @@ describe.skipIf(!browserOk)('a field that changes while it is being identified',
     expect(await sends('code')).toHaveLength(0)
   })
 
+  // The page leaves for an emailed code while OTPilot reads what it asks, or right before it types.
+  const leave = (hook: 'beforeRead' | 'beforeCode', fail: boolean) => {
+    let done = 0
+    fillHooks[hook] = async page => {
+      if (!page.url().endsWith('/race-totp') || done++) return
+      await page.goto(`${base}race-emailed`)
+      if (fail) throw new Error('Execution context was destroyed')
+    }
+    return () => done
+  }
+
+  it.each([['beforeRead', true], ['beforeCode', false]] as const)('keeps the 2FA code out of the emailed code\'s field: the page left %s', async (hook, fail) => {
+    const seen = leave(hook, fail)
+    expect(await code('race-totp')).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(seen()).toBeGreaterThan(0)
+    expect(await sends('emailed-typed')).toHaveLength(0)
+    expect(await sends('emailed')).toHaveLength(0)
+  })
+
+  it('stops when the sign-in is cancelled while the page is looked at again', async () => {
+    const cancel = new AbortController()
+    let seen = 0
+    fillHooks.beforeIdentify = async page => {
+      if (!page.url().endsWith('/race-totp')) return
+      await page.evaluate(() => document.forms[0].remove())
+      if (!seen++) setTimeout(() => cancel.abort(), 1500)
+    }
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}pass?to=race-totp`, show: false, signal: cancel.signal })
+    expect(r).toMatchObject({ status: 'needs_user', cancelled: true })
+    expect(seen).toBeGreaterThan(0)
+    expect(await sends('code')).toHaveLength(0)
+  })
+
   it('is an error only when it still can\'t be identified', async () => {
     const seen = change(true, '')
     await expect(code('race-totp')).rejects.toThrow('changed before OTPilot could identify it')
     expect(seen()).toBeGreaterThan(2)
     expect(await sends('code')).toHaveLength(0)
+  })
+})
+
+describe('what a request body says about the code', () => {
+  const jwt = JWT
+  const multipart = [4, 8, 2, 9, 1, 3].map((d, i) => `--b\r\nContent-Disposition: form-data; name="d${i}"\r\n\r\n${d}\r\n`).join('') + '--b--\r\n'
+  it.each([
+    ['the code as it is', 'code=482913', 'sent'],
+    ['apart', 'otp=482-913', 'sent'],
+    ['one per field', 'd0=4&d1=8&d2=2&d3=9&d4=1&d5=3', 'sent'],
+    ['one per JSON key', '{"digit1":"4","digit2":"8","digit3":"2","digit4":"9","digit5":"1","digit6":"3"}', 'sent'],
+    ['a list', '{"d":["4","8","2","9","1","3"]}', 'sent'],
+    ['multipart', multipart, 'sent'],
+    ['standard base64, no digit', '{"p":"abcd/EFGHijkl/mnop/QRSTuvwxyz/abcd"}', 'maybe'],
+    ['the same, its slashes escaped', '{"p":"abcd\\/EFGHijkl\\/mnop\\/QRSTuvwxyz\\/abcd"}', 'maybe'],
+    ['the same in a form field', 'p=abcd%2FEFGHijkl%2Fmnop%2FQRSTuvwxyz%2Fabcd', 'maybe'],
+    ['a token', `{"token":"${jwt}"}`, 'maybe'],
+    ['hex', `{"h":"${'ab0f'.repeat(10)}"}`, 'maybe'],
+    ['the digits in order among numbers', '{"a":14,"b":88,"c":2,"d":9,"e":1,"f":3}', 'maybe'],
+    ['plain words', '{"event":"typed"}', 'no'],
+    ['a UUID and a time', '{"id":"123e4567-e89b-12d3-a456-426614174000","ok":true}', 'no'],
+    ['other digits', 'page=7&n=100', 'no'],
+  ] as const)('%s', (_name, body, want) => {
+    expect(bodyHoldsCode(Buffer.from(body), '482913')).toBe(want)
+  })
+
+  it('can\'t rule out what there is no reading', () => {
+    expect(bodyHoldsCode(null, '482913')).toBe('maybe')
+    expect(bodyHoldsCode(Buffer.from([0, 159, 146, 150]), '482913')).toBe('maybe')
   })
 })

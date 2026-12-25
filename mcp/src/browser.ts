@@ -395,9 +395,9 @@ async function moveOn(page: Page, field: Locator, next: string | null, ms = subm
  * pasted value. One box per digit gets each digit in its own box, whether or
  * not the page moves the focus; Enter only goes in if nothing happened.
  */
-async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard, sites: string[]) {
+async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard, sites: string[], asked: ReadonlySet<string>) {
   const before = navigations()
-  const own = watchCode(page, code, [page.url(), ...sites])
+  const own = watchCode(page, code, [page.url(), ...sites], asked)
   try {
   // The boxes from this one on, in page order, only the ones showing (the
   // same list the digits go into).
@@ -411,7 +411,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   // another site or role stops it (RoleChanged); the same page drawing the
   // field again has it found again, a bounded number of times.
   const retry = async (h: ElementHandle, e: unknown) => {
-    if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged) throw e
+    if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged || e instanceof FieldUnread) throw e
     g.keep()
     if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
     debug('the code field was drawn again: looking for it again')
@@ -545,7 +545,8 @@ export function bodyHoldsCode(body: Buffer | null, code: string): 'sent' | 'mayb
   if (body.length <= SMALL_BODY && bodyValues(raw).filter(v => /^\d$/.test(v)).join('').includes(code)) return 'sent'
   const blobs = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ')
   if (/[0-9a-f]{32,}/i.test(blobs)) return 'maybe'
-  if ((blobs.match(/[A-Za-z0-9+_-]{22,}/g) || []).some(t => /[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t))) return 'maybe'
+  // Standard base64 has `/` (JSON may escape it), and need not have a digit.
+  if ((blobs.replace(/\\\//g, '/').match(/[A-Za-z0-9+/_-]{22,}/g) || []).some(t => /[a-z]/.test(t) && /[A-Z]/.test(t))) return 'maybe'
   let next = 0
   for (const c of text) if (c === code[next]) next++
   return next === code.length ? 'maybe' : 'no'
@@ -553,6 +554,8 @@ export function bodyHoldsCode(body: Buffer | null, code: string): 'sent' | 'mayb
 
 /** The code on its own, not part of a longer number, its digits together or apart ("123-456"). */
 const apart = (code: string) => new RegExp(`(?<!\\d)${code.split('').join('[-\\s._]?')}(?!\\d)`)
+
+const noQuery = (url: string) => url.split(/[?#]/)[0]
 
 /**
  * The page's requests while a code goes in. `sent` once the page may have sent
@@ -566,8 +569,10 @@ const apart = (code: string) => new RegExp(`(?<!\\d)${code.split('').join('[-\\s
  * from the last digit on is unanswered. What was already under way (a long
  * poll, telemetry) doesn't count.
  */
-function watchCode(page: Page, code: string, sites: string[]) {
+function watchCode(page: Page, code: string, sites: string[], asked: ReadonlySet<string>) {
   let last = false, marked = false, sent = false
+  // What the page was already asking for by GET: asking again (a poll) isn't work on the code.
+  let polled = new Set<string>()
   const open = new Set<import('playwright-core').Request>()
   const unsure = new Set<import('playwright-core').Request>()
   const whole = new RegExp(`(?<!\\d)${code}(?!\\d)`)
@@ -576,10 +581,17 @@ function watchCode(page: Page, code: string, sites: string[]) {
     const data = `${r.url()} ${r.postData() ?? ''}`
     if (whole.test(data) || data.includes(base64)) sent = true
     if (!last) return
-    if (['fetch', 'xhr'].includes(r.resourceType())) open.add(r)
+    if (['fetch', 'xhr'].includes(r.resourceType()) && !(r.method() === 'GET' && polled.has(noQuery(r.url())))) open.add(r)
     if (!sites.some(site => sameSite(site, r.url()))) return
     if (['GET', 'HEAD', 'OPTIONS'].includes(r.method())) {
-      if (apart(code).test(new URL(r.url()).search.replace(/%20|\+/g, ' '))) sent = true
+      const { search } = new URL(r.url())
+      if (apart(code).test(search.replace(/%20|\+/g, ' '))) sent = true
+      // A script's query says as much as a body does (d0=1&d1=2, an encrypted value). One that can't be
+      // ruled out counts only when it's waiting at mark(): a later poll with a token holds nothing back.
+      if (search.length < 2 || r.method() === 'OPTIONS' || !['fetch', 'xhr'].includes(r.resourceType())) return
+      const holds = bodyHoldsCode(Buffer.from(search.slice(1)), code)
+      if (holds === 'sent') sent = true
+      else if (holds === 'maybe' && !marked) unsure.add(r)
       return
     }
     const holds = bodyHoldsCode(r.postDataBuffer(), code)
@@ -589,7 +601,7 @@ function watchCode(page: Page, code: string, sites: string[]) {
   const done = (r: import('playwright-core').Request) => { open.delete(r); unsure.delete(r) }
   page.on('request', request).on('requestfinished', done).on('requestfailed', done)
   return {
-    lastDigit: () => { last = true },
+    lastDigit: () => { if (!last) polled = new Set(asked); last = true },
     mark: () => { marked = true; if (unsure.size) sent = true },
     sent: () => sent,
     pending: () => open.size > 0,
@@ -908,6 +920,8 @@ async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanS
 class FieldUnread extends SignInRefused {
   constructor() { super('site_error', 'The sign-in field changed before OTPilot could identify it. Check the site yourself.') }
 }
+/** An unread field where nothing is filled next: nothing seen. */
+const unread = (e: unknown) => { if (e instanceof FieldUnread) return undefined; throw e }
 /**
  * Runs `look` again, from reading the page anew, when the field it was reading
  * changed under it (twice at most): nothing is filled or sent from what was read
@@ -931,7 +945,7 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
   if (maskedDelivery) return maskedDelivery
   const delivery = field && await fieldDelivery(field)
   if (delivery) return delivery
-  return page.evaluate(({ sent, provider, signInForm, hasCodeField }) => {
+  return Promise.resolve(fillHooks.beforeRead?.(page)).then(() => page.evaluate(({ sent, provider, signInForm, hasCodeField }) => {
     const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
     const headings = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')]
       .filter(shown).map(h => h.innerText.slice(0, 200)).slice(0, 12).join('\n')
@@ -960,7 +974,10 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
     if (provider && !signInForm && /(?:permission|consent|authorize|access to your)/i.test(headings)
       && controls.some(label => /^(allow|authorize(?: .{1,40})?|accept|grant access|continue)$/i.test(label))) return 'oauth_consent'
     return undefined
-  }, { sent: CODE_SENT.source, provider, signInForm, hasCodeField: !!field }).catch(() => undefined)
+  }, { sent: CODE_SENT.source, provider, signInForm, hasCodeField: !!field })).catch(() => {
+    // Gone while it was read (a navigation): not "nothing to do here", the next page may ask for another code.
+    throw new FieldUnread()
+  })
 }
 
 /** An actual authenticator input, not a generic OTP field or an alternative link. */
@@ -1114,7 +1131,7 @@ export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
 
 /** Test seam: runs after a field's page was checked and before it is filled (never set outside tests). */
-export const fillHooks: { beforeIdentify?: (page: Page) => Promise<void>; beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
+export const fillHooks: { beforeRead?: (page: Page) => Promise<void>; beforeCode?: (page: Page) => Promise<void>; beforeIdentify?: (page: Page) => Promise<void>; beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
 
 /** How many times a page may come back, and how many pages may go by, before it is a redirect loop. */
 export const loopLimits = { sameUrl: 4, pages: 40 }
@@ -1188,6 +1205,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   // The page's own requests (fetch / XHR) still waiting: a sign-in answered
   // by an API, not a navigation, is under way while one is.
   const calls = new Set<import('playwright-core').Request>()
+  // The addresses (without query) the page has asked for by GET from a script.
+  const asked = new Set<string>()
   // The last submit gave up while the site was still working on it.
   const wait: { slow?: boolean } = {}
   let looping = false
@@ -1208,7 +1227,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   }
   const submitted = async (page: Page, field: Locator, next: string | null) => {
     const sub = { pending: () => calls.size, out: wait, interrupt: async () => !!accountAt(page.url())
-      && (!!(await manualStep(page)) || !!(await siteSays(page)) || await unsolvedCheck(page)) }
+      // Unread here is the page leaving: moveOn sees that itself.
+      && (!!(await manualStep(page).catch(unread)) || !!(await siteSays(page)) || await unsolvedCheck(page)) }
     const moved = await moveOn(page, field, next, submitWait.ms, sub)
     await settled(page)
     return moved
@@ -1494,6 +1514,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     })
     const nav = (r: import('playwright-core').Request) => r.isNavigationRequest() && r.frame() === page.mainFrame()
     const call = (r: import('playwright-core').Request) => ['fetch', 'xhr'].includes(r.resourceType())
+    page.on('request', r => { if (call(r) && r.method() === 'GET') asked.add(noQuery(r.url())) })
     // A main-document HTTP redirect from a covered URL, not a link, frame or tool argument.
     let landing: { url: string; from: string } | undefined
     page.on('response', response => {
@@ -1654,7 +1675,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // field shows a moment later): wait for a field before reading it.
         const until = Date.now() + 15_000
         while (Date.now() < until && ssoCovers(pg.url()) && !(await firstVisible(pg, `${USER}, ${PASSWORD}`))
-          && !(await challenge(pg)) && !(await manualStep(pg))) await pg.waitForTimeout(300)
+          && !(await challenge(pg)) && !(await manualStep(pg).catch(unread))) await pg.waitForTimeout(300)
         return true
       }
       return false
@@ -1695,6 +1716,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       debug(`drive: ${acct === item ? 'site' : 'provider'} at ${debugPage(page.url())}`)
       // This step's page: its origin and role, checked again before each fill.
       const guard = guardFor(page, acct)
+      // The document read below: a 2FA code goes into that one only.
+      const read = await page.evaluateHandle(() => document).catch(() => null)
+      const sameDocument: FillGuard = { ...guard, bind: async field => {
+        const h = await guard.bind(field)
+        if (!read || !(await h.evaluate((el, d) => el.ownerDocument === d, read).catch(() => false))) throw new FieldUnread()
+        return h
+      } }
       const maskedOtp = await firstVisible(page, MASKED_OTP)
       if (maskedOtp) {
         const human = await humanStep(page, ssoCovers(page.url()), false, maskedOtp)
@@ -1987,7 +2015,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         sent.push(code)
         noteSecrets(code)
         await markSent(page, await otp.elementHandle({ timeout: 2000 }).catch(() => null))
-        await typeCode(page, otp, code, () => navsStarted, guard, acct.urls)
+        await fillHooks.beforeCode?.(page)
+        await typeCode(page, otp, code, () => navsStarted, sameDocument, acct.urls, asked)
         resetLoop()
         filledSomething = true
         recordSubmission(steps, 'otp')
@@ -2144,7 +2173,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const url = page.url()
       if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) ||
           (prompt.hadSignOut && new URL(prompt.url).origin === new URL(url).origin)) return false
-      return await showsSignOut(page) && !(await manualStep(page))
+      return await showsSignOut(page) && !(await manualStep(page).catch(() => true))
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
         && !(await siteSays(page)) && page.url() === url
     }
