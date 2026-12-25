@@ -24,14 +24,23 @@ const holds = (name: string, extra = '') => `${form('/never', '<button type="but
   <script>b.addEventListener('click', () => { fetch('/sent/${name}', { method: 'POST' }).then(() => { showApp() }); ${extra} ${block} })</script>`
 const moving = '<style>@keyframes m { from { margin-left: 0 } to { margin-left: 200px } } #b { animation: m .2s linear infinite alternate }</style>'
 
-const codeForm = (button = '<button>Verify</button>', attrs = '') =>
-  `<h1>Two-factor authentication</h1><form method="post" action="/code" ${attrs}><input name="code" id="code" autocomplete="one-time-code">${button}</form>`
 const onSix = (js: string) => `<script>code.addEventListener('input', () => { if (code.value.length !== 6) return; ${js} })</script>`
+const codeForm = (button = '<button>Verify</button>', attrs = '') =>
+  `<h1>Two-factor authentication</h1><form method="post" action="/code" ${attrs}><input name="code" id="code" autocomplete="one-time-code">${button}</form>${onSix("new Image().src = '/sent/typed'")}`
 // The page sends the code itself on the sixth digit, and shows the app a while after the answer.
 const sendsItself = (body: string, url = `'/sent/code'`) => onSix(`fetch(${url}, { method: 'POST', body: ${body} }).then(r => r.text()).then(() => setTimeout(() => { showApp() }, 3500))`)
 
+const six = `<h1>Two-factor authentication</h1><form method="post" action="/code">${[0, 1, 2, 3, 4, 5].map(i => `<input maxlength="1" inputmode="numeric" name="d${i}"${i === 0 ? ' autocomplete="one-time-code"' : ''}>`).join('')}<button>Verify</button></form>
+  <script>const all = [...document.querySelectorAll('[maxlength="1"]')]; all.forEach((b, i) => b.addEventListener('input', () => { all[i + 1]?.focus()
+    if (all.map(x => x.value).join('').length !== 6) return; new Image().src = '/sent/typed'
+    fetch('/sent/own?slow', { method: 'POST', body: new URLSearchParams(all.map(x => [x.name, x.value])) }) }))</script>`
+const rejected = (send: string) => `${codeForm()}${onSix(send)}`
+const post = (body: string) => `fetch('/sent/own', { method: 'POST', body: ${body} })`
+// Another site's address for this same server.
+const ELSEWHERE = `'http://localhost:' + location.port + '/sent/telemetry'`
+
 const digit = (i: number) => `<div><div><div><div><input maxlength="1" inputmode="numeric" name="d${i}"${i === 0 ? ' autocomplete="one-time-code"' : ''}></div></div></div></div>`
-const boxes = (between = '') => `<h1>Two-factor authentication</h1><div id="w">${[0, 1, 2, 3, 4, 5].map(i => (i === 1 ? between : '') + digit(i)).join('')}</div>
+const boxes = (between = '') => `<h1>Two-factor authentication</h1><div id="w" oninput="if (event.target.name === 'd0') new Image().src = '/sent/first-box'">${[0, 1, 2, 3, 4, 5].map(i => (i === 1 ? between : '') + digit(i)).join('')}</div>
   <script>const all = [...document.querySelectorAll('[maxlength="1"]')]; all.forEach((b, i) => b.addEventListener('input', () => { all[i + 1]?.focus()
     const v = all.map(x => x.value).join(''); if (v.length === 6) fetch('/sent/boxes', { method: 'POST', body: v }).then(() => { showApp() }) }))</script>`
 
@@ -46,7 +55,8 @@ const shadow = `<div id="host"></div><script>const root = host.attachShadow({ mo
 // The same with the sign-up image submit and the "Sign in" button inside a shadow root.
 const shadowImage = `<div id="host"></div><script>const root = host.attachShadow({ mode: 'open' })
   root.innerHTML = '<form method="post" action="/sent/shadow-image"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><input type="image" alt="" formaction="/register" style="width:24px;height:24px"><button>Sign in</button></form>'
-  root.addEventListener('input', () => fetch('/sent/shadow-typed', { method: 'POST' }))</script>`
+  root.addEventListener('input', () => fetch('/sent/shadow-typed', { method: 'POST' }))
+  new Image().src = '/sent/shadow-shown'</script>`
 
 const PAGES: Record<string, string> = {
   home: HOME,
@@ -71,6 +81,21 @@ const PAGES: Record<string, string> = {
   // No button: sent by Enter.
   'code-enter-busy': `${codeForm('', 'aria-busy="true"')}`,
   'code-enter-busy-while': `${codeForm('')}${onSix("document.forms[0].setAttribute('aria-busy', 'true'); setTimeout(() => document.forms[0].removeAttribute('aria-busy'), 3500)")}`,
+  'own-boxes': six,
+  'own-json': rejected(post("JSON.stringify(Object.fromEntries([...code.value].map((d, i) => ['digit' + (i + 1), d])))")),
+  'own-dashes': rejected(post("'otp=' + code.value.slice(0, 3) + '-' + code.value.slice(3)")),
+  'own-binary': rejected(post("new Uint8Array([0, 159, 146, 150, 7, 1, 255, 3])")),
+  'own-cipher': rejected(post("JSON.stringify({ payload: 'q7Rk2mZp9XvL4tBn8cJdY1sWf6hGaE3u' })")),
+  'own-blob': rejected(`navigator.sendBeacon('/sent/own', new Blob([new Uint8Array([1, 2, 3])]))`),
+  'own-empty': rejected("fetch('/sent/own', { method: 'POST' })"),
+  // Checked first (slowly, by GET), then sent a moment after the answer.
+  'own-after-check': rejected(`fetch('/slow-telemetry').then(() => setTimeout(() => ${post("new Uint8Array([0, 159, 146, 150])")}, 600))`),
+  'own-after-busy': rejected(`document.forms[0].setAttribute('aria-busy', 'true'); setTimeout(() => { document.forms[0].removeAttribute('aria-busy'); setTimeout(() => ${post("new Uint8Array([0, 159, 146, 150])")}, 600) }, 3000)`),
+  'code-elsewhere': `${codeForm()}<script>fetch('/hang')</script>${onSix(`fetch(${ELSEWHERE}, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ keys: [...code.value], at: 1712345678901 }) })`)}`,
+  'code-other-disabled': codeForm('<button type="button" disabled>Trust this device</button><button>Verify</button>'),
+  // More than is typed key by key: emptying the field turns the form into a sign-up.
+  'long-flip': `${form('/sent/long', '<button>Sign in</button>')}
+    <script>const pw = document.forms[0].pw; pw.addEventListener('focus', () => { document.forms[0].action = '/register'; new Image().src = '/sent/flipped' }); pw.addEventListener('input', () => { if (pw.value) new Image().src = '/sent/long-typed' })</script>`,
   'boxes-deep': boxes(),
   // Another field between the boxes: not one code widget, so nothing past the first box.
   'boxes-apart': boxes('<input type="text" name="nickname">'),
@@ -137,20 +162,30 @@ describe.skipIf(!browserOk)('a sign-in is sent once', () => {
     expect(await sends('moving-disabled')).toHaveLength(0)
   })
 
+  it('writes nothing more once a long password\'s form turns into a sign-up', async () => {
+    const item = loginItem({ urls: ['127.0.0.1'], totp: null })
+    item.fields[1].value = 'x'.repeat(200)
+    expect(await browserLogin(item, { url: `${base}long-flip`, show: false })).toMatchObject({ status: 'needs_user', why: 'site_error', note: expect.stringMatching(/form changed/) })
+    expect(await sends('flipped')).not.toHaveLength(0)
+    expect(await sends('long-typed')).toHaveLength(0)
+    expect(await sends('long')).toHaveLength(0)
+  })
+
   it('clicks a button in a shadow root for real', async () => {
     expect((await signIn('shadow')).status).toBe('signed_in')
     expect(await sends('shadow')).toEqual(['true'])
   })
 
   it('sees a sign-up image submit inside a shadow root', async () => {
-    await signIn('shadow-image').catch(() => null)
+    expect(await signIn('shadow-image')).toMatchObject({ status: 'needs_user', why: 'no_form' })
+    expect(await sends('shadow-shown')).not.toHaveLength(0)
     expect(await sends('shadow-typed')).toHaveLength(0)
     expect(await sends('shadow-image')).toHaveLength(0)
   })
 })
 
 describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
-  it.each(['code-longpoll', 'code-telemetry', 'code-disabled-while', 'code-busy-elsewhere', 'code-busy-while', 'code-enter-busy-while'])('sent despite what else the page does: %s', async page => {
+  it.each(['code-longpoll', 'code-telemetry', 'code-disabled-while', 'code-busy-elsewhere', 'code-busy-while', 'code-enter-busy-while', 'code-elsewhere', 'code-other-disabled'])('sent despite what else the page does: %s', async page => {
     expect((await code(page)).status).toBe('signed_in')
     expect(await sends('code')).toHaveLength(1)
   })
@@ -161,7 +196,15 @@ describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
   })
 
   it.each(['code-newpoll', 'code-disabled', 'code-enter-busy'])('gives up without sending while the page stays busy: %s', async page => {
-    await code(page)
+    expect(await code(page)).toMatchObject({ status: 'needs_user', why: 'no_answer' })
+    expect(await sends('typed')).not.toHaveLength(0)
+    expect(await sends('code')).toHaveLength(0)
+  })
+
+  it.each(['own-boxes', 'own-json', 'own-dashes', 'own-binary', 'own-cipher', 'own-blob', 'own-empty', 'own-after-check', 'own-after-busy'])('never sends again what the page may have sent: %s', async page => {
+    expect(await code(page)).toMatchObject({ status: 'needs_user' })
+    expect(await sends('typed')).not.toHaveLength(0)
+    expect(await sends('own')).toHaveLength(1)
     expect(await sends('code')).toHaveLength(0)
   })
 
@@ -171,7 +214,8 @@ describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
   })
 
   it('stays out of boxes that are not one widget', async () => {
-    await code('boxes-apart').catch(() => null)
+    expect(await code('boxes-apart')).toMatchObject({ status: 'needs_user', why: 'site_error', note: expect.stringMatching(/form changed/) })
+    expect(await sends('first-box')).not.toHaveLength(0)
     expect(await sends('boxes')).toHaveLength(0)
   })
 
