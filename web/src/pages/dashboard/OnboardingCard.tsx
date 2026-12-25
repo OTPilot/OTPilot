@@ -27,7 +27,7 @@ export default function OnboardingCard({ email, steps, onHide }: {
             ? 'OTPilot is signed in to a different account. Sign out there, then sign in with this email.'
             : 'Click the OTPilot icon next to the address bar.'} />
         <Step n={3} title="Save your first login" done={steps.saved} active={steps.next === 3}
-          text="Import from your current password manager, or just sign in to a site." />
+          text="Import from your current password manager, or just sign in to a site. Only logins synced to your account tick this step." />
       </ol>
     </section>
   )

@@ -21,6 +21,7 @@
 
 - **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login (accounts created in the last 30 days, or without any device yet). The stat tiles wait until then. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
 - **Accepting a team invitation** without OTPilot signed in to that account now says what's left (install it, sign in, or sign out of the other account) instead of jumping to the team page, and notices when you come back with it done. On a phone it points to otpilot.app/dashboard.
+- **Dashboard on a phone**: the menu no longer runs off the screen. The getting-started card says step 3 counts only logins synced to your account.
 - **Saved items**: the Overview tile that read "Accounts" counts every item saved in the cloud (it showed 0 for logins without a 2FA code).
 
 ### API
