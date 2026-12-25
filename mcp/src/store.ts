@@ -3,10 +3,10 @@
 // there's no keychain (a bare Linux box), a 0600 file in ~/.config/otpilot.
 // One profile per agent identity: Claude Code and Codex on the same machine
 // are two agents, each approved on its own (profiles.ts picks which).
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { connectProfile, type Saved } from './profiles.js'
+import { chooseProfile, connectProfile, missingMessage, unreadableMessage, type Saved } from './profiles.js'
 
 export type Credentials = {
   apiUrl: string
@@ -27,8 +27,6 @@ const fileOf = (profile: string) => join(storeConfig.dir, `mcp-${profile}.json`)
 // shared list rewritten by two processes; created exclusively, it's also how
 // a connect claims a profile (claim()).
 const markerOf = (profile: string) => join(storeConfig.dir, `profile-${profile}`)
-// A claim whose connect never saved (it died): free again after this long.
-const CLAIM_STALE_MS = 10 * 60_000
 // Profiles 0.3.1 and earlier may have saved in the keychain before the index
 // existed: connect --name made them from the agent's name.
 const LIKELY = ['default', 'claude-code', 'codex', 'cursor', 'pi', 'vps', 'ai-agent', 'claude', 'gemini', 'opencode', 'my-agent']
@@ -67,10 +65,6 @@ function markers(): Saved[] {
   }
 }
 
-function claimAge(profile: string) {
-  try { return Date.now() - statSync(markerOf(profile)).mtimeMs } catch { return Infinity }
-}
-
 export async function load(profile: string): Promise<Credentials | null> {
   const e = await entry(profile)
   try {
@@ -106,18 +100,39 @@ export async function saved(): Promise<Saved[]> {
   return out
 }
 
-/** Profiles claimed by a connect still waiting to save (none saved there yet). */
-export async function pending(): Promise<Saved[]> {
+/**
+ * Profiles with a marker and no credentials that can be read: the keychain
+ * holding them can't be read now (locked), or a connect never saved them. It
+ * can't tell which, so such a profile stays its agent's.
+ */
+export async function unreadable(): Promise<Saved[]> {
   const out: Saved[] = []
-  for (const m of markers()) if (claimAge(m.profile) < CLAIM_STALE_MS && !(await loadOrNull(m.profile))) out.push(m)
-  return out
+  for (const m of markers()) if (!(await loadOrNull(m.profile))) out.push(m)
+  return out.sort((a, b) => a.profile.localeCompare(b.profile))
+}
+
+/**
+ * The credentials for the profile asked for, or the one fitting it
+ * (profiles.ts); else why not. Unreadable agents count when choosing, so
+ * another agent is never used in place of one.
+ */
+export async function resolveAgent(asked: string): Promise<{ profile: string; creds: Credentials } | { creds: null; message: string }> {
+  const exact = await loadOrNull(asked)
+  if (exact) return { profile: asked, creds: exact }
+  const locked = await unreadable()
+  const known = [...await saved(), ...locked]
+  const profile = chooseProfile(asked, known)
+  const hit = locked.find(u => u.profile === profile)
+  if (hit) return { creds: null, message: unreadableMessage(hit) }
+  const creds = profile ? await load(profile) : null
+  return profile && creds ? { profile, creds } : { creds: null, message: missingMessage(asked, known) }
 }
 
 /**
  * Takes `profile` for the agent `name`, atomically across processes: false
- * when another agent has it (saved there, or claimed by a connect finishing at
- * the same moment), so the caller picks again with it in the list. The same
- * agent (same name) may take its own profile again.
+ * when another agent has it (saved there, or its marker says so, readable or
+ * not), so the caller picks again with it in the list. The same agent (same
+ * name) may take its own profile again.
  */
 export async function claim(profile: string, name: string): Promise<boolean> {
   ensureDir()
@@ -130,14 +145,9 @@ export async function claim(profile: string, name: string): Promise<boolean> {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
-  let holder: string | null = null
-  try { holder = readFileSync(markerOf(profile), 'utf8') } catch { /* just removed: try again */ }
-  if (holder === name) return true
-  const saved = await loadOrNull(profile)
-  if (saved) return saved.name === name
-  if (holder !== null && claimAge(profile) < CLAIM_STALE_MS) return false
-  rmSync(markerOf(profile), { force: true }) // a connect that died, or a removed profile
-  return claim(profile, name)
+  let holder: string
+  try { holder = readFileSync(markerOf(profile), 'utf8') } catch { return claim(profile, name) } // just removed
+  return holder === name || (await loadOrNull(profile))?.name === name
 }
 
 /** Returns where they were saved. */
@@ -175,7 +185,7 @@ export async function remove(profile: string): Promise<void> {
  */
 export async function pickProfile(name: string): Promise<string> {
   for (;;) {
-    const profile = connectProfile(name, [...await saved(), ...await pending()])
+    const profile = connectProfile(name, [...await saved(), ...await unreadable()])
     if (await claim(profile, name)) return profile
   }
 }

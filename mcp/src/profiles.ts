@@ -78,6 +78,11 @@ export function missingMessage(profile: string, saved: Saved[]) {
   return `No agent connected here as profile ${profile}. Agents connected here: ${list}. Add --profile <one of them> to the command (or to your agent's server configuration), or connect this one: npx -y @otpilot/mcp@latest connect${again}`
 }
 
+/** A way out of a profile whose credentials can't be read: the cause isn't known. */
+export function unreadableMessage({ profile, name }: Saved) {
+  return `"${name}" is saved here (profile ${profile}), but its credentials couldn't be read from the system keychain. Unlock it (macOS: run \`security unlock-keychain\`, or open a new terminal) and try again. Only if it still can't be read, connect it again: npx -y @otpilot/mcp@latest connect --name ${JSON.stringify(name)} --profile ${profile}`
+}
+
 /** `status`'s first lines: the MCP's version (from package.json), then which agent this profile is. */
 export function statusHeader(version: string, agent: { name: string; profile: string; asked: string; code: string } | null): string[] {
   const lines = [`OTPilot MCP ${version}`]

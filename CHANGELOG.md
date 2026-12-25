@@ -35,6 +35,7 @@
 
 ### MCP and API
 
+- **Locked keychain**: `serve`, `status` and `disconnect` say the agent is saved but its credentials couldn't be read, and how to unlock, instead of "No agent connected". Another agent is never used or saved over it, and `connect` warns before replacing it.
 - `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
 
 ## v2.1.20

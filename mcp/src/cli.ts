@@ -17,7 +17,7 @@ import { Api, ApiError, DEFAULT_API_URL } from './api.js'
 import { agentCode } from './code.js'
 import { generateKeyPair } from './ecies.js'
 import { loadGrants } from './grants.js'
-import { chooseProfile, connectSteps, missingMessage, setupLines, statusHeader } from './profiles.js'
+import { connectSteps, setupLines, statusHeader, unreadableMessage } from './profiles.js'
 import { scrubError, serve, unexpected, VERSION } from './server.js'
 import * as store from './store.js'
 import { agentSessionDir, purgeAgentSessions, NoSessionDir } from './sessionStore.js'
@@ -65,6 +65,10 @@ async function connect(flags: Record<string, string | boolean>) {
   // is `default`, what plain status / serve use; a second one gets its own.
   const asked = requestedProfile(flags)
   const apiUrl = typeof flags.api === 'string' ? flags.api : process.env.OTPILOT_API_URL || DEFAULT_API_URL
+  // This connect replaces what's saved in the profile it takes: said first,
+  // while it can still be stopped, when that one only can't be read.
+  const hidden = (await store.unreadable()).find(u => (asked ? u.profile === asked : u.name === name))
+  if (hidden) say(`\nWarning: ${unreadableMessage(hidden)}\nContinuing replaces it with a new connection (revoke the old one in the extension).`)
   const keys = await generateKeyPair()
   const api = new Api(apiUrl)
   const pairing = await api.post<{ id: string; pair_secret: string; connect_url: string; expires_in: number }>('/agents/pair', {
@@ -115,19 +119,9 @@ function requestedProfile(flags: Record<string, string | boolean>) {
   return typeof flags.profile === 'string' ? flags.profile : process.env.OTPILOT_PROFILE || undefined
 }
 
-/** The credentials for the profile asked for, or the one fitting it (profiles.ts). */
-async function resolve(asked: string) {
-  const exact = await store.load(asked)
-  if (exact) return { profile: asked, creds: exact }
-  const saved = await store.saved()
-  const profile = chooseProfile(asked, saved)
-  const creds = profile ? await store.load(profile) : null
-  return profile && creds ? { profile, creds } : { profile: asked, creds: null, saved }
-}
-
 async function status(asked: string) {
-  const r = await resolve(asked)
-  if (!r.creds) { statusHeader(VERSION, null).forEach(l => say(l)); say(missingMessage(asked, r.saved ?? [])); process.exit(1) }
+  const r = await store.resolveAgent(asked)
+  if (!r.creds) { statusHeader(VERSION, null).forEach(l => say(l)); say(r.message); process.exit(1) }
   const { profile, creds } = r
   statusHeader(VERSION, { name: creds.name, profile, asked, code: agentCode(creds.publicKey) }).forEach(l => say(l))
   try {
@@ -145,8 +139,8 @@ async function main() {
   if (cmd === 'connect') return connect(flags)
   if (cmd === 'status') return status(profile)
   if (cmd === 'disconnect') {
-    const r = await resolve(profile)
-    if (!r.creds) { say(missingMessage(profile, r.saved ?? [])); process.exit(1) }
+    const r = await store.resolveAgent(profile)
+    if (!r.creds) { say(r.message); process.exit(1) }
     // Purge this agent's sessions before forgetting its credentials.
     try {
       const sessDir = agentSessionDir(r.creds.agentId)
@@ -159,8 +153,8 @@ async function main() {
     return
   }
   if (cmd !== 'serve') { say(`Unknown command "${cmd}". Commands: connect, status, disconnect, serve.`); process.exit(2) }
-  const r = await resolve(profile)
-  if (!r.creds) { say(`OTPilot: ${missingMessage(profile, r.saved ?? [])}`); process.exit(1) }
+  const r = await store.resolveAgent(profile)
+  if (!r.creds) { say(`OTPilot: ${r.message}`); process.exit(1) }
   const api = new Api(r.creds.apiUrl, r.creds.token)
   try {
     await serve({ api, creds: r.creds })

@@ -145,22 +145,30 @@ describe('store: the agents saved here', () => {
     expect((await store.saved()).map(s => s.name).sort()).toEqual(['Claude Code', 'Codex', 'Cursor'])
   })
 
-  it('a claim is taken only by the same agent, or once its connect died', async () => {
+  it('a claim is taken only by the same agent', async () => {
     expect(await store.claim('default', 'Claude Code')).toBe(true)
     expect(await store.claim('default', 'Codex')).toBe(false)
     expect(await store.claim('default', 'Claude Code')).toBe(true) // the same agent again
-    expect(await store.pending()).toEqual([{ profile: 'default', name: 'Claude Code' }])
-    const old = new Date(Date.now() - 11 * 60_000)
+    expect(await store.unreadable()).toEqual([{ profile: 'default', name: 'Claude Code' }])
+  })
+
+  // A marker whose credentials can't be read (locked keychain, or a connect
+  // that never saved): however old, it stays its agent's.
+  it('never hands a profile with unreadable credentials to another agent', async () => {
+    expect(await store.claim('default', 'Claude Code')).toBe(true)
+    const old = new Date(Date.now() - 24 * 3600_000)
     utimesSync(join(dir, 'profile-default'), old, old)
-    expect(await store.pending()).toEqual([])
-    expect(await store.claim('default', 'Codex')).toBe(true)
+    expect(await store.claim('default', 'Codex')).toBe(false)
+    expect(await store.pickProfile('Codex')).toBe('codex')
+    expect(await store.pickProfile('Claude Code')).toBe('default')
+    expect(readFileSync(join(dir, 'profile-default'), 'utf8')).toBe('Claude Code')
   })
 
   it('a connect cut off while writing its credentials blocks no other connect', async () => {
     expect(await store.claim('default', 'Claude Code')).toBe(true)
     writeFileSync(join(dir, 'mcp-default.json'), '{"apiUrl":') // half written
     expect(await store.saved()).toEqual([])
-    expect(await store.pending()).toEqual([{ profile: 'default', name: 'Claude Code' }])
+    expect(await store.unreadable()).toEqual([{ profile: 'default', name: 'Claude Code' }])
     expect(await store.pickProfile('Codex')).toBe('codex')
   })
 
@@ -178,5 +186,60 @@ describe('store: the agents saved here', () => {
     rmSync(join(dir, 'profile-team-bot'))
     expect(await store.saved()).toEqual([{ profile: 'team-bot', name: 'Team bot' }])
     expect(chooseProfile('default', await store.saved())).toBe('team-bot')
+  })
+})
+
+describe('store: saved but unreadable is not "not connected"', () => {
+  let dir: string
+  const before = { ...store.storeConfig }
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'otpilot-store-'))
+    Object.assign(store.storeConfig, { dir, keychain: false })
+  })
+  afterEach(() => {
+    Object.assign(store.storeConfig, before)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  /** Saved in a keychain that can't be read now: only the marker is left to see. */
+  const locked = (profile: string, name: string) => writeFileSync(join(dir, `profile-${profile}`), name)
+  const message = async (asked: string) => {
+    const r = await store.resolveAgent(asked)
+    expect(r.creds).toBeNull()
+    return r.creds ? '' : r.message
+  }
+
+  it('says the agent is saved, how to unlock, and only then to reconnect', async () => {
+    locked('pi', 'Pi')
+    const m = await message('pi')
+    expect(m).toContain('"Pi" is saved here (profile pi)')
+    expect(m).toContain('security unlock-keychain')
+    expect(m).toContain('new terminal')
+    expect(m).toMatch(/Only if it still can't be read.*connect --name "Pi" --profile pi/)
+    expect(m).not.toContain('No agent connected')
+    expect(m).not.toContain(dir)
+  })
+
+  it('a half-written file is unreadable too, and nothing of it is shown', async () => {
+    locked('default', 'Claude Code')
+    writeFileSync(join(dir, 'mcp-default.json'), '{"token":"otpa_secret",')
+    const m = await message('default')
+    expect(m).toContain('is saved here')
+    expect(m).not.toContain('otpa_')
+  })
+
+  it('never serves another agent instead', async () => {
+    await store.save('codex', creds('Codex'))
+    locked('default', 'Claude Code')
+    expect(await message('default')).toContain('"Claude Code" is saved here')
+    // the plugin's profile: Claude Code, saved as default
+    expect(await message('claude-code')).toContain('"Claude Code" is saved here (profile default)')
+    rmSync(join(dir, 'profile-default'))
+    locked('pi', 'Pi')
+    expect(await message('default')).toContain('codex ("Codex"), pi ("Pi")')
+    expect((await store.resolveAgent('codex')).creds?.name).toBe('Codex')
+  })
+
+  it('nothing saved is still "not connected"', async () => {
+    expect(await message('pi')).toContain('No agent connected here (profile pi)')
   })
 })
