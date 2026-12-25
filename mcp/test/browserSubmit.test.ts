@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http'
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { browserLogin, humanWait, submitWait } from '../src/browser.js'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { browserLogin, fillHooks, humanWait, submitWait } from '../src/browser.js'
 import { browserAvailable } from './browserProbe.js'
 import { loginItem } from './helpers.js'
 
@@ -33,9 +33,12 @@ const sendsItself = (body: string, url = `'/sent/code'`) => onSix(`fetch(${url},
 const six = `<h1>Two-factor authentication</h1><form method="post" action="/code">${[0, 1, 2, 3, 4, 5].map(i => `<input maxlength="1" inputmode="numeric" name="d${i}"${i === 0 ? ' autocomplete="one-time-code"' : ''}>`).join('')}<button>Verify</button></form>
   <script>const all = [...document.querySelectorAll('[maxlength="1"]')]; all.forEach((b, i) => b.addEventListener('input', () => { all[i + 1]?.focus()
     if (all.map(x => x.value).join('').length !== 6) return; new Image().src = '/sent/typed'
-    fetch('/sent/own?slow', { method: 'POST', body: new URLSearchParams(all.map(x => [x.name, x.value])) }) }))</script>`
+    fetch('/sent/own', { method: 'POST', body: new URLSearchParams(all.map(x => [x.name, x.value])) }) }))</script>`
 const rejected = (send: string) => `${codeForm()}${onSix(send)}`
-const post = (body: string) => `fetch('/sent/own', { method: 'POST', body: ${body} })`
+const post = (body: string, query = '') => `fetch('/sent/own${query}', { method: 'POST', body: ${body} })`
+// The site's own statistics, sent on the last digit and answered at once. A made-up token.
+const stats = (body: string) => `${codeForm()}${onSix(`fetch('/sent/stats', { method: 'POST', body: ${body} })`)}`
+const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vLXZpc2l0b3IiLCJzY29wZSI6InN0YXRzIn0.Zm9yLXRlc3RzLW9ubHktbm90LWEtc2VjcmV0'
 // Another site's address for this same server.
 const ELSEWHERE = `'http://localhost:' + location.port + '/sent/telemetry'`
 
@@ -84,10 +87,13 @@ const PAGES: Record<string, string> = {
   'own-boxes': six,
   'own-json': rejected(post("JSON.stringify(Object.fromEntries([...code.value].map((d, i) => ['digit' + (i + 1), d])))")),
   'own-dashes': rejected(post("'otp=' + code.value.slice(0, 3) + '-' + code.value.slice(3)")),
-  'own-binary': rejected(post("new Uint8Array([0, 159, 146, 150, 7, 1, 255, 3])")),
-  'own-cipher': rejected(post("JSON.stringify({ payload: 'q7Rk2mZp9XvL4tBn8cJdY1sWf6hGaE3u' })")),
-  'own-blob': rejected(`navigator.sendBeacon('/sent/own', new Blob([new Uint8Array([1, 2, 3])]))`),
-  'own-empty': rejected("fetch('/sent/own', { method: 'POST' })"),
+  'own-multipart': rejected(`const data = new FormData(); [...code.value].forEach((d, i) => data.append('d' + i, d)); ${post('data')}`),
+  'own-binary': rejected(post("new Uint8Array([0, 159, 146, 150, 7, 1, 255, 3])", '?slow')),
+  'own-cipher': rejected(post("JSON.stringify({ payload: 'q7Rk2mZp9XvL4tBn8cJdY1sWf6hGaE3u' })", '?slow')),
+  'own-empty': rejected("fetch('/sent/own?slow', { method: 'POST' })"),
+  'stats-token': stats(`JSON.stringify({ event: 'typed', token: '${JWT}' })`),
+  'stats-numbers': stats("JSON.stringify({ samples: Array.from({ length: 400 }, (_, i) => 1234567890 + i * 98765) })"),
+  'stats-binary': stats("new Uint8Array([0, 159, 146, 150])"),
   // Checked first (slowly, by GET), then sent a moment after the answer.
   'own-after-check': rejected(`fetch('/slow-telemetry').then(() => setTimeout(() => ${post("new Uint8Array([0, 159, 146, 150])")}, 600))`),
   'own-after-busy': rejected(`document.forms[0].setAttribute('aria-busy', 'true'); setTimeout(() => { document.forms[0].removeAttribute('aria-busy'); setTimeout(() => ${post("new Uint8Array([0, 159, 146, 150])")}, 600) }, 3000)`),
@@ -96,6 +102,9 @@ const PAGES: Record<string, string> = {
   // More than is typed key by key: emptying the field turns the form into a sign-up.
   'long-flip': `${form('/sent/long', '<button>Sign in</button>')}
     <script>const pw = document.forms[0].pw; pw.addEventListener('focus', () => { document.forms[0].action = '/register'; new Image().src = '/sent/flipped' }); pw.addEventListener('input', () => { if (pw.value) new Image().src = '/sent/long-typed' })</script>`,
+  // The code step, the code the site emailed, and one that asks to check the inbox and then moves on by itself.
+  'race-totp': `<h1>Two-factor authentication</h1>${codeForm()}`,
+  'race-emailed': `<h1>Check your email</h1><p>We sent a code to ana@acme.io.</p><form method="post" action="/sent/emailed"><input name="code" autocomplete="one-time-code"><button>Verify</button></form>`,
   'boxes-deep': boxes(),
   // Another field between the boxes: not one code widget, so nothing past the first box.
   'boxes-apart': boxes('<input type="text" name="nickname">'),
@@ -201,11 +210,17 @@ describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
     expect(await sends('code')).toHaveLength(0)
   })
 
-  it.each(['own-boxes', 'own-json', 'own-dashes', 'own-binary', 'own-cipher', 'own-blob', 'own-empty', 'own-after-check', 'own-after-busy'])('never sends again what the page may have sent: %s', async page => {
+  it.each(['own-boxes', 'own-json', 'own-dashes', 'own-multipart', 'own-binary', 'own-cipher', 'own-empty', 'own-after-check', 'own-after-busy'])('never sends again what the page may have sent: %s', async page => {
     expect(await code(page)).toMatchObject({ status: 'needs_user' })
     expect(await sends('typed')).not.toHaveLength(0)
     expect(await sends('own')).toHaveLength(1)
     expect(await sends('code')).toHaveLength(0)
+  })
+
+  it.each(['stats-token', 'stats-numbers', 'stats-binary'])('the site\'s own answered statistics don\'t keep the code back: %s', async page => {
+    expect((await code(page)).status).toBe('signed_in')
+    expect(await sends('stats')).toHaveLength(1)
+    expect(await sends('code')).toHaveLength(1)
   })
 
   it('types every box of a deeply nested code widget without a form', async () => {
@@ -227,5 +242,47 @@ describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
   it.each(['redraw-first', 'redraw-every'])('a field the page draws again while typing still gets the code once: %s', async page => {
     expect((await code(page)).status).toBe('signed_in')
     expect(await sends('code')).toEqual([expect.stringMatching(/^code=\d{6}$/)])
+  })
+})
+
+// The page changes just as OTPilot is about to identify the code field.
+describe.skipIf(!browserOk)('a field that changes while it is being identified', () => {
+  // Takes the field away and, past the time OTPilot waits for it, brings `next`.
+  const change = (every: boolean, next: string) => {
+    let done = 0
+    fillHooks.beforeIdentify = async page => {
+      if (!page.url().endsWith('/race-totp') || (done++ && !every)) return
+      await page.evaluate(next => {
+        const form = document.forms[0]
+        form.remove()
+        setTimeout(() => { if (next) location.href = next; else document.body.append(form) }, 1500)
+      }, next)
+    }
+    return () => done
+  }
+  afterEach(() => { delete fillHooks.beforeIdentify })
+
+  it('is looked at again, and the code goes in once', async () => {
+    const seen = change(false, '')
+    expect((await code('race-totp')).status).toBe('signed_in')
+    expect(seen()).toBeGreaterThan(1)
+    expect(await sends('code')).toHaveLength(1)
+  })
+
+  it('never gets the 2FA code once it turns out to be an emailed one', async () => {
+    const seen = change(false, '/race-emailed')
+    const r = await code('race-totp')
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(seen()).toBeGreaterThan(0)
+    expect(await sends('typed')).toHaveLength(0)
+    expect(await sends('emailed')).toHaveLength(0)
+    expect(await sends('code')).toHaveLength(0)
+  })
+
+  it('is an error only when it still can\'t be identified', async () => {
+    const seen = change(true, '')
+    await expect(code('race-totp')).rejects.toThrow('changed before OTPilot could identify it')
+    expect(seen()).toBeGreaterThan(2)
+    expect(await sends('code')).toHaveLength(0)
   })
 })

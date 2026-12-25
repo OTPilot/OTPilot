@@ -34,7 +34,7 @@
 ### MCP and API
 
 - `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
-- `browser_login` no longer sends a sign-in twice when the page is slow to take the click, nor a 2FA code the page had already sent itself. A code is no longer left unsent because of an unrelated long request or a busy element elsewhere on the page. Also better with code boxes wrapped one by one, fields the page redraws while they're typed into, and buttons in web components.
+- `browser_login` no longer sends a sign-in twice when the page is slow to take the click, nor a 2FA code the page had already sent itself. A code is no longer left unsent because of an unrelated long request or a busy element elsewhere on the page. Also better with code boxes wrapped one by one, fields the page redraws while they're typed into, and buttons in web components. A page that changes just as OTPilot reads its field no longer fails the sign-in with "The sign-in field changed".
 
 ## v2.1.20
 

@@ -477,6 +477,8 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   const gone = async () => navigations() > before || own.sent() || page.url() !== url || (await moveOn(page, field, null, 200))
   const taken = Date.now() + 2000
   while (Date.now() < taken) if (await gone()) return
+  // A request that can't be read, still unanswered now, may be the code on its way.
+  own.mark()
   // Held back while the page works on something it started with the last digit,
   // or its form says busy (or the button is disabled): sent only after a while
   // of calm (a check may be followed by the page's own send), else left unsent.
@@ -511,36 +513,63 @@ function sameSite(a: string, b: string): boolean {
   } catch { return false }
 }
 
-/**
- * Whether a request body can't be ruled out as holding the code: none to read,
- * binary, an opaque blob (encrypted, hashed, encoded), or the code's digits in
- * order anywhere in it (one per field, with separators).
- */
-export function mayHoldCode(body: Buffer | null, code: string): boolean {
-  if (!body?.length) return true
-  let text = body.toString('utf8')
-  if (/[\u0000-\u0008\u000e-\u001f\ufffd]/.test(text)) return true
-  try { text = decodeURIComponent(text) } catch { /* as it is */ }
-  const blobs = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ')
-  if (/[0-9a-f]{32,}/i.test(blobs)) return true
-  if ((blobs.match(/[A-Za-z0-9+_-]{22,}/g) || []).some(t => /[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t))) return true
-  let next = 0
-  for (const c of text) if (c === code[next]) next++
-  return next === code.length
+/** A body small enough to be a form's own fields (and not a batch of statistics). */
+const SMALL_BODY = 2048
+
+/** The values of a JSON, form-urlencoded or multipart body, in order; none when it's something else. */
+function bodyValues(text: string): string[] {
+  try {
+    const values: string[] = []
+    const walk = (v: unknown) => { if (v && typeof v === 'object') Object.values(v).forEach(walk); else values.push(String(v)) }
+    walk(JSON.parse(text))
+    return values
+  } catch { /* not JSON */ }
+  const parts = [...text.matchAll(/; name="[^"]*"\r\n(?:[^\r\n]+\r\n)*\r\n([^\r\n]*)\r\n/g)]
+  if (parts.length) return parts.map(m => m[1])
+  return /^[^\s{<]*=/.test(text) ? [...new URLSearchParams(text).values()] : []
 }
 
 /**
- * The page's requests while a code goes in: `sent` once the page may have sent
- * it itself (however fast the answer): a request with the code as it is, or,
- * from the last digit on, one with a body to the login's own `sites` that can't
- * be ruled out (mayHoldCode). `pending` while a fetch / XHR started from the
- * last digit on is unanswered. What was already under way (a long poll,
- * telemetry) doesn't count.
+ * What a request body says about the code: `sent` when it plainly holds it (as
+ * is, its digits apart, or one per field of a small structured body), `maybe`
+ * when it can't be ruled out (none to read, binary, an opaque blob, or the
+ * digits in order somewhere in it), else `no`.
+ */
+export function bodyHoldsCode(body: Buffer | null, code: string): 'sent' | 'maybe' | 'no' {
+  if (!body?.length) return 'maybe'
+  const raw = body.toString('utf8')
+  if (/[\u0000-\u0008\u000e-\u001f\ufffd]/.test(raw)) return 'maybe'
+  let text = raw
+  try { text = decodeURIComponent(raw) } catch { /* as it is */ }
+  if (apart(code).test(text)) return 'sent'
+  if (body.length <= SMALL_BODY && bodyValues(raw).filter(v => /^\d$/.test(v)).join('').includes(code)) return 'sent'
+  const blobs = text.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, ' ')
+  if (/[0-9a-f]{32,}/i.test(blobs)) return 'maybe'
+  if ((blobs.match(/[A-Za-z0-9+_-]{22,}/g) || []).some(t => /[a-z]/.test(t) && /[A-Z]/.test(t) && /\d/.test(t))) return 'maybe'
+  let next = 0
+  for (const c of text) if (c === code[next]) next++
+  return next === code.length ? 'maybe' : 'no'
+}
+
+/** The code on its own, not part of a longer number, its digits together or apart ("123-456"). */
+const apart = (code: string) => new RegExp(`(?<!\\d)${code.split('').join('[-\\s._]?')}(?!\\d)`)
+
+/**
+ * The page's requests while a code goes in. `sent` once the page may have sent
+ * it itself, for good:
+ * - a request plainly holding it, however fast the answer (the code as it is,
+ *   to any site; to the login's own `sites`, as bodyHoldsCode says);
+ * - a request to its own sites that can't be ruled out (`maybe`), from the last
+ *   digit on, still unanswered at `mark()` (a moment after typing), or started
+ *   after it. One answered before that doesn't count.
+ * Another site's requests don't count. `pending` while a fetch / XHR started
+ * from the last digit on is unanswered. What was already under way (a long
+ * poll, telemetry) doesn't count.
  */
 function watchCode(page: Page, code: string, sites: string[]) {
-  let last = false, sent = false
+  let last = false, marked = false, sent = false
   const open = new Set<import('playwright-core').Request>()
-  // The code on its own, not part of a longer number: whatever the site it goes to.
+  const unsure = new Set<import('playwright-core').Request>()
   const whole = new RegExp(`(?<!\\d)${code}(?!\\d)`)
   const base64 = Buffer.from(code).toString('base64').replace(/=+$/, '')
   const request = (r: import('playwright-core').Request) => {
@@ -549,14 +578,19 @@ function watchCode(page: Page, code: string, sites: string[]) {
     if (!last) return
     if (['fetch', 'xhr'].includes(r.resourceType())) open.add(r)
     if (!sites.some(site => sameSite(site, r.url()))) return
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(r.method())) { if (mayHoldCode(r.postDataBuffer(), code)) sent = true }
-    // A query with the digits apart ("123-456").
-    else if (new URL(r.url()).search.replace(/%20|%2C|[-,+._]/gi, '').includes(code)) sent = true
+    if (['GET', 'HEAD', 'OPTIONS'].includes(r.method())) {
+      if (apart(code).test(new URL(r.url()).search.replace(/%20|\+/g, ' '))) sent = true
+      return
+    }
+    const holds = bodyHoldsCode(r.postDataBuffer(), code)
+    if (holds === 'sent' || (holds === 'maybe' && marked)) sent = true
+    else if (holds === 'maybe') unsure.add(r)
   }
-  const done = (r: import('playwright-core').Request) => { open.delete(r) }
+  const done = (r: import('playwright-core').Request) => { open.delete(r); unsure.delete(r) }
   page.on('request', request).on('requestfinished', done).on('requestfailed', done)
   return {
     lastDigit: () => { last = true },
+    mark: () => { marked = true; if (unsure.size) sent = true },
     sent: () => sent,
     pending: () => open.size > 0,
     stop: () => { page.off('request', request).off('requestfinished', done).off('requestfailed', done) },
@@ -844,6 +878,7 @@ async function switchToApp(page: Page, allowMenu: boolean): Promise<'app' | 'men
  */
 const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
 async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanStep | undefined> {
+  await fillHooks.beforeIdentify?.(field.page())
   return field.evaluate((el, { codeContext, maskedOtpSelector, appCode, appOnPhone, alternate }) => {
     if (!(el instanceof HTMLInputElement)) return undefined
     const maskedOtp = el.matches(maskedOtpSelector)
@@ -865,8 +900,27 @@ async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanS
     if (hints.some(text => /\bphone\b/i.test(text) && (!affirmativeApp.test(text) || alternative.test(text)))) return 'delivered_code'
     return undefined
   }, { codeContext, maskedOtpSelector: MASKED_OTP, appCode: AUTHENTICATOR_CODE.source, appOnPhone: APP_ON_PHONE.source, alternate: ALTERNATE_METHOD.source }, { timeout: 1000 }).catch(() => {
-    throw new SignInRefused('site_error', 'The sign-in field changed before OTPilot could identify it. Check the site yourself.')
+    throw new FieldUnread()
   })
+}
+
+/** The field to identify was gone (the page navigated, or drew it again): the page is looked at again. */
+class FieldUnread extends SignInRefused {
+  constructor() { super('site_error', 'The sign-in field changed before OTPilot could identify it. Check the site yourself.') }
+}
+/**
+ * Runs `look` again, from reading the page anew, when the field it was reading
+ * changed under it (twice at most): nothing is filled or sent from what was read
+ * before. Still unread then: that error.
+ */
+async function lookAgain<T>(look: () => Promise<T>, loaded: () => Promise<void>): Promise<T> {
+  for (let n = 0; ; n++) {
+    try { return await look() } catch (e) {
+      if (!(e instanceof FieldUnread) || n >= 2) throw e
+      debug('the page changed while its field was read: looking again')
+      await loaded()
+    }
+  }
 }
 
 export async function humanStep(page: Page, provider: boolean, signInForm: boolean, field: Locator | null = null, masked: Locator | null = null): Promise<HumanStep | undefined> {
@@ -1060,7 +1114,7 @@ export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
 
 /** Test seam: runs after a field's page was checked and before it is filled (never set outside tests). */
-export const fillHooks: { beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
+export const fillHooks: { beforeIdentify?: (page: Page) => Promise<void>; beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
 
 /** How many times a page may come back, and how many pages may go by, before it is a redirect loop. */
 export const loopLimits = { sameUrl: 4, pages: 40 }
@@ -1378,7 +1432,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   }
   const directEnd = (url: string) => !covers(url) && onOwnDomain(url) && !namesEnd(url)
 
-  const manualStep = async (pg: Page) => {
+  const manualStep = (pg: Page) => lookAgain(() => readManualStep(pg), () => settled(pg))
+  const readManualStep = async (pg: Page) => {
     const maskedOtp = await firstVisible(pg, MASKED_OTP)
     const code = maskedOtp ?? await codeField(pg)
     const masked = await firstVisible(pg, PASSWORD)
@@ -1604,7 +1659,15 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       return false
     }
-    const drive = async () => { for (let step = 0; step < 12; step++) {
+    // Each credential step stays sent once (stepsBy), however many times the page is looked at again.
+    const drive = () => lookAgain(driveSteps, async () => {
+      await settled(page)
+      await settle(page)
+      // The field may not be back yet (the page still drawing it).
+      const acct = accountAt(page.url())
+      if (acct) await fieldsShow(page, acct)
+    })
+    const driveSteps = async () => { for (let step = 0; step < 12; step++) {
       if (looping) throw new RedirectLoop()
       let acct = accountAt(page.url())
       // The site sent the browser to the provider it signs in with: its account takes over there.
