@@ -1,0 +1,187 @@
+import { createServer, type Server } from 'node:http'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { browserLogin, humanWait, submitWait } from '../src/browser.js'
+import { browserAvailable } from './browserProbe.js'
+import { loginItem } from './helpers.js'
+
+// How many times a sign-in or a 2FA code reaches the server: each fixture page
+// counts what it receives, so a second send is seen.
+const SECRET = 'JBSWY3DPEHPK3PXP'
+const browserOk = await browserAvailable()
+let server: Server
+let base = ''
+/** What each fixture received, by its name. */
+const got: Record<string, string[]> = {}
+const record = (name: string, value = '') => { (got[name] ||= []).push(value) }
+
+const HOME = '<h1>Dashboard</h1><a href="/logout">Sign out</a>'
+// The app shown in place (no navigation: a page leaving just as the field is looked at is another matter).
+const SHOW_APP = `<script>function showApp() { document.querySelectorAll('form, h1, #w, #host').forEach(e => { e.hidden = true }); document.body.insertAdjacentHTML('beforeend', '<a href="/logout">Sign out</a>') }</script>`
+const form = (action: string, button: string) => `<form method="post" action="${action}"><input type="email" name="email" autocomplete="username"><input type="password" name="pw">${button}</form>`
+const block = 'const t = Date.now(); while (Date.now() - t < 3500) {}'
+// A sign-in sent by the button's click handler (fetch), which then holds the page's thread.
+const holds = (name: string, extra = '') => `${form('/never', '<button type="button" id="b">Sign in</button>')}
+  <script>b.addEventListener('click', () => { fetch('/sent/${name}', { method: 'POST' }).then(() => { showApp() }); ${extra} ${block} })</script>`
+const moving = '<style>@keyframes m { from { margin-left: 0 } to { margin-left: 200px } } #b { animation: m .2s linear infinite alternate }</style>'
+
+const codeForm = (button = '<button>Verify</button>', attrs = '') =>
+  `<h1>Two-factor authentication</h1><form method="post" action="/code" ${attrs}><input name="code" id="code" autocomplete="one-time-code">${button}</form>`
+const onSix = (js: string) => `<script>code.addEventListener('input', () => { if (code.value.length !== 6) return; ${js} })</script>`
+// The page sends the code itself on the sixth digit, and shows the app a while after the answer.
+const sendsItself = (body: string, url = `'/sent/code'`) => onSix(`fetch(${url}, { method: 'POST', body: ${body} }).then(r => r.text()).then(() => setTimeout(() => { showApp() }, 3500))`)
+
+const digit = (i: number) => `<div><div><div><div><input maxlength="1" inputmode="numeric" name="d${i}"${i === 0 ? ' autocomplete="one-time-code"' : ''}></div></div></div></div>`
+const boxes = (between = '') => `<h1>Two-factor authentication</h1><div id="w">${[0, 1, 2, 3, 4, 5].map(i => (i === 1 ? between : '') + digit(i)).join('')}</div>
+  <script>const all = [...document.querySelectorAll('[maxlength="1"]')]; all.forEach((b, i) => b.addEventListener('input', () => { all[i + 1]?.focus()
+    const v = all.map(x => x.value).join(''); if (v.length === 6) fetch('/sent/boxes', { method: 'POST', body: v }).then(() => { showApp() }) }))</script>`
+
+// The code field replaced by the page as it's typed into.
+const redrawn = (when: string, keep: boolean) => `${codeForm()}
+  <script>let done = false; document.forms[0].addEventListener('input', e => { const old = e.target; if (!(${when})) return; done = true
+    const n = old.cloneNode(); n.value = ${keep ? 'old.value' : "''"}; old.replaceWith(n); if (document.activeElement === document.body) n.focus() })</script>`
+
+const shadow = `<div id="host"></div><script>const root = host.attachShadow({ mode: 'open' })
+  root.innerHTML = '<form><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><button type="button">Sign in</button></form>'
+  root.querySelector('button').addEventListener('click', e => fetch('/sent/shadow', { method: 'POST', body: String(e.isTrusted) }).then(() => { showApp() }))</script>`
+// The same with the sign-up image submit and the "Sign in" button inside a shadow root.
+const shadowImage = `<div id="host"></div><script>const root = host.attachShadow({ mode: 'open' })
+  root.innerHTML = '<form method="post" action="/sent/shadow-image"><input type="email" name="email" autocomplete="username"><input type="password" name="pw"><input type="image" alt="" formaction="/register" style="width:24px;height:24px"><button>Sign in</button></form>'
+  root.addEventListener('input', () => fetch('/sent/shadow-typed', { method: 'POST' }))</script>`
+
+const PAGES: Record<string, string> = {
+  home: HOME,
+  'block-click': holds('block-click'),
+  'block-gone': holds('block-gone', 'b.remove();'),
+  'block-native': `${form('/sent/block-native', '<button>Sign in</button>')}<script>document.querySelector('button').addEventListener('click', () => { ${block} })</script>`,
+  // Never steady: Playwright's click never goes out.
+  moving: `${moving}${form('/sent/moving', '<button id="b">Sign in</button>')}`,
+  'moving-disabled': `${moving}${form('/sent/moving-disabled', '<button id="b">Sign in</button>')}
+    <script>document.forms[0].pw.addEventListener('input', () => { if (document.forms[0].pw.value === 'hunter2-secret') setTimeout(() => { b.disabled = true }, 700) })</script>`,
+  'code-longpoll': `${codeForm()}<script>fetch('/hang')</script>`,
+  'code-newpoll': `${codeForm()}${onSix("fetch('/hang')")}`,
+  'code-telemetry': `${codeForm()}${onSix("fetch('/slow-telemetry', { method: 'POST', body: 'event=typed' })")}`,
+  'code-auto-slow': `${codeForm()}${onSix("document.querySelector('button').disabled = true; fetch('/sent/code?slow', { method: 'POST', body: new URLSearchParams({ code: code.value }) }).then(() => { showApp() })")}`,
+  'code-auto-fast': `${codeForm()}${sendsItself('new URLSearchParams({ code: code.value })')}`,
+  'code-auto-digits': `${codeForm()}${sendsItself("JSON.stringify({ digits: code.value.split('') })")}`,
+  'code-auto-url': `${codeForm()}${sendsItself("''", "'/sent/code?otp=' + code.value")}`,
+  'code-disabled-while': `${codeForm()}${onSix("const b = document.querySelector('button'); b.disabled = true; setTimeout(() => { b.disabled = false }, 3500)")}`,
+  'code-disabled': `${codeForm()}${onSix("document.querySelector('button').disabled = true")}`,
+  'code-busy-elsewhere': `<aside aria-busy="true">Loading news</aside><form><button disabled>Subscribe</button></form>${codeForm()}`,
+  'code-busy-while': `${codeForm()}${onSix("document.forms[0].setAttribute('aria-busy', 'true'); setTimeout(() => document.forms[0].removeAttribute('aria-busy'), 3500)")}`,
+  // No button: sent by Enter.
+  'code-enter-busy': `${codeForm('', 'aria-busy="true"')}`,
+  'code-enter-busy-while': `${codeForm('')}${onSix("document.forms[0].setAttribute('aria-busy', 'true'); setTimeout(() => document.forms[0].removeAttribute('aria-busy'), 3500)")}`,
+  'boxes-deep': boxes(),
+  // Another field between the boxes: not one code widget, so nothing past the first box.
+  'boxes-apart': boxes('<input type="text" name="nickname">'),
+  'redraw-first': redrawn('!done', false),
+  'redraw-every': redrawn('true', true),
+  'redraw-password': `${form('/sent/redraw-password', '<button>Sign in</button>')}
+    <script>document.forms[0].pw.addEventListener('input', function again(e) { const old = e.target; const n = old.cloneNode(); n.value = old.value; n.addEventListener('input', again); old.replaceWith(n); n.focus() })</script>`,
+  shadow,
+  'shadow-image': shadowImage,
+}
+
+beforeAll(async () => {
+  humanWait.ms = 2000
+  // A page left busy on purpose isn't waited for a whole minute.
+  submitWait.ms = 8000
+  submitWait.busyMs = 10_000
+  server = createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://x')
+    let data = ''
+    for await (const c of req) data += c
+    const html = (b: string, headers: Record<string, string> = {}) => { res.writeHead(200, { 'content-type': 'text/html', ...headers }); res.end(`<!doctype html><html><head><title>Acme</title></head><body>${b}</body></html>`) }
+    const name = url.pathname.slice(1)
+    if (name === 'hang') return // never answered
+    if (name === 'slow-telemetry') { await new Promise(r => setTimeout(r, 3500)); res.writeHead(204); return res.end() }
+    // The password step before a code page.
+    if (name === 'pass') {
+      if (req.method === 'POST') { res.writeHead(303, { location: `/${url.searchParams.get('to')}` }); return res.end() }
+      return html(`<form method="post" action="/pass?to=${url.searchParams.get('to')}"><input type="password" name="pw"><button>Sign in</button></form>`)
+    }
+    if (name === 'code' && req.method === 'POST') { record('code', data); return html(HOME, { 'set-cookie': 'session=ok; Path=/' }) }
+    if (name.startsWith('sent/')) {
+      record(name.slice(5), data || url.search)
+      if (url.searchParams.has('slow')) await new Promise(r => setTimeout(r, 3000))
+      return html(HOME, { 'set-cookie': 'session=ok; Path=/' })
+    }
+    if (name === 'home') return html(HOME, { 'set-cookie': 'session=ok; Path=/' })
+    if (Object.hasOwn(PAGES, name)) return html(`${SHOW_APP}${PAGES[name]}`)
+    res.writeHead(404); res.end()
+  })
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
+  base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`
+})
+afterAll(() => { server.closeAllConnections(); server.close() })
+beforeEach(() => { for (const k of Object.keys(got)) delete got[k] })
+
+const signIn = (path: string, totp = false) => browserLogin(loginItem({ urls: ['127.0.0.1'], totp: totp ? { secret: SECRET } : null }), { url: `${base}${path}`, show: false })
+const code = (page: string) => signIn(`pass?to=${page}`, true)
+// Time for a second send to arrive, when there is one.
+const sends = async (name: string) => { await new Promise(r => setTimeout(r, 300)); return got[name] || [] }
+
+describe.skipIf(!browserOk)('a sign-in is sent once', () => {
+  it.each(['block-click', 'block-gone', 'block-native'])('a click that holds the page more than 2 s is not repeated: %s', async page => {
+    expect((await signIn(page)).status).toBe('signed_in')
+    expect(await sends(page)).toHaveLength(1)
+  })
+
+  it('a click that never goes out is made once on the control itself', async () => {
+    expect((await signIn('moving')).status).toBe('signed_in')
+    expect(await sends('moving')).toHaveLength(1)
+  })
+
+  it('a control disabled while its click could not go out is not activated', async () => {
+    expect((await signIn('moving-disabled')).status).toBe('needs_user')
+    expect(await sends('moving-disabled')).toHaveLength(0)
+  })
+
+  it('clicks a button in a shadow root for real', async () => {
+    expect((await signIn('shadow')).status).toBe('signed_in')
+    expect(await sends('shadow')).toEqual(['true'])
+  })
+
+  it('sees a sign-up image submit inside a shadow root', async () => {
+    await signIn('shadow-image').catch(() => null)
+    expect(await sends('shadow-typed')).toHaveLength(0)
+    expect(await sends('shadow-image')).toHaveLength(0)
+  })
+})
+
+describe.skipIf(!browserOk)('a typed 2FA code is sent, once', () => {
+  it.each(['code-longpoll', 'code-telemetry', 'code-disabled-while', 'code-busy-elsewhere', 'code-busy-while', 'code-enter-busy-while'])('sent despite what else the page does: %s', async page => {
+    expect((await code(page)).status).toBe('signed_in')
+    expect(await sends('code')).toHaveLength(1)
+  })
+
+  it.each(['code-auto-slow', 'code-auto-fast', 'code-auto-digits', 'code-auto-url'])('a code the page sends itself is not sent again: %s', async page => {
+    expect((await code(page)).status).toBe('signed_in')
+    expect([...await sends('code')]).toHaveLength(1)
+  })
+
+  it.each(['code-newpoll', 'code-disabled', 'code-enter-busy'])('gives up without sending while the page stays busy: %s', async page => {
+    await code(page)
+    expect(await sends('code')).toHaveLength(0)
+  })
+
+  it('types every box of a deeply nested code widget without a form', async () => {
+    expect((await code('boxes-deep')).status).toBe('signed_in')
+    expect(await sends('boxes')).toEqual([expect.stringMatching(/^\d{6}$/)])
+  })
+
+  it('stays out of boxes that are not one widget', async () => {
+    await code('boxes-apart').catch(() => null)
+    expect(await sends('boxes')).toHaveLength(0)
+  })
+
+  it('a password field the page draws again on every key still gets it, sent once', async () => {
+    expect((await signIn('redraw-password')).status).toBe('signed_in')
+    expect(await sends('redraw-password')).toEqual(['email=ops%40acme.io&pw=hunter2-secret'])
+  })
+
+  it.each(['redraw-first', 'redraw-every'])('a field the page draws again while typing still gets the code once: %s', async page => {
+    expect((await code(page)).status).toBe('signed_in')
+    expect(await sends('code')).toEqual([expect.stringMatching(/^code=\d{6}$/)])
+  })
+})

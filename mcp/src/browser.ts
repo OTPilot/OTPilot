@@ -176,7 +176,7 @@ function decideInPage(el: Element, [args, mode]: readonly [typeof DECIDE_ARGS, D
   if (new RegExp(pathSrc, 'i').test(location.pathname)) return no
   if (mode === 'explicit') return { fill: true, click: false }
   // The control that sends it: every submit of its form (form.elements leaves out input type=image).
-  const natives = form ? [...new Set([...form.elements, ...document.querySelectorAll('input[type="image" i]')])]
+  const natives = form ? [...new Set([...form.elements, ...(form.getRootNode() as Document | ShadowRoot).querySelectorAll('input[type="image" i]')])]
     .filter(b => b.matches(NATIVE) && (b as HTMLButtonElement).form === form && shown(b)) : []
   const relevant = natives.filter(counts)
   let send: Element | undefined
@@ -395,8 +395,10 @@ async function moveOn(page: Page, field: Locator, next: string | null, ms = subm
  * pasted value. One box per digit gets each digit in its own box, whether or
  * not the page moves the focus; Enter only goes in if nothing happened.
  */
-async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard, pending: () => number = () => 0) {
+async function typeCode(page: Page, field: Locator, code: string, navigations: () => number, g: FillGuard) {
   const before = navigations()
+  const own = watchCode(page, code)
+  try {
   // The boxes from this one on, in page order, only the ones showing (the
   // same list the digits go into).
   const boxes = await field.evaluate(el => {
@@ -427,9 +429,19 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
           const first = await g.bind(field)
           await stillMayFill(first, g)
           await stillMayFill(h, g, 'explicit')
-          if (!(await h.evaluate((b, a) => b === a || ((b as HTMLInputElement).form === (a as HTMLInputElement).form
-            && (!!(b as HTMLInputElement).form || !!a.parentElement?.parentElement?.parentElement?.contains(b))), first).catch(() => false))) throw new FormChanged()
+          if (!(await h.evaluate((b, a) => {
+            const [box, one] = [b as HTMLInputElement, a as HTMLInputElement]
+            if (box === one) return true
+            if (box.form !== one.form) return false
+            if (box.form || one.parentElement?.parentElement?.parentElement?.contains(box)) return true
+            // Boxes each wrapped deeper: the nearest block holding both, only when it holds nothing but boxes.
+            for (let n = one.parentElement, i = 0; n && i < 10; n = n.parentElement, i++) {
+              if (n.contains(box)) return [...n.querySelectorAll('input:not([type="hidden"])')].every(x => (x as HTMLInputElement).maxLength === 1)
+            }
+            return false
+          }, first).catch(() => false))) throw new FormChanged()
           g.keep()
+          if (i === code.length - 1) own.lastDigit()
           await h.type(code[i], { delay: 60 })
           break
         } catch (e) { await retry(h, e) }
@@ -438,38 +450,86 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   } else {
     for (let n = 0; ; n++) {
       if (n >= FILL_TRIES) throw new FieldRedrawn()
+      if (n && (own.carried() || navigations() > before)) break // the page already took it
       const h = await g.bind(field)
       try {
         await stillMayFill(h, g)
         g.keep()
+        // A field the page draws again on every key: the last try puts the code in at once.
+        if (n === FILL_TRIES - 1) { own.lastDigit(); await h.fill(code); break }
         await h.fill('')
         for (let i = 0; i < code.length; i++) {
           await fillHooks.beforeKey?.(page, i)
           await stillMayFill(h, g)
           g.keep()
+          if (i === code.length - 1) own.lastDigit()
           await h.type(code[i], { delay: 60 })
         }
         break
       } catch (e) { await retry(h, e) }
     }
   }
-  // Enter only if the page didn't take the code on the last digit (a field
-  // gone, a new page): never a second submit.
-  // Enter only if, after a moment, the page neither sent the code itself (a
-  // navigation started — it may take a while to answer) nor moved on: never
-  // the same code twice.
-  const until = Date.now() + 2000
-  while (Date.now() < until) {
-    if (navigations() > before) return
-    if (await moveOn(page, field, null, 200)) return
+  // Sent by OTPilot only if the page didn't send it itself on the last digit:
+  // no navigation started (it may take a while to answer), no request carried
+  // it, and after a moment the page hasn't moved on. Never the same code twice.
+  const url = page.url()
+  const gone = async () => navigations() > before || own.carried() || page.url() !== url || (await moveOn(page, field, null, 200))
+  const taken = Date.now() + 2000
+  while (Date.now() < taken) if (await gone()) return
+  // Held back while the page works on something it started with the last digit,
+  // or its own form says busy (or has its button disabled): tried again for a
+  // few seconds, then left unsent.
+  const until = Date.now() + codeWait.ms
+  while (!(await gone())) {
+    let h: ElementHandle
+    try { h = await g.bind(field) } catch { return } // moved on, or another page: nothing sent
+    if (!(await g.inDoc(h))) return
+    const quiet = async () => navigations() > before || own.carried() || own.pending() || (await formBusy(h))
+    // Sent like the password. Anything but 'held' is the end of it, sent or not.
+    if ((await activate(page, h, g, quiet).catch(() => 'failed' as const)) !== 'held' || Date.now() >= until) return
   }
-  if (navigations() > before) return
-  let h: ElementHandle
-  try { h = await g.bind(field) } catch { return } // moved on, or another page: no Enter
-  if (!(await g.inDoc(h))) return
-  // Sent like the password, never while the page works on a code it sent itself (busy).
-  await activate(page, h, g, () => busy(page, pending)).catch(() => {})
+  } finally { own.stop() }
 }
+
+/** How long a typed code waits for a busy page before OTPilot leaves it unsent. */
+const codeWait = { ms: 6000 }
+
+/**
+ * The page's requests while a code goes in: `carried` once one holds the code
+ * (the page sent it itself, however fast the answer), `pending` while a fetch /
+ * XHR started from the last digit on is unanswered. What was already under way
+ * (a long poll, telemetry) doesn't count.
+ */
+function watchCode(page: Page, code: string) {
+  let last = false, carried = false
+  const open = new Set<import('playwright-core').Request>()
+  const forms = [code, Buffer.from(code).toString('base64').replace(/=+$/, '')]
+  const request = (r: import('playwright-core').Request) => {
+    // Also a list of digits ({"digits":["1","2",…]}): quotes, commas and spaces aside.
+    const data = `${r.url()} ${r.postData() ?? ''}`
+    if (forms.some(f => data.includes(f)) || (r.postData() ?? '').replace(/["'\[\]{}\s,]|%22|%2C|%5B|%5D/gi, '').includes(code)) carried = true
+    if (last && ['fetch', 'xhr'].includes(r.resourceType())) open.add(r)
+  }
+  const done = (r: import('playwright-core').Request) => { open.delete(r) }
+  page.on('request', request).on('requestfinished', done).on('requestfailed', done)
+  return {
+    lastDigit: () => { last = true },
+    carried: () => carried,
+    pending: () => open.size > 0,
+    stop: () => { page.off('request', request).off('requestfinished', done).off('requestfailed', done) },
+  }
+}
+
+/** Whether the field's own form, or without one its block, says it's working: `aria-busy`, or a disabled submit. */
+const formBusy = (h: ElementHandle) => h.evaluate(node => {
+  const field = node as HTMLInputElement
+  const buttons = 'button, input[type="submit" i], input[type="image" i], [role="button"]'
+  let block: Element | null = field.form
+  for (let n = field.parentElement, i = 0; !block && n && i < 10; n = n.parentElement, i++) if (n.querySelector(buttons)) block = n
+  block ||= field.parentElement
+  const shown = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+  return !!field.closest('[aria-busy="true"]') || !!block && [...block.querySelectorAll('[aria-busy="true"], button[type="submit" i][disabled], input[type="submit" i][disabled], button:not([type])[disabled]')].some(shown)
+}).catch(() => false)
 
 /**
  * What a fill checks right before a value goes in, for one step's page
@@ -510,33 +570,71 @@ class FieldGone extends Error { constructor() { super('The sign-in field was dra
  * Sends the form the way OTPilot decided, right after deciding again: the
  * control it chose, clicked without waiting for the page (submitted() waits);
  * one something covers (a cookie banner) is activated itself; none (a login
- * sent by Enter alone): Enter in the field. Never when that control is
- * disabled (a check nobody solved: the page says so later) or, with `quiet`,
- * while the page is still working on something (a code it sent itself):
- * never a second send, and never waiting for it to come back.
+ * sent by Enter alone): Enter in the field. 'held', with nothing sent, when
+ * that control is disabled (a check nobody solved: the page says so later) or,
+ * with `quiet`, while the page is still working on something (a code it sent
+ * itself). A click that fails is made again only when the page shows it never
+ * arrived, after deciding and looking again; in doubt, never a second send.
  */
-async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () => Promise<boolean>): Promise<void> {
-  g.keep()
-  const res = await h.evaluateHandle(decideInPage, [DECIDE_ARGS, 'handle'] as const)
-  try {
-    if (!(await res.evaluate(d => d.fill))) throw new FormChanged()
-    const send = (await res.evaluateHandle(d => d.send ?? null)).asElement()
-    if (!send) { g.keep(); await h.press('Enter'); return }
-    const state = await send.evaluate(b => {
-      const e = b as HTMLElement
-      const disabled = (e as HTMLButtonElement).disabled === true || e.getAttribute('aria-disabled') === 'true' || !!e.closest('fieldset[disabled]')
-      e.scrollIntoView({ block: 'center', inline: 'center' })
-      const r = e.getBoundingClientRect()
-      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)
-      return { disabled, covered: !top || !(top === e || e.contains(top)) }
-    })
-    if (state.disabled || (quiet && (await quiet()))) return
+async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () => Promise<boolean>): Promise<'sent' | 'held'> {
+  // The decision and the control's state: again before a second try.
+  const ready = async () => {
     g.keep()
-    const itself = () => send.evaluate(b => (b as HTMLElement).click())
-    if (state.covered) { await itself(); return }
-    // Playwright throws only before the click went out (not actionable): then the control itself, once.
-    try { await send.click({ noWaitAfter: true, timeout: 2000 }) } catch { g.keep(); await itself() }
-  } finally { await res.dispose().catch(() => {}) }
+    const res = await h.evaluateHandle(decideInPage, [DECIDE_ARGS, 'handle'] as const)
+    try {
+      if (!(await res.evaluate(d => d.fill))) throw new FormChanged()
+      const send = (await res.evaluateHandle(d => d.send ?? null)).asElement()
+      const state = send && await send.evaluate(b => {
+        const e = b as HTMLElement
+        const disabled = (e as HTMLButtonElement).disabled === true || e.getAttribute('aria-disabled') === 'true' || !!e.closest('fieldset[disabled]')
+        e.scrollIntoView({ block: 'center', inline: 'center' })
+        const r = e.getBoundingClientRect()
+        const [x, y] = [r.left + r.width / 2, r.top + r.height / 2]
+        // What's on top there, down through open shadow roots; the control itself, or something in it?
+        let top = document.elementFromPoint(x, y)
+        for (let inner = top?.shadowRoot?.elementFromPoint(x, y); inner && inner !== top; inner = top?.shadowRoot?.elementFromPoint(x, y)) top = inner
+        let n: Node | null = top
+        while (n && n !== e) n = (n as Element).assignedSlot || n.parentNode || (n as ShadowRoot).host || null
+        return { disabled, covered: !n }
+      })
+      if (state?.disabled || (quiet && (await quiet()))) return null
+      g.keep()
+      return { send, covered: !!state?.covered }
+    } finally { await res.dispose().catch(() => {}) }
+  }
+  const first = await ready()
+  if (!first) return 'held'
+  const { send, covered } = first
+  if (!send) { await h.press('Enter'); return 'sent' }
+  const itself = (to: ElementHandle) => to.evaluate(b => (b as HTMLElement).click())
+  if (covered) { await itself(send); return 'sent' }
+  // Playwright can also fail after the click went out (a page holding its
+  // thread): listeners in the capture phase say whether it arrived.
+  const probe = await send.evaluateHandle(b => {
+    const seen = { arrived: false }
+    const on = (e: Event) => { if (e.composedPath().includes(b)) seen.arrived = true }
+    for (const type of ['pointerdown', 'mousedown', 'click']) { window.addEventListener(type, on, true); b.addEventListener(type, on, true) }
+    return { seen, off: () => { for (const type of ['pointerdown', 'mousedown', 'click']) { window.removeEventListener(type, on, true); b.removeEventListener(type, on, true) } } }
+  })
+  try {
+    try { await send.click({ noWaitAfter: true, timeout: 2000 }) } catch {
+      // Read after a frame, so input already queued is in. No answer (the page
+      // navigated, or stays held) is doubt: nothing more is sent.
+      let timer: NodeJS.Timeout | undefined
+      const arrived = await Promise.race([
+        probe.evaluate(p => new Promise<boolean>(done => requestAnimationFrame(() => setTimeout(() => done(p.seen.arrived))))).catch(() => true),
+        new Promise<boolean>(done => { timer = setTimeout(() => done(true), 10_000) }),
+      ]).finally(() => clearTimeout(timer))
+      if (arrived) return 'sent'
+      const again = await ready()
+      if (!again?.send) return 'held'
+      await itself(again.send)
+    }
+    return 'sent'
+  } finally {
+    await probe.evaluate(p => p.off()).catch(() => {})
+    await probe.dispose().catch(() => {})
+  }
 }
 
 /** The same page kept drawing the field again: nothing went in. */
@@ -1093,8 +1191,10 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
   // A field that didn't end up holding the value (it formats what's typed) gets it whole.
   // A key that landed elsewhere (the page moved the focus) ends the typing: the value then goes into the
   // field itself, and so does one the field didn't take as typed (it formats what's typed).
-  const typeValue = async (pg: Page, h: ElementHandle, g: FillGuard, value: string) => {
+  // `whole` (the last try on a field the page draws again on every key): the value at once.
+  const typeValue = async (pg: Page, h: ElementHandle, g: FillGuard, value: string, whole = false) => {
     g.keep()
+    if (whole) return h.fill(value)
     await h.fill('')
     if (value.length <= TYPED_MAX) {
       let typed = ''
@@ -1150,14 +1250,20 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     if (enter) pg.on('request', watch)
     try {
       for (let n = 0; n < FILL_TRIES; n++) {
-        const h = await g.bind(field)
+        let h = await g.bind(field)
+        const whole = n === FILL_TRIES - 1
         await fillHooks.beforeFill?.(pg)
         try {
           // The same decision, right before the value goes in (the page may have changed since the field was found).
           await stillMayFill(h, g)
           g.keep()
           if (enter) await markSent(pg, h)
-          await typeValue(pg, h, g, value)
+          await typeValue(pg, h, g, value, whole)
+          // Drawn again by that last input: sent from the field now there, only if it holds the value.
+          if (whole && !(await g.inDoc(h))) {
+            h = await g.bind(field)
+            if ((await h.inputValue()) !== value) throw new FieldRedrawn()
+          }
           if (enter) {
             await pg.waitForTimeout(150) // a request the last key set off is seen by now
             if (sentItself()) { resetLoop(); return }
@@ -1760,7 +1866,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         sent.push(code)
         noteSecrets(code)
         await markSent(page, await otp.elementHandle({ timeout: 2000 }).catch(() => null))
-        await typeCode(page, otp, code, () => navsStarted, guard, () => calls.size)
+        await typeCode(page, otp, code, () => navsStarted, guard)
         resetLoop()
         filledSomething = true
         recordSubmission(steps, 'otp')
