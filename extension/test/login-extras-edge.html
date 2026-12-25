@@ -31,6 +31,8 @@
                     Verify; &first=1 changes its type before its name / label;
                     &as=bare — a password with nothing naming it, before or after
                     (&attrs=1: autocomplete="off" name="value" id="input")
+       pwid         a password-type field without a name, labelled "Account",
+                    whose id is &field=, then the password
        doc-eye      documento (password-type) with an eye, then clave
        answer       no form: a text field, a masked user_answer, the password
        signup-eye   a sign-up (password + confirmation), each with a "show" eye
@@ -63,6 +65,7 @@
       + '<button type="submit">Change password</button>',
     'doc-eye': eyed('documento', 'Documento') + pw('clave', 'Clave') + '<button type="submit">Sign in</button>',
     revealed: text('who', 'Who', 'autocomplete="username"') + eyed('login_kennwort', 'Kennwort') + '<button type="submit">Sign in</button>',
+    pwid: '<label>Account <input type="password" data-pwid></label>' + pw('password', 'Password') + '<button type="submit">Sign in</button>',
     'eye-order': eyed('username', 'Usuario') + text('documento', 'Documento') + pw('password', 'Clave') + '<button type="submit">Sign in</button>',
     shown: text('user', 'User', 'autocomplete="username"') + pw('password', 'Password', 'autocomplete="current-password"')
       + text('k1', 'Clave de cliente') + text('k2', 'Clave de elector') + text('k3', 'Pass number')
@@ -122,6 +125,7 @@
   const form = document.getElementById('f') || document.createElement('form');
   // Set as a property: the id comes from the URL.
   if (mode === 'ids') form.querySelector('[data-cust]').id = field;
+  if (mode === 'pwid') form.querySelector('[data-pwid]').id = field;
   for (const eye of form.querySelectorAll('[data-eye]')) {
     eye.addEventListener('click', () => {
       const el = form.elements[eye.dataset.eye];

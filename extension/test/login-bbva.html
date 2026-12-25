@@ -34,7 +34,8 @@
        &items=malformed | dup | many | big (its `items` attribute is broken
        JSON, has duplicate keys and labels, 101 items, or over 20 kB; the
        component still lists DNI, LC, LE, PASAPORTE). Clicks on the component
-       are counted in window.__compClicks. ?eye=1: Usuario and Clave get the
+       are counted in window.__compClicks. &rid=<letters>: every random id starts
+       with them, as chance would now and then. ?eye=1: Usuario and Clave get the
        page's "show" eye (#eye-username, #eye-password), which turns the field
        into type=text and back. -->
   <h1>Acceso</h1>
@@ -67,7 +68,7 @@
   if (params.get('live')) {
     // Like the live ids (_iimft4p9kg): base 36 with a digit before a letter
     // (Math.random() gives one ~95% of the time; forced here).
-    window.randomId = () => `_${Math.random().toString(36).slice(2, 6)}${Math.floor(Math.random() * 10)}k${Math.random().toString(36).slice(2, 6)}`;
+    window.randomId = () => `_${params.get('rid') || Math.random().toString(36).slice(2, 6)}${Math.floor(Math.random() * 10)}k${Math.random().toString(36).slice(2, 6)}`;
     for (const el of form.querySelectorAll('input, select')) el.id = randomId();
     const number = form.elements.documentNumber;
     number.parentElement.setAttribute('name', 'documentNumber');

@@ -6,6 +6,7 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Fill Page signs in too**: on Home, **Fill Page** now fills the username and password (or just the username on a two-step sign-in) when the page has no 2FA code field, also in a same-site sign-in frame. It shows for logins without a 2FA code, and says so when the login isn't saved for the site.
 - **Welcome page**: a new install opens a page once that shows how to pin OTPilot (and marks it when Chrome says it's on the toolbar), with **Open OTPilot**. Never on an update.
 - **An empty vault says what to do**: Home offers **Import from another manager**, signing in to a site as usual (OTPilot offers to save it) or adding one by hand, and **Sign in to sync** when signed out. If your account already has saved data and this browser has no recovery key, **Restore your saved logins** comes first. After the first import or save, you land on Home with it.
 - Texts that sent you to Settings to add an account now point to the + button.
@@ -15,12 +16,15 @@
 - Importing while your saved logins aren't restored yet asks first. When two copies of a login are paired by sync, the password that loses is kept in the password history.
 - **Sign-ins that never started show in Activity**: when an agent's sign-in ends before the site is reached (not approved yet, denied, cancelled, no browser, no private session folder or a session that couldn't be saved, OTPilot unreachable, a browser failure, a login with no usable website or nothing to sign in with), Agents → Activity now lists it, with what to do. One that never reached the password reads as not started, and none raises a page reminder. An agent's "last used" isn't moved by those that opened nothing; an agent that has only tried links to its Activity.
 
+- **Sign-in forms with random field ids** (BBVA): now and then an id spelled something like "cvc" or "pwd", and the extra fields weren't offered or the username wasn't recognized.
+- **Agents**: an agent that only tried long ago is no longer shown as never set up when other agents have filled the latest activity.
 - **Trial ending**: the Home reminder also says AI agents go back to 10 uses a month on Free, not only that sync pauses.
 
 ### Web
 
 - **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login (accounts created in the last 30 days, or without any device yet). The stat tiles wait until then. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).
 - **Accepting a team invitation** without OTPilot signed in to that account now says what's left (install it, sign in, or sign out of the other account) instead of jumping to the team page, and notices when you come back with it done. On a phone it points to otpilot.app/dashboard.
+- **Dashboard on a phone**: the menu no longer runs off the screen. The getting-started card says step 3 counts only logins synced to your account.
 - **Saved items**: the Overview tile that read "Accounts" counts every item saved in the cloud (it showed 0 for logins without a 2FA code).
 
 ### API
@@ -28,12 +32,15 @@
 - **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.
 - **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
 - **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.
+- **Team activity**: an invitation accepted by signing up now shows there, like one accepted from its link.
+- **Welcome email**: no longer lost when the connection drops while signing up.
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
 ### MCP and API
 
-- `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
+- **Saved but unreadable**: with the keychain locked, or a damaged or forbidden credentials file, `serve`, `status` and `disconnect` say the agent is saved and what's wrong, instead of "No agent connected". Another agent is never used or saved over it, `connect` warns before replacing it, and `disconnect --profile <name>` forgets it. Reconnecting with the keychain locked no longer brings the old identity back once it's unlocked.
+- `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure, a login with no usable website or nothing to sign in with, or too many requests already waiting: once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
 - `browser_login` no longer sends a sign-in twice when the page is slow to take the click, nor a 2FA code the page had already sent itself. A code is no longer left unsent because of an unrelated long request or a busy element elsewhere on the page. Also better with code boxes wrapped one by one, fields the page redraws while they're typed into, and buttons in web components. A page that changes just as OTPilot reads its field no longer fails the sign-in with "The sign-in field changed".
 
 ## v2.1.20

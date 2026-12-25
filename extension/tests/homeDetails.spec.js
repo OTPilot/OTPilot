@@ -42,9 +42,10 @@ test('Home shows the account in sections: sign-in, field sections, notes, relate
   const page = await home(context, extensionId);
   const heads = page.locator('#home-creds .home-sec-head');
   await expect(heads).toHaveText([/Sign-in/i, /More fields/i, /Bank details/i, /Notes/i, /Related · 2/i]);
-  // No 2FA code: no code block, no Copy / Fill.
+  // No 2FA code: no code block, no Copy; Fill Page fills the sign-in.
   await expect(page.locator('#otp-display')).toBeHidden();
-  await expect(page.locator('#btn-fill')).toBeHidden();
+  await expect(page.locator('#btn-copy')).toBeHidden();
+  await expect(page.locator('#btn-fill')).toBeEnabled();
 
   const bank = page.locator('#home-creds .home-sec', { hasText: 'Bank details' });
   const pin = bank.locator('.home-cred', { hasText: 'Phone PIN' });

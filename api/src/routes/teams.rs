@@ -730,15 +730,6 @@ async fn accept_invite(
             None => return Err(e),
         },
     };
-    audit(
-        &state.db,
-        team_id,
-        auth.id,
-        "accept",
-        Some(auth.id),
-        json!({}),
-    )
-    .await;
     ok(team_id)
 }
 
@@ -1009,6 +1000,15 @@ pub(crate) async fn accept_invite_inner(
         .bind(user_id)
         .execute(&mut *tx)
         .await?;
+    // Here so both ways in (the link, and sign-up in `sync-user`) leave it.
+    sqlx::query(
+        "INSERT INTO audit_logs (team_id, actor_id, action, target_id, metadata)
+         VALUES ($1, $2, 'accept', $2, '{}'::jsonb)",
+    )
+    .bind(inv.team_id)
+    .bind(user_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(inv.team_id)
 }

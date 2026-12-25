@@ -102,20 +102,21 @@ export default function DashboardLayout() {
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       {/* Top bar */}
-      <header className="border-b border-zinc-800 px-6 h-14 flex items-center gap-4">
-        <a href="/" className="flex items-center gap-2 mr-4">
+      <header className="border-b border-zinc-800 px-4 sm:px-6 min-h-14 flex flex-wrap items-center gap-x-4">
+        <a href="/" className="flex items-center gap-2 mr-4 h-14">
           <Logo size={22} />
           <span className="font-bold text-sm text-zinc-100">OTPilot</span>
         </a>
 
-        <nav className="flex gap-1">
+        {/* Its own row on a phone: beside the logo it ran off the screen. */}
+        <nav className="flex gap-1 order-last w-full pb-2 sm:order-none sm:w-auto sm:pb-0">
           {items.map(({ to, label, end }) => (
             <NavLink
               key={to}
               to={to}
               end={end}
               className={({ isActive }) =>
-                `px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
+                `px-2 sm:px-3 py-1.5 rounded-md text-sm font-medium transition-colors ${
                   isActive
                     ? 'bg-zinc-800 text-zinc-100'
                     : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50'

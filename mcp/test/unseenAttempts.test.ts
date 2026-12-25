@@ -139,17 +139,25 @@ describe.skipIf(process.platform === 'win32')('sign-ins that never reached the s
   it('session_save_error: the session can\'t be saved after signing in', async () => {
     const t = await setup({ writeSession: noFolder })
     await t.logins(2)
-    expect(t.uses).toEqual([attempt(t.item, 'the session couldn\'t be saved')])
+    // Each one signed in on the site: not a loop to hide.
+    const saved = attempt(t.item, 'the session couldn\'t be saved')
+    expect(t.uses).toEqual([saved, saved])
   })
 
   it.each([
     ['session_error', { sessionDir: noFolder }, 'no private folder for the session'],
     ['browser_missing', { signIn: async () => { throw new NoBrowser() } }, 'no browser to sign in with'],
     ['api_error', { api: (_: string, p: string) => (p === '/agent/grants/open' ? { status: 500, body: {} } : undefined) }, 'OTPilot couldn\'t be reached'],
+    ['no_website', { real: true, item: { urls: [] } }, 'no website it can sign in at'],
+    ['no_credentials', { real: true, item: { fields: [{ id: 'username', label: 'Username', value: 'ops@acme.io' }] } }, 'nothing to sign in with'],
+    ['approval_pending from a 429 (a request for the account)', { codeOnly: true, api: (m: string, p: string) => (m === 'POST' && p === '/agent/requests' ? { status: 429, body: {} } : undefined) }, 'the user hasn\'t approved it yet'],
+    ['approval_pending from a 429 (a request for one use)', { askEveryTime: true, api: (m: string, p: string) => (m === 'POST' && p === '/agent/requests' ? { status: 429, body: {} } : undefined) }, 'the user hasn\'t approved it yet'],
   ] as [string, Opts, string][])('a loop of %s is logged once every 10 minutes', async (_, opts, why) => {
     const t = await setup(opts)
     await t.logins(3)
-    expect(t.uses).toEqual([attempt(t.item, why)])
+    const logged = attempt(t.item, why)
+    if (!t.item.urls.length) logged.detail = `Sign-in · ${why}`
+    expect(t.uses).toEqual([logged])
     const now = Date.now()
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now + REPEAT_MS)
     try { await t.login() } finally { clock.mockRestore() }
@@ -199,6 +207,14 @@ describe.skipIf(process.platform === 'win32')('sign-ins that never reached the s
       ? { status: 409, body: { code: 'approval_needed', item_ids: b.item_ids } } : allowed(m, p, b)) })
     await t.login()
     expect(t.uses).toEqual([attempt(t.item, 'the user hasn\'t approved it yet')])
+  })
+
+  it('approval_pending that ran out is not rate limited: each time it happens', async () => {
+    const allowed = approvals('allowed')
+    const t = await setup({ askEveryTime: true, api: (m, p, b) => (p === '/agent/grants/open'
+      ? { status: 409, body: { code: 'approval_needed', item_ids: b.item_ids } } : allowed(m, p, b)) })
+    await t.logins(2)
+    expect(t.uses).toHaveLength(2)
   })
 
   it('approval_pending: too many requests already waiting', async () => {

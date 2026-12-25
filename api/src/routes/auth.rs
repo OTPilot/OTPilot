@@ -67,8 +67,22 @@ struct SyncUserRequest {
 }
 
 /// Called by the extension after login to ensure a `users` row exists.
+///
+/// Runs in its own task: a client that disconnects drops the request, and
+/// once the row is inserted no later call is a new account, so the welcome
+/// email (and the trial, the invite) would be lost with it.
 async fn sync_user(
     State(state): State<AppState>,
+    auth: AuthUser,
+    raw: axum::body::Bytes,
+) -> Result<Json<SyncUserResponse>> {
+    tokio::spawn(sync_user_task(state, auth, raw))
+        .await
+        .map_err(anyhow::Error::from)?
+}
+
+async fn sync_user_task(
+    state: AppState,
     auth: AuthUser,
     raw: axum::body::Bytes,
 ) -> Result<Json<SyncUserResponse>> {
@@ -1026,6 +1040,142 @@ mod db_tests {
         assert_eq!(to, "eva@acme.example");
         assert!(!text.contains("add a team later"));
         assert!(sent.try_recv().is_err());
+    }
+
+    fn signup_request(user: Uuid, email: &str) -> axum::http::Request<axum::body::Body> {
+        axum::http::Request::post("/auth/sync-user")
+            .header(
+                "authorization",
+                format!(
+                    "Bearer {}",
+                    crate::test_support::token_with_email(user, Some(email))
+                ),
+            )
+            .body(axum::body::Body::empty())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_welcome_email_goes_out_even_if_the_client_disconnects() {
+        use tower::ServiceExt;
+        let db = test_db().await;
+        let (mailbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = test_state(db.pool.clone());
+        state.welcome_mailbox = Some(mailbox);
+        let app = router().with_state(state);
+        let user = Uuid::new_v4();
+        // Holds the request right after it creates the row (the invite lookup).
+        let mut lock = db.pool.begin().await.unwrap();
+        sqlx::query("LOCK TABLE team_members IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let request = tokio::spawn(
+            app.clone()
+                .oneshot(signup_request(user, "ana@acme.example")),
+        );
+        crate::test_support::wait_for_lock_waits(&db.pool, 1).await;
+        // The connection drops: hyper drops the request's future.
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        lock.rollback().await.unwrap();
+
+        let (to, _) = tokio::time::timeout(std::time::Duration::from_secs(5), sent.recv())
+            .await
+            .expect("no welcome email")
+            .unwrap();
+        assert_eq!(to, "ana@acme.example");
+        // Once: signing in again sends nothing.
+        let (s, _) = call_with_email(
+            &app,
+            user,
+            Some("ana@acme.example"),
+            Method::POST,
+            "/auth/sync-user",
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn one_welcome_email_for_simultaneous_requests_and_none_for_old_accounts() {
+        let db = test_db().await;
+        let (mailbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = test_state(db.pool.clone());
+        state.welcome_mailbox = Some(mailbox);
+        let app = router().with_state(state);
+        let user = Uuid::new_v4();
+        let sign_in = |user, email| {
+            call_with_email(
+                &app,
+                user,
+                Some(email),
+                Method::POST,
+                "/auth/sync-user",
+                None,
+            )
+        };
+        let answers = tokio::join!(
+            sign_in(user, "leo@acme.example"),
+            sign_in(user, "leo@acme.example"),
+            sign_in(user, "leo@acme.example"),
+            sign_in(user, "leo@acme.example"),
+        );
+        for (status, _) in [answers.0, answers.1, answers.2, answers.3] {
+            assert_eq!(status, StatusCode::OK);
+        }
+        assert_eq!(sent.try_recv().unwrap().0, "leo@acme.example");
+        assert!(sent.try_recv().is_err());
+
+        let old = create_user(&db.pool, "free").await;
+        sign_in(old, "eva@acme.example").await;
+        assert!(sent.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn an_invite_accepted_at_signup_is_audited_once() {
+        let db = test_db().await;
+        let app = router().with_state(test_state(db.pool.clone()));
+        let owner = create_user(&db.pool, "team_lite").await;
+        let team: Uuid = sqlx::query_scalar(
+            "INSERT INTO teams (name, owner_id) VALUES ('Acme', $1) RETURNING id",
+        )
+        .bind(owner)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+        )
+        .bind(team)
+        .bind(owner)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let user = Uuid::new_v4();
+        for _ in 0..2 {
+            call_with_email(
+                &app,
+                user,
+                Some("eva@acme.example"),
+                Method::POST,
+                "/auth/sync-user",
+                None,
+            )
+            .await;
+        }
+        let entries: Vec<(Uuid, Uuid, Option<Uuid>, serde_json::Value)> = sqlx::query_as(
+            "SELECT team_id, actor_id, target_id, metadata FROM audit_logs WHERE action = 'accept'",
+        )
+        .fetch_all(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            entries,
+            vec![(team, user, Some(user), serde_json::json!({}))]
+        );
     }
 
     #[tokio::test]

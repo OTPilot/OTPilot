@@ -54,7 +54,8 @@ export class PendingApproval extends Error {
  * the request ran out unanswered, which reads the same).
  */
 export class NotOpened extends Error {
-  constructor(public why: 'approval_denied' | 'approval_pending' | 'grant_changed', message: string) { super(message) }
+  /** `repeats`: an agent can loop on it (a 429), so the log takes one every 10 min. */
+  constructor(public why: 'approval_denied' | 'approval_pending' | 'grant_changed', message: string, public repeats = false) { super(message) }
 }
 
 /** The grants (labels only: a listed copy is never opened) and the Free plan's uses. */
@@ -283,7 +284,7 @@ async function ask(waiting: Approvals, api: Api, grant: Grant, tool: string, rea
     // The agent's waiting requests are at the server's cap (this call's own
     // ones so far stay, released, for a retry to reuse).
     if (e instanceof ApiError && e.status === 429) {
-      throw new NotOpened('approval_pending', `Too many approval requests from this agent are already waiting for the user (at most ${MAX_PENDING_REQUESTS} at a time). Ask the user to answer them in the OTPilot extension (Agents), or wait ${REQUEST_MINUTES} minutes for them to expire, then try again.`)
+      throw new NotOpened('approval_pending', `Too many approval requests from this agent are already waiting for the user (at most ${MAX_PENDING_REQUESTS} at a time). Ask the user to answer them in the OTPilot extension (Agents), or wait ${REQUEST_MINUTES} minutes for them to expire, then try again.`, true)
     }
     throw e
   }
