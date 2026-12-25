@@ -78,9 +78,18 @@ export function missingMessage(profile: string, saved: Saved[]) {
   return `No agent connected here as profile ${profile}. Agents connected here: ${list}. Add --profile <one of them> to the command (or to your agent's server configuration), or connect this one: npx -y @otpilot/mcp@latest connect${again}`
 }
 
-/** A way out of a profile whose credentials can't be read: the cause isn't known. */
-export function unreadableMessage({ profile, name }: Saved) {
-  return `"${name}" is saved here (profile ${profile}), but its credentials couldn't be read from the system keychain. Unlock it (macOS: run \`security unlock-keychain\`, or open a new terminal) and try again. Only if it still can't be read, connect it again: npx -y @otpilot/mcp@latest connect --name ${JSON.stringify(name)} --profile ${profile}`
+/** A profile holding an agent whose credentials can't be used (store.ts). */
+export type Unreadable = Saved & { why: 'keychain' | 'broken' | 'missing' }
+
+/** What's wrong with it, as far as it's known, and the way out. */
+export function unreadableMessage({ profile, name, why }: Unreadable) {
+  const unlock = '(macOS: run `security unlock-keychain`, or open a new terminal)'
+  const again = `connect it again: npx -y @otpilot/mcp@latest connect --name ${JSON.stringify(name)} --profile ${profile}`
+  const forget = `, or forget it: npx -y @otpilot/mcp@latest disconnect --profile ${profile}`
+  const rest = why === 'keychain' ? `but the system keychain couldn't be read. Unlock it ${unlock} and try again. Only if it still can't be read, ${again}`
+    : why === 'broken' ? `but its saved credentials can't be read (damaged, or no permission to open them). To use it, ${again}`
+      : `but no credentials were found for it: a connect may not have finished, or the system keychain isn't available now ${unlock}. If there are still none, ${again}`
+  return `"${name}" is saved here (profile ${profile}), ${rest}${forget}`
 }
 
 /** `status`'s first lines: the MCP's version (from package.json), then which agent this profile is. */

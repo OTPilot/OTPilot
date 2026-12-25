@@ -69,6 +69,7 @@ async function connect(flags: Record<string, string | boolean>) {
   // while it can still be stopped, when that one only can't be read.
   const hidden = (await store.unreadable()).find(u => (asked ? u.profile === asked : u.name === name))
   if (hidden) say(`\nWarning: ${unreadableMessage(hidden)}\nContinuing replaces it with a new connection (revoke the old one in the extension).`)
+  await store.checkWritable(asked, name)
   const keys = await generateKeyPair()
   const api = new Api(apiUrl)
   const pairing = await api.post<{ id: string; pair_secret: string; connect_url: string; expires_in: number }>('/agents/pair', {
@@ -139,17 +140,16 @@ async function main() {
   if (cmd === 'connect') return connect(flags)
   if (cmd === 'status') return status(profile)
   if (cmd === 'disconnect') {
-    const r = await store.resolveAgent(profile)
-    if (!r.creds) { say(r.message); process.exit(1) }
-    // Purge this agent's sessions before forgetting its credentials.
-    try {
-      const sessDir = agentSessionDir(r.creds.agentId)
-      purgeAgentSessions(sessDir)
-    } catch (e) {
-      if (!(e instanceof NoSessionDir)) say(`Warning: could not remove session files: ${e instanceof Error ? e.message : e}`)
-    }
-    await store.remove(r.profile)
-    say(`Forgot "${r.creds.name}" here (profile ${r.profile}). Revoke it in the extension too.`)
+    const r = await store.disconnect(profile, typeof flags.profile === 'string' ? flags.profile : undefined, agentId => {
+      // Purge this agent's sessions before forgetting its credentials.
+      try {
+        purgeAgentSessions(agentSessionDir(agentId))
+      } catch (e) {
+        if (!(e instanceof NoSessionDir)) say(`Warning: could not remove session files: ${e instanceof Error ? e.message : e}`)
+      }
+    })
+    r.lines.forEach(say)
+    if (!r.ok) process.exit(1)
     return
   }
   if (cmd !== 'serve') { say(`Unknown command "${cmd}". Commands: connect, status, disconnect, serve.`); process.exit(2) }

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -149,7 +149,7 @@ describe('store: the agents saved here', () => {
     expect(await store.claim('default', 'Claude Code')).toBe(true)
     expect(await store.claim('default', 'Codex')).toBe(false)
     expect(await store.claim('default', 'Claude Code')).toBe(true) // the same agent again
-    expect(await store.unreadable()).toEqual([{ profile: 'default', name: 'Claude Code' }])
+    expect(await store.unreadable()).toMatchObject([{ profile: 'default', name: 'Claude Code' }])
   })
 
   // A marker whose credentials can't be read (locked keychain, or a connect
@@ -168,7 +168,7 @@ describe('store: the agents saved here', () => {
     expect(await store.claim('default', 'Claude Code')).toBe(true)
     writeFileSync(join(dir, 'mcp-default.json'), '{"apiUrl":') // half written
     expect(await store.saved()).toEqual([])
-    expect(await store.unreadable()).toEqual([{ profile: 'default', name: 'Claude Code' }])
+    expect(await store.unreadable()).toMatchObject([{ profile: 'default', name: 'Claude Code' }])
     expect(await store.pickProfile('Codex')).toBe('codex')
   })
 
@@ -212,9 +212,10 @@ describe('store: saved but unreadable is not "not connected"', () => {
     locked('pi', 'Pi')
     const m = await message('pi')
     expect(m).toContain('"Pi" is saved here (profile pi)')
+    expect(m).toContain('no credentials were found')
     expect(m).toContain('security unlock-keychain')
     expect(m).toContain('new terminal')
-    expect(m).toMatch(/Only if it still can't be read.*connect --name "Pi" --profile pi/)
+    expect(m).toMatch(/If there are still none.*connect --name "Pi" --profile pi/)
     expect(m).not.toContain('No agent connected')
     expect(m).not.toContain(dir)
   })
@@ -241,5 +242,153 @@ describe('store: saved but unreadable is not "not connected"', () => {
 
   it('nothing saved is still "not connected"', async () => {
     expect(await message('pi')).toContain('No agent connected here (profile pi)')
+  })
+})
+
+/** A keychain in memory; `locked` makes every access throw. */
+function fakeKeychain() {
+  const items = new Map<string, string>()
+  const state = { items, locked: false }
+  const open = () => { if (state.locked) throw new Error('User interaction is not allowed.') }
+  return Object.assign(state, {
+    Entry: class {
+      constructor(_service: string, private account: string) {}
+      getPassword() { open(); return items.get(this.account) ?? null }
+      setPassword(v: string) { open(); items.set(this.account, v) }
+      deletePassword() { open(); return items.delete(this.account) }
+    },
+    findCredentials: () => { open(); return [...items.keys()].map(account => ({ account })) },
+  })
+}
+
+// chmod means nothing on Windows, or to root.
+const noModes = process.platform === 'win32' || process.getuid?.() === 0
+
+describe('store: credentials that are there and cannot be used', () => {
+  let dir: string
+  const before = { ...store.storeConfig }
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'otpilot-store-'))
+    Object.assign(store.storeConfig, { dir, keychain: false })
+  })
+  afterEach(() => {
+    chmodSync(dir, 0o700)
+    Object.assign(store.storeConfig, before)
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const file = (p: string) => join(dir, `mcp-${p}.json`)
+  const marker = (p: string) => join(dir, `profile-${p}`)
+  const disconnect = (asked: string, flag?: string) => store.disconnect(asked, flag, () => {})
+  const said = async (asked: string) => {
+    const r = await store.resolveAgent(asked)
+    expect(r.creds).toBeNull()
+    return r.creds ? '' : r.message
+  }
+
+  it.each([['broken JSON', '{"token":'], ['JSON that is no agent', '{}']])('a damaged file (%s), no marker: no other agent is used or forgotten', async (_, text) => {
+    await store.save('codex', creds('Codex'))
+    writeFileSync(file('default'), text)
+    const m = await said('default')
+    expect(m).toContain('(profile default)')
+    expect(m).toContain("saved credentials can't be read")
+    expect(m).not.toContain('keychain')
+    expect((await disconnect('default')).ok).toBe(false)
+    expect((await store.resolveAgent('codex')).creds?.name).toBe('Codex')
+    expect(existsSync(file('default'))).toBe(true)
+  })
+
+  it.skipIf(noModes)('a file without permission, and an unreadable marker, count too', async () => {
+    await store.save('codex', creds('Codex'))
+    writeFileSync(file('default'), '{}')
+    chmodSync(file('default'), 0)
+    expect(await said('default')).toContain('(profile default)')
+    rmSync(file('default'))
+    writeFileSync(marker('pi'), 'Pi')
+    chmodSync(marker('pi'), 0)
+    expect(await store.unreadable()).toMatchObject([{ profile: 'pi', name: 'pi' }])
+    expect((await disconnect('default')).ok).toBe(false)
+    expect(existsSync(file('codex'))).toBe(true)
+  })
+
+  it.skipIf(noModes)('claiming over a marker that cannot be read fails with a clear message, before pairing too', async () => {
+    writeFileSync(marker('pi'), 'Pi')
+    chmodSync(marker('pi'), 0)
+    await expect(store.claim('pi', 'Pi')).rejects.toThrow(/profile pi.*disconnect --profile pi/s)
+    await expect(store.checkWritable('pi', 'Pi')).rejects.toThrow(/profile pi/)
+    await expect(store.checkWritable(undefined, 'Codex')).resolves.toBeUndefined()
+  })
+
+  it.skipIf(process.platform === 'win32')('a marker that is a dangling link never loops', async () => {
+    symlinkSync(join(dir, 'nowhere', 'x'), marker('pi'))
+    await expect(store.claim('pi', 'Pi')).rejects.toThrow(/profile pi/)
+    expect(await store.pickProfile('Codex')).toBe('codex')
+  })
+
+  it('an empty marker named like the agent does not loop either', async () => {
+    writeFileSync(marker('pi'), '')
+    expect(await store.claim('pi', 'pi')).toBe(true)
+  })
+
+  it('reconnecting with the keychain locked wins over the old identity once unlocked', async () => {
+    const k = fakeKeychain()
+    store.storeConfig.keychain = k
+    await store.save('default', creds('Claude Code'))
+    k.locked = true
+    await store.save('default', { ...creds('Claude Code'), agentId: 'new' })
+    k.locked = false
+    expect(k.items.size).toBe(1) // the old one is still in the keychain
+    expect((await store.load('default'))?.agentId).toBe('new')
+    expect((await store.saved())).toEqual([{ profile: 'default', name: 'Claude Code' }])
+    expect((await disconnect('default')).ok).toBe(true)
+    expect(k.items.size).toBe(0)
+    expect(existsSync(file('default'))).toBe(false)
+  })
+
+  it.skipIf(noModes)('saved in the keychain but the old file cannot be removed: the file gets the new one', async () => {
+    const k = fakeKeychain()
+    store.storeConfig.keychain = k
+    writeFileSync(file('default'), JSON.stringify(creds('Claude Code')))
+    writeFileSync(marker('default'), 'Claude Code')
+    chmodSync(dir, 0o500)
+    await store.save('default', { ...creds('Claude Code'), agentId: 'new' })
+    expect((await store.load('default'))?.agentId).toBe('new')
+  })
+
+  it('disconnect --profile forgets a profile with no credentials; plain disconnect does not', async () => {
+    writeFileSync(marker('default'), 'Claude Code')
+    const plain = await disconnect('default')
+    expect(plain.ok).toBe(false)
+    expect(existsSync(marker('default'))).toBe(true)
+    const r = await disconnect('default', 'default')
+    expect(r.ok).toBe(true)
+    expect(r.lines.join(' ')).toMatch(/Revoke "Claude Code" in the OTPilot extension/)
+    expect(existsSync(marker('default'))).toBe(false)
+  })
+
+  it('disconnect --profile never forgets another profile picked by name', async () => {
+    writeFileSync(marker('default'), 'Claude Code')
+    expect((await disconnect('claude-code', 'claude-code')).ok).toBe(false)
+    expect(existsSync(marker('default'))).toBe(true)
+  })
+
+  it('disconnect says so when the keychain copy could not be removed', async () => {
+    const k = fakeKeychain()
+    store.storeConfig.keychain = k
+    await store.save('default', creds('Claude Code'))
+    k.locked = true
+    const r = await disconnect('default', 'default')
+    expect(r.lines.join(' ')).toContain('run disconnect --profile default again')
+  })
+
+  it('blames the keychain only when reading it fails', async () => {
+    const k = fakeKeychain()
+    store.storeConfig.keychain = k
+    writeFileSync(marker('pi'), 'Pi')
+    k.locked = true
+    expect(await said('pi')).toContain("the system keychain couldn't be read")
+    k.locked = false
+    expect(await said('pi')).toContain('no credentials were found')
+    k.items.set('pi', '{"broken')
+    expect(await said('pi')).toContain("saved credentials can't be read")
   })
 })
