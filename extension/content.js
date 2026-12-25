@@ -550,6 +550,17 @@ function findSubmitButton(form) {
 // settles (see showSaveUrlOverlay).
 const _autoSubmittedForms = new WeakSet();
 
+// A code form sent a moment ago and still on screen (a slow server) isn't
+// sent again by another fill (a second Fill Page, a second click in the
+// picker). Later it is, so a rejected code can be tried again.
+const CODE_SEND_PENDING_MS = 10_000;
+const _codeSentAt = new WeakMap(); // form → when
+const claimCodeSend = form => {
+  if (Date.now() - (_codeSentAt.get(form) ?? -Infinity) < CODE_SEND_PENDING_MS) return false;
+  _codeSentAt.set(form, Date.now());
+  return true;
+};
+
 async function fillAndSubmit(accountIndexHint, fromPopup = false) {
   const result = await fillOTP(accountIndexHint);
   if (result.ok) {
@@ -568,6 +579,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
     const submit = () => {
       if (!form || _autoSubmittedForms.has(form)) return;
       _autoSubmittedForms.add(form);
+      if (!claimCodeSend(form)) return;
       const submitBtn = findSubmitButton(form);
       if (submitBtn) submitBtn.click();
       else form.submit();
@@ -612,7 +624,7 @@ async function fillAndSubmitWithAccount(acc) {
     const noAutoSubmit = !(await shouldAutoSubmit(hostname, acc));
     showToast(noAutoSubmit ? `OTP filled: ${result.code} — press Enter to continue` : 'OTP filled: ' + result.code);
     const form = result.input.closest('form');
-    if (form && !noAutoSubmit) {
+    if (form && !noAutoSubmit && claimCodeSend(form)) {
       setTimeout(() => {
         const submitBtn = findSubmitButton(form);
         if (submitBtn) submitBtn.click(); else form.submit();
@@ -625,7 +637,16 @@ async function fillAndSubmitWithAccount(acc) {
 
 // Message from popup "Fill Page" button. Without a code field nothing is
 // done here (`noField`): the popup asks forms.js for the sign-in instead.
-// So a page with both a code field and a sign-in form gets the code.
+// So a page with both a code field and a sign-in form gets the code — unless
+// that "code field" is only a guess from the page's text and is the username
+// of a sign-in form (forms.js): then the sign-in is filled. The page's own
+// code auto-fill doesn't use this.
+function hasCodeFieldForPopup() {
+  const input = findOTPInput();
+  if (!input) return false;
+  if (OTP_SELECTORS.some(sel => input.matches(sel))) return true;
+  return !globalThis.__otpilotIsSignInUsername?.(input);
+}
 const NO_CODE_FIELD = { ok: false, noField: true, msg: 'No OTP field found on this page' };
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (OTPILOT_SUBFRAME) return;
@@ -635,7 +656,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
       if (!msg.account?.secret) { reply({ ok: false, msg: 'No 2FA code saved for this account' }); return; }
-      if (!findOTPInput()) { reply(NO_CODE_FIELD); return; }
+      if (!hasCodeFieldForPopup()) { reply(NO_CODE_FIELD); return; }
       fillAndSubmitWithAccount({ name: String(msg.account.name || ''), secret: String(msg.account.secret), autoLogin: msg.account.autoLogin !== false })
         .then(r => reply({ ok: r.ok, code: r.code, msg: r.msg }));
     });
@@ -644,7 +665,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'fill') {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
-      if (!findOTPInput()) { reply(NO_CODE_FIELD); return; }
+      if (!hasCodeFieldForPopup()) { reply(NO_CODE_FIELD); return; }
       fillAndSubmit(msg.accountIndex, true).then(r => reply(r));
     });
     return true;

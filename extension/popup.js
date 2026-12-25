@@ -967,6 +967,11 @@ document.getElementById('home-search').addEventListener('input', renderAccountBa
 // not overwrite the display or currentCode with outdated results.
 let _displayGen = 0;
 
+// Fill Page stays disabled while a request of it is under way, whatever the
+// every-second redraw says.
+let _fillingPage = false;
+const setFillEnabled = enabled => { document.getElementById('btn-fill').disabled = _fillingPage || !enabled; };
+
 async function refreshDisplay() {
   const gen = ++_displayGen;
   const display   = document.getElementById('otp-display');
@@ -974,7 +979,6 @@ async function refreshDisplay() {
   const countdown = document.getElementById('countdown');
   const bar       = document.getElementById('progress-bar');
   const btnCopy   = document.getElementById('btn-copy');
-  const btnFill   = document.getElementById('btn-fill');
   const btnEdit   = document.getElementById('btn-edit-account');
   const bigIcon   = document.getElementById('account-big-icon');
 
@@ -990,7 +994,7 @@ async function refreshDisplay() {
   // previous account's still-enabled button and still-cached currentCode.
   // Re-enabled further down only once (and if) this generation wins.
   btnCopy.disabled = true;
-  btnFill.disabled = !canFillSignIn(acc);
+  setFillEnabled(canFillSignIn(acc));
   currentCode = '';
 
   if (!acc) {
@@ -1006,7 +1010,7 @@ async function refreshDisplay() {
       : 'Add a login with the + button';
     bar.style.width = '0%';
     btnCopy.disabled = true;
-    btnFill.disabled = true;
+    setFillEnabled(false);
     currentCode = '';
     return;
   }
@@ -1046,7 +1050,7 @@ async function refreshDisplay() {
     bar.style.background = rem <= 5 ? 'var(--warning)' : 'var(--accent-2)';
 
     btnCopy.disabled = false;
-    btnFill.disabled = false;
+    setFillEnabled(true);
   } catch {
     if (gen !== _displayGen) return;
     display.textContent = 'Invalid secret';
@@ -1054,7 +1058,7 @@ async function refreshDisplay() {
     countdown.textContent = '';
     bar.style.width = '0%';
     btnCopy.disabled = true;
-    btnFill.disabled = !canFillSignIn(acc);
+    setFillEnabled(canFillSignIn(acc));
     currentCode = '';
   }
 }
@@ -1444,6 +1448,18 @@ document.getElementById('btn-copy').addEventListener('click', async () => {
 // The code on a code field (the login's 2FA), else the page's sign-in form
 // (forms.js, by the login's id alone: no password leaves this page).
 document.getElementById('btn-fill').addEventListener('click', async () => {
+  if (_fillingPage) return;
+  _fillingPage = true;
+  setFillEnabled(false);
+  try {
+    await fillPage();
+  } finally {
+    _fillingPage = false;
+    refreshDisplay();
+  }
+});
+
+async function fillPage() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   if (!tab?.id) return;
   const acc = homeAccount();
@@ -1457,32 +1473,37 @@ document.getElementById('btn-fill').addEventListener('click', async () => {
       if (result?.ok) { setStatus('Filled: ' + result.code); return; }
       if (!result?.noField) { setStatus(result?.msg || 'Fill failed', false); return; }
     }
-    const result = canFillSignIn(acc) ? await fillSignIn(tab, acc) : null;
+    const result = await fillSignIn(tab, acc);
     if (result?.ok) setStatus(result.msg);
     else if (result?.notCovered) setStatus(`This login isn't saved for ${uncoveredHost(tab, acc, result.host)}`, false);
     else setStatus((!result?.noField && result?.msg) || 'No sign-in or code field on this page', false);
   } catch {
     setStatus("OTPilot can't fill this page. Reload it and try again.", false);
   }
-});
+}
 
 const canFillSignIn = acc => !!(acc?._id && (acc.email || acc.password));
 
 // The top page's sign-in, else one in a same-site frame of it (those that got
-// forms.js: see frameForms.js).
+// forms.js: see frameForms.js). A frame the login doesn't cover is passed
+// over: said only when no other one takes it.
 async function fillSignIn(tab, acc) {
-  const ask = frameId => chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: acc._id }, { frameId });
+  const message = { action: 'fillSignIn', id: acc._id, ...(canFillSignIn(acc) ? {} : { empty: true }) };
+  const ask = frameId => chrome.tabs.sendMessage(tab.id, message, { frameId });
   const top = await ask(0);
   if (!top?.noField) return top;
   const frames = await chrome.scripting.executeScript({
     target: { tabId: tab.id, allFrames: true }, func: () => globalThis.__otpilotFrameForms === true,
   }).catch(() => []);
+  let uncovered = null;
   for (const { frameId, result } of frames) {
     if (!result) continue;
     const res = await ask(frameId).catch(() => null);
-    if (res && !res.noField) return res;
+    if (!res || res.noField) continue;
+    if (!res.notCovered) return res;
+    uncovered ||= res;
   }
-  return top;
+  return uncovered || top;
 }
 
 // A sign-in frame must be covered along with its page: name the one that isn't.
