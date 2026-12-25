@@ -104,10 +104,12 @@ function describe(g: Grant): string {
 export type UnseenWhy = 'session_error' | 'session_save_error' | 'browser_missing' | 'browser_error' | 'approval_pending' | 'approval_denied' | 'api_error' | 'not_started' | 'no_website' | 'no_credentials'
 
 /**
- * Failures of the machine or the network: a loop of them would push the real
- * uses out of the activity log, so each is logged once per account every 10 min.
+ * Failures that repeat however often the agent calls (machine, network, a login
+ * with nothing to use, too many requests waiting — `NotOpened.repeats`): a loop
+ * of them would push the real uses out of the activity log, so each is logged
+ * once per account every 10 min.
  */
-const REPEATING: ReadonlySet<string> = new Set<UnseenWhy>(['session_error', 'session_save_error', 'browser_missing', 'api_error'])
+const REPEATING: ReadonlySet<string> = new Set<UnseenWhy>(['session_error', 'browser_missing', 'api_error', 'no_website', 'no_credentials'])
 export const REPEAT_MS = 10 * 60_000
 
 /**
@@ -256,7 +258,7 @@ async function askUser(ctx: Ctx, asked: Map<string, string>, key: string, query:
         id = (await ctx.api.post<{ id: string }>('/agent/requests', { query: query.slice(0, 200), reason: reason.slice(0, 500), tool }, signal)).id
       } catch (e) {
         if (signal?.aborted) return { id: '', answer: 'pending' as const, itemId: null }
-        if (e instanceof ApiError && e.status === 429) throw new NotOpened('approval_pending', 'Too many requests from this agent are already waiting for the user. Ask them to answer them in the OTPilot extension (Agents), then try again.')
+        if (e instanceof ApiError && e.status === 429) throw new NotOpened('approval_pending', 'Too many requests from this agent are already waiting for the user. Ask them to answer them in the OTPilot extension (Agents), then try again.', true)
         throw e
       }
       asked.set(key, id)
@@ -391,9 +393,9 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const record = (itemId: string | null, action: string, detail: string, timeoutMs = 30_000) =>
     keep(ctx.api.call('POST', '/agent/uses', { item_id: itemId, action, detail: detail.slice(0, 200) }, timeoutMs))
   /** A sign-in that didn't finish, under its fixed sentence. */
-  const attempted = (itemId: string | null, caption: string, why: LoginWhy | UnseenWhy, timeoutMs?: number): Promise<void> => {
+  const attempted = (itemId: string | null, caption: string, why: LoginWhy | UnseenWhy, timeoutMs?: number, repeats = REPEATING.has(why)): Promise<void> => {
     const detail = `${caption} · ${LOGIN_WHY[why]}`
-    if (!REPEATING.has(why)) return record(itemId, 'login_attempt', detail, timeoutMs)
+    if (!repeats) return record(itemId, 'login_attempt', detail, timeoutMs)
     const key = `${why}|${itemId ?? ''}`
     if (Date.now() - (mem.repeated.get(key) ?? -Infinity) < REPEAT_MS) return Promise.resolve()
     mem.repeated.set(key, Date.now())
@@ -577,7 +579,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       if (found) return found
       try { return (grants && matchGrant(grants, account)) || undefined } catch { return undefined } // ambiguous
     }
-    const unseen = (why: LoginWhy | UnseenWhy, g = listed()) => attempted(g?.itemId ?? null, hostCaption(g?.urls[0]), why, REPORT_MS)
+    const unseen = (why: LoginWhy | UnseenWhy, repeats?: boolean, g = listed()) => attempted(g?.itemId ?? null, hostCaption(g?.urls[0]), why, REPORT_MS, repeats)
     job.onUnopened = () => { if (job.claimReport()) void unseen('not_started') }
     /** Why it ended before the credentials opened, for the log; nothing for an answer that isn't one of these (no such account, a limit, a revoked agent…). */
     const endedUnopened = (e: unknown) => {
@@ -588,7 +590,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         mem.pendingReported.add(e.requestId)
         if (job.claimReport()) void unseen('approval_pending')
       } else if (e instanceof NotOpened) {
-        if (job.claimReport()) void unseen(e.why)
+        if (job.claimReport()) void unseen(e.why, e.repeats || undefined)
       } else if (unreachable(e) || (e instanceof ApiError && e.status === 429)) {
         if (job.claimReport()) void unseen('api_error')
       }
@@ -604,7 +606,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           // doesn't wait. No such account (or several): nothing is logged.
           void keep(loadGrants(ctx.api, ctx.creds.privateJwk).catch(() => undefined).then(grants => {
             const g = listed(grants)
-            if (!grants || g) return unseen('session_error', g)
+            if (!grants || g) return unseen('session_error', undefined, g)
           }))
         }
         return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
