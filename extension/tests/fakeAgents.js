@@ -81,7 +81,7 @@ export function installFakeAgents(page, { free = false } = {}) {
           // list, such as a second grant of the same item.
           agents: [...S.agents.values()].map(({ jwk, grants, ...a }) => ({ ...a, grants: [...grantsOf({ grants }), ...(S.extraGrants.get(a.id) || [])] })),
           requests: [...S.requests.values()].filter(r => r.status === 'pending'),
-          activity: S.uses,
+          activity: S.uses.slice(0, 50), // the server’s cap, all agents together
           limits: S.limits,
           ...(S.mcpLatest ? { mcp_latest: S.mcpLatest } : {}),
           ...(S.activityDays ? { activity_days: S.activityDays } : {}),

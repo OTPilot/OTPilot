@@ -1132,19 +1132,14 @@ function renderActiveAgent(detail, a) {
       <button type="button" class="ag-btn link sm" data-act="add"${a.pinned ? '' : ' disabled'}>${AG_I.plus}Add account</button></div>
     ${a.grants.length ? `<div class="ag-card">${shownGrants.map(grantRow).join('')}</div>` : '<div class="ag-note">Nothing yet. Add an account, or approve one when the agent asks.</div>'}
     ${a.last_used_at ? `<div class="ag-card ag-lastuse" data-agent="${esc(a.id)}"></div>`
-      : (_agentsData.activity || []).some(u => u.agent_id === a.id)
-        ? `<div class="ag-card ag-hint"><span class="ag-ai bad">${AG_I.warn}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
-        <span class="ag-t2">It tried: Activity says what stopped it.</span></span><button type="button" class="ag-btn sm" data-act="tried">See activity</button></div>`
-      : `<div class="ag-card ag-hint"><span class="ag-ai run">${AG_I.terminal}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
-        <span class="ag-t2">Add it to Claude Code, Codex, Cursor or Pi to start.</span></span><button type="button" class="ag-btn sm" data-act="setup">Show me how</button></div>`}
+      : `<div class="ag-card ag-hint" data-agent="${esc(a.id)}">${unusedHintHTML(agentTried(a.id))}</div>`}
     ${SAFE_NOTE}`;
   detail.prepend(backLink('Agents', { kind: 'agents' }));
   mountAgentsLimitCard(detail);
   if (a.last_used_at) mountLastUse(detail.querySelector('.ag-lastuse'), a);
+  else mountUnusedHint(detail.querySelector('.ag-hint'), a);
   detail.querySelector('[data-act=menu]').addEventListener('click', e => openAgentMenu(e.currentTarget, a));
   detail.querySelector('[data-act=revoke-stale]')?.addEventListener('click', () => openRevokeDialog(a));
-  detail.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
-  detail.querySelector('[data-act=tried]')?.addEventListener('click', () => goAgents({ kind: 'activity', agent: a.id }));
   mountAdoptBox(detail, a, elsewhere);
   detail.querySelectorAll('.ag-banner[data-req] [data-act=review]').forEach(b => b.addEventListener('click', () => {
     goAgents({ kind: 'request', id: b.closest('[data-req]').dataset.req, agent: a.id });
@@ -1159,6 +1154,38 @@ function renderActiveAgent(detail, a) {
   const editing = _agentsSel.editItem && shownGrants.find(g => g.item_id === _agentsSel.editItem);
   _agentsSel.editItem = null;
   if (editing) openGrantSheet(a, editing);
+}
+
+// An agent that never used anything: one that tried points to why in Activity,
+// any other to how to add it. Activity is only kept for the plan's days, so
+// the second can't say it never tried.
+function agentTried(agentId) {
+  return (_agentsData.activity || []).some(u => u.agent_id === agentId)
+    || !!_agentActivity.get(agentId)?.items?.length;
+}
+
+function unusedHintHTML(tried) {
+  return tried
+    ? `<span class="ag-ai bad">${AG_I.warn}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
+      <span class="ag-t2">It tried: Activity says what stopped it.</span></span><button type="button" class="ag-btn sm" data-act="tried">See activity</button>`
+    : `<span class="ag-ai run">${AG_I.terminal}</span><span class="ag-grow"><span class="ag-t1">Not used yet</span>
+      <span class="ag-t2">No activity to show. If it isn't in Claude Code, Codex, Cursor or Pi yet, add it to start.</span></span><button type="button" class="ag-btn sm" data-act="setup">Show me how</button>`;
+}
+
+// The list only holds the latest 50 uses of all agents: when it's full, this
+// agent's own activity is asked for, after the page is drawn.
+async function mountUnusedHint(box, a) {
+  const wire = b => {
+    b.querySelector('[data-act=setup]')?.addEventListener('click', () => goAgents({ kind: 'setup', id: a.id }));
+    b.querySelector('[data-act=tried]')?.addEventListener('click', () => goAgents({ kind: 'activity', agent: a.id }));
+  };
+  wire(box);
+  if (agentTried(a.id) || (_agentsData.activity || []).length < 50) return;
+  await loadAgentActivity(a.id);
+  const shown = document.querySelector(`.ag-hint[data-agent="${CSS.escape(a.id)}"]`);
+  if (!shown || !agentTried(a.id)) return;
+  shown.innerHTML = unusedHintHTML(true);
+  wire(shown);
 }
 
 // Its newest use, with a way to the rest.
