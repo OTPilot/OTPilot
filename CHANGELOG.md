@@ -15,6 +15,7 @@
 - Importing while your saved logins aren't restored yet asks first. When two copies of a login are paired by sync, the password that loses is kept in the password history.
 - **Sign-ins that never started show in Activity**: when an agent's sign-in ends before the site is reached (not approved yet, denied, cancelled, no browser, no private session folder or a session that couldn't be saved, OTPilot unreachable, a browser failure, a login with no usable website or nothing to sign in with), Agents → Activity now lists it, with what to do. One that never reached the password reads as not started, and none raises a page reminder. An agent's "last used" isn't moved by those that opened nothing; an agent that has only tried links to its Activity.
 
+- **Sign-in forms with random field ids** (BBVA): now and then an id spelled something like "cvc" or "pwd", and the extra fields weren't offered or the username wasn't recognized.
 - **Agents**: an agent that only tried long ago is no longer shown as never set up when other agents have filled the latest activity.
 - **Trial ending**: the Home reminder also says AI agents go back to 10 uses a month on Free, not only that sync pauses.
 
