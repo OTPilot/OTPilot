@@ -336,8 +336,32 @@
   // a synthetic click (isNoAutoSubmitHost).
   // The page's empty extra controls go along (descriptors only): the
   // background answers the values of the login's fields matching them.
-  async function fill({ id, autoLogin }) {
+  // → { ok, msg } (what the popup's Fill Page shows; never a value).
+  // One at a time, and never the same login twice while it's being sent: a
+  // double click, or Fill Page after the page's own offer. Another login
+  // goes through once the first one's click is done (it was rejected).
+  // `fromPopup`: submitted only where the form reads like signing in (never
+  // confirming "delete account", a re-authentication or a new password);
+  // the page's offer sits on the form the user picked it for.
+  let _fillBusy = false;
+  async function fill(login, fromPopup = false) {
     const fields = findFillFields();
+    const field = fields && (fields.password || fields.username);
+    const send = field && sendPending(field) ? _sends.get(field) : null;
+    if (_fillBusy || (send && (send.at === null || send.id === login.id))) {
+      const msg = 'Already signing in on this page';
+      closeOverlay();
+      closeDropdown();
+      if (!fromPopup) showToast(msg, false); // the popup says it itself
+      return { ok: false, msg };
+    }
+    if (send) _sends.delete(field); // another login's: this one is sent
+    _fillBusy = true;
+    try { return await fillNow(login, fields, fromPopup); }
+    finally { _fillBusy = false; }
+  }
+
+  async function fillNow({ id, autoLogin }, fields, fromPopup) {
     // A login picked from the offer wins over later sign-in evidence.
     if (fields) interruptAutoSignIn();
     // A username step gets the username only: the password waits for its page.
@@ -348,8 +372,9 @@
       res = await chrome.runtime.sendMessage({ action: 'vaultFillLogin', id, usernameOnly, ...(targets.length ? { fields: targets.map(t => t.desc) } : {}) });
     } catch { res = null; }
     if (!fields || !res?.ok || ((usernameOnly || res.noPassword) && !res.username)) {
-      showToast(usernameOnly && res?.ok ? 'This login has no username saved' : 'OTPilot could not fill this login', false);
-      return;
+      const msg = usernameOnly && res?.ok ? 'This login has no username saved' : 'OTPilot could not fill this login';
+      showToast(msg, false);
+      return { ok: false, msg };
     }
     // Filling focuses the fields: that mustn't reopen the dropdown.
     // Selects, then typed extra fields, then username and password.
@@ -367,17 +392,53 @@
         closeOverlay();
         closeDropdown();
         fields.password.focus();
-        return;
+        return { ok: true, msg: 'Filled username' };
       }
       if (fields.password) { fillInputValue(fields.password, res.password); done.push(filledCheck(fields.password, res.password, 'your password')); }
     } finally { _filling = false; }
+    // From the popup, said when the form is left for the user to check.
+    const unsent = fromPopup && autoLogin !== false && !signInEvidence(fields)
+      && await shouldAutoSubmit(location.hostname.toLowerCase());
     if (autoLogin !== false) {
-      if (fields.password) submitAfterFill(fields.password, passwordButtonFor, done);
-      else submitAfterFill(fields.username, signInButtonFor, done);
+      const canSubmit = fromPopup ? () => signInEvidence(fields) : undefined;
+      if (fields.password) submitAfterFill(fields.password, passwordButtonFor, done, canSubmit, id);
+      else submitAfterFill(fields.username, signInButtonFor, done, canSubmit, id);
     }
     closeOverlay();
     closeDropdown();
+    const filled = [fields.username && res.username && 'username', fields.password && 'password'].filter(Boolean);
+    return { ok: true, msg: `Filled ${filled.join(' and ')}${unsent ? '. Check the page before you submit.' : ''}` };
   }
+
+  // Only one that also reads like a username: any text field before a
+  // password is its "username" here, a code field with no telling name too.
+  globalThis.__otpilotIsSignInUsername = el => findLoginFields()?.username === el && readsLikeUsername(el);
+
+  // The popup's "Fill Page" without a code field. It only names the login:
+  // the password is asked for here, as for a pick from the page's own offer
+  // (vaultFillLogin re-checks the lock and the site from the sender). Only
+  // the extension's own pages can send it.
+  // `empty`: the login has neither a username nor a password.
+  async function fillFromPopup(id, empty) {
+    const none = { ok: false, noField: true };
+    const fields = findFillFields();
+    if (!fields) return none;
+    if (empty) return { ok: false, msg: 'This login has no username or password saved' };
+    const res = await loginsForPage();
+    if (res.state !== 'unlocked') return { ok: false, msg: 'OTPilot is locked' };
+    const login = res.logins.find(l => l.id === id);
+    // Not listed for this page: it doesn't cover the site (or, in a frame,
+    // the frame's host or its page's).
+    if (!login) return { ok: false, notCovered: true, host: location.hostname };
+    if (fields.password && !fields.username && login.hasPassword === false) return { ok: false, msg: 'This login has no password saved' };
+    return fill(login, true);
+  }
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (msg?.action !== 'fillSignIn') return;
+    if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return;
+    fillFromPopup(String(msg.id), msg.empty === true).then(reply, () => reply({ ok: false, msg: 'OTPilot could not fill this login' }));
+    return true;
+  });
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -2316,18 +2377,45 @@
   // before the click — one not holding exactly what was filled (emptied, or
   // a stale value the page put back) means the user checks it and signs in
   // themselves.
-  function submitAfterFill(field, findButton, filled = [], canSubmit = () => true) {
+  // A fill waiting for its click, or sent a moment ago with the page still
+  // showing what was filled (a slow server). Over once the page changes a
+  // value (a rejected password cleared, the user typing) or after a while,
+  // so the user can try again; a new page starts clean.
+  const SEND_PENDING_MS = 10_000;
+  const _sends = new WeakMap(); // field → { id, at: null until clicked, values }
+  function sendPending(field) {
+    const send = _sends.get(field);
+    if (!send) return false;
+    const pending = send.at === null
+      || (Date.now() - send.at < SEND_PENDING_MS && send.values.every(([el, value]) => el.value === value));
+    // Over for good: filling the same values again doesn't revive it.
+    if (!pending) _sends.delete(field);
+    return pending;
+  }
+
+  function submitAfterFill(field, findButton, filled = [], canSubmit = () => true, id = undefined) {
+    if (sendPending(field)) return;
+    const send = { id, at: null, values: [] };
+    _sends.set(field, send);
     setTimeout(async () => {
-      if (!chrome.runtime?.id || !canSubmit()) return;
-      // Settings' "Submit after filling" off, or a site that rejects the
-      // synthetic click: filled, the user signs in.
-      if (!(await shouldAutoSubmit(location.hostname.toLowerCase())) || !chrome.runtime?.id || !canSubmit()) return;
-      const wrong = filled.find(f => !f.ok());
-      if (wrong) { showToast(`Check ${wrong.label} before signing in`, false); return; }
-      const button = field.isConnected ? findButton(field) : null;
-      if (button?.localName.includes('-')) componentSubmitTarget(button).click();
-      else if (button) button.click();
-      else if (field.form) field.form.requestSubmit?.();
+      try {
+        if (!chrome.runtime?.id || !canSubmit()) return;
+        // Settings' "Submit after filling" off, or a site that rejects the
+        // synthetic click: filled, the user signs in.
+        if (!(await shouldAutoSubmit(location.hostname.toLowerCase())) || !chrome.runtime?.id || !canSubmit()) return;
+        const wrong = filled.find(f => !f.ok());
+        if (wrong) { showToast(`Check ${wrong.label} before signing in`, false); return; }
+        const button = field.isConnected ? findButton(field) : null;
+        if (!button && !field.form) return;
+        const target = button?.localName.includes('-') ? componentSubmitTarget(button) : button;
+        if (target?.disabled) return; // a click would send nothing
+        send.values = [field, ...filled.map(f => f.el)].map(el => [el, el.value]);
+        send.at = Date.now();
+        if (target) target.click();
+        else field.form.requestSubmit?.();
+      } finally {
+        if (send.at === null) _sends.delete(field); // nothing was sent
+      }
     }, 300);
   }
 
@@ -2418,7 +2506,7 @@
         const button = findButton(field);
         return guard.current() && usernameMatches() && !!button && isVisible(button);
       } : undefined;
-      submitAfterFill(field, findButton, done, canSubmit);
+      submitAfterFill(field, findButton, done, canSubmit, res.id);
     }
     return true;
   }

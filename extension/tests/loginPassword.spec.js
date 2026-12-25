@@ -43,9 +43,10 @@ test('a password-only login (no 2FA) is fine on Home', async ({ context, extensi
   await writeAccounts(page, [{ name: 'Netflix', email: 'tv@example.com', secret: '', urls: '', password: 'p4ss' }]);
   await page.reload();
   await page.locator('#home-list .lc-row', { hasText: 'Netflix' }).click();
-  // No code block or Copy / Fill: the details are what there is.
+  // No code block or Copy: Fill Page and the details are what there is.
   await expect(page.locator('#otp-display')).toBeHidden();
-  await expect(page.locator('#btn-fill')).toBeHidden();
+  await expect(page.locator('#btn-copy')).toBeHidden();
+  await expect(page.locator('#btn-fill')).toBeEnabled();
   await expect(page.locator('#home-creds .home-cred')).toHaveCount(2);
 });
 

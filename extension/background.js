@@ -774,13 +774,13 @@ async function launchFill(sender, step, fields = undefined) {
     // Rejecting a username can reload the same step. Remember delivery
     // across navigation without consuming the launch needed for the password.
     if (auto) await chrome.storage.session.set({ [key]: { ...launch, usernameDelivered: true } });
-    return { ok: true, auto, username, ...withExtras, ...submit };
+    return { ok: true, id: launch.id, auto, username, ...withExtras, ...submit };
   }
   const password = Vault.getValue(item, 'password');
   if (step !== 'password' || !password) return { ok: false };
   await chrome.storage.session.remove(key);
   await VaultLock.touch();
-  return { ok: true, auto, username, password, ...withExtras, ...submit };
+  return { ok: true, id: launch.id, auto, username, password, ...withExtras, ...submit };
 }
 
 // ── Sign in when a sign-in page loads (Settings → Auto-fill & sign-in) ──────
