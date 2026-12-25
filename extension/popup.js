@@ -1494,6 +1494,7 @@ async function fillSignIn(tab, acc) {
   if (!top?.noField) return top;
   const frames = await chrome.scripting.executeScript({
     target: { tabId: tab.id, allFrames: true }, func: () => globalThis.__otpilotFrameForms === true,
+    injectImmediately: true, // a frame still loading doesn't hold up the rest
   }).catch(() => []);
   let uncovered = null;
   for (const { frameId, result } of frames) {

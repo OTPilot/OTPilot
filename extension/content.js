@@ -550,6 +550,8 @@ function findSubmitButton(form) {
 // settles (see showSaveUrlOverlay).
 const _autoSubmittedForms = new WeakSet();
 
+const pressEnterToast = code => `OTP filled: ${code} — press Enter to continue`;
+
 // A code form sent a moment ago and still on screen (a slow server) isn't
 // sent again by another fill (a second Fill Page, a second click in the
 // picker). Later it is, so a rejected code can be tried again.
@@ -568,7 +570,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
     // The login's "Sign in automatically" turned off, or the site rejects
     // the synthetic click (isNoAutoSubmitHost): the user submits.
     const noAutoSubmit = !(await shouldAutoSubmit(hostname, result.acc));
-    showToast(noAutoSubmit ? `OTP filled: ${result.code} — press Enter to continue` : 'OTP filled: ' + result.code);
+    showToast(noAutoSubmit ? pressEnterToast(result.code) : 'OTP filled: ' + result.code);
 
     // This account only filled via the popup's manual selection (not a URL
     // match, otherwise fillOTP would never have needed the index hint) — offer
@@ -577,9 +579,13 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
 
     const form = result.input.closest('form');
     const submit = () => {
-      if (!form || _autoSubmittedForms.has(form)) return;
+      if (!form) return;
+      // Already sent: the user presses Enter if it has to go again.
+      if (_autoSubmittedForms.has(form) || !claimCodeSend(form)) {
+        showToast(pressEnterToast(result.code));
+        return;
+      }
       _autoSubmittedForms.add(form);
-      if (!claimCodeSend(form)) return;
       const submitBtn = findSubmitButton(form);
       if (submitBtn) submitBtn.click();
       else form.submit();
@@ -622,9 +628,10 @@ async function fillAndSubmitWithAccount(acc) {
   if (result.ok) {
     const hostname = location.hostname.toLowerCase();
     const noAutoSubmit = !(await shouldAutoSubmit(hostname, acc));
-    showToast(noAutoSubmit ? `OTP filled: ${result.code} — press Enter to continue` : 'OTP filled: ' + result.code);
     const form = result.input.closest('form');
-    if (form && !noAutoSubmit && claimCodeSend(form)) {
+    const submits = !!form && !noAutoSubmit && claimCodeSend(form);
+    showToast(noAutoSubmit || (form && !submits) ? pressEnterToast(result.code) : 'OTP filled: ' + result.code);
+    if (submits) {
       setTimeout(() => {
         const submitBtn = findSubmitButton(form);
         if (submitBtn) submitBtn.click(); else form.submit();

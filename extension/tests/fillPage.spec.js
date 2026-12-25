@@ -288,6 +288,7 @@ for (const [what, path, field] of [
     const site = await open(context, path);
     await fillPage(popup, site);
     await expect(site.locator(`input[name="${field}"]`)).toHaveValue(PASSWORD);
+    await expect(status(popup)).toHaveText(/^Filled .*password\. Check the page before you submit\.$/);
     await site.waitForTimeout(900);
     expect(sent.length).toBe(0);
   });
@@ -326,5 +327,85 @@ test('a frame the login does not cover does not stop the next one', async ({ con
   await fillPage(popup, site);
   await expect(site.frameLocator('#b').locator('input[name="password"]')).toHaveValue(PASSWORD);
   await expect(site.frameLocator('#a').locator('input[name="password"]')).toHaveValue('');
+  await expect(status(popup)).toHaveText('Filled username and password');
+});
+
+// The corner offer, or the field's badge and its dropdown.
+const pick = (site, name) => site.locator('.otpilot-login-choice', { has: site.getByText(name, { exact: true }) }).click();
+const reopen = site => site.locator('.otpilot-field-badge').last().click();
+const toast = site => site.getByText('Already signing in on this page');
+
+test('after a rejection that keeps the values, another login is filled and sent', async ({ context, extensionId }) => {
+  await popupWith(context, extensionId, [login, { ...login, name: 'Other', email: 'bo@acme.example', password: 'other-pass-1' }], { autoSubmit: true });
+  const site = await open(context, 'fill-spa.html');
+  await pick(site, 'Acme');
+  await expect.poll(() => site.evaluate(() => window.sent)).toBe(1);
+  // The same login again, at once: refused and said, not sent.
+  await reopen(site);
+  await pick(site, 'Acme');
+  await expect(toast(site)).toBeVisible();
+  await site.waitForTimeout(700);
+  expect(await site.evaluate(() => window.sent)).toBe(1);
+  await reopen(site);
+  await pick(site, 'Other');
+  await expect(password(site)).toHaveValue('other-pass-1');
+  await expect.poll(() => site.evaluate(() => window.sent)).toBe(2);
+  await site.waitForTimeout(700);
+  expect(await site.evaluate(() => window.sent)).toBe(2);
+});
+
+test('a disabled button is not taken as sent', async ({ context, extensionId }) => {
+  const popup = await popupWith(context, extensionId, [login], { autoSubmit: true });
+  const site = await open(context, 'fill-disabled.html');
+  await pick(site, 'Acme');
+  await expect(password(site)).toHaveValue(PASSWORD);
+  await site.waitForTimeout(700);
+  await site.evaluate(() => { document.getElementById('go').disabled = false; });
+  await fillPage(popup, site);
+  await expect.poll(() => site.evaluate(() => window.sent)).toBe(1);
+});
+
+for (const [kind, message] of [
+  ['own', () => ({ action: 'fill', accountIndex: 0 })],
+  ['shared', () => ({ action: 'fillWith', account: { name: 'Team Acme', secret: TEST_SECRET } })],
+]) {
+  test(`a code filled but not sent again says to press Enter (${kind})`, async ({ context, extensionId }) => {
+    const popup = await popupWith(context, extensionId, [{ ...login, secret: TEST_SECRET }], { autoSubmit: true });
+    const site = await open(context, 'fill-code.html');
+    // The page stays up, as with a slow or rejecting site.
+    await site.evaluate(() => document.querySelector('form').addEventListener('submit', e => e.preventDefault()));
+    await sendAtOnce(popup, site, message(), 1);
+    await site.waitForTimeout(1000);
+    await sendAtOnce(popup, site, message(), 1);
+    await expect(site.getByText(/OTP filled: \d{6} — press Enter to continue/)).toBeVisible();
+  });
+}
+
+test('a code field with no telling name before a password still gets the code', async ({ context, extensionId }) => {
+  const popup = await popupWith(context, extensionId, [{ ...login, secret: TEST_SECRET }]);
+  const site = await open(context, 'fill-code-unnamed.html');
+  await fillPage(popup, site);
+  await expect(site.locator('input[name="f1"]')).toHaveValue(/^\d{6}$/);
+  await expect(site.locator('input[name="password"]')).toHaveValue('');
+});
+
+test("a frame still loading doesn't hold up the sign-in frame", async ({ context, extensionId }) => {
+  const frame = `http://sso.otp.localhost:${PORT}/test/frame-login.html`;
+  const hung = `http://id.otp.localhost:${PORT}/test/hung.html`;
+  // Its document is there but never gets past parsing: a script that hangs.
+  await context.route(hung, route => route.fulfill({ contentType: 'text/html', body: '<p>Widget</p><script src="hung.js"></script>' }));
+  await context.route('**/hung.js', () => {});
+  const popup = await popupWith(context, extensionId, [{ ...login, urls: 'otp.localhost' }]);
+  const site = await context.newPage();
+  await site.goto(`http://app.otp.localhost:${PORT}/test/frame-two.html?a=${encodeURIComponent(hung)}&b=${encodeURIComponent(frame)}`, { waitUntil: 'domcontentloaded' });
+  await expect(site.frameLocator('#b').locator('.otpilot-field-badge').first()).toBeVisible();
+  // The page never finishes loading: wait for the top frame's own scripts.
+  await expect.poll(() => popup.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://app.otp.localhost/*' });
+    const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, injectImmediately: true, func: () => typeof findOTPInput === 'function' });
+    return r.result;
+  })).toBe(true);
+  await fillPage(popup, site);
+  await expect(site.frameLocator('#b').locator('input[name="password"]')).toHaveValue(PASSWORD);
   await expect(status(popup)).toHaveText('Filled username and password');
 });
