@@ -336,6 +336,7 @@
   // a synthetic click (isNoAutoSubmitHost).
   // The page's empty extra controls go along (descriptors only): the
   // background answers the values of the login's fields matching them.
+  // → { ok, msg } (what the popup's Fill Page shows; never a value).
   async function fill({ id, autoLogin }) {
     const fields = findFillFields();
     // A login picked from the offer wins over later sign-in evidence.
@@ -348,8 +349,9 @@
       res = await chrome.runtime.sendMessage({ action: 'vaultFillLogin', id, usernameOnly, ...(targets.length ? { fields: targets.map(t => t.desc) } : {}) });
     } catch { res = null; }
     if (!fields || !res?.ok || ((usernameOnly || res.noPassword) && !res.username)) {
-      showToast(usernameOnly && res?.ok ? 'This login has no username saved' : 'OTPilot could not fill this login', false);
-      return;
+      const msg = usernameOnly && res?.ok ? 'This login has no username saved' : 'OTPilot could not fill this login';
+      showToast(msg, false);
+      return { ok: false, msg };
     }
     // Filling focuses the fields: that mustn't reopen the dropdown.
     // Selects, then typed extra fields, then username and password.
@@ -367,7 +369,7 @@
         closeOverlay();
         closeDropdown();
         fields.password.focus();
-        return;
+        return { ok: true, msg: 'Filled username' };
       }
       if (fields.password) { fillInputValue(fields.password, res.password); done.push(filledCheck(fields.password, res.password, 'your password')); }
     } finally { _filling = false; }
@@ -377,7 +379,33 @@
     }
     closeOverlay();
     closeDropdown();
+    const filled = [fields.username && res.username && 'username', fields.password && 'password'].filter(Boolean);
+    return { ok: true, msg: `Filled ${filled.join(' and ')}` };
   }
+
+  // The popup's "Fill Page" without a code field. It only names the login:
+  // the password is asked for here, as for a pick from the page's own offer
+  // (vaultFillLogin re-checks the lock and the site from the sender). Only
+  // the extension's own pages can send it.
+  async function fillFromPopup(id) {
+    const none = { ok: false, noField: true };
+    const fields = findFillFields();
+    if (!fields) return none;
+    const res = await loginsForPage();
+    if (res.state !== 'unlocked') return { ok: false, msg: 'OTPilot is locked' };
+    const login = res.logins.find(l => l.id === id);
+    // Not listed for this page: it doesn't cover the site (or, in a frame,
+    // the frame's host or its page's).
+    if (!login) return { ok: false, notCovered: true, host: location.hostname };
+    if (fields.password && !fields.username && login.hasPassword === false) return { ok: false, msg: 'This login has no password saved' };
+    return fill(login);
+  }
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (msg?.action !== 'fillSignIn') return;
+    if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return;
+    fillFromPopup(String(msg.id)).then(reply, () => reply({ ok: false, msg: 'OTPilot could not fill this login' }));
+    return true;
+  });
 
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 

@@ -521,11 +521,14 @@
     .home-rel-edit, .home-edit-more { align-self: flex-start; background: none; border: 0; color: var(--accent-2); font-family: inherit; font-size: 11px; cursor: pointer; padding: 6px 10px; }
     .home-edit-more { padding: 0 2px; }
     .home-rel-edit:hover, .home-edit-more:hover { text-decoration: underline; }
-    /* No 2FA code: the code block and Copy / Fill step aside, details on top. */
+    /* No 2FA code: the code block and Copy step aside, details on top; Fill
+       Page stays when there's a sign-in to fill. */
     #home-detail.no-code { padding-top: 14px; }
     #home-detail.no-code::before, #home-detail.no-code::after { display: none; }
     #home-detail.no-code #otp-display, #home-detail.no-code .countdown,
-    #home-detail.no-code .progress-wrap, #home-detail.no-code .actions { display: none; }
+    #home-detail.no-code .progress-wrap, #home-detail.no-code #btn-copy,
+    #home-detail.no-code:not(.can-fill) .actions { display: none; }
+    #home-detail.no-code .actions { padding: 10px 20px 0; }
     #home-detail.no-code #account-big-icon { position: static; margin: 0 0 8px; }
     #home-detail.no-code .code-section { padding-bottom: 0; }
     #home-detail.no-code #btn-obfuscate { visibility: hidden; }

@@ -6,6 +6,7 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Fill Page signs in too**: on Home, **Fill Page** now fills the username and password (or just the username on a two-step sign-in) when the page has no 2FA code field, also in a same-site sign-in frame. It shows for logins without a 2FA code, and says so when the login isn't saved for the site.
 - **Welcome page**: a new install opens a page once that shows how to pin OTPilot (and marks it when Chrome says it's on the toolbar), with **Open OTPilot**. Never on an update.
 - **An empty vault says what to do**: Home offers **Import from another manager**, signing in to a site as usual (OTPilot offers to save it) or adding one by hand, and **Sign in to sync** when signed out. If your account already has saved data and this browser has no recovery key, **Restore your saved logins** comes first. After the first import or save, you land on Home with it.
 - Texts that sent you to Settings to add an account now point to the + button.

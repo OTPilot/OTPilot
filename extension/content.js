@@ -623,7 +623,10 @@ async function fillAndSubmitWithAccount(acc) {
   return result;
 }
 
-// Message from popup "Fill Page" button
+// Message from popup "Fill Page" button. Without a code field nothing is
+// done here (`noField`): the popup asks forms.js for the sign-in instead.
+// So a page with both a code field and a sign-in form gets the code.
+const NO_CODE_FIELD = { ok: false, noField: true, msg: 'No OTP field found on this page' };
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (OTPILOT_SUBFRAME) return;
   // From the popup, a login shared with the user (not in the page's own
@@ -632,6 +635,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
       if (!msg.account?.secret) { reply({ ok: false, msg: 'No 2FA code saved for this account' }); return; }
+      if (!findOTPInput()) { reply(NO_CODE_FIELD); return; }
       fillAndSubmitWithAccount({ name: String(msg.account.name || ''), secret: String(msg.account.secret), autoLogin: msg.account.autoLogin !== false })
         .then(r => reply({ ok: r.ok, code: r.code, msg: r.msg }));
     });
@@ -640,6 +644,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'fill') {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
+      if (!findOTPInput()) { reply(NO_CODE_FIELD); return; }
       fillAndSubmit(msg.accountIndex, true).then(r => reply(r));
     });
     return true;
