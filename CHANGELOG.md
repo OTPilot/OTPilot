@@ -29,6 +29,7 @@
 
 ### API
 
+- **Out of free agent uses**: the email now says when agents come back ("Your AI agents are paused until January 1") and, to an account that can still start the Personal trial, offers it instead of the upgrade. Still once a month.
 - **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.
 - **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
 - **Getting-started email without the extension**: only about installing it, in the same order, without the rest of the tour.

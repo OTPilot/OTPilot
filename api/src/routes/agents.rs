@@ -221,6 +221,11 @@ impl FreeUsage {
         (FREE_AGENT_USES - self.used).max(0)
     }
 
+    /// The Personal trial is on and this account can still start it.
+    fn trial_offered(&self, state: &AppState) -> bool {
+        state.trial_enabled && self.trial_available
+    }
+
     /// What the agent gets (`GET /agent/grants`, `POST /agent/grants/open`):
     /// `notice` is the line `list_accounts` shows.
     fn for_agent(&self, state: &AppState) -> Value {
@@ -245,14 +250,14 @@ impl FreeUsage {
     fn for_user(&self, state: &AppState) -> Value {
         json!({
             "used": self.used, "limit": FREE_AGENT_USES, "resets_at": self.resets_at(),
-            "trial_available": state.trial_enabled && self.trial_available,
+            "trial_available": self.trial_offered(state),
         })
     }
 
     /// 402: this month's uses are all used.
     fn exhausted(&self, state: &AppState) -> Response {
         let url = upgrade_url(state);
-        let trial = state.trial_enabled && self.trial_available;
+        let trial = self.trial_offered(state);
         let mut error = format!(
             "You've used your {FREE_AGENT_USES} free agent uses for this month. They renew on {}. \
              Upgrade to Personal for unlimited uses ($3/month or $30/year) at {url}",
@@ -1415,12 +1420,12 @@ async fn open_grants(
         // Only the fresh call that transitions the monthly counter to the
         // limit can schedule an email. Replays and rejected opens never do.
         if used == FREE_AGENT_USES && state.send_emails && state.resend_api_key.is_some() {
-            limit_email = Some(u.renews());
+            limit_email = Some((u.renews(), u.trial_offered(&state)));
         }
     }
     tx.commit().await?;
-    if let Some(renews) = limit_email {
-        tokio::spawn(notify_agent_limit(state.clone(), user, renews));
+    if let Some((renews, trial)) = limit_email {
+        tokio::spawn(notify_agent_limit(state.clone(), user, renews, trial));
     }
     Ok(Json(json!({
         "grants": rows.iter().map(|g| g.json(true)).collect::<Vec<_>>(),
@@ -1430,7 +1435,7 @@ async fn open_grants(
 }
 
 /// Best effort after commit, without delaying access to the agent's grants.
-async fn notify_agent_limit(state: AppState, user: Uuid, renews: NaiveDate) {
+async fn notify_agent_limit(state: AppState, user: Uuid, renews: NaiveDate, trial: bool) {
     let email = sqlx::query_scalar::<_, String>(
         "SELECT email FROM users WHERE id = $1 AND plan = 'free'
          AND email IS NOT NULL AND deletion_started_at IS NULL",
@@ -1440,7 +1445,15 @@ async fn notify_agent_limit(state: AppState, user: Uuid, renews: NaiveDate) {
     .await;
     match email {
         Ok(Some(email)) => {
-            crate::email::send_agent_limit_email(&state, &email, renews, upgrade_url(&state)).await;
+            // The billing page holds both the upgrade and the trial's button.
+            crate::email::send_agent_limit_email(
+                &state,
+                &email,
+                renews,
+                upgrade_url(&state),
+                trial,
+            )
+            .await;
         }
         Ok(None) => {}
         Err(_) => tracing::warn!("[agents] could not look up the agent limit email recipient"),
@@ -3562,13 +3575,85 @@ mod tests {
                 .unwrap();
         assert_eq!(recipient, "limit@example.com");
         assert!(body.contains("10 of 10"));
-        assert!(body.contains("00:00 UTC"));
+        assert!(body.contains("Back on: "));
 
         let replay = open_as(&app, &token, winner, "run", &items).await;
         assert_eq!(replay.0, StatusCode::OK, "{replay:?}");
         let blocked = open(&app, &token, "run", &items).await;
         assert_eq!(blocked.0, StatusCode::PAYMENT_REQUIRED, "{blocked:?}");
         assert!(tokio::time::timeout(quiet, mail.recv()).await.is_err());
+    }
+
+    /// Spends a Free account's last use of the month and returns the limit
+    /// email's text, `None` when none is queued. `plan` / `trial_ended` set
+    /// the account up.
+    async fn limit_email_for(plan: &str, trial_on: bool, trial_ended: bool) -> Option<String> {
+        let db = test_db().await;
+        let mut state = test_state(db.pool.clone());
+        let (mailbox, mut mail) = tokio::sync::mpsc::unbounded_channel();
+        state.agent_limit_mailbox = Some(mailbox);
+        state.send_emails = true;
+        state.resend_api_key = Some("unused-test-key".into());
+        state.trial_enabled = trial_on;
+        state.app_base_url = "https://otpilot.app/".into();
+        let app = router().with_state(state);
+        let user = create_user(&db.pool, "free").await;
+        sqlx::query("UPDATE users SET email = 'limit@example.com' WHERE id = $1")
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        let (agent, token) = connect(&app, user).await;
+        let item = Uuid::new_v4();
+        give(&app, user, agent, item).await;
+        sqlx::query(
+            "UPDATE users SET plan = $2,
+                    trial_ends_at = CASE WHEN $3 THEN NOW() - INTERVAL '40 days' END
+             WHERE id = $1",
+        )
+        .bind(user)
+        .bind(plan)
+        .bind(trial_ended)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        set_uses(&db.pool, user, THIS_MONTH, FREE_AGENT_USES - 1).await;
+        let last = open(&app, &token, "run", &[item]).await;
+        assert_eq!(last.0, StatusCode::OK, "{last:?}");
+        tokio::time::timeout(std::time::Duration::from_secs(1), mail.recv())
+            .await
+            .ok()
+            .map(|m| m.unwrap().1)
+    }
+
+    #[tokio::test]
+    async fn the_limit_email_offers_the_trial_only_to_who_can_start_it() {
+        let renews = Utc::now().date_naive().with_day(1).unwrap() + Months::new(1);
+        let title = format!(
+            "Your AI agents are paused until {}",
+            renews.format("%B\u{a0}%-d")
+        );
+        let offered = limit_email_for("free", true, false).await.unwrap();
+        assert!(offered.starts_with(&title), "{offered}");
+        assert!(offered.contains("Start my free trial: https://otpilot.app/dashboard/billing"));
+        assert!(offered.contains("Try Personal free for 30 days, no card needed"));
+        assert!(!offered.contains("Upgrade to Personal"));
+        // Had it already, or no trial is on offer.
+        for (trial_on, trial_ended) in [(true, true), (false, false), (false, true)] {
+            let mail = limit_email_for("free", trial_on, trial_ended)
+                .await
+                .unwrap();
+            assert!(mail.starts_with(&title), "{mail}");
+            assert!(mail.contains("Upgrade to Personal: https://otpilot.app/dashboard/billing"));
+            assert!(!mail.contains("trial"), "{mail}");
+        }
+    }
+
+    #[tokio::test]
+    async fn paid_plans_get_no_limit_email() {
+        for plan in ["personal", "team_lite", "team_pro"] {
+            assert_eq!(limit_email_for(plan, true, false).await, None, "{plan}");
+        }
     }
 
     #[tokio::test]
