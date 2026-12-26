@@ -4,7 +4,7 @@ import { createServer as httpsServer } from 'node:https'
 import { execFileSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium } from 'playwright-core'
 import { browserLogin, humanStep, loginUrl, NPM_RECOVERY_ORIGIN, SSO_PROVIDERS, submitWait, humanWait } from '../src/browser.js'
 import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
@@ -709,6 +709,9 @@ beforeAll(async () => {
     browserOk = false
   }
 }, 90_000) // a cold browser start on a CI runner can take a while
+// Stubs and stubbed env are undone here and never in a test's `finally`: a test
+// that timed out keeps running, and its `finally` would undo the next test's.
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
 afterAll(async () => {
   try { if (server) await new Promise<void>(r => server.close(() => r())) }
   finally { if (fixtureHome) rmSync(fixtureHome, { recursive: true, force: true }) }
@@ -789,10 +792,8 @@ describe('browser_login', () => {
     const stub = vi.spyOn(chromium, 'launch').mockImplementation(opts => launch({ ...opts, headless: true }))
     // Run the visible-mode state machine even on CI; the stub always launches headless.
     vi.stubEnv('DISPLAY', ':fixture')
-    try {
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, show: true })
-      expect(r.status).toBe('signed_in')
-    } finally { stub.mockRestore(); vi.unstubAllEnvs() }
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'], totp: { secret: SECRET } }), { url: `${base}email-then-pass`, show: true })
+    expect(r.status).toBe('signed_in')
   }, 60_000)
 
   it('never puts a TOTP into a recovery-code prompt', async ctx => {
@@ -853,21 +854,19 @@ describe('browser_login', () => {
       return browser
     })
     if (manual) vi.stubEnv('DISPLAY', ':fixture')
-    try {
-      const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
-        url: `${host}/login`, show: manual, npmRecovery: manual || noOptIn ? undefined : getCode,
-      })
-      if (outcome === 'wrong origin' || noOptIn) {
-        expect(getCode).not.toHaveBeenCalled()
-        expect(posted).toEqual([])
-      } else {
-        expect(getCode).toHaveBeenCalledTimes(manual ? 0 : 1)
-        expect(posted).toEqual([code])
-      }
-      if (noOptIn) expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
-      if (outcome === 'success' || outcome === 'manual') expect(r.status).toBe('signed_in')
-      else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
-    } finally { stub.mockRestore(); if (manual) vi.unstubAllEnvs() }
+    const r = await browserLogin(loginItem({ urls: [new URL(host).hostname], totp: { secret: SECRET } }), {
+      url: `${host}/login`, show: manual, npmRecovery: manual || noOptIn ? undefined : getCode,
+    })
+    if (outcome === 'wrong origin' || noOptIn) {
+      expect(getCode).not.toHaveBeenCalled()
+      expect(posted).toEqual([])
+    } else {
+      expect(getCode).toHaveBeenCalledTimes(manual ? 0 : 1)
+      expect(posted).toEqual([code])
+    }
+    if (noOptIn) expect(r.note).toMatch(/Custom fields → \+ Recovery code.*Allow once/)
+    if (outcome === 'success' || outcome === 'manual') expect(r.status).toBe('signed_in')
+    else expect(r).toMatchObject({ status: 'needs_user', why: 'recovery_code_required' })
   }, 40_000)
 
   it('with a provider allowed, uses it before filling a username-first form', async ctx => {
@@ -1148,11 +1147,9 @@ describe('browser_login', () => {
   it('does not reopen the browser automatically for a bot check', async ctx => {
     if (!browserOk) ctx.skip()
     const spy = vi.spyOn(chromium, 'launch')
-    try {
-      const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot` })
-      expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' })
-      expect(spy.mock.calls.filter(([o]) => o?.headless === false)).toHaveLength(0)
-    } finally { spy.mockRestore() }
+    const r = await browserLogin(loginItem({ urls: ['127.0.0.1'] }), { url: `${base}bot` })
+    expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' })
+    expect(spy.mock.calls.filter(([o]) => o?.headless === false)).toHaveLength(0)
   }, 30_000)
 
   it('in a visible window, waits for the person to get a turned-down submit through, then fills the code', async ctx => { // after the 20 s a submit gets
@@ -1288,18 +1285,14 @@ describe('browser_login', () => {
       })
       return browser
     })
-    try {
-      const r = await browserLogin(
-        loginItem({ urls: ['example.test', 'auth.example.test'], totp: { secret: SECRET } }),
-        { url: `${site}/login`, show: false },
-      )
-      expect(r.status).toBe('needs_user')
-      expect(r.why).toBe('2fa_step')
-      expect(smsVisits).toHaveLength(0) // no click on the SMS link
-      expect(r.session).toBeUndefined()
-    } finally {
-      stub.mockRestore()
-    }
+    const r = await browserLogin(
+      loginItem({ urls: ['example.test', 'auth.example.test'], totp: { secret: SECRET } }),
+      { url: `${site}/login`, show: false },
+    )
+    expect(r.status).toBe('needs_user')
+    expect(r.why).toBe('2fa_step')
+    expect(smsVisits).toHaveLength(0) // no click on the SMS link
+    expect(r.session).toBeUndefined()
   }, 20_000)
 
   it.each(['after password', 'straight to passkey', 'provider and site OTP', 'late site passkey after SSO', 'site passkey while waiting visibly'] as const)('selects the permitted authenticator during SSO: %s', async (flow, ctx) => {
@@ -1370,24 +1363,18 @@ describe('browser_login', () => {
     const debugOutput = siteOtp ? vi.spyOn(process.stderr, 'write').mockImplementation(() => true) : undefined
     if (debugOutput) vi.stubEnv('OTPILOT_DEBUG', '1')
     if (visible) vi.stubEnv('DISPLAY', ':fixture')
-    try {
-      const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, show: visible,
-        sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
-      expect(r).toMatchObject({ status: 'signed_in', url: `${app}/account` })
-      expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
-      expect(appVisits).toEqual(['/login', ...(siteOtp ? ['/login/callback/verify/2fa', ...(!latePasskey ? ['/methods'] : []), '/authenticator', '/verify'] : []), '/account'])
-      if (debugOutput) {
-        const output = debugOutput.mock.calls.map(([line]) => String(line)).join('')
-        expect(output).toContain(`switchToApp: attempting site at ${app}/login/callback/verify/2fa`)
-        if (latePasskey) expect(output).toContain(`switchToApp: resuming after render at ${app}/login/callback/verify/2fa`)
-        if (visible) expect(output).toContain(`intervention: passkey at ${app}/login/callback/verify/2fa`)
-        expect(output).toContain(`done: ${app}/account, still asking false, last step otp`)
-        expect(output).not.toMatch(/provider-return|FIXTURE_QUERY|FIXTURE_FRAGMENT|FIXTURE_TITLE/)
-      }
-    } finally {
-      stub.mockRestore()
-      debugOutput?.mockRestore()
-      if (debugOutput) vi.unstubAllEnvs()
+    const r = await browserLogin(loginItem({ urls: ['app.example'], totp: siteOtp ? appTotp : null }), { url: `${app}/login`, show: visible,
+      sso: [{ provider: 'google', item: loginItem({ urls: ['accounts.google.com'], totp: { secret: SECRET } }) }] })
+    expect(r).toMatchObject({ status: 'signed_in', url: `${app}/account` })
+    expect(visits).toEqual(['/login', ...(flow === 'after password' ? ['/challenge/options'] : []), '/methods', '/challenge/app', '/challenge/verify'])
+    expect(appVisits).toEqual(['/login', ...(siteOtp ? ['/login/callback/verify/2fa', ...(!latePasskey ? ['/methods'] : []), '/authenticator', '/verify'] : []), '/account'])
+    if (debugOutput) {
+      const output = debugOutput.mock.calls.map(([line]) => String(line)).join('')
+      expect(output).toContain(`switchToApp: attempting site at ${app}/login/callback/verify/2fa`)
+      if (latePasskey) expect(output).toContain(`switchToApp: resuming after render at ${app}/login/callback/verify/2fa`)
+      if (visible) expect(output).toContain(`intervention: passkey at ${app}/login/callback/verify/2fa`)
+      expect(output).toContain(`done: ${app}/account, still asking false, last step otp`)
+      expect(output).not.toMatch(/provider-return|FIXTURE_QUERY|FIXTURE_FRAGMENT|FIXTURE_TITLE/)
     }
   }, 35_000)
 
@@ -1904,7 +1891,7 @@ describe('browser_login', () => {
           expect(mixedLogin.why).toBe('export_refused'); expect(mixedLogin.addSite).toBeUndefined()
         }
       }
-    } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
+    } finally { await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
   }, 90_000)
 
   it('a direct sign-in on Google ending on myaccount.google.com (redirect or script) gives the session with Google\'s cookies only; an app, another provider or an address naming the end gets none', async ctx => {
@@ -2005,7 +1992,7 @@ describe('browser_login', () => {
       // A Google login that also lists GitHub isn't Google's own login: no session either.
       const two = await browserLogin(google([googleStart, 'github.com']), {})
       expect(two).toMatchObject({ status: 'needs_user', why: 'export_refused' }); expect(two.session).toBeUndefined()
-    } finally { stub.mockRestore(); await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
+    } finally { await new Promise<void>(r => fixture.close(() => r())); rmSync(tmp, { recursive: true, force: true }) }
   }, 120_000)
 
   it('A session exported after a sign-in through a gateway and a provider opens the app and holds only the app.', async ctx => {
@@ -2037,16 +2024,13 @@ describe('browser_login', () => {
       vi.spyOn(browser, 'newContext').mockImplementation(async o => { const c = await newContext(o); await site(c); return c })
       return browser
     })
-    let r
-    try {
-      // The app signs in with Google (its own login, and Google's apart).
-      r = await browserLogin(loginItem({ urls: [app], totp: null }), { url: `${app}/login`, sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: [provider], totp: null }) }] })
-    } finally { stub.mockRestore() }
+    // The app signs in with Google (its own login, and Google's apart).
+    const r = await browserLogin(loginItem({ urls: [app], totp: null }), { url: `${app}/login`, sso: [{ provider: 'google', item: loginItem({ title: 'Google', urls: [provider], totp: null }) }] })
     expect(r.status).toBe('signed_in')
     const state = r.session!
     expect(state.cookies.map(c => c.name)).toEqual(['appSession'])
     expect(state.origins.map(o => o.origin)).toEqual([app])
-    const browser = await chromium.launch({ channel: 'chrome' }).catch(() => chromium.launch())
+    const browser = await launch({ channel: 'chrome' }).catch(() => launch())
     try {
       const blank = await browser.newContext()
       await site(blank)
@@ -2095,19 +2079,17 @@ describe('browser_login', () => {
       return browser
     })
     vi.stubEnv('DISPLAY', ':fixture')
-    try {
-      const r = await browserLogin(loginItem({ urls: [app] }), { url: `${app}/login`,
-        show: true, sso })
-      if (outcome === 'confirmed' || outcome === 'delayed sign-out') {
-        expect(r).toMatchObject({ status: 'signed_in', sent: [] })
-        expect(r.why).toBeUndefined()
-        const state = r.session!
-        expect(state.cookies.map((c: { name: string }) => c.name)).toEqual(['appFixture'])
-      } else {
-        expect(r).toMatchObject({ status: 'needs_user', intervention: step, sent: [] })
-        expect(r.session).toBeUndefined()
-      }
-    } finally { stub.mockRestore(); vi.unstubAllEnvs() }
+    const r = await browserLogin(loginItem({ urls: [app] }), { url: `${app}/login`,
+      show: true, sso })
+    if (outcome === 'confirmed' || outcome === 'delayed sign-out') {
+      expect(r).toMatchObject({ status: 'signed_in', sent: [] })
+      expect(r.why).toBeUndefined()
+      const state = r.session!
+      expect(state.cookies.map((c: { name: string }) => c.name)).toEqual(['appFixture'])
+    } else {
+      expect(r).toMatchObject({ status: 'needs_user', intervention: step, sent: [] })
+      expect(r.session).toBeUndefined()
+    }
   }, 30_000)
 
   it('distinguishes consent on the provider from an ordinary Allow button', async ctx => {
@@ -2191,7 +2173,7 @@ describe('browser_login', () => {
         expect(toldAfter).toBeLessThan(8000)
         if (path !== 'puzzle') { expect(r).toMatchObject({ status: 'needs_user', intervention: 'captcha' }); expect(r.session).toBeUndefined() }
         else { expect(r.status).toBe('signed_in'); expect(r.session!.cookies.map(c => c.name)).toContain('session') }
-      } finally { humanWait.ms = human; stub.mockRestore(); vi.unstubAllEnvs() }
+      } finally { humanWait.ms = human }
     }, 60_000)
 
     // Stripe: the form stays, disabled, while an invisible check decides, and nothing ever comes.
