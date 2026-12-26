@@ -37,7 +37,7 @@
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
-### MCP and API
+### MCP (`@otpilot/mcp` 0.3.21) and API
 
 - **Saved but unreadable**: with the keychain locked, or a damaged or forbidden credentials file, `serve`, `status` and `disconnect` say the agent is saved and what's wrong, instead of "No agent connected". Another agent is never used or saved over it, `connect` warns before replacing it, and `disconnect --profile <name>` forgets it. Reconnecting with the keychain locked no longer brings the old identity back once it's unlocked.
 - `browser_login` records those endings as `login_attempt` with a fixed sentence (once per sign-in, and a pending approval once per request; never for an unknown or ambiguous account, invalid arguments, a Free limit, an outdated MCP or a revoked agent; a machine or network failure, a login with no usable website or nothing to sign in with, or too many requests already waiting: once per account every 10 minutes). Logging them spends no Free use. Uses still being recorded are waited for when the server stops, so a successful sign-in is no longer lost when the client leaves right after its answer. API migration 0038 adds their codes; deploy the API first.
