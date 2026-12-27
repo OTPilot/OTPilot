@@ -16,6 +16,8 @@ const CloudSync = (() => {
   const DEVICE_ID_KEY  = 'deviceId';
   // A "Start fresh" not finished yet (vaultSync.js): { id, user, key, stage }.
   const START_FRESH    = 'pendingStartFresh';
+  // A dashboard command being acknowledged: { action, nonce, user }.
+  const COMMAND        = 'remoteCommand';
   // Every change to it and its removal, so a cancellation is never undone.
   const markLock = fn => navigator.locks.request('otpilot-start-fresh', fn);
 
@@ -136,6 +138,8 @@ const CloudSync = (() => {
     // (an unfinished restore goes with it: popup.js; so does an unfinished
     // "Start fresh", whose server data stays as far as it got).
     await markLock(() => chrome.storage.local.remove([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished']));
+    // Sync is off: a disconnect still to be carried out is done.
+    if ((await chrome.storage.local.get(COMMAND))[COMMAND]?.action === 'disconnect') await chrome.storage.local.remove(COMMAND);
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -307,7 +311,7 @@ const CloudSync = (() => {
     if (!res.ok) throw new Error(`getServerMeta ${res.status}`);
     const body = await res.json();
 
-    const command = body?.command ?? null;
+    const command = await commandFor(body?.command);
 
     if (!body || !body.encrypted_blob) {
       return command ? { accounts: [], tombstones: {}, updatedAt: null, command } : null;
@@ -318,31 +322,47 @@ const CloudSync = (() => {
     return { accounts, tombstones, writer, updatedAt: body.updated_at, command };
   }
 
+  // The command to carry out: the one the server lists, else one it was being
+  // acknowledged for (`local`) — the server drops the device on the ack, so an
+  // answer lost on the way would otherwise lose the command.
+  async function commandFor(listed) {
+    if (listed) return listed;
+    const { [COMMAND]: kept, cloudSession } = await chrome.storage.local.get([COMMAND, 'cloudSession']);
+    return kept && kept.user === cloudSession?.user?.id ? { action: kept.action, nonce: kept.nonce, local: true } : null;
+  }
+
   // The command waiting for this device ({ action, nonce }) or null. Throws
   // when the server can't be asked.
   async function pendingCommand(asUser) {
     const res = await apiFetch(`/accounts?device_id=${encodeURIComponent(await getDeviceId())}`, { asUser });
     if (!res.ok) throw new Error(`accounts ${res.status}`);
-    return (await res.json())?.command ?? null;
+    return commandFor((await res.json())?.command);
   }
 
-  // Execute a pending command from the server ({ action, nonce }).
-  // Calls ack first — only acts if ack succeeds (nonce verified server-side).
-  async function executeCommand({ action, nonce }) {
-    const device_id = await getDeviceId();
-    const ackRes = await apiFetch(`/devices/${device_id}/ack`, {
-      method: 'POST',
-      body: JSON.stringify({ nonce }),
-    });
-    if (!ackRes.ok) return; // nonce mismatch or already acked — don't act
+  // Execute a command ({ action, nonce, local }). Acks first — only acts if the
+  // ack succeeds (nonce verified server-side), or if it was sent before and the
+  // server no longer lists it.
+  async function executeCommand({ action, nonce, local }) {
+    if (!local) {
+      const { cloudSession } = await chrome.storage.local.get('cloudSession');
+      const user = cloudSession?.user?.id;
+      await chrome.storage.local.set({ [COMMAND]: { action, nonce, user } });
+      const device_id = await getDeviceId();
+      const ackRes = await apiFetch(`/devices/${device_id}/ack`, {
+        method: 'POST',
+        body: JSON.stringify({ nonce }),
+        asUser: user,
+      });
+      if (!ackRes.ok) return; // nonce mismatch or already acked — don't act yet
+    }
     if (action === 'erase') {
-      await chrome.storage.local.clear();
-      await chrome.storage.session.clear(); // an unlocked vault key lives here
+      await VaultKeys.wipe(); // under the vault lock: no write lands after it
     } else if (action === 'disconnect') {
       await deleteSyncKey();
       // Record a non-identifying reason so the UI can explain what happened.
       await chrome.storage.local.set({ syncDisconnectedRemotely: true }).catch(() => {});
     }
+    await chrome.storage.local.remove(COMMAND);
   }
 
   // Encrypt + push { accounts, tombstones, teamKey } to server. The team private

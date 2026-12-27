@@ -525,6 +525,7 @@ function openConfirmPlain(opts) {
 async function runConvert(c, onlyId = null) {
   let res;
   try { res = await convertCollectionItems(c, onlyId); } catch (e) {
+    Object.assign(_idRemaps, e.remapped);
     closeAgentsOverlays();
     setStatus(await syncError(e.message), false);
     return;

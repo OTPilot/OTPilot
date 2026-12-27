@@ -343,6 +343,8 @@ test('it is for the account it was chosen in, not the one signed in at the confi
 
 test('it never starts without a key', async ({ context, extensionId }) => {
   const { page } = await setup(context, extensionId);
+  // Locked, the current key is null too: only the guard stops it.
+  await page.evaluate(() => VaultKeys.lock());
   await expect(page.evaluate(() => VaultSync.beginStartFresh(null, 'u1'))).rejects.toThrow('locked');
   expect(await pending(page)).toBeUndefined();
 });
@@ -596,4 +598,115 @@ test('an id another account holds gets a new one', async ({ context, extensionId
   await synced(page);
   expect(server.items.some(i => i.id === id)).toBe(false);
   await expectDone(page, server);
+});
+
+// ── Second review ────────────────────────────────────────────────────────────
+
+for (const action of ['disconnect', 'erase']) {
+  test(`the answer to a ${action}'s ack is lost: still carried out, nothing deleted`, async ({ context, extensionId }) => {
+    const { page, server } = await halfDone(context, extensionId);
+    server.command = { action, nonce: 'n1' };
+    server.lose = (method, path) => path.endsWith('/ack');
+    await page.click('#btn-sync-now');
+    await failed(page);
+    expect(server.command).toBeNull(); // the server took it and lists it no more
+    server.lose = null;
+    server.calls = [];
+    await page.click('#btn-sync-now');
+    await expect.poll(() => pending(page)).toBeUndefined();
+    await expect.poll(() => stored(page, 'syncEnabled')).toBeUndefined();
+    await expect.poll(() => stored(page, 'remoteCommand')).toBeUndefined();
+    expect(writes(server)).toEqual([]);
+    expect(await page.evaluate(async () => Object.keys(await VaultStore.listRecords()).length)).toBe(action === 'erase' ? 0 : LOCAL.length);
+  });
+}
+
+test('an erase waits for the vault lock', async ({ context, extensionId }) => {
+  const { page } = await setup(context, extensionId);
+  const records = await page.evaluate(async () => {
+    let release;
+    const held = navigator.locks.request('otpilot-vault', () => new Promise(r => { release = r; }));
+    const erase = CloudSync.executeCommand({ action: 'erase', nonce: 'n', local: true });
+    await new Promise(r => setTimeout(r, 300));
+    const meanwhile = Object.keys(await VaultStore.listRecords()).length;
+    release();
+    await Promise.all([held, erase]);
+    return [meanwhile, Object.keys(await VaultStore.listRecords()).length];
+  });
+  expect(records).toEqual([LOCAL.length, 0]);
+});
+
+test('sync turned off elsewhere redraws the view, and a stale Sync now sends nothing', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  await confirm(page);
+  await synced(page);
+  const elsewhere = await openPopup(context, extensionId);
+  await elsewhere.evaluate(() => CloudSync.deleteSyncKey());
+  await expect(page.locator('#sv-active')).toBeHidden();
+  server.calls = [];
+  await page.evaluate(() => doSync()); // what the old button would have run
+  expect(writes(server)).toEqual([]);
+});
+
+// A 1.x device's blob with one code, under this vault's key.
+const oneXBlob = page => page.evaluate(async ([k, secret]) => {
+  const raw = await crypto.subtle.importKey('raw', VaultCrypto.b64d(k), 'AES-GCM', false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const at = new Date().toISOString();
+  const accounts = [{ name: 'From 1.x', email: '', secret, urls: '', _updatedAt: at }];
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, raw, new TextEncoder().encode(JSON.stringify({ accounts, tombstones: {} })));
+  return { encrypted_blob: JSON.stringify({ v: 1, iv: VaultCrypto.b64e(iv), data: VaultCrypto.b64e(new Uint8Array(data)) }), updated_at: at };
+}, [TEST_VAULT_KEY, 'JBSWY3DPEHPK3PXP']);
+
+test("a 1.x write made while it uploads is still merged afterwards", async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  let written = null;
+  server.before = async (method, path) => {
+    if (path !== '/vault/items/batch' || written) return;
+    written = server.blob.updated_at;
+    await sleep(20);
+    server.blob = await oneXBlob(page);
+  };
+  await confirm(page);
+  await synced(page);
+  await expect.poll(() => stored(page, 'lastSyncedAt')).toBe(written);
+  await page.click('#btn-sync-now');
+  await expect.poll(() => local(page)).toContain('From 1.x');
+});
+
+test('cancelled while the blob is being written, no export record is left', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  server.before = async (method, path) => {
+    if (method === 'PUT' && path === '/accounts') await page.evaluate(() => CloudSync.deleteSyncKey());
+  };
+  await confirm(page);
+  await expect(page.locator('#sync-status-text')).not.toHaveText(/Uploading/);
+  expect(await stored(page, 'v1Export')).toBeUndefined();
+  expect(await pending(page)).toBeUndefined();
+});
+
+test('ids moved before an upload fails are not lost', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  const id = await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.title === 'Gamma').id);
+  server.taken = new Set([id]);
+  await oldKeyDevice(page, server, 100);
+  await confirm(page);
+  await failed(page);
+  await expect(page.locator('#sync-status-text')).toContainText('old key');
+  expect(await page.evaluate(old => _idRemaps[old], id)).toBeTruthy();
+});
+
+test('a confirmation that runs out during the deletions stops them', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  let aged = false;
+  server.before = async method => {
+    if (method !== 'DELETE' || aged) return;
+    aged = true;
+    await age(page, 25 * 3600e3); // asleep for a day
+  };
+  await confirm(page);
+  await failed(page);
+  await expect(page.locator('#startfresh-confirm')).toBeVisible();
+  expect(writes(server).filter(c => c.startsWith('DELETE'))).toHaveLength(1);
+  expect(await local(page)).toEqual(LOCAL);
 });

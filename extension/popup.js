@@ -5607,6 +5607,12 @@ async function afterStartFresh() {
 }
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.startFreshDone?.newValue) afterStartFresh().catch(() => {});
+  // Sync turned on or off elsewhere: the open Sync view follows. (This popup's
+  // own flows draw it themselves.)
+  if (area === 'local' && changes.syncEnabled && !_popupLocked && !_enablingSync && !_stoppingSync &&
+      !_syncInProgress && !_firstPulling && document.getElementById('sync-panel').style.display !== 'none') {
+    renderSyncPanel();
+  }
 });
 
 // ── Personal trial ────────────────────────────────────────────────────────────
@@ -6089,6 +6095,8 @@ async function doSync() {
     // 1.x devices in step during the transition. Blobs written by 2.0 devices
     // carry writer 'v2' and are ignored here (their items already arrived);
     // only a blob from a 1.x device is merged in.
+    // Sync may have been turned off since this view was drawn.
+    if (!(await CloudSync.isSyncEnabled())) { await renderSyncPanel(); return; }
     const key = await VaultKeys.getKey();
     if (!key) throw new Error('vault is locked');
     Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
@@ -6249,6 +6257,7 @@ async function confirmNewKey(enabling, startFresh) {
 }
 
 async function showSyncError(e) {
+  Object.assign(_idRemaps, e.remapped); // moved before it failed
   // A remote disconnect / erase ran: the view it leaves says so.
   if (e.remoteCommand) return renderSyncPanel();
   await renderStartFreshConfirm();
@@ -6409,16 +6418,22 @@ document.getElementById('btn-check-synckey').addEventListener('click', () => ope
 
 // Sign out — free plan view (no sync key, no confirmation needed)
 let _stopSyncMode = 'free';
+let _stoppingSync = false; // the handlers below draw the view themselves
 document.getElementById('btn-free-signout').addEventListener('click', async () => {
-  // Cancelled before any network: closing the popup meanwhile can't leave it on.
-  if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
-  try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
-  await SupabaseAuth.signOut();
-  await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
-  localChangedAt = null;
-  lastSyncedAt   = null;
-  tombstones     = {};
-  await renderSyncPanel();
+  _stoppingSync = true;
+  try {
+    // Cancelled before any network: closing the popup meanwhile can't leave it on.
+    if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
+    try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
+    await SupabaseAuth.signOut();
+    await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
+    localChangedAt = null;
+    lastSyncedAt   = null;
+    tombstones     = {};
+    await renderSyncPanel();
+  } finally {
+    _stoppingSync = false;
+  }
 });
 
 // Stop syncing — active view (show confirmation)
@@ -6434,21 +6449,26 @@ document.getElementById('btn-cancel-stop-sync').addEventListener('click', () => 
 
 // Stop sync: confirm
 document.getElementById('btn-confirm-stop-sync').addEventListener('click', async () => {
-  // Off (and any "Start fresh" cancelled) before any network.
-  if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
-  try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
-  await SupabaseAuth.signOut();
-  await new Promise(r => chrome.storage.local.remove(
-    ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
-  ));
-  localChangedAt = null;
-  lastSyncedAt   = null;
-  tombstones     = {};
-  document.querySelector('.kofi-footer').style.display = '';
-  syncShowView('sv-signin');
-  const btn = document.getElementById('btn-google-signin');
-  btn.disabled = false;
-  btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.7 2.5 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.4 13.1 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.5 2.8-2.1 5.2-4.5 6.8l7 5.4c4.1-3.8 6.4-9.4 6.4-16.2z"/><path fill="#FBBC05" d="M10.4 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.8-6A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7-5.4c-2 1.4-4.6 2.2-8.2 2.2-6.2 0-11.5-3.7-13.5-9.1l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg> Continue with Google';
+  _stoppingSync = true;
+  try {
+    // Off (and any "Start fresh" cancelled) before any network.
+    if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
+    try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
+    await SupabaseAuth.signOut();
+    await new Promise(r => chrome.storage.local.remove(
+      ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
+    ));
+    localChangedAt = null;
+    lastSyncedAt   = null;
+    tombstones     = {};
+    document.querySelector('.kofi-footer').style.display = '';
+    syncShowView('sv-signin');
+    const btn = document.getElementById('btn-google-signin');
+    btn.disabled = false;
+    btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.7 2.5 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.4 13.1 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.5 2.8-2.1 5.2-4.5 6.8l7 5.4c4.1-3.8 6.4-9.4 6.4-16.2z"/><path fill="#FBBC05" d="M10.4 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.8-6A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7-5.4c-2 1.4-4.6 2.2-8.2 2.2-6.2 0-11.5-3.7-13.5-9.1l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg> Continue with Google';
+  } finally {
+    _stoppingSync = false;
+  }
 });
 
 // ── Ko-fi link ────────────────────────────────────────────────────────────────

@@ -10,7 +10,7 @@ async function setup(context, extensionId, accounts = []) {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   await page.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
-  await seedUnlocked(page, { accounts });
+  await seedUnlocked(page, { accounts, syncEnabled: true });
   await page.reload();
   await waitForVault(page);
   await page.evaluate(() => {

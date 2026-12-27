@@ -120,6 +120,7 @@ export async function fakeServer(context, server) {
     const item = items.find(i => `/vault/items/${i.id}` === path);
     const stale = base => json({ error: 'revision conflict', item: { id: item.id, revision: item.revision } }, base);
     if (request.method() === 'PUT' && path.startsWith('/vault/items/')) {
+      if (server.taken?.has(path.split('/').pop())) return json({ error: 'not found' }, 404); // another account's
       const { record, base_revision: base } = request.postDataJSON();
       if (item && base !== item.revision) return stale(409);
       const row = item ?? items[items.push({ id: path.split('/').pop() }) - 1];

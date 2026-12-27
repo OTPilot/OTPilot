@@ -599,7 +599,7 @@ const VaultSync = (() => {
 
   // A remote disconnect / erase comes first: obeyed, and the operation stops.
   async function obeyRemoteCommand() {
-    await replacing.check();
+    await replacing.alive(); // obeyed however old the confirmation is
     const command = await CloudSync.pendingCommand(replacing.user);
     if (!command) return;
     await CloudSync.executeCommand(command);
@@ -623,15 +623,23 @@ const VaultSync = (() => {
         await CloudSync.deleteSyncKey();
         throw new Error('Start fresh was cancelled: the vault key changed');
       }
+      // Cancelled, signed out, locked or re-keyed meanwhile: stop.
+      const alive = async () => {
+        const now = await CloudSync.startFreshPending();
+        if (now?.id !== pending.id) throw new Error('Start fresh was cancelled');
+        await checkKey(key);
+        return now;
+      };
       replacing = {
         user: pending.user,
-        // Cancelled, signed out, locked or re-keyed meanwhile: stop.
+        alive,
+        // Nor does it go on deleting once the confirmation runs out (a
+        // computer asleep half way).
         check: async () => {
-          const now = await CloudSync.startFreshPending();
-          if (now?.id !== pending.id) throw new Error('Start fresh was cancelled');
-          await checkKey(key);
+          if (needsConfirmation(await alive())) throw Object.assign(new Error('it needs your confirmation again'), { needsConfirmation: true });
         },
       };
+      let blobAt = pending.blobAt;
       try {
         await obeyRemoteCommand();
         await VaultAccounts.load(key); // a 1.x list not migrated yet is moved in first
@@ -641,31 +649,31 @@ const VaultSync = (() => {
         if (failed.length && !items.length) throw new Error("the items on this device can't be read");
         const unreadable = new Set(failed);
         if (pending.stage === 'replace') {
-          if (needsConfirmation(pending)) throw Object.assign(new Error('it needs your confirmation again'), { needsConfirmation: true });
           await replacing.check();
           await chrome.storage.local.remove([STATE, 'v1Export']);
-          await replaceBlob(key);
+          blobAt = await replaceBlob(key);
           await deleteServerItems(unreadable);
           await replacing.check();
-          if (!(await CloudSync.updateStartFresh(pending.id, { stage: 'upload' }))) throw new Error('Start fresh was cancelled');
+          if (!(await CloudSync.updateStartFresh(pending.id, { stage: 'upload', blobAt }))) throw new Error('Start fresh was cancelled');
           await obeyRemoteCommand();
         }
-        const { stats, oldKey } = await upload(key, unreadable);
+        const { stats, oldKey, remapped } = await upload(key, unreadable);
         await replacing.check();
         if (oldKey) {
           // Another device put items back under a key this vault can't read:
           // replace again (never twice without asking).
           await CloudSync.updateStartFresh(pending.id, { stage: 'replace', redone: true, ...(pending.redone ? { confirmedAt: 0 } : {}) });
-          throw new Error('another device uploaded items with an old key');
+          throw Object.assign(new Error('another device uploaded items with an old key'), { remapped });
         }
         await chrome.storage.local.remove(START_FRESH);
         // An open popup shows it, whoever finished it (popup.js).
-        await chrome.storage.local.set({ lastSyncedAt: new Date().toISOString(), startFreshDone: pending.id });
+        // The blob's own time: what a 1.x device writes after it is still news.
+        await chrome.storage.local.set({ lastSyncedAt: blobAt ?? new Date(0).toISOString(), startFreshDone: pending.id });
         return stats;
       } finally {
         replacing = null;
         // Cancelled mid-request: the reply's progress was saved after sync went off.
-        if (!(await chrome.storage.local.get('syncEnabled')).syncEnabled) await reset();
+        if (!(await chrome.storage.local.get('syncEnabled')).syncEnabled) await chrome.storage.local.remove([STATE, 'v1Export']);
       }
     });
   }
@@ -682,6 +690,7 @@ const VaultSync = (() => {
     const res = await CloudSync.push(exported, tombstones, now, 'v2', replacing.user);
     if (res?.conflict) throw new Error('the server data changed meanwhile');
     await chrome.storage.local.set({ v1Export: { snapshot: await v1Snapshot(exported), names: exported.map(a => a.name) } });
+    return now;
   }
 
   // Deletes until a whole listing has nothing live: a 409 (another device wrote
@@ -709,18 +718,22 @@ const VaultSync = (() => {
   // Until every local item (edits and additions made meanwhile too) is up and
   // readable there. `oldKey`: one stays under a key this vault can't open.
   async function upload(key, unreadable) {
-    const moved = {};
+    const moved = {}; // kept on a failure too: open editors follow the new ids
     let oldKey = false;
-    for (let round = 0; round < ROUNDS; round++) {
-      const stats = await run(key);
-      Object.assign(moved, stats.remapped);
-      const { synced, stale } = await loadState();
-      const left = Object.keys(await VaultStore.listRecords()).filter(id => !unreadable.has(id) && (!synced[id]?.fp || stale[id]));
-      if (!left.length) return { stats: { ...stats, remapped: moved } };
-      oldKey = left.some(id => stale[id]);
+    try {
+      for (let round = 0; round < ROUNDS; round++) {
+        const stats = await run(key);
+        Object.assign(moved, stats.remapped);
+        const { synced, stale } = await loadState();
+        const left = Object.keys(await VaultStore.listRecords()).filter(id => !unreadable.has(id) && (!synced[id]?.fp || stale[id]));
+        if (!left.length) return { stats: { ...stats, remapped: moved } };
+        oldKey = left.some(id => stale[id]);
+      }
+      if (oldKey) return { oldKey, remapped: moved };
+      throw new Error("some items haven't uploaded yet");
+    } catch (e) {
+      throw Object.assign(e, { remapped: moved });
     }
-    if (oldKey) return { oldKey };
-    throw new Error("some items haven't uploaded yet");
   }
 
   // ── The v1 view (1.x devices) ───────────────────────────────────────────
