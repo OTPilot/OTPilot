@@ -1,4 +1,4 @@
-import { test, expect, readAccounts, waitForVault, TEST_PASSWORD } from './fixtures.js';
+import { test, expect, readAccounts, waitForVault, TEST_PASSWORD, confirmRecoveryKit } from './fixtures.js';
 import { account, session, fakeServer, openPopup, watchEmptyHome, emptyHomeSeen } from './fakeAccount.js';
 
 // A signed-in account with saved data, on a browser without its recovery key.
@@ -21,8 +21,7 @@ for (const blob of [true, false]) {
     await watchEmptyHome(page);
     await restore(page, acct.key);
     await expect(page.locator('#sync-status-text')).toHaveText('Restored');
-    await page.locator('#lock-kit-saved').check();
-    await page.locator('#lock-kit-done').click();
+    await confirmRecoveryKit(page);
     await page.locator('#nav-home').click();
     await expect(page.locator('#home-list')).toContainText('Bank');
     expect(await emptyHomeSeen(page)).toBe(false);

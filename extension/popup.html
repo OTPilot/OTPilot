@@ -1118,6 +1118,8 @@
       text-align: center; min-height: 15px; margin-top: -4px;
     }
 
+    .lock-step { display: flex; flex-direction: column; gap: 14px; }
+
     .lock-remember {
       display: flex; align-items: center; gap: 8px;
       font-size: 11px; color: var(--ink-4); cursor: pointer;
@@ -1575,24 +1577,30 @@
     <button class="lock-link" id="lock-forgot">Forgot your master password?</button>
   </div>
 
-  <!-- Screen C: save the recovery key (after setup, and once after upgrading) -->
+  <!-- Screen C: save the recovery key, then check the saved copy (after setup,
+       once after upgrading, and from Home / Settings / Sync) -->
   <div id="lock-kit" style="display:none">
     <div class="lock-head">
       <div class="lock-icon">🗝️</div>
-      <div class="lock-title">Save your recovery key</div>
-      <div class="lock-sub">It's the only way back in if you forget your master password, and it sets up OTPilot on another device. We can't recover it for you.</div>
+      <div class="lock-title" id="lock-kit-title"></div>
+      <div class="lock-sub" id="lock-kit-sub"></div>
     </div>
     <div class="lock-warn" id="lock-kit-note" style="display:none"></div>
-    <div class="lock-key" id="lock-kit-key"></div>
-    <div class="lock-row">
-      <button class="lock-btn secondary" id="lock-kit-copy">Copy</button>
-      <button class="lock-btn secondary" id="lock-kit-download">Download Emergency Kit</button>
+    <div class="lock-step" id="lock-kit-save">
+      <div class="lock-key" id="lock-kit-key"></div>
+      <div class="lock-row">
+        <button class="lock-btn secondary" id="lock-kit-copy">Copy</button>
+        <button class="lock-btn secondary" id="lock-kit-download">Download Emergency Kit</button>
+      </div>
+      <button class="lock-btn" id="lock-kit-next">I saved it, check my copy</button>
     </div>
-    <label class="lock-remember">
-      <input type="checkbox" id="lock-kit-saved">
-      I saved my recovery key somewhere safe
-    </label>
-    <button class="lock-btn" id="lock-kit-done" disabled>Continue</button>
+    <div class="lock-step" id="lock-kit-check" style="display:none">
+      <input type="text" class="lock-input" id="lock-kit-input" placeholder="Whole key, or its last 6 characters" aria-label="Your saved recovery key" spellcheck="false" autocomplete="off" autocapitalize="off">
+      <div class="lock-err" id="lock-kit-err" aria-live="polite"></div>
+      <button class="lock-btn" id="lock-kit-done">Confirm</button>
+      <button class="lock-link" id="lock-kit-back">Back</button>
+    </div>
+    <button class="lock-link" id="lock-kit-later">Remind me later</button>
   </div>
 
   <!-- Screen D: forgot master password → recovery key -->
@@ -1974,6 +1982,7 @@
         <button class="lock-btn" id="reveal-key-btn" style="width:auto;padding:9px 12px;white-space:nowrap">Show recovery key</button>
       </div>
       <div class="lock-key" id="reveal-key-value" style="display:none;margin-bottom:6px"></div>
+      <button class="lock-link" id="reveal-key-check" type="button" style="display:none;margin-bottom:6px">Check my saved copy</button>
       <div class="lock-err" id="reveal-key-err" style="margin-bottom:10px"></div>
       <input type="password" id="change-pw-current" class="lock-input" placeholder="Current password" autocomplete="current-password">
       <input type="password" id="change-pw-new" class="lock-input" placeholder="New password" autocomplete="new-password" style="margin-top:8px">
@@ -2232,6 +2241,7 @@
     <div class="sync-warn">⚠ Store this key before continuing. Without it, your synced data will be unreadable on other devices.</div>
     <button class="btn-sync-ghost" id="btn-reveal-synckey">Show key</button>
     <button class="btn-sync-ghost" id="btn-copy-synckey">Copy key</button>
+    <button class="btn-sync-ghost" id="btn-check-synckey" hidden>Check my saved copy</button>
     <button class="btn-sync-primary" id="btn-confirm-newkey">I've saved it — Enable sync</button>
   </div>
 

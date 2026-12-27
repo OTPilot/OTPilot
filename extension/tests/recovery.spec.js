@@ -1,4 +1,4 @@
-import { test, expect, seedUnlocked, seedLocked, TEST_PASSWORD, TEST_VAULT_KEY, LEGACY_AUTH_TEST } from './fixtures.js';
+import { test, expect, seedUnlocked, seedLocked, TEST_PASSWORD, TEST_VAULT_KEY, LEGACY_AUTH_TEST, confirmRecoveryKit } from './fixtures.js';
 
 // Forgot master password → recovery key, device reset, and showing the
 // recovery key from Settings (vaultLock.js / vaultKeys.js recover()).
@@ -135,8 +135,7 @@ test('closing the popup on the recovery-key screen shows it again on the next op
   // Popup closed without confirming; the vault stays unlocked for the session.
   await page.reload();
   await expect(page.locator('#lock-kit')).toBeVisible();
-  await page.check('#lock-kit-saved');
-  await page.click('#lock-kit-done');
+  await confirmRecoveryKit(page);
   await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
 });
 
@@ -153,8 +152,7 @@ test('a lock while the recovery-key screen is up does not leave the popup stuck'
   await page.click('#lock-login-btn');
   // The key was never confirmed, so the screen comes back once.
   await expect(page.locator('#lock-kit')).toBeVisible();
-  await page.check('#lock-kit-saved');
-  await page.click('#lock-kit-done');
+  await confirmRecoveryKit(page);
   await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
   // And a later lock still shows the lock screen (lockPopup wasn't left stuck).
   await page.evaluate(() => VaultLock.lock());
@@ -242,8 +240,7 @@ test('a restore that locks during the upload never puts the recovery-key screen 
   await expect(page.locator('#lock-kit')).toBeVisible();
   await expect(page.locator('#lock-kit-note')).toContainText('no longer works');
   await expect(page.locator('#lock-kit-key')).toHaveText(recovery);
-  await page.check('#lock-kit-saved');
-  await page.click('#lock-kit-done');
+  await confirmRecoveryKit(page);
   await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
 });
 

@@ -895,7 +895,14 @@ pub async fn send_new_device_email(
     device_name: &str,
     plan: &str,
 ) {
-    let mail = if plan == "free" {
+    send(enabled, api_key, from, to, new_device(device_name, plan)).await;
+}
+
+/// It goes out when the browser registers, before anyone enters the recovery
+/// key there: it never says the vault synced. No key is ever in it (the server
+/// doesn't have one).
+fn new_device(device_name: &str, plan: &str) -> Mail {
+    if plan == "free" {
         Mail {
             subject: "A new device connected to your OTPilot account".into(),
             eyebrow: "Security notice",
@@ -913,7 +920,11 @@ pub async fn send_new_device_email(
             subject: "New device connected to OTPilot".into(),
             eyebrow: "Security notice",
             title: "A new device connected to your account".into(),
-            paras: vec!["A browser just synced your OTPilot vault.".into()],
+            paras: vec![
+                "If your saved logins don't show up in that browser, there is one step left. On a device where OTPilot already works, open OTPilot → Sync → Show recovery key. In the new browser, open Sync, paste the key, enter that browser's master password and choose Restore accounts.".into(),
+                "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit.".into(),
+                "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it by email.".into(),
+            ],
             details: vec![("Device", device_name.to_string())],
             cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
             footnote: Some(
@@ -921,8 +932,7 @@ pub async fn send_new_device_email(
             ),
             ..Default::default()
         }
-    };
-    send(enabled, api_key, from, to, mail).await;
+    }
 }
 
 #[cfg(test)]
@@ -941,6 +951,38 @@ mod tests {
                 "https://otpilot.app/teams/accept/abc?x=1&y=2".into(),
             ),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn new_device_with_sync_explains_the_recovery_key_step() {
+        for plan in ["personal", "team_lite", "team_pro"] {
+            let mail = new_device("Chrome on <Mac>", plan);
+            for body in [mail.text(), mail.html()] {
+                assert!(!body.contains("synced your"), "{body}");
+                for said in [
+                    "Sync → Show recovery key",
+                    "Restore accounts",
+                    "master password",
+                    "Emergency Kit",
+                    "have your recovery key",
+                    "never ask you for it by email",
+                    "wasn",
+                ] {
+                    assert!(body.contains(said), "{said}: {body}");
+                }
+            }
+            assert!(mail.html().contains("Chrome on &lt;Mac&gt;"));
+        }
+    }
+
+    #[test]
+    fn new_device_on_free_promises_no_sync_steps() {
+        let mail = new_device("Chrome on Mac", "free");
+        for body in [mail.text(), mail.html()] {
+            assert!(body.contains("With the Personal plan"), "{body}");
+            assert!(body.contains("review your devices"), "{body}");
+            assert!(!body.contains("recovery key"), "{body}");
         }
     }
 
