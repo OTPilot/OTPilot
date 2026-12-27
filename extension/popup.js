@@ -5370,8 +5370,8 @@ document.getElementById('lock-reset-btn').addEventListener('click', async () => 
 // vault locks elsewhere (auto-lock alarm, another popup) while this one is open.
 let _popupLocked = false;
 async function lockPopup() {
-  if (_popupLocked) return;
-  _popupLocked = true;
+  // Every lock cleans up and shows the login, also one that lands while an
+  // earlier lock still waits (unlocked again, on the recovery-key screen).
   clearInterval(timerInterval);
   clearInterval(_sharedRefreshTimer);
   cancelRecoveryKit();
@@ -5385,6 +5385,8 @@ async function lockPopup() {
   hideCsvExport();
   // userPlan stays: locking isn't signing out.
   showLockOverlay('login');
+  if (_popupLocked) return; // that earlier call reloads the popup
+  _popupLocked = true;
   await waitForUnlock();
   // Unlocked: a new lock from here on must be handled again, even while the
   // view below is still reloading (reading the vault takes a moment).
