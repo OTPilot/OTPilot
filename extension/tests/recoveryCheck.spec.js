@@ -453,6 +453,8 @@ for (const [how, abandon] of [
 test('one lock is handled once, and a second one while waiting adds no second reload', async ({ context, extensionId }) => {
   const page = await popup(context, extensionId, {});
   await expect(page.locator('#home-view')).toBeVisible();
+  // The popup's own first load is done: it isn't counted below.
+  await expect.poll(() => page.evaluate(() => _vaultLoaded)).toBe(true);
   await page.evaluate(() => {
     window.__logins = 0;
     window.__loads = 0;
