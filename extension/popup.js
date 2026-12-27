@@ -5562,6 +5562,9 @@ async function renderSyncPanel() {
   }
 }
 
+// Deleting an item on the server takes its shares and agent grants with it.
+const START_FRESH_LOSES = 'Vault items you shared stop being shared, and AI agents lose access to your vault items.';
+
 // A "Start fresh" confirmed over a day ago asks again; true while it does.
 async function renderStartFreshConfirm() {
   const el = document.getElementById('startfresh-confirm');
@@ -5571,7 +5574,7 @@ async function renderStartFreshConfirm() {
   const session = await SupabaseAuth.getSession();
   el.dataset.user = pending.user;
   document.getElementById('startfresh-confirm-text').textContent =
-    `Start fresh stopped a while ago. Finishing it replaces the server data of ${session?.user?.email ?? 'this account'}, including anything your other devices saved since then.`;
+    `Start fresh stopped a while ago. Finishing it replaces the server data of ${session?.user?.email ?? 'this account'}, including anything your other devices saved since then. ${START_FRESH_LOSES}`;
   return true;
 }
 
@@ -6217,6 +6220,8 @@ async function confirmNewKey(enabling, startFresh) {
   // The key "Start fresh" was confirmed with: another one by the end of the
   // check cancels it.
   const confirmedKey = startFresh ? await VaultKeys.getKey() : null;
+  // From here on, turning sync off anywhere cancels it.
+  const intent = startFresh ? await CloudSync.newStartFreshIntent(startFresh.user) : null;
   // A copy nobody checked: check it (or put it off) before sync turns on.
   if (enabling && !(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
   setNewKeyMode(false);
@@ -6230,9 +6235,11 @@ async function confirmNewKey(enabling, startFresh) {
       // merged) with this vault. Recorded first, so it's finished later if
       // this popup doesn't get there (vaultSync.js).
       try {
-        await VaultSync.beginStartFresh(confirmedKey, startFresh.user);
+        await VaultSync.beginStartFresh(confirmedKey, startFresh.user, intent);
       } catch (e) {
-        // Nothing recorded: back to choosing, saying why.
+        // Nothing recorded: back to choosing, saying why (unless signing out,
+        // which draws its own view).
+        if (_stoppingSync) return;
         await renderSyncPanel();
         document.getElementById('sync-restore-err').textContent = e.message;
         setStatus(e.message, false);
@@ -6242,7 +6249,9 @@ async function confirmNewKey(enabling, startFresh) {
       await CloudSync.syncUser();
       const done = await VaultSync.finishStartFresh(confirmedKey);
       Object.assign(_idRemaps, done?.remapped);
-      syncSetStatus('ok', 'Synced');
+      // Gone without having finished: cancelled meanwhile.
+      if (await CloudSync.isSyncEnabled()) syncSetStatus('ok', 'Synced');
+      else if (!_stoppingSync) await renderSyncPanel();
     } else {
       if (enabling) await CloudSync.generateSyncKey();
       await CloudSync.syncUser();
@@ -6397,7 +6406,7 @@ document.getElementById('btn-overwrite-server').addEventListener('click', async 
   if (!cloudSession) { await renderSyncPanel(); return; }
   _startFresh = { user: cloudSession.user?.id, email: cloudSession.user?.email ?? '' };
   const account = document.getElementById('newkey-startfresh');
-  account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}.`;
+  account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}. ${START_FRESH_LOSES}`;
   account.hidden = false;
   setSyncKeyDisplay(newKey);
   syncShowView('sv-newkey');
@@ -6422,6 +6431,7 @@ let _stoppingSync = false; // the handlers below draw the view themselves
 document.getElementById('btn-free-signout').addEventListener('click', async () => {
   _stoppingSync = true;
   try {
+    await CloudSync.dropStartFreshIntent(); // one still waiting to start
     // Cancelled before any network: closing the popup meanwhile can't leave it on.
     if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
@@ -6451,6 +6461,7 @@ document.getElementById('btn-cancel-stop-sync').addEventListener('click', () => 
 document.getElementById('btn-confirm-stop-sync').addEventListener('click', async () => {
   _stoppingSync = true;
   try {
+    await CloudSync.dropStartFreshIntent(); // one still waiting to start
     // Off (and any "Start fresh" cancelled) before any network.
     if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }

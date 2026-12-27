@@ -542,10 +542,12 @@ test('a token refreshed half way is not read as another account', async ({ conte
   server.before = async method => {
     if (method !== 'DELETE' || refreshed) return;
     refreshed = true;
+    server.tokens = { newer: 'u1' }; // the old token is refused from now on
     await signIn(page, { access_token: 'newer' });
   };
   await confirm(page);
   await synced(page);
+  server.tokens = undefined; // the check below reads with this window's cached token
   await expectDone(page, server);
 });
 
@@ -603,37 +605,95 @@ test('an id another account holds gets a new one', async ({ context, extensionId
 // ── Second review ────────────────────────────────────────────────────────────
 
 for (const action of ['disconnect', 'erase']) {
-  test(`the answer to a ${action}'s ack is lost: still carried out, nothing deleted`, async ({ context, extensionId }) => {
+  test(`the answer to a ${action}'s ack is lost: Start fresh is cancelled, nothing erased or deleted`, async ({ context, extensionId }) => {
     const { page, server } = await halfDone(context, extensionId);
     server.command = { action, nonce: 'n1' };
     server.lose = (method, path) => path.endsWith('/ack');
-    await page.click('#btn-sync-now');
-    await failed(page);
-    expect(server.command).toBeNull(); // the server took it and lists it no more
-    server.lose = null;
     server.calls = [];
     await page.click('#btn-sync-now');
-    await expect.poll(() => pending(page)).toBeUndefined();
     await expect.poll(() => stored(page, 'syncEnabled')).toBeUndefined();
-    await expect.poll(() => stored(page, 'remoteCommand')).toBeUndefined();
+    expect(server.command).toBeNull(); // the server took it
+    server.lose = null;
+    await background(context);
+    expect(await pending(page)).toBeUndefined();
     expect(writes(server)).toEqual([]);
-    expect(await page.evaluate(async () => Object.keys(await VaultStore.listRecords()).length)).toBe(action === 'erase' ? 0 : LOCAL.length);
+    expect(await local(page)).toEqual(LOCAL);
+  });
+}
+
+test('a rejected ack erases nothing, also after stopping and connecting again', async ({ context, extensionId }) => {
+  const { page, server } = await halfDone(context, extensionId);
+  server.command = { action: 'erase', nonce: 'n1' };
+  // Withdrawn between being listed and acknowledged.
+  server.before = (method, path) => { if (path.endsWith('/ack')) server.command = null; };
+  await page.click('#btn-sync-now');
+  await failed(page);
+  expect(await local(page)).toEqual(LOCAL);
+  server.before = null;
+  await page.evaluate(() => CloudSync.deleteSyncKey());
+  await page.evaluate(() => CloudSync.generateSyncKey());
+  await page.evaluate(() => doSync());
+  expect(await local(page)).toEqual(LOCAL);
+  expect(await page.evaluate(() => chrome.storage.local.get(['remoteCommand']))).toEqual({});
+});
+
+for (const [when, matches] of [['the command', (m, p) => m === 'GET' && p === '/accounts'], ['the ack', (m, p) => p.endsWith('/ack')]]) {
+  for (const path of ['Start fresh', 'a plain sync']) {
+    test(`${path}: ${when} of account A answered when B is signed in erases nothing`, async ({ context, extensionId }) => {
+      const { page, server } = await setup(context, extensionId);
+      if (path === 'Start fresh') {
+        cut(server, nth(2, isDelete));
+        await confirm(page);
+        await failed(page);
+      } else {
+        await confirm(page);
+        await synced(page);
+      }
+      server.command = { action: 'erase', nonce: 'n1' };
+      let switched = false;
+      server.before = async (m, p) => {
+        if (switched || !server.command || !matches(m, p)) return;
+        switched = true;
+        await signIn(page, other);
+      };
+      await page.click('#btn-sync-now');
+      await expect.poll(() => switched).toBe(true);
+      await expect(page.locator('#sync-status-text')).not.toHaveText(/Syncing/);
+      await sleep(500);
+      expect(await local(page)).toEqual(LOCAL);
+    });
+  }
+}
+
+for (const action of ['disconnect', 'erase']) {
+  test(`an accepted ack carries out the ${action} on a plain sync`, async ({ context, extensionId }) => {
+    const { page, server } = await setup(context, extensionId);
+    await confirm(page);
+    await synced(page);
+    server.command = { action, nonce: 'n1' };
+    await page.click('#btn-sync-now');
+    await expect.poll(() => stored(page, 'syncEnabled')).toBeUndefined();
+    expect(server.command).toBeNull();
+    await expect.poll(() => page.evaluate(async () => Object.keys(await VaultStore.listRecords()).length)).toBe(action === 'erase' ? 0 : LOCAL.length);
   });
 }
 
 test('an erase waits for the vault lock', async ({ context, extensionId }) => {
-  const { page } = await setup(context, extensionId);
-  const records = await page.evaluate(async () => {
+  const { page, server } = await setup(context, extensionId);
+  const deviceId = await page.evaluate(async () => (await chrome.storage.local.get('deviceId')).deviceId ?? 'd1');
+  await page.evaluate(id => chrome.storage.local.set({ deviceId: id }), deviceId);
+  server.command = { action: 'erase', nonce: 'n', device: deviceId };
+  await page.evaluate(id => {
     let release;
     const held = navigator.locks.request('otpilot-vault', () => new Promise(r => { release = r; }));
-    const erase = CloudSync.executeCommand({ action: 'erase', nonce: 'n', local: true });
-    await new Promise(r => setTimeout(r, 300));
-    const meanwhile = Object.keys(await VaultStore.listRecords()).length;
-    release();
-    await Promise.all([held, erase]);
-    return [meanwhile, Object.keys(await VaultStore.listRecords()).length];
-  });
-  expect(records).toEqual([LOCAL.length, 0]);
+    window.__erase = CloudSync.executeCommand({ action: 'erase', nonce: 'n', user: 'u1', deviceId: id });
+    window.__release = () => { release(); return Promise.all([held, window.__erase]); };
+  }, deviceId);
+  await expect.poll(() => server.command).toBeNull(); // acknowledged
+  await sleep(300);
+  expect(await local(page)).toEqual(LOCAL);
+  await page.evaluate(() => window.__release());
+  expect(await page.evaluate(async () => Object.keys(await VaultStore.listRecords()).length)).toBe(0);
 });
 
 test('sync turned off elsewhere redraws the view, and a stale Sync now sends nothing', async ({ context, extensionId }) => {
@@ -709,4 +769,85 @@ test('a confirmation that runs out during the deletions stops them', async ({ co
   await expect(page.locator('#startfresh-confirm')).toBeVisible();
   expect(writes(server).filter(c => c.startsWith('DELETE'))).toHaveLength(1);
   expect(await local(page)).toEqual(LOCAL);
+});
+
+// ── Third review ─────────────────────────────────────────────────────────────
+
+for (const where of ['this window', 'another window']) {
+  test(`cancelled from ${where} while it waits for the lock: sync stays off, nothing written`, async ({ context, extensionId }) => {
+    const { page, server } = await setup(context, extensionId);
+    await page.evaluate(() => {
+      navigator.locks.request('otpilot-server-data', () => new Promise(r => { window.__release = r; }));
+      CloudSync.leaveDevice = () => new Promise(() => {});
+    });
+    server.calls = [];
+    await confirm(page);
+    await expect.poll(() => stored(page, 'startFreshIntent')).toBeTruthy();
+    await expect(page.locator('#sv-active')).toBeVisible();
+    if (where === 'this window') {
+      await page.click('#btn-cloud-signout');
+      await page.click('#btn-confirm-stop-sync');
+    } else {
+      const elsewhere = await openPopup(context, extensionId);
+      await elsewhere.evaluate(() => CloudSync.deleteSyncKey());
+    }
+    await expect.poll(() => stored(page, 'startFreshIntent')).toBeUndefined();
+    await page.evaluate(() => window.__release());
+    await sleep(500);
+    expect(await stored(page, 'syncEnabled')).toBeUndefined();
+    expect(await pending(page)).toBeUndefined();
+    expect(writes(server)).toEqual([]);
+  });
+}
+
+for (const what of ['edit', 'delete']) {
+  test(`one ${what} of an item already uploaded goes up before it counts as finished`, async ({ context, extensionId }) => {
+    const { page, server } = await setup(context, extensionId);
+    let changed = false;
+    server.before = async (method, path) => {
+      // Alpha and Beta went up as updates; the rest is going up now.
+      if (changed || path !== '/vault/items/batch') return;
+      changed = true;
+      await page.evaluate(async how => {
+        const key = await VaultKeys.getKey();
+        const alpha = (await VaultStore.readAll(key)).items.find(i => i.title === 'Alpha');
+        if (how === 'delete') await VaultStore.remove([alpha.id]);
+        else await VaultStore.save([{ ...alpha, notes: 'edited', updatedAt: new Date().toISOString() }], key);
+      }, what);
+    };
+    await confirm(page);
+    await synced(page);
+    await expectDone(page, server, what === 'delete' ? LOCAL.slice(1) : LOCAL);
+  });
+}
+
+test('a refresh that answers after an account change sends nothing as the new one', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  server.tokens = { at: 'u1', bo: 'u2' };
+  let held = false;
+  server.before = async method => {
+    if (method !== 'DELETE' || held) return;
+    held = true;
+    // The next token takes a while, and another account signs in meanwhile.
+    await page.evaluate(([s, patch]) => {
+      const real = SupabaseAuth.getAccessToken;
+      SupabaseAuth.getAccessToken = async () => {
+        SupabaseAuth.getAccessToken = real;
+        await chrome.storage.local.set({ cloudSession: { ...s, ...patch } });
+        await new Promise(r => setTimeout(r, 300));
+        return 'at';
+      };
+    }, [session(), { ...other, access_token: 'bo' }]);
+    server.calls = [];
+  };
+  await confirm(page);
+  await expect.poll(() => stored(page, 'syncEnabled')).toBeUndefined();
+  expect(writes(server)).toEqual([]); // only the deletion already in flight, sent before
+  expect(await local(page)).toEqual(LOCAL);
+});
+
+test('the confirmation says shares and agent access go', async ({ context, extensionId }) => {
+  const { page } = await setup(context, extensionId);
+  await expect(page.locator('#newkey-startfresh')).toContainText('stop being shared');
+  await expect(page.locator('#newkey-startfresh')).toContainText('AI agents lose access');
 });

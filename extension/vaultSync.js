@@ -554,8 +554,9 @@ const VaultSync = (() => {
 
   // The user confirmed "Start fresh" with `key` showing: turns sync on and
   // records the operation in one write, once no sync is under way.
-  // `user`: the account it was chosen for.
-  async function beginStartFresh(key, user) {
+  // `user`: the account it was chosen for. `intent`: from
+  // CloudSync.newStartFreshIntent, taken when it was confirmed.
+  async function beginStartFresh(key, user, intent) {
     if (!key) throw new Error('vault is locked');
     await CloudSync.convertLegacyKey();
     await exclusively(async () => {
@@ -563,10 +564,8 @@ const VaultSync = (() => {
       await checkUser(user);
       // Sync was off: progress left by a request in flight back then is stale.
       if (!(await chrome.storage.local.get('syncEnabled')).syncEnabled) await reset();
-      await chrome.storage.local.set({
-        syncEnabled: true,
-        [START_FRESH]: { id: crypto.randomUUID(), user, key: await keyHash(key), stage: 'replace', confirmedAt: Date.now() },
-      });
+      const mark = { id: crypto.randomUUID(), user, key: await keyHash(key), stage: 'replace', confirmedAt: Date.now() };
+      if (!(await CloudSync.commitStartFresh(intent, mark))) throw new Error('Start fresh was cancelled');
     });
   }
 
@@ -602,7 +601,7 @@ const VaultSync = (() => {
     await replacing.alive(); // obeyed however old the confirmation is
     const command = await CloudSync.pendingCommand(replacing.user);
     if (!command) return;
-    await CloudSync.executeCommand(command);
+    if (!(await CloudSync.executeCommand(command))) throw new Error("a command from the dashboard couldn't be confirmed");
     throw Object.assign(new Error('a command from the dashboard stopped it'), { remoteCommand: true });
   }
 
@@ -725,8 +724,12 @@ const VaultSync = (() => {
         const stats = await run(key);
         Object.assign(moved, stats.remapped);
         const { synced, stale } = await loadState();
-        const left = Object.keys(await VaultStore.listRecords()).filter(id => !unreadable.has(id) && (!synced[id]?.fp || stale[id]));
-        if (!left.length) return { stats: { ...stats, remapped: moved } };
+        // Edited or deleted since it went up counts too.
+        const left = Object.entries(await VaultStore.listRecords())
+          .filter(([id, rec]) => !unreadable.has(id) && (synced[id]?.fp !== fp(rec) || stale[id]))
+          .map(([id]) => id);
+        const deletions = Object.keys(await VaultStore.listTombstones()).filter(id => synced[id]);
+        if (!left.length && !deletions.length) return { stats: { ...stats, remapped: moved } };
         oldKey = left.some(id => stale[id]);
       }
       if (oldKey) return { oldKey, remapped: moved };

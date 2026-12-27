@@ -65,7 +65,9 @@ export const serverItems = (page, { key, server }) => page.evaluate(async ([k, i
 // Serves `server` ({ blob, items, fail: { path | 'METHOD path': status }, hold,
 // before(method, path): a status to answer with instead, or nothing;
 // lose(method, path): true = applied, but the answer never arrives;
-// command: waiting for the device; taken: ids another account holds;
+// command: waiting for the device ({ action, nonce, device? }), acked only by
+// its account, device and nonce; tokens: { access token: user id } accepted;
+// taken: ids another account holds;
 // pageSize }) —
 // the object stays live, so a test can change it.
 export async function fakeServer(context, server) {
@@ -79,16 +81,27 @@ export async function fakeServer(context, server) {
     (server.calls ||= []).push(`${request.method()} ${path}`);
     const failed = server.fail?.[path] || server.fail?.[`${request.method()} ${path}`];
     if (failed) return json({}, failed);
+    // Checked on arrival, as the API does.
+    const token = request.headers().authorization?.replace('Bearer ', '');
+    const user = (server.tokens ?? { at: 'u1' })[token];
     const instead = await server.before?.(request.method(), path);
     if (instead) return json({}, instead);
+    if (token && !user) return json({ error: 'unauthorized' }, 401);
     if (path === '/auth/sync-user') return json({ plan: server.plan ?? 'personal' });
-    if (/^\/devices\/[^/]+\/ack$/.test(path)) {
+    const ack = path.match(/^\/devices\/([^/]+)\/ack$/);
+    if (ack) {
+      const c = server.command;
+      if (!c || user !== (server.account ?? 'u1') || ack[1] !== c.device || request.postDataJSON().nonce !== c.nonce) return json({}, 403);
       server.command = null;
-      return json({});
+      return json({ ok: true });
     }
     if (path === '/accounts') {
       if (request.method() === 'GET') {
-        return json(server.command && url.searchParams.get('device_id') ? { ...server.blob, command: server.command } : server.blob);
+        // A command is its account's and its device's (the first that asks, unless set).
+        const device = url.searchParams.get('device_id');
+        const c = server.command;
+        if (!c || !device || user !== (server.account ?? 'u1') || (c.device ??= device) !== device) return json(server.blob);
+        return json({ ...server.blob, command: { action: c.action, nonce: c.nonce } });
       }
       const body = request.postDataJSON();
       server.blob = { encrypted_blob: body.encrypted_blob, updated_at: body.updated_at };
