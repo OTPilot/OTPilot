@@ -965,3 +965,45 @@ test('an old-key copy of an item deleted here is replaced before it counts as fi
   expect(server.items.find(i => i.id === id).deleted).toBe(true);
   await expectDone(page, server, LOCAL.slice(1));
 });
+
+// ── Fifth review ─────────────────────────────────────────────────────────────
+
+// The next request's token takes until `window.__release()`.
+const holdToken = page => page.evaluate(() => {
+  const real = SupabaseAuth.getAccessToken;
+  SupabaseAuth.getAccessToken = async () => {
+    SupabaseAuth.getAccessToken = real;
+    window.__waiting = true;
+    await new Promise(r => { window.__release = r; });
+    return real();
+  };
+});
+
+for (const [what, on, nth_, method] of [
+  ['a deletion', '/vault/items', 1, 'DELETE'],
+  // The second GET /accounts of the attempt is the blob's (the first asks for commands).
+  ['the blob', '/accounts', 2, 'PUT'],
+]) {
+  for (const why of ['cancelled in another window', 'its confirmation ran out']) {
+    test(`${what} waiting for its token when ${why} is never sent`, async ({ context, extensionId }) => {
+      const { page, server } = await setup(context, extensionId);
+      let seen = 0;
+      server.before = async (m, p) => { if (m === 'GET' && p === on && ++seen === nth_) await holdToken(page); };
+      await confirm(page);
+      await expect.poll(() => page.evaluate(() => !!window.__waiting)).toBe(true);
+      expect(writes(server).filter(c => c.startsWith(method))).toEqual([]);
+      server.calls = [];
+      if (why === 'its confirmation ran out') await age(page, 25 * 3600e3);
+      else {
+        const elsewhere = await openPopup(context, extensionId);
+        await elsewhere.evaluate(() => CloudSync.deleteSyncKey());
+      }
+      await page.evaluate(() => window.__release());
+      if (why === 'its confirmation ran out') await expect(page.locator('#startfresh-confirm')).toBeVisible();
+      else await expect.poll(() => pending(page)).toBeUndefined();
+      await sleep(500);
+      expect(writes(server)).toEqual([]);
+      expect(await local(page)).toEqual(LOCAL);
+    });
+  }
+}

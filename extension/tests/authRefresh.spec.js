@@ -89,3 +89,42 @@ test('background 401 on refresh clears shared access without opening Sync', asyn
   expect(await worker.evaluate(() => globalThis.refreshRequests)).toBeGreaterThan(0);
   await expectSignedOut(page, 'expired');
 });
+
+// The real refresh, over a simulated transport.
+for (const [which, signInId] of [['a session from before signInId', undefined], ['a session with one', 'first-sign-in']]) {
+  test(`popup and background refresh ${which} once, keeping its sign-in`, async ({ context, extensionId }) => {
+    let refreshes = 0;
+    await context.route('**/auth/v1/**', async route => {
+      const url = route.request().url();
+      const user = { id: 'u1', email: 'ana@acme.io' };
+      if (url.includes('/verify')) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ access_token: 'signed-in', refresh_token: 'rt3', expires_in: 3600, user }) });
+      refreshes++;
+      await new Promise(r => setTimeout(r, 300));
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ access_token: 'refreshed', refresh_token: 'rt2', expires_in: 3600, user }) });
+    });
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${extensionId}/popup.html`);
+    const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+    await page.evaluate(id => chrome.storage.local.set({ cloudSession: {
+      access_token: 'old', refresh_token: 'rt1', expires_at: Date.now() - 1000,
+      user: { id: 'u1', email: 'ana@acme.io' }, ...(id ? { signInId: id } : {}),
+    } }), signInId);
+    const stored = () => page.evaluate(async () => (await chrome.storage.local.get('cloudSession')).cloudSession);
+
+    const tokens = await Promise.all([
+      page.evaluate(() => SupabaseAuth.getAccessToken()),
+      worker.evaluate(() => SupabaseAuth.getAccessToken()),
+    ]);
+    expect(tokens).toEqual(['refreshed', 'refreshed']);
+    expect(refreshes).toBe(1);
+    expect(await stored()).toMatchObject({ access_token: 'refreshed', refresh_token: 'rt2' });
+    expect((await stored()).signInId).toBe(signInId);
+
+    await page.evaluate(() => SupabaseAuth.verifyEmailCode('ana@acme.io', '1'));
+    const after = (await stored()).signInId;
+    expect(after).toBeTruthy();
+    expect(after).not.toBe(signInId);
+    await page.evaluate(() => SupabaseAuth.verifyEmailCode('ana@acme.io', '2'));
+    expect((await stored()).signInId).not.toBe(after);
+  });
+}

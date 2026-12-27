@@ -253,17 +253,22 @@ const CloudSync = (() => {
 
   // `asUser`: send only if the token is that account's (another window may have
   // switched accounts since the operation started).
-  async function apiFetch(path, { asUser, ...opts } = {}) {
+  // `guard`: throws when the request mustn't go out any more. Asked at the last
+  // point before fetch — getting the token can take long — under the locks every
+  // cancellation takes, which are let go once it's sent (not held for the
+  // answer). It must not take either.
+  async function apiFetch(path, { asUser, guard, ...opts } = {}) {
     let token = await SupabaseAuth.getAccessToken();
     if (!token) throw new Error('Not signed in');
-    if (asUser) {
-      // The stored session's own token: this context's cached one may predate a
-      // refresh (same account) or an account switch.
+    // The stored session's own token: this context's cached one may predate a
+    // refresh (same account) or an account switch.
+    const storedToken = async () => {
       const { cloudSession } = await chrome.storage.local.get('cloudSession');
       if (cloudSession?.user?.id !== asUser) throw new Error('the account changed during sync');
-      token = cloudSession.access_token;
-    }
-    return fetch(`${API_URL}${path}`, {
+      return cloudSession.access_token;
+    };
+    if (asUser) token = await storedToken();
+    const send = () => fetch(`${API_URL}${path}`, {
       ...opts,
       headers: {
         'Content-Type': 'application/json',
@@ -271,6 +276,14 @@ const CloudSync = (() => {
         ...(opts.headers ?? {}),
       },
     });
+    if (!guard) return send();
+    // Wrapped, so leaving the locks doesn't wait for the answer.
+    const sent = await navigator.locks.request('otpilot-vault', () => markLock(async () => {
+      await guard();
+      if (asUser) await storedToken();
+      return { response: send() };
+    }));
+    return sent.response;
   }
 
   // ── Sync operations ────────────────────────────────────────────────────────
@@ -439,7 +452,7 @@ const CloudSync = (() => {
   // Encrypt + push { accounts, tombstones, teamKey } to server. The team private
   // key rides inside the E2E blob so it's portable across the user's devices.
   // `writer` = 'v2' from 2.0 devices (see decrypt).
-  async function push(accounts, tombstones, updatedAt, writer = null, asUser) {
+  async function push(accounts, tombstones, updatedAt, writer = null, asUser, guard) {
     const keyB64        = await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
     let teamKey = null;
@@ -456,6 +469,7 @@ const CloudSync = (() => {
     const res = await apiFetch('/accounts', {
       method: 'PUT',
       asUser,
+      guard,
       body: JSON.stringify({
         encrypted_blob,
         updated_at: updatedAt,

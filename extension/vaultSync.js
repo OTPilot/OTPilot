@@ -74,7 +74,7 @@ const VaultSync = (() => {
   async function api(path, opts) {
     if (replacing) {
       await replacing.check();
-      opts = { ...opts, asUser: replacing.user };
+      opts = { ...opts, asUser: replacing.user, guard: replacing.guard };
     }
     const res = await CloudSync.api(path, opts);
     const body = await res.json().catch(() => null);
@@ -632,6 +632,14 @@ const VaultSync = (() => {
       replacing = {
         user: pending.user,
         alive,
+        // The last word before a request goes out (apiFetch asks it under the
+        // cancellation locks: read only, startFreshPending would take them).
+        guard: async () => {
+          const now = (await chrome.storage.local.get(START_FRESH))[START_FRESH];
+          if (now?.id !== pending.id) throw new Error('Start fresh was cancelled');
+          await checkKey(key);
+          if (needsConfirmation(now)) throw Object.assign(new Error('it needs your confirmation again'), { needsConfirmation: true });
+        },
         // Nor does it go on deleting once the confirmation runs out (a
         // computer asleep half way).
         check: async () => {
@@ -686,7 +694,7 @@ const VaultSync = (() => {
     const exported = v1Exportable(await VaultAccounts.load(key));
     const { tombstones = {} } = await chrome.storage.local.get('tombstones');
     await replacing.check();
-    const res = await CloudSync.push(exported, tombstones, now, 'v2', replacing.user);
+    const res = await CloudSync.push(exported, tombstones, now, 'v2', replacing.user, replacing.guard);
     if (res?.conflict) throw new Error('the server data changed meanwhile');
     await chrome.storage.local.set({ v1Export: { snapshot: await v1Snapshot(exported), names: exported.map(a => a.name) } });
     return now;
