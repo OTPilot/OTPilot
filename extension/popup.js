@@ -5471,6 +5471,7 @@ function syncSetStatus(state, text) {
 async function renderSyncPanel() {
   // Leaving sv-newkey abandons "Start fresh" and "Show recovery key".
   _startFresh = false;
+  document.getElementById('newkey-startfresh').hidden = true;
   setNewKeyMode(false);
   const session = await SupabaseAuth.getSession();
   if (!session) {
@@ -5552,12 +5553,61 @@ async function renderSyncPanel() {
   const readyText = lastSyncedAt
     ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
     : 'Ready';
-  if (await CloudSync.startFreshPending()) {
+  if (await renderStartFreshConfirm()) {
+    syncSetStatus('error', "Start fresh isn't finished. Confirm it below or cancel it.");
+  } else if (await CloudSync.startFreshPending()) {
     syncSetStatus('error', "Start fresh isn't finished. Press Sync now to try again.");
   } else {
     syncSetStatus('idle', readyText);
   }
 }
+
+// A "Start fresh" confirmed over a day ago asks again; true while it does.
+async function renderStartFreshConfirm() {
+  const el = document.getElementById('startfresh-confirm');
+  const pending = await CloudSync.startFreshPending();
+  el.hidden = !VaultSync.needsConfirmation(pending);
+  if (el.hidden) return false;
+  const session = await SupabaseAuth.getSession();
+  el.dataset.user = pending.user;
+  document.getElementById('startfresh-confirm-text').textContent =
+    `Start fresh stopped a while ago. Finishing it replaces the server data of ${session?.user?.email ?? 'this account'}, including anything your other devices saved since then.`;
+  return true;
+}
+
+document.getElementById('btn-startfresh-confirm').addEventListener('click', async () => {
+  const { user } = document.getElementById('startfresh-confirm').dataset;
+  try {
+    await VaultSync.confirmStartFresh(await VaultKeys.getKey(), user);
+  } catch (e) {
+    await renderSyncPanel();
+    setStatus(e.message, false);
+    return;
+  }
+  document.getElementById('startfresh-confirm').hidden = true;
+  await doSync();
+});
+
+document.getElementById('btn-startfresh-cancel').addEventListener('click', async () => {
+  await CloudSync.deleteSyncKey();
+  document.getElementById('startfresh-confirm').hidden = true;
+  await renderSyncPanel();
+});
+
+// A "Start fresh" finished (here or by the background): show what it left.
+async function afterStartFresh() {
+  const { syncEnabled, lastSyncedAt: at } = await chrome.storage.local.get(['syncEnabled', 'lastSyncedAt']);
+  const key = await VaultKeys.getKey();
+  if (!syncEnabled || !key || _popupLocked) return; // cancelled, or locked
+  if (at) lastSyncedAt = at;
+  await reloadFromVault(key);
+  document.getElementById('startfresh-confirm').hidden = true;
+  syncSetStatus('ok', 'Synced');
+  refreshAgentCopies();
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.startFreshDone?.newValue) afterStartFresh().catch(() => {});
+});
 
 // ── Personal trial ────────────────────────────────────────────────────────────
 // 30 days of Personal, no card (api/src/trial.rs). sync-user reports it
@@ -6078,7 +6128,7 @@ async function doSync() {
       await renderSyncPanel();
       return;
     }
-    syncSetStatus('error', await syncError(msg));
+    await showSyncError(e);
   } finally {
     syncDone();
   }
@@ -6146,7 +6196,7 @@ let _enablingSync = false;
 document.getElementById('btn-confirm-newkey').addEventListener('click', async () => {
   const enabling = !_showingKey;
   // What was asked for, as of the click: navigating meanwhile resets _startFresh.
-  const startFresh = enabling && _startFresh;
+  const startFresh = (enabling && _startFresh) || null;
   if (enabling) {
     if (_enablingSync) return;
     _enablingSync = true;
@@ -6171,7 +6221,15 @@ async function confirmNewKey(enabling, startFresh) {
       // Replace the server's data (maybe under a lost key: never read or
       // merged) with this vault. Recorded first, so it's finished later if
       // this popup doesn't get there (vaultSync.js).
-      await VaultSync.beginStartFresh(confirmedKey);
+      try {
+        await VaultSync.beginStartFresh(confirmedKey, startFresh.user);
+      } catch (e) {
+        // Nothing recorded: back to choosing, saying why.
+        await renderSyncPanel();
+        document.getElementById('sync-restore-err').textContent = e.message;
+        setStatus(e.message, false);
+        return;
+      }
       _startFresh = false;
       await CloudSync.syncUser();
       const done = await VaultSync.finishStartFresh(confirmedKey);
@@ -6184,10 +6242,17 @@ async function confirmNewKey(enabling, startFresh) {
       await doSync();
     }
   } catch (e) {
-    syncSetStatus('error', await syncError(e.message));
+    await showSyncError(e);
   } finally {
     if (startFresh) syncDone();
   }
+}
+
+async function showSyncError(e) {
+  // A remote disconnect / erase ran: the view it leaves says so.
+  if (e.remoteCommand) return renderSyncPanel();
+  await renderStartFreshConfirm();
+  syncSetStatus('error', await syncError(e.message ?? 'Sync failed'));
 }
 
 // A sync's error as the Sync view shows it.
@@ -6318,7 +6383,13 @@ async function downloadRestored() {
 document.getElementById('btn-overwrite-server').addEventListener('click', async () => {
   const newKey = await VaultKeys.init();
   if (!newKey) return; // locked meanwhile
-  _startFresh = true;
+  // The account it's chosen for: confirming it in another one does nothing.
+  const { cloudSession } = await chrome.storage.local.get('cloudSession');
+  if (!cloudSession) { await renderSyncPanel(); return; }
+  _startFresh = { user: cloudSession.user?.id, email: cloudSession.user?.email ?? '' };
+  const account = document.getElementById('newkey-startfresh');
+  account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}.`;
+  account.hidden = false;
   setSyncKeyDisplay(newKey);
   syncShowView('sv-newkey');
 });
@@ -6339,9 +6410,10 @@ document.getElementById('btn-check-synckey').addEventListener('click', () => ope
 // Sign out — free plan view (no sync key, no confirmation needed)
 let _stopSyncMode = 'free';
 document.getElementById('btn-free-signout').addEventListener('click', async () => {
+  // Cancelled before any network: closing the popup meanwhile can't leave it on.
+  if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
   try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
   await SupabaseAuth.signOut();
-  if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey(); // signing out cancels it
   await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
   localChangedAt = null;
   lastSyncedAt   = null;
@@ -6362,9 +6434,10 @@ document.getElementById('btn-cancel-stop-sync').addEventListener('click', () => 
 
 // Stop sync: confirm
 document.getElementById('btn-confirm-stop-sync').addEventListener('click', async () => {
+  // Off (and any "Start fresh" cancelled) before any network.
+  if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
   try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
   await SupabaseAuth.signOut();
-  if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
   await new Promise(r => chrome.storage.local.remove(
     ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
   ));

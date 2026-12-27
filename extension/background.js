@@ -44,7 +44,8 @@ function queueVaultSync() {
           // The locked-vault index follows what the pull stored, even when
           // the upload after it failed (the pull's progress is saved, so a
           // retry wouldn't report those changes again).
-          await VaultAccounts.rebuildIndex(key).catch(() => {});
+          // (Not after a remote erase or a re-key: nothing to write back.)
+          if ((await VaultKeys.getKey()) === key) await VaultAccounts.rebuildIndex(key).catch(() => {});
         }
         // Something came in: an open popup redraws (its sync reloads the list).
         if (stats.pulled || stats.deleted || Object.keys(stats.remapped).length) {

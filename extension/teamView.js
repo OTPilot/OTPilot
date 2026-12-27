@@ -806,7 +806,7 @@ function openAddItemSheet(c, inIt) {
 // the server before they got here.
 async function convertCollectionItems(c, onlyId = null) {
   const key = await VaultKeys.getKey();
-  await VaultSync.finishStartFresh(key);
+  Object.assign(_idRemaps, (await VaultSync.finishStartFresh(key))?.remapped);
   return VaultSync.normally(() => convertItemsNow(c, onlyId, key));
 }
 
@@ -826,7 +826,7 @@ async function convertItemsNow(c, onlyId, key) {
   // leave the collection's local copy. Reloaded whatever happened; a failed
   // sync is reported (the items are on the server, not here yet).
   let refreshed = true;
-  try { await VaultSync.sync(key); } catch { refreshed = false; }
+  try { Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped); } catch { refreshed = false; }
   await VaultCollections.pull(c).catch(() => {});
   await reloadFromVault(key);
   _convertNotSynced = !refreshed && done > 0;

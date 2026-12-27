@@ -2242,6 +2242,7 @@
     <button class="btn-sync-ghost" id="btn-reveal-synckey">Show key</button>
     <button class="btn-sync-ghost" id="btn-copy-synckey">Copy key</button>
     <button class="btn-sync-ghost" id="btn-check-synckey" hidden>Check my saved copy</button>
+    <div class="sync-err" id="newkey-startfresh" hidden></div>
     <button class="btn-sync-primary" id="btn-confirm-newkey">I've saved it — Enable sync</button>
   </div>
 
@@ -2274,7 +2275,7 @@
       <div class="sync-err" id="trial-err"></div>
     </div>
     <div class="sync-desc" id="sv-free-trial-ended" hidden></div>
-    <div class="sync-err" id="sv-free-startfresh" hidden>Start fresh isn't finished: the data on the server is only partly replaced. It resumes when your plan includes sync; signing out cancels it.</div>
+    <div class="sync-err" id="sv-free-startfresh" hidden>Start fresh isn't finished: the data on the server is only partly replaced. It can be finished when your plan includes sync (after a day, once you confirm it again); signing out cancels it.</div>
     <a id="link-upgrade" href="#" target="_blank" class="btn-sync-primary" style="display:block;text-align:center;text-decoration:none;margin-top:4px">Upgrade to Personal</a>
     <button class="btn-sync-danger" id="btn-free-signout">Sign out</button>
   </div>
@@ -2295,6 +2296,11 @@
     <div class="sync-status-row">
       <div class="sync-dot idle" id="sync-dot"></div>
       <span id="sync-status-text">Ready</span>
+    </div>
+    <div id="startfresh-confirm" hidden>
+      <div class="sync-err" id="startfresh-confirm-text"></div>
+      <button class="btn-sync-danger" id="btn-startfresh-confirm">Replace server data</button>
+      <button class="btn-sync-ghost" id="btn-startfresh-cancel">Cancel Start fresh</button>
     </div>
     <button class="btn-sync-primary" id="btn-sync-now">Sync now</button>
     <button class="btn-sync-ghost" id="btn-show-recovery">Show recovery key</button>

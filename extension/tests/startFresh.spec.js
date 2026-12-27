@@ -1,5 +1,5 @@
 import { test, expect, waitForVault, TEST_PASSWORD, TEST_VAULT_KEY, UNLOCK_MS } from './fixtures.js';
-import { session, fakeServer, openPopup, serverItems } from './fakeAccount.js';
+import { session, fakeServer, openPopup } from './fakeAccount.js';
 
 // "Start fresh": the server's data (under a lost key) is replaced by this
 // vault. Recorded before sync is on and finished by whoever syncs next, the
@@ -24,7 +24,7 @@ async function setup(context, extensionId) {
   server.items = await page.evaluate(async titles => {
     const key = await VaultKeys.getKey();
     const lost = VaultCrypto.b64e(VaultCrypto.generateKey());
-    const mine = titles.map(title => ({ ...Vault.newItem('note'), title }));
+    const mine = titles.map(title => ({ ...Vault.newItem('note'), title, notes: `notes of ${title}` }));
     mine.sort((a, b) => a.title.localeCompare(b.title));
     await VaultStore.save(mine, key);
     const old = [mine[0], mine[1], { ...Vault.newItem('note'), title: 'Lost' }];
@@ -65,7 +65,15 @@ async function background(context) {
 async function expectDone(page, server, titles = LOCAL) {
   await expect.poll(() => pending(page), { timeout: 15_000 }).toBeUndefined();
   expect(await local(page)).toEqual(titles);
-  expect((await serverItems(page, { key: TEST_VAULT_KEY, server: { items: server.items } })).map(i => i.title)).toEqual(titles);
+  // Not only the same titles: every item, whole.
+  const both = await page.evaluate(async items => {
+    const key = await VaultKeys.getKey();
+    const byId = list => list.sort((a, b) => a.id.localeCompare(b.id));
+    const theirs = [];
+    for (const i of items.filter(x => !x.deleted)) theirs.push(await VaultCrypto.decryptItem(i.record, key));
+    return [byId((await VaultStore.readAll(key)).items), byId(theirs)];
+  }, server.items);
+  expect(both[1]).toEqual(both[0]);
   // The blob opens with this vault's key.
   await expect(page.evaluate(k => CloudSync.pull(k).then(b => b.writer), TEST_VAULT_KEY)).resolves.toBe('v2');
 }
@@ -313,4 +321,279 @@ test('another vault key, or a vault it cannot read, deletes nothing', async ({ c
   expect(writes(server)).toEqual([]);
   expect(await pending(page)).toBeUndefined();
   expect(await stored(page, 'syncEnabled')).toBeUndefined();
+});
+
+// ── Review of the first version ──────────────────────────────────────────────
+
+const signIn = (page, patch) => page.evaluate(([s, p]) => chrome.storage.local.set({ cloudSession: { ...s, ...p } }), [session(), patch]);
+const other = { user: { id: 'u2', email: 'bo@acme.io' } };
+const synced = page => expect(page.locator('#sync-status-text')).toHaveText(/^Synced/, { timeout: 15_000 });
+
+test('it is for the account it was chosen in, not the one signed in at the confirmation', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  await expect(page.locator('#newkey-startfresh')).toContainText('ana@acme.io');
+  await signIn(page, other); // another window
+  server.calls = [];
+  await confirm(page);
+  await expect(page.locator('#sync-restore-err')).toContainText('account changed');
+  expect(writes(server)).toEqual([]);
+  expect(await pending(page)).toBeUndefined();
+  expect(await stored(page, 'syncEnabled')).toBeUndefined();
+});
+
+test('it never starts without a key', async ({ context, extensionId }) => {
+  const { page } = await setup(context, extensionId);
+  await expect(page.evaluate(() => VaultSync.beginStartFresh(null, 'u1'))).rejects.toThrow('locked');
+  expect(await pending(page)).toBeUndefined();
+});
+
+for (const action of ['disconnect', 'erase']) {
+  for (const by of ['popup', 'background']) {
+    for (const stage of ['replace', 'upload']) {
+      test(`a ${action} waiting when the ${stage} stage resumes from the ${by} is obeyed first`, async ({ context, extensionId }) => {
+        const { page, server } = await setup(context, extensionId);
+        cut(server, stage === 'replace' ? nth(2, isDelete) : isUpload);
+        await confirm(page);
+        await failed(page);
+        expect((await pending(page)).stage).toBe(stage);
+        server.before = null;
+        server.command = { action, nonce: 'n1' };
+        server.calls = [];
+        if (by === 'popup') await page.click('#btn-sync-now');
+        else await background(context);
+        await expect.poll(() => server.command).toBeNull(); // acknowledged
+        await expect.poll(() => pending(page)).toBeUndefined();
+        expect(await stored(page, 'syncEnabled')).toBeUndefined();
+        expect(writes(server)).toEqual([]);
+        if (action === 'disconnect') expect(await local(page)).toEqual(LOCAL);
+        else expect(await page.evaluate(async () => Object.keys(await VaultStore.listRecords()))).toEqual([]);
+      });
+    }
+  }
+}
+
+test('when the command cannot be asked for, nothing is written', async ({ context, extensionId }) => {
+  const { page, server } = await halfDone(context, extensionId);
+  server.fail = { 'GET /accounts': 500 };
+  await page.click('#btn-sync-now');
+  await failed(page);
+  expect(writes(server)).toEqual([]);
+});
+
+for (const [button, plan] of [['stop syncing', 'personal'], ['sign out', 'free']]) {
+  test(`${button} during the deletions cancels before any network, also with the popup closed at once`, async ({ context, extensionId }) => {
+    const { page, server } = await setup(context, extensionId);
+    let release;
+    const held = new Promise(r => { release = r; });
+    server.before = async method => { if (method === 'DELETE') await held; };
+    await confirm(page);
+    await expect.poll(() => writes(server).some(c => c.startsWith('DELETE'))).toBe(true);
+    // The server never answers about the device: the popup is closed meanwhile.
+    await page.evaluate(() => { CloudSync.leaveDevice = () => new Promise(() => {}); });
+    if (plan === 'free') {
+      await page.evaluate(() => document.getElementById('btn-free-signout').click());
+    } else {
+      await page.evaluate(() => document.getElementById('btn-cloud-signout').click());
+      await page.evaluate(() => document.getElementById('btn-confirm-stop-sync').click());
+    }
+    await expect.poll(() => pending(page)).toBeUndefined();
+    expect(await stored(page, 'syncEnabled')).toBeUndefined();
+    await page.close();
+    server.before = null;
+    release();
+    const again = await openPopup(context, extensionId);
+    await background(context);
+    expect(await local(again)).toEqual(LOCAL);
+    expect(await stored(again, 'syncEnabled')).toBeUndefined();
+    expect(writes(server).filter(c => c.startsWith('DELETE')).length).toBeLessThanOrEqual(1);
+  });
+}
+
+const age = (page, ms) => page.evaluate(async d => {
+  const p = (await chrome.storage.local.get('pendingStartFresh')).pendingStartFresh;
+  await chrome.storage.local.set({ pendingStartFresh: { ...p, confirmedAt: d === null ? 'yesterday' : Date.now() - d } });
+}, ms);
+
+for (const [what, ms] of [['over a day old', 25 * 3600e3], ['in the future (clock set back)', -3600e3], ['unreadable', null]]) {
+  test(`a confirmation ${what} waits to be confirmed again`, async ({ context, extensionId }) => {
+    const { page, server } = await halfDone(context, extensionId);
+    await age(page, ms);
+    await background(context);
+    expect(writes(server)).toEqual([]);
+    await page.click('#btn-sync-now');
+    await expect(page.locator('#startfresh-confirm')).toContainText('other devices');
+    await expect(page.locator('#startfresh-confirm')).toContainText('ana@acme.io');
+    expect(writes(server)).toEqual([]);
+    await page.click('#btn-startfresh-confirm');
+    await synced(page);
+    await expectDone(page, server);
+  });
+}
+
+test('cancelling at that confirmation turns sync off', async ({ context, extensionId }) => {
+  const { page, server } = await halfDone(context, extensionId);
+  await age(page, 25 * 3600e3);
+  await page.click('#btn-sync-now');
+  await page.click('#btn-startfresh-cancel');
+  await expect.poll(() => pending(page)).toBeUndefined();
+  expect(await stored(page, 'syncEnabled')).toBeUndefined();
+  expect(writes(server)).toEqual([]);
+  expect(await local(page)).toEqual(LOCAL);
+});
+
+test('the upload stage goes on by itself, however old', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  cut(server, isUpload);
+  await confirm(page);
+  await failed(page);
+  await age(page, 100 * 3600e3);
+  server.before = null;
+  await background(context);
+  await expectDone(page, server);
+});
+
+// Another device keeps putting `Alpha` back under the lost key, `times` times.
+async function oldKeyDevice(page, server, times) {
+  const id = server.items[0].id;
+  const record = structuredClone(server.items[0].record);
+  let left = times;
+  let deleted = false;
+  server.before = (method, path) => {
+    deleted ||= method === 'DELETE';
+    // Between the two stages: after the deletions, before the upload's pull.
+    if (!deleted || method !== 'GET' || path !== '/accounts' || left <= 0) return;
+    deleted = false;
+    left--;
+    const revision = Math.max(...server.items.map(i => i.revision)) + 1;
+    const row = server.items.find(i => i.id === id);
+    Object.assign(row, { record, deleted: false, revision });
+  };
+}
+
+test('an item put back under the old key is replaced again, without a loop', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  await oldKeyDevice(page, server, 1);
+  await confirm(page);
+  await failed(page);
+  await expect(page.locator('#sync-status-text')).toContainText('old key');
+  expect((await pending(page)).stage).toBe('replace');
+  expect(await local(page)).toEqual(LOCAL);
+  await page.click('#btn-sync-now');
+  await synced(page);
+  await expectDone(page, server);
+});
+
+test('put back a second time, it asks before deleting again', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  await oldKeyDevice(page, server, 100);
+  await confirm(page);
+  await failed(page);
+  await page.click('#btn-sync-now');
+  await expect(page.locator('#startfresh-confirm')).toBeVisible({ timeout: 15_000 });
+  server.calls = [];
+  await background(context);
+  expect(writes(server)).toEqual([]);
+  expect(await local(page)).toEqual(LOCAL);
+});
+
+test('a reply arriving after it was cancelled leaves no sync progress behind', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  server.before = async (method, path) => {
+    if (path === '/vault/items/batch') await page.evaluate(() => CloudSync.deleteSyncKey());
+  };
+  await confirm(page);
+  await expect.poll(() => writes(server).some(c => c.includes('batch'))).toBe(true);
+  await expect.poll(() => stored(page, 'vaultSyncState')).toBeUndefined();
+  expect(await pending(page)).toBeUndefined();
+  // And what's left from before is dropped when sync is turned on.
+  await page.evaluate(() => chrome.storage.local.set({ vaultSyncState: { cursor: 99 } }));
+  await page.evaluate(() => CloudSync.generateSyncKey());
+  expect(await stored(page, 'vaultSyncState')).toBeUndefined();
+});
+
+test('a stage change never brings a cancelled one back', async ({ context, extensionId }) => {
+  const { page } = await halfDone(context, extensionId);
+  const results = await page.evaluate(async () => {
+    const out = [];
+    for (const cancelFirst of [true, false]) {
+      await chrome.storage.local.set({ pendingStartFresh: { id: 'x', user: 'u1', stage: 'replace' } });
+      const steps = [() => CloudSync.deleteSyncKey(), () => CloudSync.updateStartFresh('x', { stage: 'upload' })];
+      await Promise.all((cancelFirst ? steps : steps.reverse()).map(f => f()));
+      out.push((await chrome.storage.local.get('pendingStartFresh')).pendingStartFresh ?? null);
+    }
+    return out;
+  });
+  expect(results).toEqual([null, null]);
+});
+
+test('finished by the background, an open popup shows it', async ({ context, extensionId }) => {
+  const { page, server } = await halfDone(context, extensionId);
+  await background(context);
+  await synced(page);
+  expect(await page.evaluate(() => lastSyncedAt)).toBe(await stored(page, 'lastSyncedAt'));
+  await expectDone(page, server);
+});
+
+test('a token refreshed half way is not read as another account', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  let refreshed = false;
+  server.before = async method => {
+    if (method !== 'DELETE' || refreshed) return;
+    refreshed = true;
+    await signIn(page, { access_token: 'newer' });
+  };
+  await confirm(page);
+  await synced(page);
+  await expectDone(page, server);
+});
+
+for (const [what, lost] of [
+  ['the blob', (m, p) => m === 'PUT' && p === '/accounts'],
+  ['a deletion', isDelete],
+  ['the upload', (m, p) => p === '/vault/items/batch'],
+]) {
+  test(`the answer to ${what} is lost: retried to the same end`, async ({ context, extensionId }) => {
+    const { page, server } = await setup(context, extensionId);
+    let done = false;
+    server.lose = (method, path) => !done && lost(method, path) && (done = true);
+    await confirm(page);
+    await failed(page);
+    expect(await local(page)).toEqual(LOCAL);
+    await page.click('#btn-sync-now');
+    await synced(page);
+    await expectDone(page, server);
+  });
+}
+
+test('the popup closed with a request in flight: the background finishes it', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  let release;
+  const held = new Promise(r => { release = r; });
+  let first = true;
+  server.before = async method => { if (method === 'DELETE' && first) { first = false; await held; } };
+  await confirm(page);
+  await expect.poll(() => writes(server).some(c => c.startsWith('DELETE'))).toBe(true);
+  await page.close();
+  release();
+  await background(context);
+  await expectDone(await openPopup(context, extensionId), server);
+});
+
+test('more than one page on the server', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  server.pageSize = 2;
+  await confirm(page);
+  await synced(page);
+  expect(server.calls.filter(c => c === 'GET /vault/items').length).toBeGreaterThan(3);
+  await expectDone(page, server);
+});
+
+test('an id another account holds gets a new one', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  const id = await page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.title === 'Gamma').id);
+  server.taken = new Set([id]);
+  await confirm(page);
+  await synced(page);
+  expect(server.items.some(i => i.id === id)).toBe(false);
+  await expectDone(page, server);
 });
