@@ -461,6 +461,9 @@ test('Start fresh deletes the old items on the server and uploads this vault', a
     const lost = VaultCrypto.generateKey();
     const old = await VaultCrypto.encryptItem(Vault.newItem('note', { title: 'old' }), lost);
     fakeServer.items.set(old.id, { record: old, revision: ++fakeServer.rev, deleted: false });
+    await chrome.storage.local.set({ cloudSession: { access_token: 't', refresh_token: 'r', expires_at: Date.now() + 3600e3, user: { id: 'u1' } } });
+    const real = CloudSync.api;
+    CloudSync.api = async (path, opts) => path === '/accounts' ? { status: 200, json: async () => null } : real(path, opts);
     _startFresh = true;
     CloudSync.syncUser = async () => ({});
     document.getElementById('btn-confirm-newkey').click();

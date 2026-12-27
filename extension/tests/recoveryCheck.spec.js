@@ -432,6 +432,8 @@ for (const [how, abandon] of [
     await page.fill('#lock-password', TEST_PASSWORD);
     await page.click('#lock-login-btn');
     await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/, { timeout: UNLOCK_MS });
+    // The unlock goes on to Home: wait for it, or it lands on top of Sync.
+    await expect(page.locator('#home-view')).toBeVisible();
     await page.click('#nav-sync');
     return page;
   }],
@@ -440,6 +442,49 @@ for (const [how, abandon] of [
     const { page, server } = await startFresh(context, extensionId);
     await expect(page.locator('#sv-newkey')).toBeVisible();
     const before = JSON.stringify([server.blob, server.items]);
-    await expectUntouched(await abandon(page, context), server, before);
+    const after = await abandon(page, context);
+    await expectUntouched(after, server, before);
+    // Nothing recorded to be resumed later, nor kept in memory.
+    expect(await after.evaluate(async () => (await chrome.storage.local.get('pendingStartFresh')).pendingStartFresh)).toBeUndefined();
+    expect(await after.evaluate(() => _startFresh)).toBe(false);
   });
 }
+
+test('one lock is handled once, and a second one while waiting adds no second reload', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId, {});
+  await expect(page.locator('#home-view')).toBeVisible();
+  await page.evaluate(() => {
+    window.__logins = 0;
+    window.__loads = 0;
+    const overlay = showLockOverlay;
+    showLockOverlay = mode => { if (mode === 'login') window.__logins++; overlay(mode); };
+    const load = loadState;
+    loadState = () => { window.__loads++; return load(); };
+  });
+  // The button and the storage event it causes.
+  await page.click('#btn-logout');
+  await expect(page.locator('#lock-login')).toBeVisible();
+  await page.fill('#lock-password', 'typed');
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__logins)).toBe(1);
+  await expect(page.locator('#lock-password')).toHaveValue('typed');
+  // Unlocked elsewhere without releasing this popup, then locked again.
+  await page.evaluate(k => chrome.storage.session.set({ vaultKeyUnlocked: k }), TEST_VAULT_KEY);
+  await page.evaluate(() => VaultLock.lock());
+  await expect.poll(() => page.evaluate(() => window.__logins)).toBe(2);
+  expect(await page.evaluate(() => _unlockWaiters.length)).toBe(1);
+  await page.fill('#lock-password', TEST_PASSWORD);
+  await page.click('#lock-login-btn');
+  await expect(page.locator('#home-view')).toBeVisible({ timeout: UNLOCK_MS });
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__loads)).toBe(1);
+});
+
+test('the lock button locks even if the storage event never arrives', async ({ context, extensionId }) => {
+  const page = await popup(context, extensionId, {});
+  await expect(page.locator('#home-view')).toBeVisible();
+  // As if unheard: the vault isn't really locked, so no event is sent.
+  await page.evaluate(() => { VaultLock.lock = async () => {}; });
+  await page.click('#btn-logout');
+  await expect(page.locator('#lock-login')).toBeVisible();
+});

@@ -5371,7 +5371,12 @@ document.getElementById('lock-reset-btn').addEventListener('click', async () => 
 // master password is entered again. Used by the lock button and whenever the
 // vault locks elsewhere (auto-lock alarm, another popup) while this one is open.
 let _popupLocked = false;
+// One lock is handled once: the lock button calls this and so does the storage
+// event it causes. An unlock (or the button, before locking) starts over.
+let _lockHandled = false;
 async function lockPopup() {
+  if (_lockHandled) return;
+  _lockHandled = true;
   // Every lock cleans up and shows the login, also one that lands while an
   // earlier lock still waits (unlocked again, on the recovery-key screen).
   clearInterval(timerInterval);
@@ -5406,6 +5411,7 @@ async function lockPopup() {
 }
 
 document.getElementById('btn-logout').addEventListener('click', async () => {
+  _lockHandled = false;
   await VaultLock.lock(); // storage.session change below shows the lock screen
   await lockPopup();
 });
@@ -5413,7 +5419,9 @@ document.getElementById('btn-logout').addEventListener('click', async () => {
 // The vault key leaving chrome.storage.session means the vault locked —
 // from the auto-lock alarm, or another popup/window.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'session' && changes.vaultKeyUnlocked && !changes.vaultKeyUnlocked.newValue) lockPopup();
+  if (area !== 'session' || !changes.vaultKeyUnlocked) return;
+  if (changes.vaultKeyUnlocked.newValue) _lockHandled = false;
+  else lockPopup();
 });
 
 // The alarm runs once a minute; while the popup is open, check the deadline

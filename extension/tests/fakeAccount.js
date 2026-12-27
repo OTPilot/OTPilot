@@ -62,7 +62,8 @@ export const serverItems = (page, { key, server }) => page.evaluate(async ([k, i
   return out.sort((a, b) => a.title.localeCompare(b.title));
 }, [key, server.items]);
 
-// Serves `server` ({ blob, items, fail: { path | 'METHOD path': status }, hold }) —
+// Serves `server` ({ blob, items, fail: { path | 'METHOD path': status }, hold,
+// before(method, path): a status to answer with instead, or nothing }) —
 // the object stays live, so a test can change it.
 export async function fakeServer(context, server) {
   await context.route(`${API}/**`, async route => {
@@ -73,7 +74,9 @@ export async function fakeServer(context, server) {
     (server.calls ||= []).push(`${request.method()} ${path}`);
     const failed = server.fail?.[path] || server.fail?.[`${request.method()} ${path}`];
     if (failed) return json({}, failed);
-    if (path === '/auth/sync-user') return json({ plan: 'personal' });
+    const instead = await server.before?.(request.method(), path);
+    if (instead) return json({}, instead);
+    if (path === '/auth/sync-user') return json({ plan: server.plan ?? 'personal' });
     if (path === '/accounts') {
       if (request.method() === 'GET') return json(server.blob);
       const body = request.postDataJSON();
@@ -89,16 +92,18 @@ export async function fakeServer(context, server) {
       return json({ items: list, revision: list.reduce((n, i) => Math.max(n, i.revision), since), more: false });
     }
     if (path === '/vault/items/batch') {
-      const created = request.postDataJSON().items.map(({ id, record }) => {
+      const conflicts = [];
+      const fresh = request.postDataJSON().items.filter(({ id }) => !items.some(i => i.id === id) || (conflicts.push(id), false));
+      const created = fresh.map(({ id, record }) => {
         const revision = next();
         items.push({ id, record, revision, deleted: false });
         return { id, revision };
       });
-      return json({ created, conflicts: [], taken: [] });
+      return json({ created, conflicts, taken: [] });
     }
     const item = items.find(i => `/vault/items/${i.id}` === path);
     if (item && request.method() === 'PUT') {
-      Object.assign(item, { record: request.postDataJSON().record, revision: next() });
+      Object.assign(item, { record: request.postDataJSON().record, deleted: false, revision: next() });
       return json({ id: item.id, revision: item.revision });
     }
     if (item && request.method() === 'DELETE') {
