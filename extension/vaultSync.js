@@ -1,7 +1,7 @@
 'use strict';
 
 // 2.0 per-item sync with the API's /vault/items (needs vault.js, vaultCrypto.js,
-// vaultKeys.js, vaultStore.js, cloudSync.js).
+// vaultKeys.js, vaultStore.js, vaultAccounts.js, cloudSync.js).
 //
 // The server stores each item's encrypted record as-is. Every device of the
 // user shares the vault key, so a pulled record is written locally unchanged
@@ -17,12 +17,30 @@
 //   pulled  — a pull reached the server's last page at least once
 // A record whose fingerprint differs from `synced[id].fp` changed locally.
 // The fingerprint is the pair of IVs, fresh on every encryption.
+//
+// "Start fresh" (replace what the server has with this vault) is persisted as
+// `pendingStartFresh` = { id, user, key: hash, stage } before sync is on, and
+// every sync() finishes it before doing anything else, so a closed popup, a
+// lock, an error or a stopped service worker only delays it:
+//   'replace' — forget the sync state (so none of the deletions below can ever
+//               be taken for another device's and drop a local item), write the
+//               v1 blob, delete every server item until a listing has none.
+//   'upload'  — a normal pull + push until every local item is on the server.
+// Web Locks: `otpilot-server-data` (exclusive for the replacement, shared for
+// other server writes: normally()) is taken before `otpilot-vault-sync`.
 const VaultSync = (() => {
   const STATE = 'vaultSyncState';
   const REHOME = 'vaultRehome'; // old id → new id of a move to a new id under way
   const REMAPPED = 'vaultRemapped'; // every finished move, old id → new id: links coming from elsewhere follow
   const BATCH_MAX = 500;
   const BATCH_BYTES = 6 * 1024 * 1024; // under the API's 8 MiB body cap
+  const START_FRESH = 'pendingStartFresh'; // also read by cloudSync.js
+  const DATA_LOCK = 'otpilot-server-data';
+  const SYNC_LOCK = 'otpilot-vault-sync';
+  const ROUNDS = 5; // before giving up (until the next retry) on a server others keep writing
+  // Set while a "Start fresh" runs (under SYNC_LOCK): checked before every
+  // request, which also only goes out as that account.
+  let replacing = null;
 
   const fp = rec => (rec ? `${rec.data?.iv}.${rec.key?.iv}` : null);
 
@@ -51,6 +69,10 @@ const VaultSync = (() => {
   }
 
   async function api(path, opts) {
+    if (replacing) {
+      await replacing.check();
+      opts = { ...opts, asUser: replacing.user };
+    }
     const res = await CloudSync.api(path, opts);
     const body = await res.json().catch(() => null);
     return { status: res.status, body };
@@ -489,39 +511,173 @@ const VaultSync = (() => {
     return moved;
   }
 
-  // Pull, then push. One sync at a time per browser (Web Lock).
-  function sync(key) {
-    return navigator.locks.request('otpilot-vault-sync', async () => {
-      const stats = { pulled: 0, pushed: 0, deleted: 0, unreadable: 0, remapped: {} };
-      const state = await loadState();
-      await pull(state, key, stats);
-      if (!state.pulled) { state.pulled = true; await saveStateFor(state, key); }
-      await push(state, key, stats);
-      // Items that got a new id go up now, not on the next sync.
-      if (stats.rehomed) await push(state, key, stats);
-      await saveStateFor(state, key);
-      return stats;
+  // Pull, then push.
+  async function run(key) {
+    const stats = { pulled: 0, pushed: 0, deleted: 0, unreadable: 0, remapped: {} };
+    const state = await loadState();
+    await pull(state, key, stats);
+    if (!state.pulled) { state.pulled = true; await saveStateFor(state, key); }
+    await push(state, key, stats);
+    // Items that got a new id go up now, not on the next sync.
+    if (stats.rehomed) await push(state, key, stats);
+    await saveStateFor(state, key);
+    return stats;
+  }
+
+  // One sync at a time per browser (Web Lock). An unfinished "Start fresh" is
+  // finished first: a normal sync never runs beside it.
+  async function sync(key) {
+    const moved = {};
+    for (;;) {
+      Object.assign(moved, (await finishStartFresh(key))?.remapped);
+      const stats = await navigator.locks.request(SYNC_LOCK, async () =>
+        ((await CloudSync.startFreshPending()) ? null : run(key)));
+      if (stats) return { ...stats, remapped: { ...moved, ...stats.remapped } };
+    }
+  }
+
+  // For other writes of the account's data (the v1 blob, converting collection
+  // items): never while a "Start fresh" is unfinished.
+  function normally(fn) {
+    return navigator.locks.request(DATA_LOCK, { mode: 'shared' }, async () => {
+      if (await CloudSync.startFreshPending()) throw new Error("Start fresh isn't finished");
+      return fn();
     });
   }
 
-  // "Start fresh": delete every item on the server (they may be encrypted with
-  // a lost key) and forget sync progress, so this device's vault is uploaded
-  // as the new truth.
-  function wipeServer() {
-    return navigator.locks.request('otpilot-vault-sync', async () => {
+  const exclusively = fn => navigator.locks.request(DATA_LOCK, () => navigator.locks.request(SYNC_LOCK, fn));
+
+  const keyHash = async key => VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', VaultCrypto.b64d(key))));
+
+  // The user confirmed "Start fresh" with `key` showing: turns sync on and
+  // records the operation in one write, once no sync is under way.
+  async function beginStartFresh(key) {
+    await CloudSync.convertLegacyKey();
+    const user = (await chrome.storage.local.get('cloudSession')).cloudSession?.user?.id;
+    if (!user) throw new Error('Not signed in');
+    await exclusively(async () => {
+      await checkKey(key);
+      await chrome.storage.local.set({
+        syncEnabled: true,
+        [START_FRESH]: { id: crypto.randomUUID(), user, key: await keyHash(key), stage: 'replace' },
+      });
+    });
+  }
+
+  // Finishes an unfinished "Start fresh"; null when there is none. Throws, and
+  // leaves it to be retried, when it can't be finished now.
+  async function finishStartFresh(key) {
+    const { [START_FRESH]: any } = await chrome.storage.local.get(START_FRESH);
+    if (!any) return null;
+    return exclusively(async () => {
+      const pending = await CloudSync.startFreshPending();
+      if (!pending) {
+        // Finished by someone else meanwhile, or cancelled (sync is off then).
+        if (!(await chrome.storage.local.get('syncEnabled')).syncEnabled) throw new Error('Start fresh was cancelled');
+        return null;
+      }
+      await checkKey(key);
+      if (pending.key !== await keyHash(key)) {
+        await CloudSync.deleteSyncKey();
+        throw new Error('Start fresh was cancelled: the vault key changed');
+      }
+      replacing = {
+        user: pending.user,
+        // Cancelled, signed out, locked or re-keyed meanwhile: stop.
+        check: async () => {
+          const now = await CloudSync.startFreshPending();
+          if (now?.id !== pending.id) throw new Error('Start fresh was cancelled');
+          await checkKey(key);
+        },
+      };
+      try {
+        await VaultAccounts.load(key); // a 1.x list not migrated yet is moved in first
+        const { items, failed } = await VaultStore.readAll(key);
+        // Nothing is deleted for a vault this key can't read; a damaged item's
+        // server copy is kept.
+        if (failed.length && !items.length) throw new Error("the items on this device can't be read");
+        const unreadable = new Set(failed);
+        if (pending.stage === 'replace') {
+          await replacing.check();
+          await chrome.storage.local.remove([STATE, 'v1Export']);
+          await replaceBlob(key);
+          await deleteServerItems(unreadable);
+          await replacing.check();
+          await chrome.storage.local.set({ [START_FRESH]: { ...pending, stage: 'upload' } });
+        }
+        const stats = await upload(key, unreadable);
+        await replacing.check();
+        await chrome.storage.local.remove(START_FRESH);
+        return stats;
+      } finally {
+        replacing = null;
+      }
+    });
+  }
+
+  async function replaceBlob(key) {
+    const { status, body } = await api('/accounts');
+    if (status !== 200) throw new Error(`accounts ${status}`);
+    // The server keeps the newest timestamp: stamp after the one it holds.
+    const held = Date.parse(body?.updated_at) || 0;
+    const now = new Date(Math.max(Date.now(), held + 1)).toISOString();
+    const exported = v1Exportable(await VaultAccounts.load(key));
+    const { tombstones = {} } = await chrome.storage.local.get('tombstones');
+    await replacing.check();
+    const res = await CloudSync.push(exported, tombstones, now, 'v2', replacing.user);
+    if (res?.conflict) throw new Error('the server data changed meanwhile');
+    await chrome.storage.local.set({ v1Export: { snapshot: await v1Snapshot(exported), names: exported.map(a => a.name) }, lastSyncedAt: now });
+  }
+
+  // Deletes until a whole listing has nothing live: a 409 (another device wrote
+  // the item) is read again and retried.
+  async function deleteServerItems(keep) {
+    for (let round = 0; ; round++) {
+      let live = 0;
       for (let since = 0, more = true; more;) {
         const { status, body } = await api(`/vault/items?since=${since}`);
         if (status !== 200) throw new Error(`vault list ${status}`);
         for (const r of body.items || []) {
-          if (r.deleted) continue;
+          if (r.deleted || keep.has(r.id)) continue;
+          live++;
           const del = await api(`/vault/items/${r.id}?base_revision=${r.revision}`, { method: 'DELETE' });
           if (del.status !== 200 && del.status !== 404 && del.status !== 409) throw new Error(`vault delete ${del.status}`);
         }
         since = body.revision ?? since;
         more = !!body.more;
       }
-      await reset();
-    });
+      if (!live) return;
+      if (round >= ROUNDS) throw new Error('another device keeps writing');
+    }
+  }
+
+  // Until every local item (edits and additions made meanwhile too) is up.
+  async function upload(key, unreadable) {
+    const moved = {};
+    for (let round = 0; round < ROUNDS; round++) {
+      const stats = await run(key);
+      Object.assign(moved, stats.remapped);
+      const { synced } = await loadState();
+      const left = Object.keys(await VaultStore.listRecords()).filter(id => !unreadable.has(id) && !synced[id]?.fp);
+      if (!left.length) return { ...stats, remapped: moved };
+    }
+    throw new Error("some items haven't uploaded yet");
+  }
+
+  // ── The v1 view (1.x devices) ───────────────────────────────────────────
+
+  // Only logins with a 2FA secret exist for 1.x devices: a password-only login
+  // would show there as an empty 2FA entry, and deleting that entry would
+  // tombstone the real login by name. They're left out of the export and of
+  // the merge with a 1.x blob.
+  const v1Exportable = list => list.filter(a => a.secret);
+  const v1Fields = a => ({ name: a.name, email: a.email || '', secret: a.secret, urls: a.urls || '', autofill: a.autofill !== false, category: a.category || '', domain: a.domain || '' });
+  // SHA-256 of the v1 view: what's compared with the last export. Only the hash
+  // is stored (the view contains secrets); names are kept for the tombstones
+  // and are already in the plaintext vaultIndex.
+  async function v1Snapshot(list) {
+    const bytes = new TextEncoder().encode(JSON.stringify(list.map(v1Fields)));
+    return VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
   }
 
   // Forget sync progress (sync turned off, a different key adopted): the next
@@ -531,5 +687,5 @@ const VaultSync = (() => {
     return chrome.storage.local.remove(STATE);
   }
 
-  return { STATE, sync, wipeServer, reset };
+  return { STATE, sync, normally, beginStartFresh, finishStartFresh, v1Exportable, v1Snapshot, reset };
 })();

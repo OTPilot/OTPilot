@@ -14,6 +14,8 @@ const CloudSync = (() => {
   const ENABLED        = 'syncEnabled';
   const SYNC_STATE     = 'vaultSyncState'; // VaultSync's progress (see vaultSync.js)
   const DEVICE_ID_KEY  = 'deviceId';
+  // A "Start fresh" not finished yet (vaultSync.js): { id, user, key, stage }.
+  const START_FRESH    = 'pendingStartFresh';
 
   // ── Device identity ────────────────────────────────────────────────────────
 
@@ -65,8 +67,21 @@ const CloudSync = (() => {
     await chrome.storage.local.remove(LEGACY_KEY);
   }
 
+  // The unfinished "Start fresh", or null. It belongs to the account that
+  // confirmed it: another one signing in cancels it and turns sync back off,
+  // so it's never applied there (a signed-out session keeps it: it resumes
+  // when that account is back).
+  async function startFreshPending() {
+    const { [START_FRESH]: pending, cloudSession } = await chrome.storage.local.get([START_FRESH, 'cloudSession']);
+    if (!pending) return null;
+    if (!cloudSession || cloudSession.user?.id === pending.user) return pending;
+    await deleteSyncKey();
+    return null;
+  }
+
   async function isSyncEnabled() {
     await convertLegacyKey();
+    await startFreshPending(); // may turn sync off
     return !!(await chrome.storage.local.get(ENABLED))[ENABLED];
   }
 
@@ -94,7 +109,8 @@ const CloudSync = (() => {
     await convertLegacyKey();
     await VaultKeys.adoptKey(keyB64, password);
     await chrome.storage.local.set({ [ENABLED]: true });
-    await chrome.storage.local.remove(SYNC_STATE); // re-pair items from scratch
+    // Restoring a key replaces the choice to start fresh.
+    await chrome.storage.local.remove([SYNC_STATE, START_FRESH]); // re-pair items from scratch
   }
 
   // Turns sync off. The key stays: it also encrypts the local vault.
@@ -102,8 +118,9 @@ const CloudSync = (() => {
     // Also forget per-item sync progress, here rather than via VaultSync so it
     // happens in every context (the background worker runs remote
     // 'disconnect' commands and doesn't load vaultSync.js).
-    // (an unfinished restore goes with it: popup.js).
-    await chrome.storage.local.remove([ENABLED, LEGACY_KEY, SYNC_STATE, 'restoreUnfinished']);
+    // (an unfinished restore goes with it: popup.js; so does an unfinished
+    // "Start fresh", whose server data stays as far as it got).
+    await chrome.storage.local.remove([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished']);
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -149,9 +166,15 @@ const CloudSync = (() => {
 
   // ── API helpers ────────────────────────────────────────────────────────────
 
-  async function apiFetch(path, opts = {}) {
+  // `asUser`: send only if the token is that account's (another window may have
+  // switched accounts since the operation started).
+  async function apiFetch(path, { asUser, ...opts } = {}) {
     const token = await SupabaseAuth.getAccessToken();
     if (!token) throw new Error('Not signed in');
+    if (asUser) {
+      const { cloudSession } = await chrome.storage.local.get('cloudSession');
+      if (cloudSession?.user?.id !== asUser || cloudSession.access_token !== token) throw new Error('the account changed during sync');
+    }
     return fetch(`${API_URL}${path}`, {
       ...opts,
       headers: {
@@ -299,7 +322,7 @@ const CloudSync = (() => {
   // Encrypt + push { accounts, tombstones, teamKey } to server. The team private
   // key rides inside the E2E blob so it's portable across the user's devices.
   // `writer` = 'v2' from 2.0 devices (see decrypt).
-  async function push(accounts, tombstones, updatedAt, writer = null) {
+  async function push(accounts, tombstones, updatedAt, writer = null, asUser) {
     const keyB64        = await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
     let teamKey = null;
@@ -315,6 +338,7 @@ const CloudSync = (() => {
     const devicePayload  = await getDevicePayload();
     const res = await apiFetch('/accounts', {
       method: 'PUT',
+      asUser,
       body: JSON.stringify({
         encrypted_blob,
         updated_at: updatedAt,
@@ -406,7 +430,7 @@ const CloudSync = (() => {
   }
 
   return {
-    getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled,
+    getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled, startFreshPending, convertLegacyKey,
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
     api: apiFetch, // authenticated API call, for vaultSync.js

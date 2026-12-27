@@ -523,7 +523,12 @@ function openConfirmPlain(opts) {
 }
 
 async function runConvert(c, onlyId = null) {
-  const res = await convertCollectionItems(c, onlyId);
+  let res;
+  try { res = await convertCollectionItems(c, onlyId); } catch (e) {
+    closeAgentsOverlays();
+    setStatus(await syncError(e.message), false);
+    return;
+  }
   setStatus(res.failed ? `Converted ${res.done}; ${res.failed} could not be — check your connection and try again`
     : !res.refreshed ? `Converted ${res.done}, but they haven't reached this device yet — use Sync now`
       : `Converted ${res.done} item${res.done === 1 ? '' : 's'}`, !res.failed && res.refreshed);
@@ -797,8 +802,15 @@ function openAddItemSheet(c, inIt) {
 // it) is retried once with their version; a 404 means it's already
 // converted (an answer lost, or another manager) and counts as done.
 // `onlyId`: just that item. Returns { done, failed, refreshed }.
+// Never beside an unfinished "Start fresh": it would delete the new items on
+// the server before they got here.
 async function convertCollectionItems(c, onlyId = null) {
   const key = await VaultKeys.getKey();
+  await VaultSync.finishStartFresh(key);
+  return VaultSync.normally(() => convertItemsNow(c, onlyId, key));
+}
+
+async function convertItemsNow(c, onlyId, key) {
   let done = 0, failed = 0;
   for (const { item, revision } of (await VaultCollections.snapshot(c)).filter(x => !onlyId || x.item.id === onlyId)) {
     let res = await convertOne(c, item, revision, key);

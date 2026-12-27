@@ -649,7 +649,9 @@ let _autoPulled = false;
 
 const ownEmpty = () => !accounts.length && !otherItems.length;
 // Every item pulled at least once, and no restore left half done.
-const wholeCopy = async () => !!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled && !(await unfinishedRestore());
+// (An unfinished "Start fresh": this vault is the copy the account gets.)
+const wholeCopy = async () => !!(await CloudSync.startFreshPending()) ||
+  (!!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled && !(await unfinishedRestore()));
 
 // A restore whose key is saved and whose blob isn't merged yet, on disk: every
 // sync until it is merges the blob as a restore (syncV1Blob), however it was
@@ -5489,6 +5491,7 @@ async function renderSyncPanel() {
     document.getElementById('sync-email-free').textContent = email;
     document.getElementById('sync-plan-badge-free').textContent = labels[plan] ?? 'Free';
     renderFreeTrial(trial);
+    document.getElementById('sv-free-startfresh').hidden = !(await CloudSync.startFreshPending());
     syncShowView('sv-free');
     return;
   }
@@ -5539,7 +5542,11 @@ async function renderSyncPanel() {
   const readyText = lastSyncedAt
     ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
     : 'Ready';
-  syncSetStatus('idle', readyText);
+  if (await CloudSync.startFreshPending()) {
+    syncSetStatus('error', "Start fresh isn't finished. Press Sync now to try again.");
+  } else {
+    syncSetStatus('idle', readyText);
+  }
 }
 
 // ── Personal trial ────────────────────────────────────────────────────────────
@@ -5621,6 +5628,7 @@ async function setTrialBanner(patch) {
 }
 
 const HB_ICONS = {
+  fresh:  '<path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   key:    '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M16 7l3 3"/>',
   nudge:  '<path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4.5 12 3.5 3.5 0 0 0 6 19z"/>',
   ending: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -5633,12 +5641,19 @@ async function renderHomeBanner() {
   if (!el) return;
   const run = ++_bannerRender;
   let b = null;
-  try { b = await homeBanner(); } catch { /* storage / network: no banner */ }
+  try {
+    b = (await CloudSync.startFreshPending()) ? { kind: 'fresh' } : await homeBanner();
+  } catch { /* storage / network: no banner */ }
   if (run !== _bannerRender) return; // a newer render started meanwhile
   if (!b) { el.hidden = true; el.replaceChildren(); return; }
 
   const items = accounts.length + otherItems.length;
   const copy = {
+    fresh: {
+      tone: 'warn', title: "Start fresh isn't finished",
+      sub: 'The data on the server is only partly replaced. Your items here are safe.',
+      go: 'Open Sync', x: null,
+    },
     key: {
       tone: 'warn', title: 'Check your recovery key',
       sub: 'Without a copy, a lost browser or password can mean a lost vault.',
@@ -5684,6 +5699,7 @@ async function renderHomeBanner() {
   el.hidden = false;
 
   go.onclick = async () => {
+    if (b.kind === 'fresh') { showView('sync'); return; }
     if (b.kind === 'key') {
       // The screen shows the key: the password first, as in Settings.
       if (await askMasterPassword('Enter your master password to see your recovery key.') && !_popupLocked) await openRecoveryKit();
@@ -5722,7 +5738,7 @@ async function renderHomeBanner() {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && ['userTrial', 'userPlan', 'cloudSession', 'recoveryKeyAcknowledged', 'recoveryKeyChecked', 'recoveryKeyRemindAt'].some(k => k in changes)) renderHomeBanner();
+  if (area === 'local' && ['pendingStartFresh', 'userTrial', 'userPlan', 'cloudSession', 'recoveryKeyAcknowledged', 'recoveryKeyChecked', 'recoveryKeyRemindAt'].some(k => k in changes)) renderHomeBanner();
 });
 
 // Sync view, Free plan: start the trial, or say it ended.
@@ -5928,19 +5944,7 @@ async function reloadFromVault(key) {
 // what this device last exported (or a 1.x device just changed it). Accounts
 // that left the vault since the last export get v1 tombstones (keyed by name),
 // or a 1.x device would push them back.
-// Only logins with a 2FA secret exist for 1.x devices: a password-only login
-// would show there as an empty 2FA entry, and deleting that entry would
-// tombstone the real login by name. They're left out of the export and of
-// the merge with a 1.x blob.
-const v1Exportable = list => list.filter(a => a.secret);
-const v1Fields = a => ({ name: a.name, email: a.email || '', secret: a.secret, urls: a.urls || '', autofill: a.autofill !== false, category: a.category || '', domain: a.domain || '' });
-// SHA-256 of the v1 view: what's compared with the last export. Only the hash
-// is stored (the view contains secrets); names are kept for the tombstones
-// and are already in the plaintext vaultIndex.
-async function v1Snapshot(list) {
-  const bytes = new TextEncoder().encode(JSON.stringify(list.map(v1Fields)));
-  return VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-}
+const { v1Exportable, v1Snapshot } = VaultSync;
 // Returns false when the server kept a newer blob instead (written meanwhile
 // by another device): nothing is recorded, so the caller merges it and retries.
 async function exportV1Blob(serverMeta, fromV1Device) {
@@ -5970,7 +5974,8 @@ async function exportV1Blob(serverMeta, fromV1Device) {
 }
 
 // One pass of the v1 transition: merge a blob from a 1.x device, then export.
-async function syncV1Blob(key) {
+const syncV1Blob = key => VaultSync.normally(() => syncV1BlobNow(key));
+async function syncV1BlobNow(key) {
   const serverMeta = await CloudSync.getServerMeta();
   const restoring = await unfinishedRestore();
   const fromV1Device = !!serverMeta && serverMeta.writer !== 'v2' &&
@@ -6063,7 +6068,7 @@ async function doSync() {
       await renderSyncPanel();
       return;
     }
-    syncSetStatus('error', msg);
+    syncSetStatus('error', await syncError(msg));
   } finally {
     syncDone();
   }
@@ -6141,6 +6146,9 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
 });
 
 async function confirmNewKey(enabling, startFresh) {
+  // The key "Start fresh" was confirmed with: another one by the end of the
+  // check cancels it.
+  const confirmedKey = startFresh ? await VaultKeys.getKey() : null;
   // A copy nobody checked: check it (or put it off) before sync turns on.
   if (enabling && !(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
   setNewKeyMode(false);
@@ -6149,32 +6157,34 @@ async function confirmNewKey(enabling, startFresh) {
   // Until the server's data is replaced, no other sync of this popup reads it.
   if (startFresh) _syncInProgress = true;
   try {
-    if (enabling) await CloudSync.generateSyncKey();
-    await CloudSync.syncUser();
     if (startFresh) {
-      // Overwrite the server blob with the new key directly — do NOT read/merge
-      // the existing blob (it was encrypted with a different key and can't be
-      // decrypted, which would otherwise fail the whole sync).
-      // Same for the per-item vault: its items may be encrypted with the lost
-      // key, so they're deleted and this device's vault is uploaded instead.
+      // Replace the server's data (maybe under a lost key: never read or
+      // merged) with this vault. Recorded first, so it's finished later if
+      // this popup doesn't get there (vaultSync.js).
+      await VaultSync.beginStartFresh(confirmedKey);
       _startFresh = false;
-      const now = new Date().toISOString();
-      const exported = v1Exportable(accounts);
-      await CloudSync.push(exported, tombstones, now, 'v2');
-      await chrome.storage.local.set({ v1Export: { snapshot: await v1Snapshot(exported), names: exported.map(a => a.name) } });
-      await writeLastSyncedAt(now);
-      await VaultSync.wipeServer();
-      await VaultSync.sync(await VaultKeys.getKey());
+      await CloudSync.syncUser();
+      const done = await VaultSync.finishStartFresh(confirmedKey);
+      Object.assign(_idRemaps, done?.remapped);
       syncSetStatus('ok', 'Synced');
     } else {
+      if (enabling) await CloudSync.generateSyncKey();
+      await CloudSync.syncUser();
       await stampLocalChange(); // force initial push so other devices can detect existing sync
       await doSync();
     }
   } catch (e) {
-    syncSetStatus('error', e.message);
+    syncSetStatus('error', await syncError(e.message));
   } finally {
     if (startFresh) syncDone();
   }
+}
+
+// A sync's error as the Sync view shows it.
+async function syncError(message) {
+  return (await CloudSync.startFreshPending())
+    ? `Start fresh isn't finished (${message}). Press Sync now to try again.`
+    : message;
 }
 
 // Restore: submit key
@@ -6321,6 +6331,7 @@ let _stopSyncMode = 'free';
 document.getElementById('btn-free-signout').addEventListener('click', async () => {
   try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
   await SupabaseAuth.signOut();
+  if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey(); // signing out cancels it
   await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
   localChangedAt = null;
   lastSyncedAt   = null;
