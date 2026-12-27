@@ -334,7 +334,9 @@ test('a reveal still pending when the check starts writes nothing', async ({ con
 
 test('a restore and "Forgot your master password?" leave no key behind in their fields', async ({ context, extensionId }) => {
   const page = await popup(context, extensionId, {});
-  // Something on the device to check the pasted key against.
+  // Something on the device to check the pasted key against, once the first
+  // migration is done (it clears the vault before writing it).
+  await waitForVault(page);
   await page.evaluate(k => VaultStore.save([{ id: 'a', type: 'note', title: 'A', fields: [] }], k), TEST_VAULT_KEY);
   await page.evaluate(() => VaultLock.lock());
   await page.click('#lock-forgot');
@@ -357,3 +359,87 @@ test('a restore and "Forgot your master password?" leave no key behind in their 
   await expect(page.locator('#sync-status-text')).toHaveText('Restored');
   expect(await keyOnPage(page)).toBe(false);
 });
+
+for (const step of ['save', 'check']) {
+  test(`a second lock before the screen is finished (${step} step) clears it again`, async ({ context, extensionId }) => {
+    const page = await popup(context, extensionId, { ...unchecked, recoveryKeyAcknowledged: false });
+    const unlock = async () => {
+      await page.fill('#lock-password', TEST_PASSWORD);
+      await page.click('#lock-login-btn');
+      await expect(page.locator('#lock-kit-key')).toHaveText(TEST_VAULT_KEY, { timeout: UNLOCK_MS });
+    };
+    await expect(page.locator('#lock-kit-key')).toHaveText(TEST_VAULT_KEY);
+    await page.evaluate(() => VaultLock.lock());
+    await expect(page.locator('#lock-login')).toBeVisible();
+    await unlock();
+    if (step === 'check') {
+      await page.click('#lock-kit-next');
+      await page.fill('#lock-kit-input', TEST_VAULT_KEY);
+    }
+    // Another window, or inactivity.
+    await page.evaluate(() => VaultLock.lock());
+    await expect(page.locator('#lock-login')).toBeVisible();
+    await expect(page.locator('#lock-kit')).toBeHidden();
+    await expect(page.locator('#lock-kit-key')).toBeEmpty();
+    await expect(page.locator('#lock-kit-input')).toHaveValue('');
+    expect(await page.evaluate(() => _kitKey)).toBe('');
+    expect(await keyOnPage(page)).toBe(false);
+
+    // Back to the screen, once: finishing it ends at Home.
+    await page.evaluate(() => {
+      window.__shown = 0;
+      const real = showLockOverlay;
+      showLockOverlay = mode => { if (mode === 'kit') window.__shown++; real(mode); };
+    });
+    await unlock();
+    await confirmRecoveryKit(page);
+    await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
+    await expect(page.locator('#home-view')).toBeVisible();
+    expect(await page.evaluate(() => window.__shown)).toBe(1);
+    await page.evaluate(() => VaultLock.lock());
+    await expect(page.locator('#lock-login')).toBeVisible();
+  });
+}
+
+// "Start fresh" left before (or while) confirming it touches nothing.
+const serverWrites = server => (server.calls || []).filter(c => !c.startsWith('GET ') && !c.endsWith(' /auth/sync-user') && /\/(accounts|vault)/.test(c));
+
+async function expectUntouched(page, server, before) {
+  await expect(page.locator('#sv-restore')).toBeVisible();
+  expect(await syncEnabled(page)).toBeUndefined();
+  expect(serverWrites(server)).toEqual([]);
+  expect(JSON.stringify([server.blob, server.items])).toBe(before);
+}
+
+for (const [how, abandon] of [
+  ['navigating away', async page => {
+    await page.click('#nav-home');
+    await page.click('#nav-sync');
+    return page;
+  }],
+  ['closing and reopening the popup', async (page, context) => {
+    const url = page.url();
+    await page.close();
+    const again = await context.newPage();
+    await again.goto(url);
+    return again;
+  }],
+  ['locking during the check', async page => {
+    await page.click('#btn-confirm-newkey');
+    await expect(page.locator('#lock-kit-input')).toBeVisible();
+    await page.evaluate(() => VaultLock.lock());
+    await expect(page.locator('#lock-login')).toBeVisible();
+    await page.fill('#lock-password', TEST_PASSWORD);
+    await page.click('#lock-login-btn');
+    await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/, { timeout: UNLOCK_MS });
+    await page.click('#nav-sync');
+    return page;
+  }],
+]) {
+  test(`"Start fresh" abandoned by ${how} leaves sync off and the server as it was`, async ({ context, extensionId }) => {
+    const { page, server } = await startFresh(context, extensionId);
+    await expect(page.locator('#sv-newkey')).toBeVisible();
+    const before = JSON.stringify([server.blob, server.items]);
+    await expectUntouched(await abandon(page, context), server, before);
+  });
+}
