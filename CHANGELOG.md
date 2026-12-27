@@ -6,6 +6,8 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Start fresh finishes what it starts**: closing OTPilot, locking or losing the connection half way no longer leaves the server half replaced, and a background sync in the middle can't make items disappear from this browser. It resumes on the next sync (popup or background); Home and Sync say it isn't finished until the server has been replaced. Turning sync off, signing out on Free, restoring a key or signing in to another account cancels it.
+- The lock button handles its lock once (the master password field is no longer cleared twice).
 - **Check your recovery key**: instead of ticking "I saved it", paste your saved copy or type its last 6 characters (the key is off screen meanwhile; compared on your device only). **Remind me later** lets you go on, and Home asks again after 3 days ("Not now": 14). If you ticked the old box, Home asks you once after updating. Also from Settings, from Sync → Show recovery key, and before sync is enabled.
 - Sync now turns on when you click **I've saved it — Enable sync**, not as soon as the key is shown.
 - **Fill Page signs in too**: on Home, **Fill Page** now fills the username and password (or just the username on a two-step sign-in) when the page has no 2FA code field, also in a same-site sign-in frame. It shows for logins without a 2FA code, and says so when the login isn't saved for the site.

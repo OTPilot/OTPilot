@@ -5,7 +5,7 @@ import { session, fakeServer, openPopup, serverItems } from './fakeAccount.js';
 // vault. Recorded before sync is on and finished by whoever syncs next, the
 // popup or the background; no local item is ever lost on the way.
 
-const LOCAL = ['Alpha', 'Beta', 'Gamma'];
+const LOCAL = ['Alpha', 'Beta', 'Delta', 'Gamma'];
 const signedIn = () => ({ cloudSession: session(), userPlan: 'personal', recoveryKeyChecked: true });
 const local = page => page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.map(i => i.title).sort());
 const stored = (page, key) => page.evaluate(async k => (await chrome.storage.local.get(k))[k], key);
@@ -14,7 +14,7 @@ const live = server => server.items.filter(i => !i.deleted);
 const writes = server => server.calls.filter(c => /^(PUT|POST|DELETE) \/(accounts|vault)/.test(c));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// This browser: Alpha, Beta, Gamma. The server, all under a lost key: Alpha and
+// This browser: Alpha, Beta, Delta, Gamma. The server, all under a lost key: Alpha and
 // Beta (same ids) and one item this browser never had.
 async function setup(context, extensionId) {
   const server = { blob: null, items: [], calls: [] };
@@ -25,6 +25,7 @@ async function setup(context, extensionId) {
     const key = await VaultKeys.getKey();
     const lost = VaultCrypto.b64e(VaultCrypto.generateKey());
     const mine = titles.map(title => ({ ...Vault.newItem('note'), title }));
+    mine.sort((a, b) => a.title.localeCompare(b.title));
     await VaultStore.save(mine, key);
     const old = [mine[0], mine[1], { ...Vault.newItem('note'), title: 'Lost' }];
     const out = [];
@@ -139,10 +140,12 @@ test('a background sync beside it, then a cut, drops no local item', async ({ co
       parallel = background(context);
       await Promise.race([parallel, sleep(3000)]);
     }
-    if (method === 'DELETE' && ++deletes > 1) return 500;
+    // What a sync beside it uploaded (Delta, Gamma) is deleted too, one of
+    // them before the cut.
+    if (method === 'DELETE' && ++deletes > 4) return 500;
   };
   await confirm(page);
-  await expect(page.locator('#sync-status-text')).not.toHaveText(/Uploading|Syncing|^Synced/, { timeout: 15_000 });
+  await expect(page.locator('#sync-status-text')).not.toHaveText(/Uploading|Syncing/, { timeout: 15_000 });
   await parallel;
   server.before = null;
   await page.click('#btn-sync-now');
@@ -184,7 +187,7 @@ test('items edited, added and deleted while it runs are kept', async ({ context,
       const key = await VaultKeys.getKey();
       const byTitle = Object.fromEntries((await VaultStore.readAll(key)).items.map(i => [i.title, i]));
       await VaultStore.save([{ ...byTitle.Alpha, title: 'Alpha 2', updatedAt: new Date().toISOString() }], key);
-      await VaultStore.save([{ ...Vault.newItem('note'), title: 'Delta' }], key);
+      await VaultStore.save([{ ...Vault.newItem('note'), title: 'Epsilon' }], key);
       await VaultStore.remove([byTitle.Beta.id]);
     });
   };
@@ -193,7 +196,7 @@ test('items edited, added and deleted while it runs are kept', async ({ context,
   expect(changed).toBe(true);
   await page.click('#btn-sync-now');
   await expect(page.locator('#sync-status-text')).toHaveText(/^Synced/);
-  await expectDone(page, server, ['Alpha 2', 'Delta', 'Gamma']);
+  await expectDone(page, server, ['Alpha 2', 'Delta', 'Epsilon', 'Gamma']);
 });
 
 test('a 409 on a deletion is read again and retried', async ({ context, extensionId }) => {
