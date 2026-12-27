@@ -465,7 +465,7 @@ test('Start fresh deletes the old items on the server and uploads this vault', a
     const real = CloudSync.api;
     CloudSync.api = async (path, opts) => path === '/accounts' ? { status: 200, json: async () => null } : real(path, opts);
     CloudSync.pendingCommand = async () => null;
-    _startFresh = { user: 'u1' };
+    _startFresh = await CloudSync.chooseStartFresh();
     CloudSync.syncUser = async () => ({});
     document.getElementById('btn-confirm-newkey').click();
     await new Promise(r => setTimeout(r, 1500));

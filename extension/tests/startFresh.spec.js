@@ -800,26 +800,42 @@ for (const where of ['this window', 'another window']) {
   });
 }
 
-for (const what of ['edit', 'delete']) {
-  test(`one ${what} of an item already uploaded goes up before it counts as finished`, async ({ context, extensionId }) => {
-    const { page, server } = await setup(context, extensionId);
-    let changed = false;
-    server.before = async (method, path) => {
-      // Alpha and Beta went up as updates; the rest is going up now.
-      if (changed || path !== '/vault/items/batch') return;
-      changed = true;
-      await page.evaluate(async how => {
-        const key = await VaultKeys.getKey();
-        const alpha = (await VaultStore.readAll(key)).items.find(i => i.title === 'Alpha');
-        if (how === 'delete') await VaultStore.remove([alpha.id]);
-        else await VaultStore.save([{ ...alpha, notes: 'edited', updatedAt: new Date().toISOString() }], key);
-      }, what);
-    };
-    await confirm(page);
-    await synced(page);
-    await expectDone(page, server, what === 'delete' ? LOCAL.slice(1) : LOCAL);
-  });
-}
+test('one edit of an item already uploaded goes up before it counts as finished', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  let changed = false;
+  server.before = async (method, path) => {
+    // Alpha and Beta went up as updates; the rest is going up now.
+    if (changed || path !== '/vault/items/batch') return;
+    changed = true;
+    await page.evaluate(async () => {
+      const key = await VaultKeys.getKey();
+      const alpha = (await VaultStore.readAll(key)).items.find(i => i.title === 'Alpha');
+      await VaultStore.save([{ ...alpha, notes: 'edited', updatedAt: new Date().toISOString() }], key);
+    });
+  };
+  await confirm(page);
+  await synced(page);
+  await expectDone(page, server);
+});
+
+// The push lists the local deletions before sending them: one made while an
+// earlier one is in flight is only seen by the final check.
+test('a deletion made while another is being sent goes up before it counts as finished', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  const remove = title => page.evaluate(async t => {
+    const item = (await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.title === t);
+    await VaultStore.remove([item.id]);
+  }, title);
+  let uploading = false, again = false;
+  server.before = async (method, path) => {
+    if (path === '/vault/items/batch' && !uploading) { uploading = true; await remove('Beta'); }
+    else if (method === 'DELETE' && uploading && !again) { again = true; await remove('Alpha'); }
+  };
+  await confirm(page);
+  await synced(page);
+  expect(again).toBe(true);
+  await expectDone(page, server, ['Delta', 'Gamma']);
+});
 
 test('a refresh that answers after an account change sends nothing as the new one', async ({ context, extensionId }) => {
   const { page, server } = await setup(context, extensionId);
@@ -850,4 +866,102 @@ test('the confirmation says shares and agent access go', async ({ context, exten
   const { page } = await setup(context, extensionId);
   await expect(page.locator('#newkey-startfresh')).toContainText('stop being shared');
   await expect(page.locator('#newkey-startfresh')).toContainText('AI agents lose access');
+});
+
+// ── Fourth review ────────────────────────────────────────────────────────────
+
+const stopSyncingElsewhere = async (context, extensionId) => {
+  const elsewhere = await openPopup(context, extensionId);
+  await elsewhere.evaluate(() => {
+    CloudSync.leaveDevice = () => new Promise(() => {});
+    document.getElementById('btn-cloud-signout').click();
+    document.getElementById('btn-confirm-stop-sync').click();
+  });
+};
+
+async function expectNeverStarted(page, server) {
+  await expect(page.locator('#sv-restore')).toBeVisible();
+  expect(await stored(page, 'syncEnabled')).toBeUndefined();
+  expect(await pending(page)).toBeUndefined();
+  expect(writes(server)).toEqual([]);
+}
+
+test('cancelled from another window while the click still reads the key', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  await page.evaluate(() => {
+    const real = VaultKeys.getKey;
+    const held = new Promise(r => { window.__release = r; });
+    VaultKeys.getKey = async () => { window.__waiting = true; await held; return real(); };
+  });
+  server.calls = [];
+  await confirm(page);
+  await expect.poll(() => page.evaluate(() => window.__waiting)).toBe(true);
+  const before = await stored(page, 'startFreshGeneration');
+  await stopSyncingElsewhere(context, extensionId);
+  await expect.poll(() => stored(page, 'startFreshGeneration')).not.toBe(before);
+  await page.evaluate(() => window.__release());
+  await expectNeverStarted(page, server);
+});
+
+test('cancelled between choosing and confirming: nothing is registered afterwards', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  const before = await stored(page, 'startFreshGeneration');
+  await stopSyncingElsewhere(context, extensionId);
+  await expect.poll(() => stored(page, 'startFreshGeneration')).not.toBe(before);
+  server.calls = [];
+  await confirm(page);
+  await expectNeverStarted(page, server);
+});
+
+test('a late account-change event drops another account\'s attempt only', async ({ context, extensionId }) => {
+  const { page } = await setup(context, extensionId);
+  const intents = await page.evaluate(async () => {
+    const late = { oldValue: { user: { id: 'u1' } }, newValue: { user: { id: 'u2' } } };
+    const read = async () => (await chrome.storage.local.get('startFreshIntent')).startFreshIntent?.user ?? null;
+    await CloudSync.newStartFreshIntent(await CloudSync.chooseStartFresh());
+    await CloudSync.sessionChanged(late); // A is signed in: its new attempt stays
+    const mine = await read();
+    await chrome.storage.local.set({ startFreshIntent: { id: 'x', user: 'u2' } });
+    await CloudSync.sessionChanged(late);
+    return [mine, await read()];
+  });
+  expect(intents).toEqual(['u1', null]);
+});
+
+test('leaving the account and coming back drops the attempt made before', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  await context.route('**/auth/v1/verify', route => {
+    const { email } = route.request().postDataJSON();
+    const id = email.startsWith('ana') ? 'u1' : 'u2';
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ access_token: 'at', refresh_token: 'rt', expires_in: 3600, user: { id, email } }) });
+  });
+  server.calls = [];
+  await page.evaluate(async () => {
+    await SupabaseAuth.verifyEmailCode('bo@acme.io', '1');
+    await SupabaseAuth.verifyEmailCode('ana@acme.io', '1');
+  });
+  await confirm(page);
+  await expectNeverStarted(page, server);
+});
+
+test('an old-key copy of an item deleted here is replaced before it counts as finished', async ({ context, extensionId }) => {
+  const { page, server } = await setup(context, extensionId);
+  const id = server.items[0].id;
+  const record = structuredClone(server.items[0].record);
+  let put = false, deleted = false;
+  server.before = async (method, path) => {
+    deleted ||= method === 'DELETE';
+    // Between the stages: another device puts Alpha back, and it's deleted here.
+    if (put || !deleted || method !== 'GET' || path !== '/accounts') return;
+    put = true;
+    Object.assign(server.items.find(i => i.id === id), { record, deleted: false, revision: Math.max(...server.items.map(i => i.revision)) + 1 });
+    await page.evaluate(i => VaultStore.remove([i]), id);
+  };
+  await confirm(page);
+  await failed(page);
+  await expect(page.locator('#sync-status-text')).toContainText('old key');
+  await page.click('#btn-sync-now');
+  await synced(page);
+  expect(server.items.find(i => i.id === id).deleted).toBe(true);
+  await expectDone(page, server, LOCAL.slice(1));
 });

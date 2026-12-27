@@ -6219,9 +6219,10 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
 async function confirmNewKey(enabling, startFresh) {
   // The key "Start fresh" was confirmed with: another one by the end of the
   // check cancels it.
+  // First: from here on (and since it was chosen) turning sync off anywhere
+  // cancels it.
+  const intent = startFresh ? await CloudSync.newStartFreshIntent(startFresh) : null;
   const confirmedKey = startFresh ? await VaultKeys.getKey() : null;
-  // From here on, turning sync off anywhere cancels it.
-  const intent = startFresh ? await CloudSync.newStartFreshIntent(startFresh.user) : null;
   // A copy nobody checked: check it (or put it off) before sync turns on.
   if (enabling && !(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
   setNewKeyMode(false);
@@ -6401,10 +6402,10 @@ async function downloadRestored() {
 document.getElementById('btn-overwrite-server').addEventListener('click', async () => {
   const newKey = await VaultKeys.init();
   if (!newKey) return; // locked meanwhile
-  // The account it's chosen for: confirming it in another one does nothing.
-  const { cloudSession } = await chrome.storage.local.get('cloudSession');
-  if (!cloudSession) { await renderSyncPanel(); return; }
-  _startFresh = { user: cloudSession.user?.id, email: cloudSession.user?.email ?? '' };
+  // The account it's chosen for: confirming it in another one, or after a
+  // cancellation, does nothing.
+  _startFresh = await CloudSync.chooseStartFresh();
+  if (!_startFresh) { _startFresh = false; await renderSyncPanel(); return; }
   const account = document.getElementById('newkey-startfresh');
   account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}. ${START_FRESH_LOSES}`;
   account.hidden = false;

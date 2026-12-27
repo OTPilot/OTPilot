@@ -728,9 +728,10 @@ const VaultSync = (() => {
         const left = Object.entries(await VaultStore.listRecords())
           .filter(([id, rec]) => !unreadable.has(id) && (synced[id]?.fp !== fp(rec) || stale[id]))
           .map(([id]) => id);
-        const deletions = Object.keys(await VaultStore.listTombstones()).filter(id => synced[id]);
+        // (`stale`: deleted here, but its copy there can't be opened.)
+        const deletions = Object.keys(await VaultStore.listTombstones()).filter(id => synced[id] || stale[id]);
         if (!left.length && !deletions.length) return { stats: { ...stats, remapped: moved } };
-        oldKey = left.some(id => stale[id]);
+        oldKey = [...left, ...deletions].some(id => stale[id]);
       }
       if (oldKey) return { oldKey, remapped: moved };
       throw new Error("some items haven't uploaded yet");
