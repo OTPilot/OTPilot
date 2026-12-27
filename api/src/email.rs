@@ -641,8 +641,9 @@ pub async fn send_agent_limit_email(
     to: &str,
     renews_on: chrono::NaiveDate,
     billing_url: String,
+    trial: bool,
 ) {
-    let mail = agent_limit(renews_on, billing_url);
+    let mail = agent_limit(renews_on, billing_url, trial);
     #[cfg(all(test, feature = "db-tests"))]
     if let Some(mailbox) = &state.agent_limit_mailbox {
         mailbox.send((to.to_string(), mail.text())).unwrap();
@@ -658,23 +659,42 @@ pub async fn send_agent_limit_email(
     .await;
 }
 
-fn agent_limit(renews_on: chrono::NaiveDate, billing_url: String) -> Mail {
+/// `trial`: the account can still start the Personal trial, so it's offered
+/// instead of the upgrade (`billing_url` has the button for both).
+fn agent_limit(renews_on: chrono::NaiveDate, billing_url: String, trial: bool) -> Mail {
     let limit = crate::routes::agents::FREE_AGENT_USES;
-    let resets = renews_on.format("%B %-d, %Y");
+    let days = crate::trial::TRIAL_DAYS;
+    // A hard space: the day never wraps onto a line of its own.
+    let until = renews_on.format("%B\u{a0}%-d").to_string();
+    let title = format!("Your AI agents are paused until {until}");
+    let unchanged = "Nothing else changes: your vault, autofill and 2FA codes keep working.";
+    let (offer, cta, footnote) = if trial {
+        (
+            format!("Try Personal free for {days} days, no card needed: no limit for your agents, and your vault syncs between your browsers. They can go on as soon as you start it."),
+            "Start my free trial",
+            format!("{unchanged} After the trial, Personal is $3 a month or $30 a year, only if you subscribe."),
+        )
+    } else {
+        (
+            "With Personal they keep going, with no limit, and your vault syncs between your browsers. It's $3 a month or $30 a year.".into(),
+            "Upgrade to Personal",
+            unchanged.into(),
+        )
+    };
     Mail {
-        subject: "You've reached your free AI agent limit".into(),
+        subject: title.replace('\u{a0}', " "),
         eyebrow: "Free plan",
-        title: "You've used all your free agent uses".into(),
+        title,
         paras: vec![
-            format!("Your agents have used all {limit} uses included in Free this month. You'll get {limit} new uses on {resets} at 00:00 UTC."),
-            "Want to keep going now? OTPilot Personal includes unlimited agent uses and encrypted sync across your devices for $3/month or $30/year.".into(),
+            format!("They used the {limit} uses Free includes each month, so they can't sign in or run commands with your accounts until then."),
+            offer,
         ],
         details: vec![
             ("Uses this month", format!("{limit} of {limit}")),
-            ("Resets at", format!("{resets} · 00:00 UTC")),
+            ("Back on", renews_on.format("%B %-d, %Y").to_string()),
         ],
-        cta: ("Upgrade to Personal", billing_url),
-        footnote: Some("Listing your accounts and asking for access stay free.".into()),
+        cta: (cta, billing_url),
+        footnote: Some(footnote),
         ..Default::default()
     }
 }
@@ -948,21 +968,29 @@ mod tests {
     }
 
     #[test]
-    fn the_limit_email_says_when_uses_come_back_and_where_to_upgrade() {
+    fn the_limit_email_says_when_uses_come_back_in_both_variants() {
         let renews = chrono::NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
-        let mail = agent_limit(renews, format!("{SITE}/dashboard/billing"));
-        let html = mail.html();
-        let text = mail.text();
-        for body in [&html, &text] {
-            assert!(body.contains("January 1, 2027 · 00:00 UTC"));
-            assert!(body.contains("10 of 10"));
-            assert!(body.contains("Upgrade to Personal"));
-            assert!(body.contains("https://otpilot.app/dashboard/billing"));
-            assert!(!body.contains("trial"));
-        }
-        if let Ok(dir) = std::env::var("MOCKUP_DIR") {
-            std::fs::write(format!("{dir}/agent-limit.html"), html).unwrap();
-            std::fs::write(format!("{dir}/agent-limit.txt"), text).unwrap();
+        let billing = format!("{SITE}/dashboard/billing");
+        for (trial, name, cta) in [
+            (false, "agent-limit", "Upgrade to Personal"),
+            (true, "agent-limit-trial", "Start my free trial"),
+        ] {
+            let mail = agent_limit(renews, billing.clone(), trial);
+            assert_eq!(mail.subject, "Your AI agents are paused until January 1");
+            assert_eq!(mail.title, "Your AI agents are paused until January\u{a0}1");
+            let (html, text) = (mail.html(), mail.text());
+            for body in [&html, &text] {
+                assert!(body.contains("January 1, 2027"));
+                assert!(body.contains("10 of 10"));
+                assert!(body.contains(cta));
+                assert!(body.contains(&billing));
+                assert!(body.contains("keep working."));
+                assert_eq!(body.contains("trial"), trial, "{body}");
+            }
+            if let Ok(dir) = std::env::var("MOCKUP_DIR") {
+                std::fs::write(format!("{dir}/{name}.html"), html).unwrap();
+                std::fs::write(format!("{dir}/{name}.txt"), text).unwrap();
+            }
         }
     }
 
