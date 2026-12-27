@@ -5169,6 +5169,15 @@ async function completeUnlock() {
   }
   // Never drop the lock screen unless the vault really is unlocked.
   if ((await VaultLock.state()) !== 'unlocked') { showLockOverlay('login'); return; }
+  releaseUnlocked();
+}
+
+// Drops the lock screen and releases whoever waits for it. Every finished
+// recovery-key screen ends here, whoever asked for it: a newer request cancels
+// an older one, which may be the unlock's own.
+async function releaseUnlocked() {
+  // A newer screen is up: it gets here when it's done.
+  if ((await VaultLock.state()) !== 'unlocked' || _kitSettle) return;
   hideLockOverlay();
   for (const release of _unlockWaiters.splice(0)) release();
 }
@@ -5212,6 +5221,7 @@ function showKitStep(step) {
     ? 'Paste the key from where you saved it, or type its last 6 characters (leave out the final =). Upper and lower case matter. Checked on this device only.'
     : "It's the only way back in if you forget your master password, and it sets up OTPilot on another device. We can't recover it for you.";
   // Off the page while checking, not just hidden.
+  if (checking) scrubRecoveryKey();
   document.getElementById('lock-kit-key').textContent = checking ? '' : _kitKey;
   document.getElementById('lock-kit-save').style.display = checking ? 'none' : '';
   document.getElementById('lock-kit-check').style.display = checking ? '' : 'none';
@@ -5225,6 +5235,13 @@ function showKitStep(step) {
 function matchesRecoveryKey(typed, key) {
   const bare = key.replace(/=+$/, ''), value = typed.trim();
   return value === key || value === bare || value === bare.slice(-6);
+}
+
+// Takes the key off every other place that holds it. Show / Copy still work.
+function scrubRecoveryKey() {
+  clearRevealedKey(); // and a reveal still pending
+  maskSyncKey();
+  for (const id of ['sync-restore-input', 'lock-recover-key']) document.getElementById(id).value = '';
 }
 
 function clearRecoveryKit() {
@@ -5246,7 +5263,7 @@ function cancelRecoveryKit() {
 async function openRecoveryKit(opts) {
   const note = (await VaultLock.wasRecoveryKeyReplaced()) ? KEY_REPLACED_NOTE : '';
   if (!(await showRecoveryKit(note, opts)) || (await VaultLock.state()) !== 'unlocked') return false;
-  hideLockOverlay();
+  await releaseUnlocked();
   renderHomeBanner();
   return true;
 }
@@ -5291,15 +5308,14 @@ document.getElementById('lock-kit-done').addEventListener('click', async () => {
     input.select();
     return;
   }
-  const current = await VaultKeys.getKey();
-  if (token !== _kitToken || !current) return;
-  if (current !== key) { // replaced in another window meanwhile
-    _kitKey = current;
-    showKitStep('save');
+  if (await VaultLock.markRecoveryKeyChecked(key)) {
+    if (token === _kitToken) clearRecoveryKit()?.(true);
     return;
   }
-  await VaultLock.markRecoveryKeyChecked();
-  if (token === _kitToken) clearRecoveryKit()?.(true);
+  const current = await VaultKeys.getKey();
+  if (token !== _kitToken || !current) return;
+  _kitKey = current; // replaced in another window meanwhile
+  showKitStep('save');
 });
 document.getElementById('lock-kit-later').addEventListener('click', async e => {
   const token = _kitToken;
@@ -5326,8 +5342,9 @@ document.getElementById('lock-recover-btn').addEventListener('click', async () =
 
   setLockButtonState(btn, true);
   try {
-    await VaultLock.recover(key, pw1);
-    await VaultLock.markRecoveryKeyChecked(); // they just pasted it
+    const recovered = await VaultLock.recover(key, pw1);
+    document.getElementById('lock-recover-key').value = '';
+    await VaultLock.markRecoveryKeyChecked(recovered); // they just pasted it
     await completeUnlock();
   } catch (e) {
     err.textContent = e.message === 'wrong recovery key'
@@ -5362,7 +5379,9 @@ async function lockPopup() {
   // Passwords start masked again after unlocking.
   document.getElementById('home-creds').innerHTML = '';
   _homeCredsKey = null;
-  clearRevealedKey();
+  scrubRecoveryKey();
+  _currentSyncKey = '';
+  maskSyncKey();
   hideCsvExport();
   // userPlan stays: locking isn't signing out.
   showLockOverlay('login');
@@ -5412,8 +5431,12 @@ let _syncKeyRevealed = false;
 
 function setSyncKeyDisplay(key) {
   _currentSyncKey = key;
+  maskSyncKey();
+}
+
+function maskSyncKey() {
   _syncKeyRevealed = false;
-  document.getElementById('sync-key-display').textContent = '•'.repeat(key.length);
+  document.getElementById('sync-key-display').textContent = '•'.repeat(_currentSyncKey.length);
   const revBtn = document.getElementById('btn-reveal-synckey');
   if (revBtn) revBtn.textContent = 'Show key';
 }
@@ -6104,17 +6127,31 @@ function setNewKeyMode(showing) {
   document.getElementById('btn-confirm-newkey').textContent = showing ? 'Back to sync' : "I've saved it — Enable sync";
   document.getElementById('btn-check-synckey').hidden = !showing;
 }
+let _enablingSync = false;
 document.getElementById('btn-confirm-newkey').addEventListener('click', async () => {
   const enabling = !_showingKey;
+  // What was asked for, as of the click: navigating meanwhile resets _startFresh.
+  const startFresh = enabling && _startFresh;
+  if (enabling) {
+    if (_enablingSync) return;
+    _enablingSync = true;
+  }
+  try { await confirmNewKey(enabling, startFresh); }
+  finally { if (enabling) _enablingSync = false; }
+});
+
+async function confirmNewKey(enabling, startFresh) {
   // A copy nobody checked: check it (or put it off) before sync turns on.
   if (enabling && !(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
   setNewKeyMode(false);
   syncShowView('sv-active');
   syncSetStatus('syncing', 'Uploading…');
+  // Until the server's data is replaced, no other sync of this popup reads it.
+  if (startFresh) _syncInProgress = true;
   try {
     if (enabling) await CloudSync.generateSyncKey();
     await CloudSync.syncUser();
-    if (_startFresh) {
+    if (startFresh) {
       // Overwrite the server blob with the new key directly — do NOT read/merge
       // the existing blob (it was encrypted with a different key and can't be
       // decrypted, which would otherwise fail the whole sync).
@@ -6135,8 +6172,10 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
     }
   } catch (e) {
     syncSetStatus('error', e.message);
+  } finally {
+    if (startFresh) syncDone();
   }
-});
+}
 
 // Restore: submit key
 document.getElementById('btn-restore-key').addEventListener('click', async () => {
@@ -6199,6 +6238,7 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
     return;
   }
   document.getElementById('sync-restore-password').value = '';
+  input.value = '';
   // The device key is now the restored one: record it right away, before any
   // network work that could fail, so the stale-Emergency-Kit warning can't be lost.
   const keyReplaced = keyB64 !== previousKey;
@@ -6238,7 +6278,7 @@ async function finishRestore() {
   syncSetStatus('ok', 'Restored');
   // Show the new key now if the vault is still unlocked; otherwise the
   // recorded change shows it after the next unlock.
-  if (keyReplaced && await showRecoveryKit(KEY_REPLACED_NOTE) && (await VaultLock.state()) === 'unlocked') hideLockOverlay();
+  if (keyReplaced && await showRecoveryKit(KEY_REPLACED_NOTE)) await releaseUnlocked();
 }
 
 // Every item of the account first (/vault/items), then the blob (syncV1Blob,

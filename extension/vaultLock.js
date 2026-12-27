@@ -153,10 +153,11 @@ const VaultLock = (() => {
   // plaintext syncKey is converted first so it can be compared.
   async function recover(recoveryKey, newPassword) {
     await CloudSync.isSyncEnabled();
-    await VaultKeys.recover(recoveryKey, newPassword);
+    const key = await VaultKeys.recover(recoveryKey, newPassword);
     await local.remove(LEGACY);
     await startDeadline();
     await migrateVault();
+    return key;
   }
 
   // Neither password nor recovery key: wipe this device and start over. Data on
@@ -175,9 +176,13 @@ const VaultLock = (() => {
     return (await state()) === 'unlocked' && !(await local.get(KEY_SAVED))[KEY_SAVED];
   }
 
-  async function markRecoveryKeyChecked() {
-    await local.set({ [KEY_SAVED]: true, [KEY_CHECKED]: true });
-    await local.remove([KEY_CHANGED, KEY_REMIND_AT]);
+  // `key` is the one the user showed they have; false (and nothing written)
+  // when it isn't the vault key any more.
+  function markRecoveryKeyChecked(key) {
+    return VaultKeys.whileKeyIs(key, async () => {
+      await local.set({ [KEY_SAVED]: true, [KEY_CHECKED]: true });
+      await local.remove([KEY_CHANGED, KEY_REMIND_AT]);
+    });
   }
 
   // "Remind me later" / "Not now": on they go, unchecked. KEY_CHANGED stays, so

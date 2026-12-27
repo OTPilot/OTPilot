@@ -170,6 +170,18 @@ const VaultKeys = (() => {
       await local.set({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) });
       await session.set({ [UNLOCKED]: key });
       await local.remove(PLAIN);
+      return key;
+    });
+  }
+
+  // Runs `fn` only while `expected` is still the vault key (not re-keyed, wiped
+  // or locked), holding the lock so it can't change meanwhile. True when it ran.
+  // Web Locks aren't reentrant: `fn` must not call anything here that takes it.
+  function whileKeyIs(expected, fn) {
+    return exclusive(async () => {
+      if (!expected || (await getKey()) !== expected) return false;
+      await fn();
+      return true;
     });
   }
 
@@ -234,5 +246,5 @@ const VaultKeys = (() => {
     });
   }
 
-  return { status, getKey, init, unlock, lock, setPassword, removePassword, adoptKey, recover, wipe };
+  return { status, getKey, init, unlock, lock, setPassword, removePassword, adoptKey, recover, wipe, whileKeyIs };
 })();
