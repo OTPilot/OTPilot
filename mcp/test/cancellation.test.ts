@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { chromium, type Page } from 'playwright-core'
-import { humanWait, submitWait } from '../src/browser.js'
+import { fillHooks, humanWait, submitWait } from '../src/browser.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Api, ApiError } from '../src/api.js'
@@ -115,7 +115,8 @@ describe.skipIf(!browserOk)('browser_login cancellation', () => {
 })
 
 describe.skipIf(!browserOk)('the person acting in the visible window while the sign-in is pending', () => {
-  it('a click on a link in the window: the sign-in goes on from the page the person reached, and a check never loses it', async () => {
+  // `while it looks`: the click lands after OTPilot saw the page loaded and before it reads what it asks for.
+  it.each(['any time', 'while it looks'])('a click on a link in the window (%s): the sign-in goes on from the page the person reached, and a check never loses it', async when => {
     // A username step that never moves on (the site ignores the submit), and a
     // link to another sign-in page the person clicks.
     const site = createServer(async (req, res) => {
@@ -164,13 +165,21 @@ describe.skipIf(!browserOk)('the person acting in the visible window while the s
         expect(r.structuredContent.status).toBe('pending')
         if (r.structuredContent.stage === 'intervention') break
       }
-      await page!.click('#other')
+      if (when === 'any time') await page!.click('#other')
+      else {
+        fillHooks.whileWaiting = async pg => {
+          fillHooks.whileWaiting = undefined
+          await pg.click('#other', { noWaitAfter: true })
+          await pg.waitForURL('**/real', { waitUntil: 'commit' })
+        }
+      }
       jobTimes.answerMs = 45_000
       const done = await t.client.callTool({ name: 'check_browser_login', arguments: { login_id } }) as { structuredContent?: any; content: { text: string }[] }
       expect(done.content[0].text).not.toMatch(/restarted/)
       expect(done.structuredContent).toMatchObject({ status: 'signed_in' })
       expect(t.files().filter(n => n.endsWith('.json'))).toHaveLength(1)
     } finally {
+      fillHooks.whileWaiting = undefined
       submitWait.ms = wait; jobTimes.answerMs = answerMs; stub.mockRestore(); vi.unstubAllEnvs()
       await t.client.close(); rmSync(t.home, { recursive: true, force: true }); await new Promise<void>(r => site.close(() => r()))
     }

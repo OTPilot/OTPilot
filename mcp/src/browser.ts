@@ -1131,7 +1131,7 @@ export const mixedNote = (title: string, sites: string[], provider: string) =>
   `"${title || 'This login'}" mixes ${sites.join(', ')} with ${provider}. Ask the user to open it in OTPilot and choose Separate…, then try again. Nothing was filled on ${provider}.`
 
 /** Test seam: runs after a field's page was checked and before it is filled (never set outside tests). */
-export const fillHooks: { beforeRead?: (page: Page) => Promise<void>; beforeCode?: (page: Page) => Promise<void>; beforeIdentify?: (page: Page) => Promise<void>; beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
+export const fillHooks: { whileWaiting?: (page: Page) => Promise<void>; beforeRead?: (page: Page) => Promise<void>; beforeCode?: (page: Page) => Promise<void>; beforeIdentify?: (page: Page) => Promise<void>; beforeFill?: (page: Page) => Promise<void>; beforeKey?: (page: Page, index: number) => Promise<void>; beforeType?: (page: Page, index: number) => Promise<void> } = {}
 
 /** How many times a page may come back, and how many pages may go by, before it is a redirect loop. */
 export const loopLimits = { sameUrl: 4, pages: 40 }
@@ -2193,7 +2193,9 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         resetLoop()
         // A page the person opened (a click on a link) is read once it has
         // loaded: half drawn, it would look like nothing is asked any more.
+        const seen = navsStarted
         await settled(page)
+        await fillHooks.whileWaiting?.(page)
         if (await resumeAuthenticator()) {
           appUntil = 0
           if (intervention) opts.progress?.('intervention', intervention)
@@ -2232,7 +2234,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
             if (changed && !appLanding) break
           }
         }
-        if (!intervention && !(await pending())) break
+        if (!intervention && !(await pending())) {
+          // The person clicked meanwhile: that was a page half gone, not the end of the sign-in.
+          if (navsStarted !== seen) continue
+          break
+        }
         if (await nextField()) { await drive(); if (intervention) opts.progress?.('intervention', intervention); continue }
         const left = Math.min(humanLeft(), appUntil ? appUntil - Date.now() : Infinity)
         if (left <= 0) break
