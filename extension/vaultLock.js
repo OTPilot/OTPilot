@@ -19,7 +19,14 @@ const VaultLock = (() => {
   const AUTO_LOCK_OPTIONS = [15, 60, 240, 480, 0];
   // Set once the user confirmed they saved the recovery key (shown after
   // first setup and to users upgrading from v1).
+  // It only means "don't open that screen again": see KEY_CHECKED.
   const KEY_SAVED = 'recoveryKeyAcknowledged';
+  // Set once the user proved they have a copy (pasted the key or typed its
+  // last characters). Removed when the key changes.
+  const KEY_CHECKED = 'recoveryKeyChecked';
+  // When Home may next remind a user who hasn't (ms epoch; absent = now, for
+  // users of the earlier "I saved it" checkbox).
+  const KEY_REMIND_AT = 'recoveryKeyRemindAt';
   // Set when a restore replaced the device key, so the next recovery-key
   // screen (possibly after a later unlock) says the old Emergency Kit is stale.
   const KEY_CHANGED = 'recoveryKeyChanged';
@@ -146,10 +153,11 @@ const VaultLock = (() => {
   // plaintext syncKey is converted first so it can be compared.
   async function recover(recoveryKey, newPassword) {
     await CloudSync.isSyncEnabled();
-    await VaultKeys.recover(recoveryKey, newPassword);
+    const key = await VaultKeys.recover(recoveryKey, newPassword);
     await local.remove(LEGACY);
     await startDeadline();
     await migrateVault();
+    return key;
   }
 
   // Neither password nor recovery key: wipe this device and start over. Data on
@@ -168,14 +176,33 @@ const VaultLock = (() => {
     return (await state()) === 'unlocked' && !(await local.get(KEY_SAVED))[KEY_SAVED];
   }
 
-  async function acknowledgeRecoveryKey() {
-    await local.set({ [KEY_SAVED]: true });
-    await local.remove(KEY_CHANGED);
+  // `key` is the one the user showed they have; false (and nothing written)
+  // when it isn't the vault key any more.
+  function markRecoveryKeyChecked(key) {
+    return VaultKeys.whileKeyIs(key, async () => {
+      await local.set({ [KEY_SAVED]: true, [KEY_CHECKED]: true });
+      await local.remove([KEY_CHANGED, KEY_REMIND_AT]);
+    });
+  }
+
+  // "Remind me later" / "Not now": on they go, unchecked. KEY_CHANGED stays, so
+  // the screen still says the old Emergency Kit is stale when it comes back.
+  async function postponeRecoveryKeyCheck(days) {
+    await local.set({ [KEY_SAVED]: true, [KEY_REMIND_AT]: Date.now() + days * 864e5 });
+  }
+
+  async function isRecoveryKeyChecked() {
+    return !!(await local.get(KEY_CHECKED))[KEY_CHECKED];
+  }
+
+  async function recoveryKeyReminderDue() {
+    const d = await local.get([KEY_SAVED, KEY_CHECKED, KEY_REMIND_AT]);
+    return !!d[KEY_SAVED] && !d[KEY_CHECKED] && !(d[KEY_REMIND_AT] > Date.now());
   }
 
   // The vault key changed (a recovery key was restored): the saved one is stale.
   async function recoveryKeyReplaced() {
-    await local.remove(KEY_SAVED);
+    await local.remove([KEY_SAVED, KEY_CHECKED, KEY_REMIND_AT]);
     await local.set({ [KEY_CHANGED]: true });
   }
 
@@ -185,7 +212,8 @@ const VaultLock = (() => {
 
   return {
     AUTO_LOCK_OPTIONS, state, setup, unlock, lock, touch, changePassword, getAutoLock, setAutoLock,
-    recover, resetDevice, revealRecoveryKey, needsRecoveryKeyNotice, acknowledgeRecoveryKey,
+    recover, resetDevice, revealRecoveryKey, needsRecoveryKeyNotice, markRecoveryKeyChecked,
+    postponeRecoveryKeyCheck, isRecoveryKeyChecked, recoveryKeyReminderDue,
     recoveryKeyReplaced, wasRecoveryKeyReplaced,
   };
 })();

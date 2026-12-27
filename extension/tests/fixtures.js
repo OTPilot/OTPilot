@@ -124,10 +124,10 @@ export const LEGACY_AUTH_TEST = {
 
 // Seeds an unlocked vault plus any extra chrome.storage.local data. Call from
 // an extension page (it needs chrome.storage.session). The seeded user has
-// already confirmed saving their recovery key, so no one-time notice shows.
+// already checked their recovery key, so no one-time notice shows.
 export function seedUnlocked(page, local = {}) {
   return page.evaluate(([wrapped, vk, extra]) => Promise.all([
-    chrome.storage.local.set({ vaultKeyWrapped: wrapped, recoveryKeyAcknowledged: true, ...extra }),
+    chrome.storage.local.set({ vaultKeyWrapped: wrapped, recoveryKeyAcknowledged: true, recoveryKeyChecked: true, ...extra }),
     chrome.storage.session.set({ vaultKeyUnlocked: vk }),
   ]), [TEST_VAULT_KEY_WRAPPED, TEST_VAULT_KEY, local]);
 }
@@ -135,7 +135,7 @@ export function seedUnlocked(page, local = {}) {
 // Same, but locked (master password set, vault key not in the session).
 export function seedLocked(page, local = {}) {
   return page.evaluate(([wrapped, extra]) => Promise.all([
-    chrome.storage.local.set({ vaultKeyWrapped: wrapped, recoveryKeyAcknowledged: true, ...extra }),
+    chrome.storage.local.set({ vaultKeyWrapped: wrapped, recoveryKeyAcknowledged: true, recoveryKeyChecked: true, ...extra }),
     chrome.storage.session.clear(),
   ]), [TEST_VAULT_KEY_WRAPPED, local]);
 }
@@ -159,4 +159,13 @@ export function writeAccounts(page, accounts) {
 // v1 migration) has finished: wait for that before asserting on storage.
 export async function waitForVault(page) {
   await pwExpect.poll(() => page.evaluate(async () => !!(await chrome.storage.local.get('vaultMeta')).vaultMeta?.migratedAt)).toBe(true);
+}
+
+// The recovery-key screen (popup #lock-kit): on to the check, paste the key.
+export async function confirmRecoveryKit(page) {
+  await pwExpect(page.locator('#lock-kit-key')).not.toBeEmpty();
+  const key = await page.locator('#lock-kit-key').textContent();
+  await page.locator('#lock-kit-next').click();
+  await page.locator('#lock-kit-input').fill(key);
+  await page.locator('#lock-kit-done').click();
 }

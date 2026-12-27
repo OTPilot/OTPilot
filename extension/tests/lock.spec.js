@@ -1,4 +1,4 @@
-import { test, expect, seedUnlocked, seedLocked, readAccounts, writeAccounts, TEST_SECRET, TEST_PASSWORD, LEGACY_AUTH_TEST, UNLOCK_MS } from './fixtures.js';
+import { test, expect, seedUnlocked, seedLocked, readAccounts, writeAccounts, TEST_SECRET, TEST_PASSWORD, LEGACY_AUTH_TEST, UNLOCK_MS, confirmRecoveryKit } from './fixtures.js';
 
 // 2.0 master-password lock (vaultLock.js): mandatory password that wraps the
 // vault key; unlocked only in chrome.storage.session; inactivity auto-lock.
@@ -6,9 +6,7 @@ import { test, expect, seedUnlocked, seedLocked, readAccounts, writeAccounts, TE
 // The one-time "save your recovery key" screen after setup / v1 upgrade.
 async function finishRecoveryKit(page) {
   await expect(page.locator('#lock-kit')).toBeVisible();
-  await expect(page.locator('#lock-kit-done')).toBeDisabled();
-  await page.check('#lock-kit-saved');
-  await page.click('#lock-kit-done');
+  await confirmRecoveryKit(page);
 }
 
 async function popup(context, extensionId) {

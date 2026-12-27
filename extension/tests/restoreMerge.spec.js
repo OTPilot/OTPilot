@@ -1,4 +1,4 @@
-import { test, expect, readAccounts, TEST_PASSWORD, TEST_SECRET } from './fixtures.js';
+import { test, expect, readAccounts, TEST_PASSWORD, TEST_SECRET, confirmRecoveryKit } from './fixtures.js';
 import { account, session, fakeServer, openPopup, serverItems } from './fakeAccount.js';
 
 // Restoring over a v1 blob a 1.x device wrote: the vault downloaded from
@@ -49,8 +49,7 @@ async function check(context, extensionId, { items = ITEMS, accounts = [], tombs
   await restored(page);
   await expectOnlyAdded(page, acct, before, added);
   // The blob left behind is a 2.0 one: the next sync changes nothing.
-  await page.locator('#lock-kit-saved').check();
-  await page.locator('#lock-kit-done').click();
+  await confirmRecoveryKit(page);
   await page.locator('#btn-sync-now').click();
   await restored(page);
   await expectOnlyAdded(page, acct, before, added);
@@ -146,8 +145,7 @@ test('a restore cut short by closing the popup finishes the same way on reopenin
   const again = await context.newPage();
   await again.goto(`chrome-extension://${extensionId}/popup.html`);
   // The restored key is shown first; the sync runs behind it.
-  await again.locator('#lock-kit-saved').check();
-  await again.locator('#lock-kit-done').click();
+  await confirmRecoveryKit(again);
   await expect.poll(() => marker(again), { timeout: 15_000 }).toBeUndefined();
   await expectOnlyAdded(again, acct, before);
 });

@@ -6,6 +6,8 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Check your recovery key**: instead of ticking "I saved it", paste your saved copy or type its last 6 characters (the key is off screen meanwhile; compared on your device only). **Remind me later** lets you go on, and Home asks again after 3 days ("Not now": 14). If you ticked the old box, Home asks you once after updating. Also from Settings, from Sync → Show recovery key, and before sync is enabled.
+- Sync now turns on when you click **I've saved it — Enable sync**, not as soon as the key is shown.
 - **Fill Page signs in too**: on Home, **Fill Page** now fills the username and password (or just the username on a two-step sign-in) when the page has no 2FA code field, also in a same-site sign-in frame. It shows for logins without a 2FA code, and says so when the login isn't saved for the site.
 - **Welcome page**: a new install opens a page once that shows how to pin OTPilot (and marks it when Chrome says it's on the toolbar), with **Open OTPilot**. Never on an update.
 - **An empty vault says what to do**: Home offers **Import from another manager**, signing in to a site as usual (OTPilot offers to save it) or adding one by hand, and **Sign in to sync** when signed out. If your account already has saved data and this browser has no recovery key, **Restore your saved logins** comes first. After the first import or save, you land on Home with it.
@@ -29,6 +31,7 @@
 
 ### API
 
+- **New device email** (plans with sync) no longer says the vault was synced: it explains how to finish on the new browser with the recovery key, and that OTPilot doesn't have it and never asks for it by email.
 - **Out of free agent uses**: the email now says when agents come back ("Your AI agents are paused until January 1") and, to an account that can still start the Personal trial, offers it instead of the upgrade. Still once a month.
 - **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.
 - **Accepting an invitation twice** works: opening the link again (on your computer after your phone, or after installing) answers ok instead of "invite invalid or expired".
