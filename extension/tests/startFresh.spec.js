@@ -57,6 +57,13 @@ const isUpload = (m, p) => (m === 'PUT' && p.startsWith('/vault/')) || p === '/v
 
 const failed = page => expect(page.locator('#sync-status-text')).toContainText("Start fresh isn't finished", { timeout: 15_000 });
 
+// An assertion that something is absent, or a status that was already there,
+// holds before the action starts: wait for the action itself first.
+// The popup's sync (or Start fresh) has ended.
+const idle = page => expect.poll(() => page.evaluate(() => _syncInProgress), { timeout: 15_000 }).toBe(false);
+// "Sync now", back once it's over.
+const syncNow = async page => { await idle(page); await page.evaluate(() => doSync()); };
+
 async function background(context) {
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   return worker.evaluate(() => queueVaultSync());
@@ -104,7 +111,9 @@ for (const [after, from] of STAGES) {
       expect(await local(page)).toEqual(LOCAL);
       expect(await pending(page)).toBeTruthy();
       // Trying again while still down loses nothing either.
-      await page.click('#btn-sync-now');
+      server.calls = [];
+      await syncNow(page);
+      expect(server.calls.length).toBeGreaterThan(0); // it did try
       await failed(page);
       expect(await local(page)).toEqual(LOCAL);
       server.before = null;
@@ -129,9 +138,13 @@ test('Home says it is unfinished, and reopening the popup finishes it', async ({
   await page.click('#nav-home');
   await expect(page.locator('#home-banner')).toContainText("Start fresh isn't finished");
   await page.close();
-  server.before = null;
+  let release;
+  const held = new Promise(r => { release = r; });
+  server.before = async (method, path) => { if (path === '/accounts') await held; };
   const again = await context.newPage();
   await again.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(again.locator('#home-banner')).toContainText("Start fresh");
+  release();
   await expectDone(again, server);
   await expect(again.locator('#home-banner')).not.toContainText("Start fresh");
 });
@@ -153,7 +166,8 @@ test('a background sync beside it, then a cut, drops no local item', async ({ co
     if (method === 'DELETE' && ++deletes > 4) return 500;
   };
   await confirm(page);
-  await expect(page.locator('#sync-status-text')).not.toHaveText(/Uploading|Syncing/, { timeout: 15_000 });
+  await expect(page.locator('#sync-status-text')).toHaveText(/^Synced|isn't finished/, { timeout: 15_000 });
+  expect(parallel).toBeTruthy(); // it did run beside it
   await parallel;
   server.before = null;
   await page.click('#btn-sync-now');
@@ -172,6 +186,7 @@ test('locking half way stops it; after unlocking it is finished', async ({ conte
   };
   await confirm(page);
   await expect(page.locator('#lock-login')).toBeVisible();
+  await idle(page); // the popup's attempt has stopped
   await background(context); // locked: waits
   await expect(page.locator('#lock-login')).toBeVisible();
   expect(await pending(page)).toBeTruthy();
@@ -377,7 +392,8 @@ for (const action of ['disconnect', 'erase']) {
 test('when the command cannot be asked for, nothing is written', async ({ context, extensionId }) => {
   const { page, server } = await halfDone(context, extensionId);
   server.fail = { 'GET /accounts': 500 };
-  await page.click('#btn-sync-now');
+  await syncNow(page);
+  expect(server.calls).toContain('GET /accounts');
   await failed(page);
   expect(writes(server)).toEqual([]);
 });
@@ -500,12 +516,16 @@ test('put back a second time, it asks before deleting again', async ({ context, 
 
 test('a reply arriving after it was cancelled leaves no sync progress behind', async ({ context, extensionId }) => {
   const { page, server } = await setup(context, extensionId);
+  let cancelled = false;
   server.before = async (method, path) => {
-    if (path === '/vault/items/batch') await page.evaluate(() => CloudSync.deleteSyncKey());
+    if (path !== '/vault/items/batch') return;
+    await page.evaluate(() => CloudSync.deleteSyncKey());
+    cancelled = true;
   };
   await confirm(page);
-  await expect.poll(() => writes(server).some(c => c.includes('batch'))).toBe(true);
-  await expect.poll(() => stored(page, 'vaultSyncState')).toBeUndefined();
+  await expect.poll(() => cancelled).toBe(true);
+  await idle(page); // the reply is in and dealt with
+  expect(await stored(page, 'vaultSyncState')).toBeUndefined();
   expect(await pending(page)).toBeUndefined();
   // And what's left from before is dropped when sync is turned on.
   await page.evaluate(() => chrome.storage.local.set({ vaultSyncState: { cursor: 99 } }));
@@ -626,7 +646,8 @@ test('a rejected ack erases nothing, also after stopping and connecting again', 
   server.command = { action: 'erase', nonce: 'n1' };
   // Withdrawn between being listed and acknowledged.
   server.before = (method, path) => { if (path.endsWith('/ack')) server.command = null; };
-  await page.click('#btn-sync-now');
+  await syncNow(page);
+  expect(server.calls.some(c => c.endsWith('/ack'))).toBe(true);
   await failed(page);
   expect(await local(page)).toEqual(LOCAL);
   server.before = null;
@@ -658,8 +679,7 @@ for (const [when, matches] of [['the command', (m, p) => m === 'GET' && p === '/
       };
       await page.click('#btn-sync-now');
       await expect.poll(() => switched).toBe(true);
-      await expect(page.locator('#sync-status-text')).not.toHaveText(/Syncing/);
-      await sleep(500);
+      await idle(page);
       expect(await local(page)).toEqual(LOCAL);
     });
   }
@@ -736,13 +756,20 @@ test("a 1.x write made while it uploads is still merged afterwards", async ({ co
 
 test('cancelled while the blob is being written, no export record is left', async ({ context, extensionId }) => {
   const { page, server } = await setup(context, extensionId);
+  let cancelled = false;
   server.before = async (method, path) => {
-    if (method === 'PUT' && path === '/accounts') await page.evaluate(() => CloudSync.deleteSyncKey());
+    if (method !== 'PUT' || path !== '/accounts') return;
+    await page.evaluate(() => CloudSync.deleteSyncKey());
+    server.calls = []; // from here on
+    cancelled = true;
   };
   await confirm(page);
-  await expect(page.locator('#sync-status-text')).not.toHaveText(/Uploading/);
+  await expect.poll(() => cancelled).toBe(true);
+  await idle(page);
   expect(await stored(page, 'v1Export')).toBeUndefined();
   expect(await pending(page)).toBeUndefined();
+  expect(await stored(page, 'syncEnabled')).toBeUndefined();
+  expect(writes(server)).toEqual([]);
 });
 
 test('ids moved before an upload fails are not lost', async ({ context, extensionId }) => {
@@ -793,7 +820,7 @@ for (const where of ['this window', 'another window']) {
     }
     await expect.poll(() => stored(page, 'startFreshIntent')).toBeUndefined();
     await page.evaluate(() => window.__release());
-    await sleep(500);
+    await idle(page); // the attempt got its lock and gave up
     expect(await stored(page, 'syncEnabled')).toBeUndefined();
     expect(await pending(page)).toBeUndefined();
     expect(writes(server)).toEqual([]);
@@ -857,6 +884,8 @@ test('a refresh that answers after an account change sends nothing as the new on
     server.calls = [];
   };
   await confirm(page);
+  await expect.poll(() => held).toBe(true);
+  await idle(page);
   await expect.poll(() => stored(page, 'syncEnabled')).toBeUndefined();
   expect(writes(server)).toEqual([]); // only the deletion already in flight, sent before
   expect(await local(page)).toEqual(LOCAL);
@@ -979,29 +1008,35 @@ const holdToken = page => page.evaluate(() => {
   };
 });
 
-for (const [what, on, nth_, method] of [
-  ['a deletion', '/vault/items', 1, 'DELETE'],
+const CANCELLED = 'cancelled in another window';
+const RAN_OUT = 'its confirmation ran out';
+const get = path => (m, p) => m === 'GET' && p === path;
+
+for (const [what, before, method, whys] of [
+  ['a deletion', () => nth(1, get('/vault/items')), 'DELETE', [CANCELLED, RAN_OUT]],
   // The second GET /accounts of the attempt is the blob's (the first asks for commands).
-  ['the blob', '/accounts', 2, 'PUT'],
+  ['the blob', () => nth(2, get('/accounts')), 'PUT', [CANCELLED, RAN_OUT]],
+  // After Alpha and Beta, updates. (An upload goes on however old: no expiry.)
+  ['the batch upload', () => nth(2, (m, p) => m === 'PUT' && p.startsWith('/vault/')), 'POST', [CANCELLED]],
 ]) {
-  for (const why of ['cancelled in another window', 'its confirmation ran out']) {
+  for (const why of whys) {
     test(`${what} waiting for its token when ${why} is never sent`, async ({ context, extensionId }) => {
       const { page, server } = await setup(context, extensionId);
-      let seen = 0;
-      server.before = async (m, p) => { if (m === 'GET' && p === on && ++seen === nth_) await holdToken(page); };
+      const match = before();
+      server.before = async (m, p) => { if (match(m, p)) await holdToken(page); };
       await confirm(page);
       await expect.poll(() => page.evaluate(() => !!window.__waiting)).toBe(true);
-      expect(writes(server).filter(c => c.startsWith(method))).toEqual([]);
+      expect(server.calls.filter(c => c.startsWith(`${method} /vault`) || c === `${method} /accounts`)).toEqual([]);
       server.calls = [];
-      if (why === 'its confirmation ran out') await age(page, 25 * 3600e3);
+      if (why === RAN_OUT) await age(page, 25 * 3600e3);
       else {
         const elsewhere = await openPopup(context, extensionId);
         await elsewhere.evaluate(() => CloudSync.deleteSyncKey());
       }
       await page.evaluate(() => window.__release());
-      if (why === 'its confirmation ran out') await expect(page.locator('#startfresh-confirm')).toBeVisible();
-      else await expect.poll(() => pending(page)).toBeUndefined();
-      await sleep(500);
+      await idle(page);
+      if (why === RAN_OUT) await expect(page.locator('#startfresh-confirm')).toBeVisible();
+      else expect(await pending(page)).toBeUndefined();
       expect(writes(server)).toEqual([]);
       expect(await local(page)).toEqual(LOCAL);
     });

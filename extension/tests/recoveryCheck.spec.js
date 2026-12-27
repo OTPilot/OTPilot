@@ -28,6 +28,13 @@ async function firstRun(context, extensionId) {
   return page;
 }
 
+// The banner starts hidden: ask what it would show before looking at it.
+async function expectNoBanner(page) {
+  await expect.poll(() => page.evaluate(() => _vaultLoaded)).toBe(true);
+  expect(await page.evaluate(() => homeBanner())).toBeNull();
+  await expect(page.locator('#home-banner')).toBeHidden();
+}
+
 async function typeCopy(page, value) {
   await page.locator('#lock-kit-input').fill(value);
   await page.locator('#lock-kit-done').click();
@@ -47,7 +54,7 @@ for (const [what, value] of [
     await typeCopy(page, value);
     await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
     expect(await keyState(page)).toEqual({ recoveryKeyAcknowledged: true, recoveryKeyChecked: true });
-    await expect(page.locator('#home-banner')).toBeHidden();
+    await expectNoBanner(page);
   });
 }
 
@@ -74,7 +81,7 @@ test('"Remind me later" lets the user on, and Home asks again after 3 days', asy
   expect(state.recoveryKeyRemindAt).toBeLessThan(Date.now() + 3.1 * DAY);
   await page.reload();
   await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
-  await expect(page.locator('#home-banner')).toBeHidden();
+  await expectNoBanner(page);
 
   await page.evaluate(() => chrome.storage.local.set({ recoveryKeyRemindAt: Date.now() - 1 }));
   await expect(page.locator('#home-banner')).toContainText('Check your recovery key');
@@ -93,12 +100,13 @@ test('a user of the old checkbox is reminded once without being blocked; "Not no
 test("Home's reminder asks for the master password, then opens the screen", async ({ context, extensionId }) => {
   const page = await popup(context, extensionId);
   await page.locator('#home-banner .hb-go').click();
+  await expect(page.locator('#mp-prompt .mp-password')).toBeVisible();
   await expect(page.locator('#lock-kit')).toBeHidden();
   await page.locator('#mp-prompt .mp-password').fill(TEST_PASSWORD);
   await page.locator('#mp-prompt .mp-ok').click();
   await confirmRecoveryKit(page);
   await expect(page.locator('#lock-overlay')).toHaveClass(/hidden/);
-  await expect(page.locator('#home-banner')).toBeHidden();
+  await expectNoBanner(page);
 });
 
 test('an ending trial comes before the reminder', async ({ context, extensionId }) => {
@@ -477,7 +485,8 @@ test('one lock is handled once, and a second one while waiting adds no second re
   expect(await page.evaluate(() => _unlockWaiters.length)).toBe(1);
   await page.fill('#lock-password', TEST_PASSWORD);
   await page.click('#lock-login-btn');
-  await expect(page.locator('#home-view')).toBeVisible({ timeout: UNLOCK_MS });
+  // (#home-view is "visible" under the lock screen too: wait for the reload.)
+  await expect.poll(() => page.evaluate(() => window.__loads), { timeout: UNLOCK_MS }).toBe(1);
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => window.__loads)).toBe(1);
 });
