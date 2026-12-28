@@ -280,8 +280,12 @@ const CloudSync = (() => {
     // Wrapped, so leaving the locks doesn't wait for the answer.
     const sent = await navigator.locks.request('otpilot-vault', () => markLock(async () => {
       await guard();
-      if (asUser) await storedToken();
-      return { response: send() };
+      // Again: it may have been renewed while waiting for the locks.
+      if (asUser) token = await storedToken();
+      const response = send();
+      // It can fail before the caller has it (the locks are let go first).
+      response.catch(() => {});
+      return { response };
     }));
     return sent.response;
   }
