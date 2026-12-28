@@ -5663,7 +5663,9 @@ async function renderOtherAccount(question) {
   claim.hidden = true;
   document.getElementById('btn-other-retry').hidden = variant !== 'unreadable';
   syncShowView('sv-other');
-  if (variant === 'other') return;
+  // Only in doubt: an 'unreadable' one was just found opening nothing, and a
+  // redraw mustn't list the whole account again ("Check again" does).
+  if (variant !== 'doubt') return;
   // "Keep syncing" only where this vault's key opens something of the account.
   try {
     const found = await CloudSync.checkKey(await VaultKeys.getKey());

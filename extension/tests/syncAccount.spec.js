@@ -105,6 +105,11 @@ async function open(context, extensionId, local) {
 async function ana(context, extensionId, names = ['Alpha', 'Beta']) {
   const { A, B } = await servers(context);
   const page = await open(context, extensionId, { cloudSession: sA() });
+  // Past the view it opens on (which asks the server) and on one that redraws
+  // nothing when sync goes on: no request of its own is left to set off a
+  // test's hooks.
+  await expect(page.locator('#sv-newkey')).toBeVisible();
+  await page.click('#nav-config');
   await add(page, ...names);
   await page.evaluate(o => chrome.storage.local.set({ syncEnabled: true, vaultOwner: o }), owner(ANA));
   return { page, A, B };
@@ -596,11 +601,17 @@ const REFUSED = { '/vault/items': 403, '/accounts': 403 };
 
 async function freeUnchecked(context, extensionId) {
   const got = await ana(context, extensionId);
-  const agents = await agentWith(context, got.page, 'Alpha');
   await got.page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
   await got.page.evaluate(() => chrome.storage.local.set({ userPlan: 'free' }));
   got.A.plan = 'free';
   got.A.fail = { ...REFUSED };
+  // The popup asks on its own too: let it finish (opened again) before the
+  // agent exists, so only the test's calls reach the server and the agent.
+  await got.page.reload();
+  await got.page.click('#nav-sync');
+  await expect(got.page.locator('#sv-free')).toBeVisible();
+  await got.page.waitForLoadState('networkidle');
+  const agents = await agentWith(context, got.page, 'Alpha');
   return { ...got, agents };
 }
 
@@ -696,6 +707,11 @@ test('an unreadable account is checked once for many callers, again after a whil
   await signIn(page, null);
   await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
   await signIn(page, sB());
+  // The popup's own views ask too (and check the account): counted from a
+  // popup that has settled, so only the calls below add to it.
+  await page.reload();
+  await expect(page.locator('#sv-other')).toBeVisible();
+  await expect(page.locator('#btn-other-retry')).toBeVisible();
   const asked = () => B.calls.filter(c => c === 'GET /accounts').length;
   const check = force => page.evaluate(async f => {
     const key = await VaultKeys.getKey(), account = await CloudSync.currentAccount();
@@ -705,12 +721,20 @@ test('an unreadable account is checked once for many callers, again after a whil
   const first = asked();
   expect(first).toBeGreaterThan(0);
   await check(false);
+  // Nor does drawing the view again.
+  await page.evaluate(() => renderSyncPanel());
   expect(asked()).toBe(first);
   await check(true);
   expect(asked()).toBe(first + 1);
   await page.evaluate(() => chrome.storage.local.set({ ownerCheckAt: { u2: Date.now() - 3600e3 } }));
   await check(false);
   expect(asked()).toBe(first + 2);
+  // A click made while an unforced check is under way still asks.
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey(), account = await CloudSync.currentAccount();
+    await Promise.all([CloudSync.verifyOwner(key, account), CloudSync.verifyOwner(key, account, { force: true })]);
+  });
+  expect(asked()).toBe(first + 3);
 });
 
 test('an update with your own "Start fresh" still deleting finishes it', async ({ context, extensionId }) => {

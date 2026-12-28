@@ -179,11 +179,12 @@ const CloudSync = (() => {
   // shown to be it ('mine'), else what was found. Throws when the server can't
   // be asked: nothing is adopted or turned off.
   // Callers at the same time share one check. `force`: the user asked, so an
-  // 'unreadable' answer just given is asked again.
+  // 'unreadable' answer just given is asked again (and never shares a check
+  // that may answer from what was found before).
   const _checking = new Map();
   function verifyOwner(key, account, { force = false } = {}) {
     if (!account) return Promise.reject(new Error('Not signed in'));
-    const id = `${account.user} ${account.signInId} ${!!key}`;
+    const id = `${account.user} ${account.signInId} ${!!key} ${force}`;
     let run = _checking.get(id);
     if (!run) {
       run = checkOwner(key, account, force).finally(() => _checking.delete(id));
