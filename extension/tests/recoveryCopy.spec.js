@@ -74,7 +74,7 @@ async function changePassword(page, current, next) {
 
 test('the strength check', async ({ context, extensionId }) => {
   const page = await openPopup(context, extensionId);
-  const ok = (password, email) => page.evaluate(([p, e]) => PasswordStrength.check(p, e).ok, [password, email ?? '']);
+  const ok = (password, email) => page.evaluate(async ([p, e]) => (await PasswordStrength.check(p, e)).ok, [password, email ?? '']);
   for (const weak of ['short-1A!', 'Password1234567!', 'qwertyuiopasdf', 'aaaaaaaaaaaaaaaa', 'Summer2024Summer2024', 'otpilot-otpilot']) {
     expect(await ok(weak), weak).toBe(false);
   }
@@ -172,9 +172,19 @@ test('a new password follows; offline the previous one stays until it can be sen
 
   await settings(page);
   server.fail = { 'PUT /recovery-copy': 500 };
+  // Closed between two writes would lose the update: there is only one.
+  await page.evaluate(() => {
+    window.__writes = [];
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.vaultKeyWrapped) window.__writes.push(Object.keys(changes));
+    });
+  });
   await changePassword(page, STRONGER, STRONG);
   await expect(page.locator('#rc-state')).toHaveText('The saved copy still uses your previous master password.', { timeout: UNLOCK_MS });
   expect(await opens(page, server, STRONGER)).toBe(TEST_VAULT_KEY);
+  const writes = await page.evaluate(() => window.__writes);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toEqual(expect.arrayContaining(['vaultKeyWrapped', 'recoveryCopyPending']));
   server.fail = {};
   // Locked, popup closed: it's ciphertext, the background sends it.
   await page.evaluate(() => VaultLock.lock());
@@ -211,7 +221,7 @@ for (const how of ['applied, its answer lost', 'never arrived']) {
     server.before = null;
     server.lose = null;
     await page.locator('#rc-cancel').click();
-    await expect.poll(() => server.recovery.ids.includes(body.copy_id) && !server.recovery.copy).toBe(true);
+    await expect.poll(() => server.recovery.revision > body.base_revision && !server.recovery.copy).toBe(true);
     // The delayed request arriving now is refused.
     const late = await page.evaluate(async b => (await CloudSync.api('/recovery-copy', { method: 'PUT', body: JSON.stringify(b) })).status, body);
     expect(late).toBe(409);
@@ -320,6 +330,18 @@ test('another computer restores with the saved copy; the key never reaches the p
     await page.reload();
     await page.locator('#nav-sync').click();
     await expect(page.locator('#restore-copy-text')).toContainText('Use the master password you had on');
+    // From here to the end: the key on the page or in a field, even for a moment.
+    await page.evaluate(key => {
+      const look = () => {
+        if (document.documentElement.innerHTML.includes(key) ||
+            [...document.querySelectorAll('input, textarea')].some(i => i.value.includes(key))) window.__keySeen = true;
+      };
+      new MutationObserver(look).observe(document, { subtree: true, childList: true, characterData: true, attributes: true });
+      const value = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      Object.defineProperty(HTMLInputElement.prototype, 'value', {
+        ...value, set(v) { if (String(v).includes(key)) window.__keySeen = true; value.set.call(this, v); },
+      });
+    }, TEST_VAULT_KEY);
     await page.locator('#restore-copy-password').fill('wrong one entirely');
     await page.locator('#btn-restore-copy').click();
     await expect(page.locator('#restore-copy-err')).toHaveText('Wrong master password for this copy.', { timeout: UNLOCK_MS });
@@ -333,8 +355,7 @@ test('another computer restores with the saved copy; the key never reaches the p
     expect(server.recovery.downloads).toBe(1);
     expect(await page.evaluate(k => VaultKeys.getKey().then(v => v === k), TEST_VAULT_KEY)).toBe(true);
     await expect(page.locator('#lock-kit')).toBeHidden();
-    expect(await page.evaluate(k => document.documentElement.innerHTML.includes(k) ||
-      [...document.querySelectorAll('input')].some(i => i.value.includes(k)), TEST_VAULT_KEY)).toBe(false);
+    expect(await page.evaluate(() => !!window.__keySeen)).toBe(false);
     expect(await stored(page, 'recoveryKeyChecked')).toBeNull();
     expect(await stored(page, 'recoveryKeyRemindAt')).toBeGreaterThan(Date.now() + 2 * 864e5);
     // Offered now, over the new wrapper; the lost computer's copy is kept.
@@ -433,10 +454,12 @@ test('a waiting publication is for the account and sign-in that asked', async ({
   expect(await stored(page, 'recoveryCopyPending')).toBeNull();
 });
 
-test('after Start fresh the copy is kept and a new one offered', async ({ context, extensionId }) => {
+for (const whose of ['another browser’s', 'this browser’s, still verified']) {
+test(`after Start fresh the copy (${whose}) is kept, and a new one offered only if unverified`, async ({ context, extensionId }) => {
   const server = newServer();
   const { page } = await activated(context, extensionId, server);
   const kept = server.recovery.copy.copy_id;
+  if (whose === 'another browser’s') await page.evaluate(() => chrome.storage.local.remove('recoveryCopyOwned'));
   // Stops syncing, keeping the copy, and comes back with "Start fresh".
   await page.evaluate(() => CloudSync.deleteSyncKey());
   await page.locator('#nav-sync').click();
@@ -448,7 +471,19 @@ test('after Start fresh the copy is kept and a new one offered', async ({ contex
   await expect(page.locator('#sync-status-text')).toHaveText(/^Synced/, { timeout: 15_000 });
   expect(server.recovery.copy.copy_id).toBe(kept);
   expect(sent(server, 'DELETE /recovery-copy')).toEqual([]);
+  if (whose === 'another browser’s') {
+    await expect(page.locator('#sync-recovery-text')).toHaveText('Start fresh finished. The saved recovery copy may no longer work: save a new one.');
+    await page.locator('#btn-sync-recovery').click();
+    await turnOn(page);
+    await expect(page.locator('#rc-state')).toHaveText(ON, { timeout: UNLOCK_MS });
+    expect(server.recovery.copy.copy_id).not.toBe(kept);
+  } else {
+    // The card has asked the server and drawn (or not) by then.
+    await page.evaluate(() => renderSyncRecovery());
+    await expect(page.locator('#sync-recovery')).toBeHidden();
+  }
 });
+}
 
 test('sync, password changes, turning off and stopping at once never deadlock', async ({ context, extensionId }) => {
   const server = newServer();
@@ -462,4 +497,256 @@ test('sync, password changes, turning off and stopping at once never deadlock', 
     return Promise.race([all.then(() => true), new Promise(r => setTimeout(() => r(false), 15_000))]);
   }, [STRONG, STRONGER]);
   expect(done).toBe(true);
+  // And it ended where the user asked: off, sync off, the new password.
+  await run(page);
+  expect(server.recovery.copy).toBeNull();
+  expect(await stored(page, 'recoveryCopyPending')).toBeNull();
+  expect(await stored(page, 'recoveryCopyOff')).toBeNull();
+  expect(await stored(page, 'syncEnabled')).toBeNull();
+  expect(await page.evaluate(([a, b]) => Promise.all([VaultKeys.verifyPassword(a), VaultKeys.verifyPassword(b)]), [STRONG, STRONGER])).toEqual([false, true]);
+});
+
+// ── Review of the first version ──────────────────────────────────────────────
+
+// Holds the next call of `object.method` on the page until `window.__release()`.
+const hold = (page, object, method) => page.evaluate(([o, m]) => {
+  const target = { VaultCrypto, CloudSync }[o];
+  const real = target[m];
+  target[m] = async (...args) => {
+    target[m] = real;
+    window.__waiting = true;
+    await new Promise(r => { window.__release = r; });
+    return real(...args);
+  };
+}, [object, method]);
+const waiting = page => expect.poll(() => page.evaluate(() => !!window.__waiting)).toBe(true);
+
+for (const by of ['Turn off', 'Cancel']) {
+  test(`${by} in another window beats a confirmation still checking the password`, async ({ context, extensionId }) => {
+    const server = newServer();
+    const { page } = by === 'Turn off' ? await activated(context, extensionId, server) : await syncing(context, extensionId, server);
+    const puts = sent(server, 'PUT /recovery-copy').length;
+    await hold(page, 'VaultCrypto', 'unwrapVaultKey');
+    await page.evaluate(async p => {
+      window.__answer = RecoveryCopy.request(p, await RecoveryCopy.serverStatus());
+    }, STRONG);
+    await waiting(page);
+    const other = await openPopup(context, extensionId);
+    await other.evaluate(async off => {
+      if (off) await RecoveryCopy.turnOff((await RecoveryCopy.serverStatus()).copy_id);
+      else await RecoveryCopy.cancel();
+    }, by === 'Turn off');
+    const answer = await page.evaluate(() => { window.__release(); return window.__answer; });
+    expect(answer).toEqual({ ok: false, reason: 'Cancelled.' });
+    await run(page);
+    expect(sent(server, 'PUT /recovery-copy')).toHaveLength(puts);
+    expect(server.recovery?.copy ?? null).toBeNull();
+  });
+}
+
+test('a confirmation never takes a revision newer than the one it saw', async ({ context, extensionId }) => {
+  const server = newServer();
+  const { page } = await syncing(context, extensionId, server);
+  // Confirmed with nothing sent; meanwhile another device turned one on and off.
+  server.before = (m, p) => (m === 'PUT' && p === '/recovery-copy' ? 403 : undefined);
+  await page.evaluate(async p => RecoveryCopy.request(p, await RecoveryCopy.serverStatus()), STRONG);
+  await run(page);
+  server.recovery.revision += 2;
+  server.before = null;
+  server.calls = [];
+  await run(page);
+  expect(sent(server, 'PUT /recovery-copy')).toEqual([]);
+  expect(await stored(page, 'recoveryCopyNotice')).toBe('replaced');
+});
+
+// A new computer with its own password, on Sync, the saved copy offered.
+async function newComputer(server, password = STRONG) {
+  const browser = await otherBrowser(server);
+  const page = await openPopup(browser.context, browser.id, signedIn());
+  await waitForVault(page);
+  await page.evaluate(async p => {
+    await chrome.storage.local.remove(['vaultKeyWrapped', 'vaultKeyCheck']);
+    await chrome.storage.session.clear();
+    await VaultLock.setup(p);
+  }, password);
+  await page.reload();
+  await page.locator('#nav-sync').click();
+  await expect(page.locator('#restore-copy')).toBeVisible();
+  return { browser, page };
+}
+const vaultOf = page => page.evaluate(async () => ({
+  locked: (await VaultLock.state()) !== 'unlocked',
+  wrapped: (await chrome.storage.local.get('vaultKeyWrapped')).vaultKeyWrapped,
+  sync: (await chrome.storage.local.get('syncEnabled')).syncEnabled ?? null,
+}));
+
+for (const [what, abandon] of [
+  ['the vault locks', page => page.evaluate(() => VaultLock.lock())],
+  ['the view is left', page => page.locator('#nav-home').click()],
+  ['another sign-in starts', page => page.evaluate(s => chrome.storage.local.set({ cloudSession: { ...s, signInId: 'other' } }), session())],
+]) {
+  test(`a download answering after ${what} changes nothing`, async ({ context, extensionId }) => {
+    const server = newServer();
+    await activated(context, extensionId, server);
+    const { browser, page } = await newComputer(server);
+    try {
+      let release;
+      server.before = (m, p) => (p === '/recovery-copy/download' ? new Promise(r => { release = r; }) : undefined);
+      await page.locator('#restore-copy-password').fill(STRONG);
+      await page.locator('#btn-restore-copy').click();
+      await expect.poll(() => !!release).toBe(true);
+      const before = await vaultOf(page);
+      await abandon(page);
+      const locked = what === 'the vault locks';
+      release();
+      // The handler is over once its button is back.
+      await expect.poll(() => page.evaluate(() => document.getElementById('btn-restore-copy').disabled)).toBe(false);
+      expect(await vaultOf(page)).toEqual({ ...before, locked });
+    } finally { await browser.close(); }
+  });
+}
+
+test('an account that changes while the key waits for the lock is never adopted', async ({ context, extensionId }) => {
+  const server = newServer();
+  await activated(context, extensionId, server);
+  const { browser, page } = await newComputer(server);
+  try {
+    const before = await vaultOf(page);
+    // Held from the moment the adoption starts re-wrapping.
+    await page.evaluate(() => {
+      const real = VaultKeys.adoptKey;
+      const save = CloudSync.saveSyncKey;
+      CloudSync.saveSyncKey = async (...args) => {
+        let held;
+        const taken = new Promise(r => { held = r; });
+        navigator.locks.request('otpilot-vault', () => new Promise(r => { window.__release = r; held(); }));
+        await taken;
+        window.__waiting = true;
+        return save(...args);
+      };
+    });
+    await page.locator('#restore-copy-password').fill(STRONG);
+    await page.locator('#btn-restore-copy').click();
+    await waiting(page);
+    await page.evaluate(s => chrome.storage.local.set({ cloudSession: { ...s, user: { id: 'u2', email: 'bo@acme.io' } } }), session());
+    await page.evaluate(() => window.__release());
+    await expect.poll(() => page.evaluate(() => document.getElementById('btn-restore-copy').disabled)).toBe(false);
+    expect(await vaultOf(page)).toEqual(before);
+    expect(await stored(page, 'restoreUnfinished')).toBeNull();
+  } finally { await browser.close(); }
+});
+
+test('an account that changes during the download gets nothing of it', async ({ context, extensionId }) => {
+  const server = newServer();
+  await activated(context, extensionId, server);
+  const { browser, page } = await newComputer(server);
+  try {
+    // An item of its own, which the restore would upload.
+    await page.evaluate(async () => VaultStore.save([{ ...Vault.newItem('note'), title: 'Mine' }], await VaultKeys.getKey()));
+    let listings = 0, release;
+    server.before = (m, p) => (p === '/vault/items' && ++listings === 2 ? new Promise(r => { release = r; }) : undefined);
+    await page.locator('#restore-copy-password').fill(STRONG);
+    await page.locator('#btn-restore-copy').click();
+    await expect.poll(() => !!release, { timeout: UNLOCK_MS }).toBe(true);
+    server.calls = [];
+    await page.evaluate(s => chrome.storage.local.set({ cloudSession: { ...s, user: { id: 'u2', email: 'bo@acme.io' } } }), session());
+    release();
+    await expect.poll(() => page.evaluate(() => _syncInProgress), { timeout: 15_000 }).toBe(false);
+    expect(server.calls.filter(c => /^(PUT|POST|DELETE) \/(accounts|vault)/.test(c))).toEqual([]);
+  } finally { await browser.close(); }
+});
+
+// An account with two notes, the second the latest; then `damage`.
+async function damaged(context, extensionId, damage) {
+  const acct = await account(context, extensionId, [{ type: 'note', title: 'Old' }, { type: 'note', title: 'Latest' }]);
+  const wrong = await account(context, extensionId, [{ type: 'note', title: 'Other key' }]);
+  damage(acct.server, wrong.server);
+  await fakeServer(context, acct.server);
+  const page = await openPopup(context, extensionId, signedIn());
+  await waitForVault(page);
+  await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
+  await page.locator('#nav-sync').click();
+  await page.locator('#sync-restore-input').fill(acct.key);
+  await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
+  await page.locator('#btn-restore-key').click();
+  return { acct, page };
+}
+const titles = page => page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.map(i => i.title).sort());
+
+const broken = record => ({ ...record, data: { ...record.data, ct: record.data.ct.slice(4) } });
+for (const [what, damage, left, said] of [
+  ['the latest item damaged', s => { s.items[1].record = broken(s.items[1].record); }, ['Old'],
+    ['1 item can be read with this key and 1 can’t.', '1 item on the server couldn’t be read']],
+  ['the latest item under another key', (s, o) => { s.items[1] = { ...o.items[0], revision: 2 }; }, ['Old'],
+    ['1 item can be read with this key and 1 can’t.', '1 item on the server couldn’t be read']],
+  ['a damaged blob and good items', s => { s.blob = { ...s.blob, encrypted_blob: '{"v":1,"iv":"AAAAAAAAAAAAAAAA","data":"AAAA"}' }; }, ['Latest', 'Old'],
+    ['2 items can be read with this key and 0 can’t.', 'The backup kept for OTPilot 1.x devices couldn’t be read']],
+]) {
+  test(`restore with ${what}: asked first, and what can't be read is left as it was`, async ({ context, extensionId }) => {
+    const { acct, page } = await damaged(context, extensionId, damage);
+    const before = JSON.stringify([acct.server.blob, acct.server.items]);
+    const ask = page.locator('.ag-confirm');
+    await expect(ask).toContainText(said[0]);
+    // Cancel: nothing changes.
+    await ask.getByRole('button', { name: 'Cancel' }).click();
+    expect(await stored(page, 'syncEnabled')).toBeNull();
+    await page.locator('#btn-restore-key').click();
+    await page.getByRole('button', { name: 'Restore what can be read' }).click();
+    await expect(page.locator('#sync-status-text')).toContainText(said[1], { timeout: UNLOCK_MS });
+    await page.locator('#lock-kit-later').click();
+    expect(await titles(page)).toEqual(left);
+    // Later syncs, with changes of this device's, leave them alone too.
+    await page.evaluate(async () => VaultStore.save([{ ...Vault.newItem('note'), title: 'After' }], await VaultKeys.getKey()));
+    for (let i = 0; i < 2; i++) {
+      await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
+      await page.evaluate(() => doSync());
+    }
+    await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
+    await expect(page.locator('#sync-status-text')).toHaveText(/^Synced/);
+    const [blob, items] = JSON.parse(before);
+    expect(acct.server.items.filter(i => items.some(o => o.id === i.id))).toEqual(items);
+    if (what === 'a damaged blob and good items') expect(acct.server.blob).toEqual(blob);
+  });
+}
+
+test('a key that opens nothing is refused outright', async ({ context, extensionId }) => {
+  const { page } = await damaged(context, extensionId, (s, o) => { s.items = o.items; s.blob = o.blob; });
+  await expect(page.locator('#sync-restore-err')).toHaveText('Invalid key or decryption failed.');
+  await expect(page.locator('.ag-confirm')).toHaveCount(0);
+  expect(await stored(page, 'syncEnabled')).toBeNull();
+});
+
+test('an unreadable write between the check and the download is said', async ({ context, extensionId }) => {
+  const acct = await account(context, extensionId, [{ type: 'note', title: 'Old' }]);
+  const wrong = await account(context, extensionId, [{ type: 'note', title: 'Other key' }]);
+  await fakeServer(context, acct.server);
+  let listings = 0;
+  acct.server.before = (m, p) => {
+    if (p === '/vault/items' && ++listings === 2) acct.server.items.push({ ...wrong.server.items[0], revision: 9 });
+  };
+  const page = await openPopup(context, extensionId, signedIn());
+  await waitForVault(page);
+  await page.locator('#nav-sync').click();
+  await page.locator('#sync-restore-input').fill(acct.key);
+  await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
+  await page.locator('#btn-restore-key').click();
+  await expect(page.locator('#sync-status-text')).toContainText('1 item on the server couldn’t be read', { timeout: UNLOCK_MS });
+});
+
+test('who doesn’t use it loads no zxcvbn and asks the server nothing', async ({ context, extensionId }) => {
+  const server = newServer();
+  const { page } = await syncing(context, extensionId, server);
+  server.calls = [];
+  await page.reload();
+  await page.locator('#nav-sync').click();
+  await expect(page.locator('#sv-active')).toBeVisible();
+  await page.locator('#btn-cloud-signout').click();
+  await page.locator('#btn-cancel-stop-sync').click();
+  await page.locator('#nav-config').click();
+  expect(server.calls.filter(c => c.includes('/recovery-copy'))).toEqual([]);
+  expect(await page.evaluate(() => typeof zxcvbn)).toBe('undefined');
+  // Opening its section asks once.
+  await settings(page);
+  expect(sent(server, 'GET /recovery-copy')).toHaveLength(1);
+  expect(await page.evaluate(() => typeof zxcvbn)).toBe('undefined');
 });

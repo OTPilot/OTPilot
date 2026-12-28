@@ -163,6 +163,11 @@ rc('kit-recovery-confirm').addEventListener('click', async () => {
   setLockButtonState(btn, true);
   try {
     const shown = await RecoveryCopy.serverStatus().catch(() => null);
+    // Another browser's copy is only replaced where that's said: Settings.
+    if (shown?.exists) {
+      msg.textContent = `Your account already has ${otherCopy(shown)}. To replace it, use Settings → Master password.`;
+      return;
+    }
     const answer = await RecoveryCopy.request(password, shown ?? undefined);
     if (!answer.ok) {
       msg.textContent = answer.weak ? `${answer.reason} You can change your master password later in Settings and turn this on there.` : answer.reason;
@@ -216,9 +221,10 @@ const RECOVERY_OFFER = 'recoveryOffer';
 
 async function renderSyncRecovery() {
   rcShow('sync-recovery', false);
-  const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
-  rcShow('sync-unreadable', !!restoreUnreadable);
-  if (restoreUnreadable) rc('sync-unreadable').textContent = unreadableText(restoreUnreadable);
+  const omitted = await restoreOmissions();
+  rcShow('sync-unreadable', !!omitted);
+  rc('sync-unreadable').textContent = omitted;
+  if (!(await RecoveryCopy.inUse()) && !(await chrome.storage.local.get(RECOVERY_OFFER))[RECOVERY_OFFER]) return;
   const [{ [RECOVERY_OFFER]: offer }, v] = [await chrome.storage.local.get(RECOVERY_OFFER), await RecoveryCopy.view()];
   const fine = v.mine && v.check === 'verified' && !v.previous;
   let text = '';
@@ -230,7 +236,33 @@ async function renderSyncRecovery() {
   rcShow('sync-recovery', true);
 }
 
-const unreadableText = count => `${count} item${count === 1 ? '' : 's'} on the server couldn’t be read with this key and ${count === 1 ? 'wasn’t' : 'weren’t'} restored.`;
+const itemCount = n => `${n} item${n === 1 ? '' : 's'}`;
+
+// What a restore left out, from what the syncs since actually pulled; ''
+// when nothing (or there was no restore).
+async function restoreOmissions() {
+  const d = await chrome.storage.local.get(['restoreUnreadable', VaultSync.STATE]);
+  if (!d.restoreUnreadable) return '';
+  const n = Object.keys(d[VaultSync.STATE]?.unread ?? {}).length;
+  return [
+    n && `${itemCount(n)} on the server couldn’t be read with this key and ${n === 1 ? 'wasn’t' : 'weren’t'} restored.`,
+    d.restoreUnreadable.keepBlob && 'The backup kept for OTPilot 1.x devices couldn’t be read; it was left as it is.',
+  ].filter(Boolean).join(' ');
+}
+
+function confirmPartialRestore({ blob, items, unreadable }) {
+  const read = items - unreadable;
+  return askConfirm({
+    title: 'Some of your synced data can’t be read',
+    text: [
+      `${itemCount(read)} can be read with this key and ${unreadable} can’t.`,
+      unreadable ? 'The ones that can’t stay on the server as they are.' : '',
+      blob === false ? 'The backup kept for OTPilot 1.x devices can’t be read either; it’s left as it is.' : '',
+    ].filter(Boolean).join(' '),
+    confirm: 'Restore what can be read',
+    danger: false,
+  });
+}
 
 rc('btn-sync-recovery').addEventListener('click', async () => {
   await chrome.storage.local.remove(RECOVERY_OFFER);
@@ -240,6 +272,8 @@ rc('btn-sync-recovery').addEventListener('click', async () => {
 
 async function renderFreeRecovery() {
   rcShow('free-recovery', false);
+  const { syncEnabled } = await chrome.storage.local.get('syncEnabled');
+  if (!syncEnabled && !(await RecoveryCopy.inUse())) return;
   const v = await RecoveryCopy.view();
   if (v.remote !== 'present' && v.op !== 'off') return;
   rc('free-recovery-text').textContent = v.op === 'off' ? 'Master password recovery couldn’t be turned off yet.'
@@ -260,6 +294,7 @@ async function renderStopRecovery() {
   rcShow('stop-recovery', false);
   rc('stop-recovery-check').checked = false;
   rc('stop-recovery-err').textContent = '';
+  if (!(await RecoveryCopy.inUse())) return;
   const v = await RecoveryCopy.view();
   if (v.remote !== 'present') return;
   rc('stop-recovery').dataset.copy = v.status.copy_id;
@@ -281,12 +316,39 @@ async function deleteCopyOnStop() {
 // Downloaded once, kept in memory for another try at the password; gone on a
 // lock or on leaving the view.
 let _copy = null;
+// Goes up whenever a restore under way (typed key or copy) is to be abandoned:
+// the vault locking, leaving the view, another sign-in.
+let _restoreGen = 0;
 function forgetRecoveryCopy() {
+  _restoreGen++;
+  // A question it was waiting on is answered "Cancel".
+  for (const b of document.querySelectorAll('.ag-layer-own [data-act=cancel]')) b.click();
   _copy = null;
   for (const id of ['restore-copy-password', 'restore-copy-local']) rc(id).value = '';
   rcShow('restore-copy-local', false);
   rc('restore-copy-err').textContent = '';
 }
+
+async function restoreAccount() {
+  const { cloudSession: s } = await chrome.storage.local.get('cloudSession');
+  return s ? { user: s.user?.id, signInId: s.signInId } : null;
+}
+async function newRestoreOp() {
+  const gen = _restoreGen;
+  return { gen, account: await restoreAccount() };
+}
+// Still wanted: not abandoned, the same sign-in, and the vault still unlocked.
+async function restoreAlive({ gen, account }) {
+  const now = await restoreAccount();
+  const key = await VaultKeys.getKey();
+  return gen === _restoreGen && !!key && now?.user === account?.user && now?.signInId === account?.signInId;
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  const c = changes.cloudSession;
+  if (area === 'local' && c && (c.oldValue?.user?.id !== c.newValue?.user?.id || c.oldValue?.signInId !== c.newValue?.signInId)) {
+    forgetRecoveryCopy();
+  }
+});
 
 // Redrawn while the user types: what's on screen is only hidden once the
 // server says there is no copy.
@@ -308,23 +370,36 @@ rc('btn-restore-copy').addEventListener('click', async () => {
   if (localShown && !local) { err.textContent = 'Enter this browser’s master password.'; return; }
   const btn = rc('btn-restore-copy');
   setLockButtonState(btn, true);
+  // Every await below may outlive what the user wanted: checked after each.
+  let op;
   try {
-    const user = (await SupabaseAuth.getSession())?.user?.id;
-    if (_copy?.user !== user) _copy = { user, ...(await RecoveryCopy.download()) };
+    op = await newRestoreOp();
+    if (_copy?.user !== op.account?.user) {
+      const got = await RecoveryCopy.download();
+      if (!(await restoreAlive(op))) return;
+      _copy = { user: op.account?.user, ...got };
+    }
     let raw;
     try { raw = await VaultCrypto.unwrapVaultKey(_copy.wrapped, password); }
-    catch { err.textContent = 'Wrong master password for this copy.'; return; }
+    catch {
+      if (await restoreAlive(op)) err.textContent = 'Wrong master password for this copy.';
+      return;
+    }
     const key = VaultCrypto.b64e(raw);
     raw.fill(0);
+    if (!(await restoreAlive(op))) return;
     // This browser's own password protects the key here: often the same one.
-    if (!(await VaultKeys.unlock(local))) {
+    // Checked only: a late answer must never unlock a locked vault.
+    const mine = await VaultKeys.verifyPassword(local);
+    if (!(await restoreAlive(op))) return;
+    if (!mine) {
       err.textContent = localShown ? 'Incorrect master password for this browser.' : 'This browser has a different master password: enter it too.';
       rcShow('restore-copy-local', true);
       return;
     }
-    await adoptRestoredKey(key, local, { errEl: err, fromCopy: true });
+    await adoptRestoredKey(key, local, { errEl: err, fromCopy: true, op });
   } catch (e) {
-    err.textContent = e.message;
+    if (op?.gen === _restoreGen) err.textContent = e.message;
   } finally {
     setLockButtonState(btn, false);
   }

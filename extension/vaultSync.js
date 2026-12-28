@@ -15,6 +15,8 @@
 //   synced  — { [id]: { rev, fp } }: the server revision each item was last
 //             synced at, and the fingerprint of the local record then.
 //   pulled  — a pull reached the server's last page at least once
+//   unread  — { [id]: revision }: server records the key can't open, kept
+//             until one is read, deleted or replaced (the restore says them)
 // A record whose fingerprint differs from `synced[id].fp` changed locally.
 // The fingerprint is the pair of IVs, fresh on every encryption.
 //
@@ -49,7 +51,7 @@ const VaultSync = (() => {
 
   async function loadState() {
     const s = (await chrome.storage.local.get(STATE))[STATE];
-    return { cursor: s?.cursor ?? 0, synced: s?.synced ?? {}, readRev: s?.readRev ?? 0, stale: s?.stale ?? {}, pulled: !!s?.pulled };
+    return { cursor: s?.cursor ?? 0, synced: s?.synced ?? {}, readRev: s?.readRev ?? 0, stale: s?.stale ?? {}, pulled: !!s?.pulled, unread: s?.unread ?? {} };
   }
 
   function saveState(state) {
@@ -147,6 +149,7 @@ const VaultSync = (() => {
       if (rev < (state.readRev || 0)) {
         state.synced[id] = { rev, fp: null };
         delete state.stale[id];
+        delete state.unread[id];
         stats.replaced = (stats.replaced || 0) + 1;
         if (unreadIn(stats).delete(id)) stats.unreadable--; // counted when pulled in this sync
       }
@@ -180,6 +183,7 @@ const VaultSync = (() => {
 
       if (r.deleted) {
         delete state.stale[r.id];
+        delete state.unread[r.id];
         const changedHere = !!mine && (!known || fp(mine) !== known.fp);
         if (changedHere) {
           // Edited here, deleted there: keep the edit and upload it again.
@@ -196,8 +200,9 @@ const VaultSync = (() => {
       // Never store what this device can't read (e.g. left over from a
       // previous key): it would only show up as a failed record.
       const theirs = await decryptOrNull(r.record, key);
-      if (!theirs) { state.stale[r.id] = r.revision; stats.unreadable++; unreadIn(stats).add(r.id); continue; } // settled after the pull
+      if (!theirs) { state.stale[r.id] = state.unread[r.id] = r.revision; stats.unreadable++; unreadIn(stats).add(r.id); continue; } // settled after the pull
       delete state.stale[r.id];
+      delete state.unread[r.id];
 
       // Another device's record this key opens: the account used this key
       // at least up to that revision.
@@ -527,14 +532,31 @@ const VaultSync = (() => {
     return stats;
   }
 
+  // A restore under way belongs to the account it started in: another one
+  // signed in turns sync off (that account never gets this vault), and a sync
+  // asked for while it was on doesn't run once it's off.
+  async function stillOn() {
+    const d = await chrome.storage.local.get(['syncEnabled', 'restoreUnfinished', 'cloudSession']);
+    const other = d.restoreUnfinished?.user && d.cloudSession && d.cloudSession.user?.id !== d.restoreUnfinished.user;
+    if (other) await CloudSync.deleteSyncKey();
+    if (other || !d.syncEnabled) throw new Error('sync is off');
+  }
+
   // One sync at a time per browser (Web Lock). An unfinished "Start fresh" is
   // finished first: a normal sync never runs beside it.
-  async function sync(key) {
+  // `onlyIfOn`: the automatic sync, which only runs while sync is on — checked
+  // under the lock, since a cancellation (another account) may have turned it
+  // off after the caller looked. (Sharing syncs on request, sync on or not.)
+  async function sync(key, { onlyIfOn = false } = {}) {
     const moved = {};
     for (;;) {
       Object.assign(moved, (await finishStartFresh(key))?.remapped);
-      const stats = await navigator.locks.request(SYNC_LOCK, async () =>
-        ((await CloudSync.startFreshPending()) ? null : run(key)));
+      const stats = await navigator.locks.request(SYNC_LOCK, async () => {
+        // (Asking may itself cancel it, and turn sync off.)
+        if (await CloudSync.startFreshPending()) return null;
+        if (onlyIfOn) await stillOn();
+        return run(key);
+      });
       if (stats) return { ...stats, remapped: { ...moved, ...stats.remapped } };
     }
   }

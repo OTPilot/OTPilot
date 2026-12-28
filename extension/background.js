@@ -38,7 +38,7 @@ function queueVaultSync() {
         if (!key) return;
         let stats;
         try {
-          stats = await VaultSync.sync(key);
+          stats = await VaultSync.sync(key, { onlyIfOn: true });
           // My shared items' copies follow what a page just saved.
           await VaultShares.syncOwner(key).catch(() => {});
           await Agents.syncCopies(key).catch(() => {});

@@ -189,13 +189,14 @@ const CloudSync = (() => {
   // Turns sync on with a recovery key from another device. Callers validate it
   // first (pull(keyB64) decrypts the server's data with it); local vault items
   // are re-wrapped to it.
-  async function saveSyncKey(keyB64, password) {
+  // `guard`, `also`: see VaultKeys.adoptKey — sync goes on, items are
+  // re-paired from scratch and `also` is written together with the key.
+  async function saveSyncKey(keyB64, password, { guard, also = {} } = {}) {
     await convertLegacyKey();
     await dropStartFreshIntent();
-    await VaultKeys.adoptKey(keyB64, password);
-    await chrome.storage.local.set({ [ENABLED]: true });
+    await VaultKeys.adoptKey(keyB64, password, { guard, also: { [ENABLED]: true, [SYNC_STATE]: null, ...also } });
     // Restoring a key replaces the choice to start fresh.
-    await markLock(() => chrome.storage.local.remove([SYNC_STATE, START_FRESH])); // re-pair items from scratch
+    await markLock(() => chrome.storage.local.remove(START_FRESH));
   }
 
   // Turns sync off. The key stays: it also encrypts the local vault.
@@ -207,7 +208,7 @@ const CloudSync = (() => {
     // "Start fresh", whose server data stays as far as it got).
     // So does a recovery copy waiting to be saved (recoveryCopy.js); turning
     // it off (`recoveryCopyOff`) stays.
-    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending']));
+    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending', 'recoveryCopyAttempt']));
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -259,14 +260,26 @@ const CloudSync = (() => {
   // point before fetch — getting the token can take long — under the locks every
   // cancellation takes, which are let go once it's sent (not held for the
   // answer). It must not take either.
+  // While set (a restore's download), every request of this page is for that
+  // sign-in only: one sent after the account changed throws instead.
+  let _only = null;
+  async function onlyFor(account, fn) {
+    _only = account ?? null;
+    try { return await fn(); } finally { _only = null; }
+  }
+
   async function apiFetch(path, { asUser, guard, ...opts } = {}) {
+    const only = _only;
+    if (only) asUser = only.user;
     let token = await SupabaseAuth.getAccessToken();
     if (!token) throw new Error('Not signed in');
     // The stored session's own token: this context's cached one may predate a
     // refresh (same account) or an account switch.
     const storedToken = async () => {
       const { cloudSession } = await chrome.storage.local.get('cloudSession');
-      if (cloudSession?.user?.id !== asUser) throw new Error('the account changed during sync');
+      if (cloudSession?.user?.id !== asUser || (only && cloudSession.signInId !== only.signInId)) {
+        throw new Error('the account changed during sync');
+      }
       return cloudSession.access_token;
     };
     if (asUser) token = await storedToken();
@@ -375,8 +388,7 @@ const CloudSync = (() => {
   // What `keyB64` opens of everything the account holds: the v1 blob and every
   // item. Reads only (nothing adopted or written), for one sign-in from start to
   // end. Throws when the server can't be asked or the account changed.
-  // { blob: true | false | null (none), items, unreadable, newest: whether the
-  // item of the highest revision opens (null without items) }.
+  // { blob: true | false | null (none), blobAt, items, unreadable }.
   async function checkKey(keyB64) {
     const who = async () => {
       const { cloudSession } = await chrome.storage.local.get('cloudSession');
@@ -391,9 +403,8 @@ const CloudSync = (() => {
     };
     const opens = fn => fn().then(() => true, () => false);
     const account = await get('/accounts');
-    const out = { blob: null, items: 0, unreadable: 0, newest: null };
+    const out = { blob: null, blobAt: account?.updated_at ?? null, items: 0, unreadable: 0 };
     if (account?.encrypted_blob) out.blob = await opens(() => decrypt(account.encrypted_blob, keyB64));
-    let revision = -1;
     for (let since = 0, more = true; more;) {
       const body = await get(`/vault/items?since=${since}`);
       for (const item of body.items || []) {
@@ -401,7 +412,6 @@ const CloudSync = (() => {
         const readable = await opens(() => VaultCrypto.decryptItem(item.record, keyB64));
         out.items++;
         if (!readable) out.unreadable++;
-        if (item.revision > revision) { revision = item.revision; out.newest = readable; }
       }
       more = !!body.more;
       since = body.revision;
@@ -446,7 +456,16 @@ const CloudSync = (() => {
       return command ? { accounts: [], tombstones: {}, updatedAt: null, command } : null;
     }
 
-    const { accounts, tombstones, teamKey, writer } = await decrypt(body.encrypted_blob, keyB64);
+    let opened;
+    try { opened = await decrypt(body.encrypted_blob, keyB64); }
+    catch (e) {
+      // The very blob a restore found it couldn't read, and the user chose to
+      // go on without: left as it is, neither merged nor written over.
+      const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
+      if (restoreUnreadable?.keepBlob !== body.updated_at) throw e;
+      return { accounts: [], tombstones: {}, updatedAt: body.updated_at, command, unreadable: true };
+    }
+    const { accounts, tombstones, teamKey, writer } = opened;
     await adoptTeamKey(teamKey);
     return { accounts, tombstones, writer, updatedAt: body.updated_at, command };
   }
@@ -614,6 +633,7 @@ const CloudSync = (() => {
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
     api: apiFetch, // authenticated API call, for vaultSync.js and recoveryCopy.js
+    onlyFor,
     checkKey, keyVerdict,
     deviceName: () => parseDeviceInfo().name,
     underCancellationLock: markLock, // the lock every cancellation takes

@@ -7,7 +7,8 @@
 <!-- Add extension changes here from now on. -->
 
 - **Recover with your master password** (optional, off by default): your account can keep a copy of your vault key encrypted with your master password, to recover your synced vault without the recovery key. Turn it on from the recovery-key screen or Settings → Master password; it asks for a strong password. Recover from Sync on a new browser with **Use your master password**. Turn off deletes our copy (not one already downloaded). The master password is never sent.
-- Restoring a recovery key now reads every item first: it says how many couldn't be read with that key instead of calling the restore complete.
+- Restoring a recovery key now reads every item first. It accepts a key that opens your synced data even in part: when something can't be read (or the backup for 1.x devices), it says how much and asks before restoring what it can; the rest stays on the server.
+- Fixed: after another account signed in while a "Start fresh" was unfinished, a background sync could still upload this vault to that account.
 - Start fresh: a sign-in token renewed while a request waited is the one sent.
 
 - **Start fresh finishes what it starts**: closing OTPilot, locking or losing the connection half way no longer leaves the server half replaced, and a background sync in the middle can't make items disappear from this browser. It resumes on the next sync (popup or background); Home and Sync say it isn't finished until the server has been replaced. A disconnect or erase from the dashboard is obeyed first, and after a day it asks before going on. Turning sync off, signing out on Free, restoring a key or signing in to another account cancels it.

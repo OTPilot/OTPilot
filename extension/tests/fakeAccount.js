@@ -177,9 +177,9 @@ export function failDownload(server) {
 
 // /recovery-copy as the API keeps it (api/src/routes/recovery.rs):
 // `server.recovery` = { revision, copy: { copy_id, wrapped, device_name } | null,
-// ids: [every id published or retired], downloads }.
+// downloads }.
 function recovery(server, request, url, json) {
-  const r = server.recovery ||= { revision: 0, copy: null, ids: [], downloads: 0 };
+  const r = server.recovery ||= { revision: 0, copy: null, downloads: 0 };
   const status = () => ({
     exists: !!r.copy, copy_id: r.copy?.copy_id ?? null, revision: r.revision,
     device_name: r.copy?.device_name ?? null, set_at: r.copy ? '2026-06-01T12:00:00.000Z' : null,
@@ -194,14 +194,13 @@ function recovery(server, request, url, json) {
   if (method === 'DELETE') {
     const id = url.searchParams.get('copy_id');
     if (!id) return json({}, 400);
-    r.ids.push(id);
-    if (r.copy?.copy_id === id) { r.copy = null; r.revision++; }
+    if (r.copy?.copy_id === id) r.copy = null;
+    r.revision++;
     return json(status());
   }
   const { copy_id, base_revision, wrapped, device_name } = request.postDataJSON();
-  if (r.copy?.copy_id === copy_id && JSON.stringify(r.copy.wrapped) === JSON.stringify(wrapped)) return json(status());
-  if (base_revision !== r.revision || r.ids.includes(copy_id)) return json(status(), 409);
-  r.ids.push(copy_id);
+  if (r.copy?.copy_id === copy_id) return json(status(), JSON.stringify(r.copy.wrapped) === JSON.stringify(wrapped) ? 200 : 409);
+  if (base_revision !== r.revision) return json(status(), 409);
   r.copy = { copy_id, wrapped, device_name };
   r.revision++;
   return json(status());

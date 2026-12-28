@@ -662,7 +662,8 @@ async function unfinishedRestore() {
   const { [RESTORE_UNFINISHED]: restore, cloudSession } = await chrome.storage.local.get([RESTORE_UNFINISHED, 'cloudSession']);
   if (!restore) return null;
   if (!cloudSession || cloudSession.user?.id === restore.user) return restore;
-  await chrome.storage.local.remove(RESTORE_UNFINISHED);
+  // Another account: it never gets the vault being restored (the marker goes too).
+  await CloudSync.deleteSyncKey();
   return null;
 }
 const WAIT_TEXT = {
@@ -4054,9 +4055,9 @@ document.getElementById('change-pw-submit').addEventListener('click', async () =
     ['change-pw-current', 'change-pw-new', 'change-pw-confirm'].forEach(id => document.getElementById(id).value = '');
     setLockButtonState(btn, false);
     await runRecovery();
-    const recovery = await RecoveryCopy.view();
+    const recovery = (await RecoveryCopy.inUse()) ? await RecoveryCopy.view() : null;
     // A recovery copy that didn't follow: stay, the section below says it.
-    if (recovery.previous || recovery.op === 'update' || recovery.notice) {
+    if (recovery && (recovery.previous || recovery.op === 'update' || recovery.notice)) {
       await renderRecoverySection();
       setStatus('Master password updated. Recovery still uses your previous one.', false);
       return;
@@ -6070,6 +6071,10 @@ const syncV1Blob = key => VaultSync.normally(() => syncV1BlobNow(key));
 async function syncV1BlobNow(key) {
   const serverMeta = await CloudSync.getServerMeta();
   const restoring = await unfinishedRestore();
+  if (serverMeta?.unreadable) {
+    if (restoring) await chrome.storage.local.remove(RESTORE_UNFINISHED);
+    return { serverMeta, exported: true };
+  }
   const fromV1Device = !!serverMeta && serverMeta.writer !== 'v2' &&
     (restoring || lastSyncedAt === null || serverMeta.updatedAt > lastSyncedAt);
   // A restore keeps the blob's name tombstones, not this browser's v1 ones.
@@ -6081,7 +6086,7 @@ async function syncV1BlobNow(key) {
   }
   if (restoring && fromV1Device) {
     await VaultAccounts.addMissing(v1Exportable(serverMeta.accounts), key, { tombstones, deletedIds: restoring.deleted });
-    Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
+    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
     await reloadFromVault(key);
   } else if (fromV1Device) {
     // Entries without a secret in the blob are password-only logins an
@@ -6094,7 +6099,7 @@ async function syncV1BlobNow(key) {
     tombstones = mergedTombs;
     await saveState();
     await saveTombstones();
-    Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped); // so the 1.x edits reach other 2.0 devices too
+    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped); // so the 1.x edits reach other 2.0 devices too
     await reloadFromVault(key);
   }
   const exported = await exportV1Blob(serverMeta, fromV1Device);
@@ -6125,7 +6130,7 @@ async function doSync() {
     if (!(await CloudSync.isSyncEnabled())) { await renderSyncPanel(); return; }
     const key = await VaultKeys.getKey();
     if (!key) throw new Error('vault is locked');
-    Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
+    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
     await reloadFromVault(key);
     // My shared items: editors' changes in, fresh copies out.
     if (_teamPlan && await VaultShares.syncOwner(key).catch(() => 0)) await reloadFromVault(key);
@@ -6329,33 +6334,34 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
 
 // Makes a recovery key from this account this browser's, and brings its data
 // down. `fromCopy`: it came out of the recovery copy, so it never reaches the
-// page: no field holds it and no screen shows it.
-async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false }) {
+// page: no field holds it and no screen shows it. `op`: the restore under way
+// (newRestoreOp): a lock, leaving the view or another sign-in abandons it.
+async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op }) {
+  op ??= await newRestoreOp();
   // Validate the key against the server's data before adopting it: adopting
   // re-wraps the local vault to this key, so a typo must never get that far.
-  const account = async () => {
-    const { cloudSession } = await chrome.storage.local.get('cloudSession');
-    return `${cloudSession?.user?.id}/${cloudSession?.signInId}`;
-  };
-  const checkedFor = await account();
   let found;
   try {
     found = await CloudSync.checkKey(keyB64);
   } catch {
-    errEl.textContent = "Couldn't check your key. Check your connection and try again.";
+    if (await restoreAlive(op)) errEl.textContent = "Couldn't check your key. Check your connection and try again.";
     return;
   }
+  if (!(await restoreAlive(op))) return;
   if (found.blob === null && !found.items) {
     // Nothing on the server to decrypt, so the key can't be checked.
     errEl.textContent = 'There is no synced data to check this key against. Use "Start fresh" instead.';
     return;
   }
-  // The v1 blob and the latest item (older ones may be leftovers under an
-  // earlier key) both have to open.
-  if (found.blob === false || found.newest === false) {
+  // The key has to open something of the account's.
+  if (found.blob !== true && found.items === found.unreadable) {
     errEl.textContent = fromCopy ? "This saved copy doesn't open your synced data. Use your recovery key."
       : 'Invalid key or decryption failed.';
     return;
+  }
+  // Only part of it: said before anything changes.
+  if (found.blob === false || found.unreadable) {
+    if (!(await confirmPartialRestore(found)) || !(await restoreAlive(op))) return;
   }
   // The vault may have locked (lock button, auto-lock) while the server
   // request was pending: then stop here instead of adopting the key.
@@ -6367,29 +6373,30 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false }) {
   if (!previousKey) return; // locked meanwhile: the lock screen is up
   _firstPulling = true; // before Home hears that sync is on
   _startFresh = false;
-  const session = await SupabaseAuth.getSession();
   const intent = await RecoveryCopy.intent();
   try {
-    // On disk before sync is on: closed at any point from here, the next sync
-    // still merges as a restore.
     // `deleted`: items deleted here, whose tombstones the first sync drops.
     const deleted = Object.keys(await VaultStore.listTombstones());
-    await chrome.storage.local.set({ [RESTORE_UNFINISHED]: { user: session?.user?.id ?? null, deleted } });
     await chrome.storage.local.remove('v1Export'); // an earlier account's export says nothing here
-    if ((await account()) !== checkedFor) throw new Error('account changed');
-    await CloudSync.saveSyncKey(keyB64, password);
+    // One write: the key, sync on, and the mark that makes every sync merge as
+    // a restore until it's done (closed at any point from here).
+    await CloudSync.saveSyncKey(keyB64, password, {
+      guard: async () => { if (!(await restoreAlive(op))) throw new Error('restore abandoned'); },
+      also: {
+        [RESTORE_UNFINISHED]: { user: op.account?.user ?? null, deleted },
+        restoreUnreadable: found.blob === false ? { keepBlob: found.blobAt } : {},
+      },
+    });
   } catch (e) {
-    await chrome.storage.local.remove(RESTORE_UNFINISHED);
     _firstPulling = false;
-    errEl.textContent = e.message === 'wrong password' ? 'Incorrect master password.' : 'Could not save the key. Try again.';
+    if (e.message !== 'restore abandoned') {
+      errEl.textContent = e.message === 'wrong password' ? 'Incorrect master password.' : 'Could not save the key. Try again.';
+    }
     return;
   }
   document.getElementById('sync-restore-password').value = '';
   document.getElementById('sync-restore-input').value = '';
   forgetRecoveryCopy();
-  // Said until sync is turned off: what couldn't be read isn't here.
-  if (found.unreadable) await chrome.storage.local.set({ restoreUnreadable: found.unreadable });
-  else await chrome.storage.local.remove('restoreUnreadable');
   await chrome.storage.local.set({ [RECOVERY_OFFER]: 'restore' });
   // What was asked for before belongs to the key it was asked with.
   if (keyB64 === previousKey) await RecoveryCopy.bind(intent);
@@ -6402,7 +6409,7 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false }) {
     // Without the key on screen; Home asks in a few days.
     if (fromCopy) await VaultLock.postponeRecoveryKeyCheck(KEY_REMIND_DAYS);
   }
-  _pendingRestore = { keyReplaced, fromCopy };
+  _pendingRestore = { keyReplaced, fromCopy, account: op.account };
   await finishRestore();
 }
 
@@ -6416,14 +6423,14 @@ function restoreButton(label, disabled = false) {
 }
 
 async function finishRestore() {
-  const { keyReplaced, fromCopy } = _pendingRestore;
+  const { keyReplaced, fromCopy, account } = _pendingRestore;
   const errEl = document.getElementById('sync-restore-err');
   errEl.textContent = '';
   restoreButton('Restoring…', true);
   _syncInProgress = true; // no other sync meanwhile
   _firstPulling = true;
   try {
-    await downloadRestored();
+    await CloudSync.onlyFor(account, downloadRestored);
   } catch {
     errEl.textContent = 'Could not finish syncing. Your recovery key was accepted: check your connection and try again.';
     restoreButton('Try again');
@@ -6434,8 +6441,9 @@ async function finishRestore() {
   _pendingRestore = null;
   restoreButton('Restore accounts');
   syncShowView('sv-active');
-  const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
-  if (restoreUnreadable) syncSetStatus('error', unreadableText(restoreUnreadable));
+  // What the download itself left out, not what the check saw.
+  const omitted = await restoreOmissions();
+  if (omitted) syncSetStatus('error', omitted);
   else syncSetStatus('ok', 'Restored');
   runRecovery();
   renderSyncRecovery();
@@ -6450,7 +6458,7 @@ async function finishRestore() {
 async function downloadRestored() {
   const key = await VaultKeys.getKey();
   if (!key) throw new Error('vault is locked');
-  Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
+  Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
   await reloadFromVault(key);
   let { exported } = await syncV1Blob(key);
   if (!exported) ({ exported } = await syncV1Blob(key)); // written meanwhile elsewhere

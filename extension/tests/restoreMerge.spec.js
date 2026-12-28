@@ -206,6 +206,7 @@ test('without a blob, leftovers under an old key do not refuse the right one', a
   const { acct, page } = await start(context, extensionId, false);
   acct.server.items.unshift({ ...stale.server.items[0], revision: 0.5 });
   await restore(page, acct.key);
+  await page.getByRole('button', { name: 'Restore what can be read' }).click();
   // Accepted, but not called complete.
   await expect(page.locator('#sync-status-text')).toHaveText('1 item on the server couldn’t be read with this key and wasn’t restored.');
   await expect(page.locator('#sync-unreadable')).toBeVisible();
