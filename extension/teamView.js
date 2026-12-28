@@ -523,7 +523,13 @@ function openConfirmPlain(opts) {
 }
 
 async function runConvert(c, onlyId = null) {
-  const res = await convertCollectionItems(c, onlyId);
+  let res;
+  try { res = await convertCollectionItems(c, onlyId); } catch (e) {
+    Object.assign(_idRemaps, e.remapped);
+    closeAgentsOverlays();
+    setStatus(await syncError(e.message), false);
+    return;
+  }
   setStatus(res.failed ? `Converted ${res.done}; ${res.failed} could not be — check your connection and try again`
     : !res.refreshed ? `Converted ${res.done}, but they haven't reached this device yet — use Sync now`
       : `Converted ${res.done} item${res.done === 1 ? '' : 's'}`, !res.failed && res.refreshed);
@@ -797,8 +803,15 @@ function openAddItemSheet(c, inIt) {
 // it) is retried once with their version; a 404 means it's already
 // converted (an answer lost, or another manager) and counts as done.
 // `onlyId`: just that item. Returns { done, failed, refreshed }.
+// Never beside an unfinished "Start fresh": it would delete the new items on
+// the server before they got here.
 async function convertCollectionItems(c, onlyId = null) {
   const key = await VaultKeys.getKey();
+  Object.assign(_idRemaps, (await VaultSync.finishStartFresh(key))?.remapped);
+  return VaultSync.normally(() => convertItemsNow(c, onlyId, key));
+}
+
+async function convertItemsNow(c, onlyId, key) {
   let done = 0, failed = 0;
   for (const { item, revision } of (await VaultCollections.snapshot(c)).filter(x => !onlyId || x.item.id === onlyId)) {
     let res = await convertOne(c, item, revision, key);
@@ -814,7 +827,7 @@ async function convertCollectionItems(c, onlyId = null) {
   // leave the collection's local copy. Reloaded whatever happened; a failed
   // sync is reported (the items are on the server, not here yet).
   let refreshed = true;
-  try { await VaultSync.sync(key); } catch { refreshed = false; }
+  try { Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped); } catch { refreshed = false; }
   await VaultCollections.pull(c).catch(() => {});
   await reloadFromVault(key);
   _convertNotSynced = !refreshed && done > 0;

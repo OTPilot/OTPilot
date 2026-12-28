@@ -44,13 +44,20 @@ function queueVaultSync() {
           // The locked-vault index follows what the pull stored, even when
           // the upload after it failed (the pull's progress is saved, so a
           // retry wouldn't report those changes again).
-          await VaultAccounts.rebuildIndex(key).catch(() => {});
+          // (Not after a remote erase: nothing to write back.)
+          if ((await VaultLock.state()) !== 'setup') await VaultAccounts.rebuildIndex(key).catch(() => {});
         }
         // Something came in: an open popup redraws (its sync reloads the list).
         if (stats.pulled || stats.deleted || Object.keys(stats.remapped).length) {
           chrome.runtime.sendMessage({ action: 'serverDataChanged', remapped: stats.remapped }).catch(() => {});
         }
-      } catch { /* offline or signed out: the next save, alarm or popup retries */ }
+      } catch (e) {
+        // Offline or signed out: the next save, alarm or popup retries. Ids
+        // moved before it failed still reach an open editor.
+        if (e?.remapped && Object.keys(e.remapped).length) {
+          chrome.runtime.sendMessage({ action: 'serverDataChanged', remapped: e.remapped }).catch(() => {});
+        }
+      }
     } while (_vaultSyncAgain);
   })().finally(() => { _vaultSyncRun = null; });
   return _vaultSyncRun;

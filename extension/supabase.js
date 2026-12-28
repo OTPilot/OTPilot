@@ -25,6 +25,9 @@ const SupabaseAuth = (() => {
     );
   }
   function saveSession(s) {
+    // Which sign-in this is: a token refresh keeps it, so leaving an account
+    // and coming back is told apart from having stayed (cloudSync.js).
+    if (!('signInId' in s)) s.signInId = crypto.randomUUID();
     _memSession = s;
     // Persist email and clear any stale sign-out reason when a new session is
     // established (sign-in or token refresh).  Done here so it fires on every
@@ -112,6 +115,7 @@ const SupabaseAuth = (() => {
     // result rather than overwriting the new state.
     const current = await loadSession();
     if (!current || current.refresh_token !== currentRefreshToken) return null;
+    s.signInId = current.signInId;
     await saveSession(s); // also persists lastSignedInEmail and clears signOutReason
     return s;
   }

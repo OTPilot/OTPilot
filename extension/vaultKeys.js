@@ -239,10 +239,13 @@ const VaultKeys = (() => {
   // Erases everything on this device (reset with neither password nor
   // recovery key). Under the shared lock so an in-flight key change or record
   // write finishes first instead of landing after the wipe.
-  function wipe() {
+  // `still`: asked under the lock; false = not wiped.
+  function wipe(still) {
     return exclusive(async () => {
+      if (still && !(await still())) return false;
       await local.clear();
       await session.clear();
+      return true;
     });
   }
 

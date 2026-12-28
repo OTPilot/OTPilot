@@ -14,6 +14,15 @@ const CloudSync = (() => {
   const ENABLED        = 'syncEnabled';
   const SYNC_STATE     = 'vaultSyncState'; // VaultSync's progress (see vaultSync.js)
   const DEVICE_ID_KEY  = 'deviceId';
+  // A "Start fresh" not finished yet (vaultSync.js): { id, user, key, stage }.
+  const START_FRESH    = 'pendingStartFresh';
+  // A "Start fresh" confirmed and not recorded yet: { id, user, generation,
+  // signInId }. Every cancellation drops it and changes the generation, so one
+  // chosen before the cancellation can't be registered after it either.
+  const INTENT         = 'startFreshIntent';
+  const GENERATION     = 'startFreshGeneration';
+  // Every change to it and its removal, so a cancellation is never undone.
+  const markLock = fn => navigator.locks.request('otpilot-start-fresh', fn);
 
   // ── Device identity ────────────────────────────────────────────────────────
 
@@ -65,8 +74,96 @@ const CloudSync = (() => {
     await chrome.storage.local.remove(LEGACY_KEY);
   }
 
+  // The unfinished "Start fresh", or null. It belongs to the account that
+  // confirmed it: another one signing in cancels it and turns sync back off,
+  // so it's never applied there (a signed-out session keeps it: it resumes
+  // when that account is back).
+  async function startFreshPending() {
+    const { [START_FRESH]: pending, cloudSession } = await chrome.storage.local.get([START_FRESH, 'cloudSession']);
+    if (!pending) return null;
+    if (!cloudSession || cloudSession.user?.id === pending.user) return pending;
+    await deleteSyncKey();
+    return null;
+  }
+
+  // Changes the unfinished "Start fresh" `id`; false (nothing written) when it
+  // was cancelled. 'otpilot-vault' too: a device reset holds it.
+  function updateStartFresh(id, patch) {
+    return navigator.locks.request('otpilot-vault', () => markLock(async () => {
+      const { [START_FRESH]: pending } = await chrome.storage.local.get(START_FRESH);
+      if (pending?.id !== id) return false;
+      await chrome.storage.local.set({ [START_FRESH]: { ...pending, ...patch } });
+      return true;
+    }));
+  }
+
+  // What "Start fresh" was chosen with: the account, its sign-in and the
+  // cancellation generation. Null when signed out.
+  function chooseStartFresh() {
+    return markLock(async () => {
+      let { [GENERATION]: generation, cloudSession } = await chrome.storage.local.get([GENERATION, 'cloudSession']);
+      if (!cloudSession) return null;
+      if (!generation) await chrome.storage.local.set({ [GENERATION]: (generation = crypto.randomUUID()) });
+      const { id: user, email } = cloudSession.user ?? {};
+      return { user, email: email ?? '', signInId: cloudSession.signInId, generation };
+    });
+  }
+
+  // Whether nothing cancelled or signed out since `chosen`. Under markLock.
+  async function stillChosen(chosen) {
+    const { [GENERATION]: generation, cloudSession } = await chrome.storage.local.get([GENERATION, 'cloudSession']);
+    return !!generation && generation === chosen.generation &&
+      cloudSession?.user?.id === chosen.user && cloudSession.signInId === chosen.signInId;
+  }
+
+  // Registered at the confirmation, before waiting for anything. Null when
+  // cancelled since it was chosen.
+  function newStartFreshIntent(chosen) {
+    return markLock(async () => {
+      if (!(await stillChosen(chosen))) return null;
+      const id = crypto.randomUUID();
+      await chrome.storage.local.set({ [INTENT]: { ...chosen, id } });
+      return id;
+    });
+  }
+
+  // Under markLock.
+  async function cancelIntent(alsoRemove = []) {
+    await chrome.storage.local.set({ [GENERATION]: crypto.randomUUID() });
+    await chrome.storage.local.remove([INTENT, ...alsoRemove]);
+  }
+
+  const dropStartFreshIntent = () => markLock(() => cancelIntent());
+
+  // Turns sync on and records the operation, unless the attempt was cancelled:
+  // checked and written under the lock every cancellation takes.
+  function commitStartFresh(intentId, mark) {
+    return navigator.locks.request('otpilot-vault', () => markLock(async () => {
+      const { [INTENT]: intent } = await chrome.storage.local.get(INTENT);
+      if (!intentId || intent?.id !== intentId || intent.user !== mark.user || !(await stillChosen(intent))) return false;
+      await chrome.storage.local.set({ [ENABLED]: true, [START_FRESH]: mark });
+      await chrome.storage.local.remove(INTENT);
+      return true;
+    }));
+  }
+
+  // Another account (or none) drops a pending attempt that isn't its own. Read
+  // under the lock: an event arriving late never drops a newer one. (Leaving
+  // and coming back is caught by `signInId`.)
+  function sessionChanged(change) {
+    if (change.oldValue?.user?.id === change.newValue?.user?.id) return Promise.resolve();
+    return markLock(async () => {
+      const { [INTENT]: intent, cloudSession } = await chrome.storage.local.get([INTENT, 'cloudSession']);
+      if (intent && intent.user !== cloudSession?.user?.id) await chrome.storage.local.remove(INTENT);
+    });
+  }
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.cloudSession) sessionChanged(changes.cloudSession).catch(() => {});
+  });
+
   async function isSyncEnabled() {
     await convertLegacyKey();
+    await startFreshPending(); // may turn sync off
     return !!(await chrome.storage.local.get(ENABLED))[ENABLED];
   }
 
@@ -83,6 +180,8 @@ const CloudSync = (() => {
     await convertLegacyKey();
     const key = await VaultKeys.init();
     if (!key) throw new Error('vault is locked');
+    // Turning it on: progress a request still in flight left behind is stale.
+    if (!(await chrome.storage.local.get(ENABLED))[ENABLED]) await chrome.storage.local.remove(SYNC_STATE);
     await chrome.storage.local.set({ [ENABLED]: true });
     return key;
   }
@@ -92,9 +191,11 @@ const CloudSync = (() => {
   // are re-wrapped to it.
   async function saveSyncKey(keyB64, password) {
     await convertLegacyKey();
+    await dropStartFreshIntent();
     await VaultKeys.adoptKey(keyB64, password);
     await chrome.storage.local.set({ [ENABLED]: true });
-    await chrome.storage.local.remove(SYNC_STATE); // re-pair items from scratch
+    // Restoring a key replaces the choice to start fresh.
+    await markLock(() => chrome.storage.local.remove([SYNC_STATE, START_FRESH])); // re-pair items from scratch
   }
 
   // Turns sync off. The key stays: it also encrypts the local vault.
@@ -102,8 +203,9 @@ const CloudSync = (() => {
     // Also forget per-item sync progress, here rather than via VaultSync so it
     // happens in every context (the background worker runs remote
     // 'disconnect' commands and doesn't load vaultSync.js).
-    // (an unfinished restore goes with it: popup.js).
-    await chrome.storage.local.remove([ENABLED, LEGACY_KEY, SYNC_STATE, 'restoreUnfinished']);
+    // (an unfinished restore goes with it: popup.js; so does an unfinished
+    // "Start fresh", whose server data stays as far as it got).
+    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished']));
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -149,10 +251,24 @@ const CloudSync = (() => {
 
   // ── API helpers ────────────────────────────────────────────────────────────
 
-  async function apiFetch(path, opts = {}) {
-    const token = await SupabaseAuth.getAccessToken();
+  // `asUser`: send only if the token is that account's (another window may have
+  // switched accounts since the operation started).
+  // `guard`: throws when the request mustn't go out any more. Asked at the last
+  // point before fetch — getting the token can take long — under the locks every
+  // cancellation takes, which are let go once it's sent (not held for the
+  // answer). It must not take either.
+  async function apiFetch(path, { asUser, guard, ...opts } = {}) {
+    let token = await SupabaseAuth.getAccessToken();
     if (!token) throw new Error('Not signed in');
-    return fetch(`${API_URL}${path}`, {
+    // The stored session's own token: this context's cached one may predate a
+    // refresh (same account) or an account switch.
+    const storedToken = async () => {
+      const { cloudSession } = await chrome.storage.local.get('cloudSession');
+      if (cloudSession?.user?.id !== asUser) throw new Error('the account changed during sync');
+      return cloudSession.access_token;
+    };
+    if (asUser) token = await storedToken();
+    const send = () => fetch(`${API_URL}${path}`, {
       ...opts,
       headers: {
         'Content-Type': 'application/json',
@@ -160,6 +276,14 @@ const CloudSync = (() => {
         ...(opts.headers ?? {}),
       },
     });
+    if (!guard) return send();
+    // Wrapped, so leaving the locks doesn't wait for the answer.
+    const sent = await navigator.locks.request('otpilot-vault', () => markLock(async () => {
+      await guard();
+      if (asUser) await storedToken();
+      return { response: send() };
+    }));
+    return sent.response;
   }
 
   // ── Sync operations ────────────────────────────────────────────────────────
@@ -262,11 +386,12 @@ const CloudSync = (() => {
     const keyB64   = await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
     const device_id = await getDeviceId();
-    const res = await apiFetch(`/accounts?device_id=${encodeURIComponent(device_id)}`);
+    const user = (await chrome.storage.local.get('cloudSession')).cloudSession?.user?.id;
+    const res = await apiFetch(`/accounts?device_id=${encodeURIComponent(device_id)}`, { asUser: user });
     if (!res.ok) throw new Error(`getServerMeta ${res.status}`);
     const body = await res.json();
 
-    const command = body?.command ?? null;
+    const command = body?.command ? { ...body.command, user, deviceId: device_id } : null;
 
     if (!body || !body.encrypted_blob) {
       return command ? { accounts: [], tombstones: {}, updatedAt: null, command } : null;
@@ -277,29 +402,57 @@ const CloudSync = (() => {
     return { accounts, tombstones, writer, updatedAt: body.updated_at, command };
   }
 
-  // Execute a pending command from the server ({ action, nonce }).
-  // Calls ack first — only acts if ack succeeds (nonce verified server-side).
-  async function executeCommand({ action, nonce }) {
-    const device_id = await getDeviceId();
-    const ackRes = await apiFetch(`/devices/${device_id}/ack`, {
-      method: 'POST',
-      body: JSON.stringify({ nonce }),
-    });
-    if (!ackRes.ok) return; // nonce mismatch or already acked — don't act
-    if (action === 'erase') {
-      await chrome.storage.local.clear();
-      await chrome.storage.session.clear(); // an unlocked vault key lives here
-    } else if (action === 'disconnect') {
-      await deleteSyncKey();
-      // Record a non-identifying reason so the UI can explain what happened.
-      await chrome.storage.local.set({ syncDisconnectedRemotely: true }).catch(() => {});
+  // The command waiting for this device or null, with the account and device
+  // it was asked for: { action, nonce, user, deviceId }. Throws when the server
+  // can't be asked.
+  async function pendingCommand(user) {
+    const deviceId = await getDeviceId();
+    const res = await apiFetch(`/accounts?device_id=${encodeURIComponent(deviceId)}`, { asUser: user });
+    if (!res.ok) throw new Error(`accounts ${res.status}`);
+    const command = (await res.json())?.command;
+    return command ? { ...command, user, deviceId } : null;
+  }
+
+  // Execute a command. Only an ack accepted now, for the account and device it
+  // was listed for, ever erases or disconnects; true when it did.
+  async function executeCommand({ action, nonce, user, deviceId }) {
+    const same = async () => {
+      const { cloudSession, deviceId: id } = await chrome.storage.local.get(['cloudSession', DEVICE_ID_KEY]);
+      return !!user && cloudSession?.user?.id === user && id === deviceId;
+    };
+    if (!(await same())) return false;
+    let ackRes, error;
+    try {
+      ackRes = await apiFetch(`/devices/${deviceId}/ack`, { method: 'POST', body: JSON.stringify({ nonce }), asUser: user });
+    } catch (e) { error = e; }
+    // No answer (or a server error): it may have been taken. Nothing local is
+    // deleted, but a "Start fresh" mustn't go on deleting on a device told to
+    // stop.
+    if ((error || ackRes.status >= 500) && (await startFreshPending())) {
+      await turnedOffRemotely();
+      return true;
     }
+    if (error) throw error;
+    if (!ackRes.ok) return false; // rejected: nonce mismatch or already acked
+    if (action === 'erase') {
+      // Under the vault lock: no write lands after it.
+      return VaultKeys.wipe(same);
+    }
+    if (action !== 'disconnect' || !(await same())) return false;
+    await turnedOffRemotely();
+    return true;
+  }
+
+  async function turnedOffRemotely() {
+    await deleteSyncKey();
+    // Record a non-identifying reason so the UI can explain what happened.
+    await chrome.storage.local.set({ syncDisconnectedRemotely: true }).catch(() => {});
   }
 
   // Encrypt + push { accounts, tombstones, teamKey } to server. The team private
   // key rides inside the E2E blob so it's portable across the user's devices.
   // `writer` = 'v2' from 2.0 devices (see decrypt).
-  async function push(accounts, tombstones, updatedAt, writer = null) {
+  async function push(accounts, tombstones, updatedAt, writer = null, asUser, guard) {
     const keyB64        = await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
     let teamKey = null;
@@ -315,6 +468,8 @@ const CloudSync = (() => {
     const devicePayload  = await getDevicePayload();
     const res = await apiFetch('/accounts', {
       method: 'PUT',
+      asUser,
+      guard,
       body: JSON.stringify({
         encrypted_blob,
         updated_at: updatedAt,
@@ -406,7 +561,7 @@ const CloudSync = (() => {
   }
 
   return {
-    getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled,
+    getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled, startFreshPending, updateStartFresh, chooseStartFresh, newStartFreshIntent, dropStartFreshIntent, commitStartFresh, sessionChanged, pendingCommand, convertLegacyKey,
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
     api: apiFetch, // authenticated API call, for vaultSync.js

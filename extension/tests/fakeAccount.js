@@ -62,20 +62,47 @@ export const serverItems = (page, { key, server }) => page.evaluate(async ([k, i
   return out.sort((a, b) => a.title.localeCompare(b.title));
 }, [key, server.items]);
 
-// Serves `server` ({ blob, items, fail: { path | 'METHOD path': status }, hold }) —
+// Serves `server` ({ blob, items, fail: { path | 'METHOD path': status }, hold,
+// before(method, path): a status to answer with instead, or nothing;
+// lose(method, path): true = applied, but the answer never arrives;
+// command: waiting for the device ({ action, nonce, device? }), acked only by
+// its account, device and nonce; tokens: { access token: user id } accepted;
+// taken: ids another account holds;
+// pageSize }) —
 // the object stays live, so a test can change it.
 export async function fakeServer(context, server) {
   await context.route(`${API}/**`, async route => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
-    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    const json = async (body, status = 200) => ((await server.lose?.(request.method(), path))
+      ? route.abort()
+      : route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }));
     (server.calls ||= []).push(`${request.method()} ${path}`);
     const failed = server.fail?.[path] || server.fail?.[`${request.method()} ${path}`];
     if (failed) return json({}, failed);
-    if (path === '/auth/sync-user') return json({ plan: 'personal' });
+    // Checked on arrival, as the API does.
+    const token = request.headers().authorization?.replace('Bearer ', '');
+    const user = (server.tokens ?? { at: 'u1' })[token];
+    const instead = await server.before?.(request.method(), path);
+    if (instead) return json({}, instead);
+    if (token && !user) return json({ error: 'unauthorized' }, 401);
+    if (path === '/auth/sync-user') return json({ plan: server.plan ?? 'personal' });
+    const ack = path.match(/^\/devices\/([^/]+)\/ack$/);
+    if (ack) {
+      const c = server.command;
+      if (!c || user !== (server.account ?? 'u1') || ack[1] !== c.device || request.postDataJSON().nonce !== c.nonce) return json({}, 403);
+      server.command = null;
+      return json({ ok: true });
+    }
     if (path === '/accounts') {
-      if (request.method() === 'GET') return json(server.blob);
+      if (request.method() === 'GET') {
+        // A command is its account's and its device's (the first that asks, unless set).
+        const device = url.searchParams.get('device_id');
+        const c = server.command;
+        if (!c || !device || user !== (server.account ?? 'u1') || (c.device ??= device) !== device) return json(server.blob);
+        return json({ ...server.blob, command: { action: c.action, nonce: c.nonce } });
+      }
       const body = request.postDataJSON();
       server.blob = { encrypted_blob: body.encrypted_blob, updated_at: body.updated_at };
       return json({});
@@ -86,22 +113,35 @@ export async function fakeServer(context, server) {
       await server.hold;
       const since = Number(url.searchParams.get('since') || 0);
       const list = items.filter(i => i.revision > since);
-      return json({ items: list, revision: list.reduce((n, i) => Math.max(n, i.revision), since), more: false });
+      const page = [...list].sort((a, b) => a.revision - b.revision).slice(0, server.pageSize ?? 1000);
+      return json({ items: page, revision: page.reduce((n, i) => Math.max(n, i.revision), since), more: page.length < list.length });
     }
     if (path === '/vault/items/batch') {
-      const created = request.postDataJSON().items.map(({ id, record }) => {
+      const conflicts = [], taken = [];
+      const fresh = request.postDataJSON().items.filter(({ id }) => {
+        if (server.taken?.has(id)) return void taken.push(id);
+        if (items.some(i => i.id === id)) return void conflicts.push(id);
+        return true;
+      });
+      const created = fresh.map(({ id, record }) => {
         const revision = next();
         items.push({ id, record, revision, deleted: false });
         return { id, revision };
       });
-      return json({ created, conflicts: [], taken: [] });
+      return json({ created, conflicts, taken });
     }
     const item = items.find(i => `/vault/items/${i.id}` === path);
-    if (item && request.method() === 'PUT') {
-      Object.assign(item, { record: request.postDataJSON().record, revision: next() });
-      return json({ id: item.id, revision: item.revision });
+    const stale = base => json({ error: 'revision conflict', item: { id: item.id, revision: item.revision } }, base);
+    if (request.method() === 'PUT' && path.startsWith('/vault/items/')) {
+      if (server.taken?.has(path.split('/').pop())) return json({ error: 'not found' }, 404); // another account's
+      const { record, base_revision: base } = request.postDataJSON();
+      if (item && base !== item.revision) return stale(409);
+      const row = item ?? items[items.push({ id: path.split('/').pop() }) - 1];
+      Object.assign(row, { record, deleted: false, revision: next() });
+      return json({ id: row.id, revision: row.revision });
     }
     if (item && request.method() === 'DELETE') {
+      if (Number(url.searchParams.get('base_revision')) !== item.revision) return stale(409);
       Object.assign(item, { record: null, deleted: true, revision: next() });
       return json({ id: item.id, revision: item.revision });
     }

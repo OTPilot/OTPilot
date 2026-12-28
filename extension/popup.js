@@ -649,7 +649,9 @@ let _autoPulled = false;
 
 const ownEmpty = () => !accounts.length && !otherItems.length;
 // Every item pulled at least once, and no restore left half done.
-const wholeCopy = async () => !!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled && !(await unfinishedRestore());
+// (An unfinished "Start fresh": this vault is the copy the account gets.)
+const wholeCopy = async () => !!(await CloudSync.startFreshPending()) ||
+  (!!(await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.pulled && !(await unfinishedRestore()));
 
 // A restore whose key is saved and whose blob isn't merged yet, on disk: every
 // sync until it is merges the blob as a restore (syncV1Blob), however it was
@@ -5369,7 +5371,12 @@ document.getElementById('lock-reset-btn').addEventListener('click', async () => 
 // master password is entered again. Used by the lock button and whenever the
 // vault locks elsewhere (auto-lock alarm, another popup) while this one is open.
 let _popupLocked = false;
+// One lock is handled once: the lock button calls this and so does the storage
+// event it causes. An unlock (or the button, before locking) starts over.
+let _lockHandled = false;
 async function lockPopup() {
+  if (_lockHandled) return;
+  _lockHandled = true;
   // Every lock cleans up and shows the login, also one that lands while an
   // earlier lock still waits (unlocked again, on the recovery-key screen).
   clearInterval(timerInterval);
@@ -5404,6 +5411,7 @@ async function lockPopup() {
 }
 
 document.getElementById('btn-logout').addEventListener('click', async () => {
+  _lockHandled = false;
   await VaultLock.lock(); // storage.session change below shows the lock screen
   await lockPopup();
 });
@@ -5411,7 +5419,9 @@ document.getElementById('btn-logout').addEventListener('click', async () => {
 // The vault key leaving chrome.storage.session means the vault locked —
 // from the auto-lock alarm, or another popup/window.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'session' && changes.vaultKeyUnlocked && !changes.vaultKeyUnlocked.newValue) lockPopup();
+  if (area !== 'session' || !changes.vaultKeyUnlocked) return;
+  if (changes.vaultKeyUnlocked.newValue) _lockHandled = false;
+  else lockPopup();
 });
 
 // The alarm runs once a minute; while the popup is open, check the deadline
@@ -5461,6 +5471,7 @@ function syncSetStatus(state, text) {
 async function renderSyncPanel() {
   // Leaving sv-newkey abandons "Start fresh" and "Show recovery key".
   _startFresh = false;
+  document.getElementById('newkey-startfresh').hidden = true;
   setNewKeyMode(false);
   const session = await SupabaseAuth.getSession();
   if (!session) {
@@ -5491,6 +5502,7 @@ async function renderSyncPanel() {
     document.getElementById('sync-email-free').textContent = email;
     document.getElementById('sync-plan-badge-free').textContent = labels[plan] ?? 'Free';
     renderFreeTrial(trial);
+    document.getElementById('sv-free-startfresh').hidden = !(await CloudSync.startFreshPending());
     syncShowView('sv-free');
     return;
   }
@@ -5541,8 +5553,70 @@ async function renderSyncPanel() {
   const readyText = lastSyncedAt
     ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
     : 'Ready';
-  syncSetStatus('idle', readyText);
+  if (await renderStartFreshConfirm()) {
+    syncSetStatus('error', "Start fresh isn't finished. Confirm it below or cancel it.");
+  } else if (await CloudSync.startFreshPending()) {
+    syncSetStatus('error', "Start fresh isn't finished. Press Sync now to try again.");
+  } else {
+    syncSetStatus('idle', readyText);
+  }
 }
+
+// Deleting an item on the server takes its shares and agent grants with it.
+const START_FRESH_LOSES = 'Vault items you shared stop being shared, and AI agents lose access to your vault items.';
+
+// A "Start fresh" confirmed over a day ago asks again; true while it does.
+async function renderStartFreshConfirm() {
+  const el = document.getElementById('startfresh-confirm');
+  const pending = await CloudSync.startFreshPending();
+  el.hidden = !VaultSync.needsConfirmation(pending);
+  if (el.hidden) return false;
+  const session = await SupabaseAuth.getSession();
+  el.dataset.user = pending.user;
+  document.getElementById('startfresh-confirm-text').textContent =
+    `Start fresh stopped a while ago. Finishing it replaces the server data of ${session?.user?.email ?? 'this account'}, including anything your other devices saved since then. ${START_FRESH_LOSES}`;
+  return true;
+}
+
+document.getElementById('btn-startfresh-confirm').addEventListener('click', async () => {
+  const { user } = document.getElementById('startfresh-confirm').dataset;
+  try {
+    await VaultSync.confirmStartFresh(await VaultKeys.getKey(), user);
+  } catch (e) {
+    await renderSyncPanel();
+    setStatus(e.message, false);
+    return;
+  }
+  document.getElementById('startfresh-confirm').hidden = true;
+  await doSync();
+});
+
+document.getElementById('btn-startfresh-cancel').addEventListener('click', async () => {
+  await CloudSync.deleteSyncKey();
+  document.getElementById('startfresh-confirm').hidden = true;
+  await renderSyncPanel();
+});
+
+// A "Start fresh" finished (here or by the background): show what it left.
+async function afterStartFresh() {
+  const { syncEnabled, lastSyncedAt: at } = await chrome.storage.local.get(['syncEnabled', 'lastSyncedAt']);
+  const key = await VaultKeys.getKey();
+  if (!syncEnabled || !key || _popupLocked) return; // cancelled, or locked
+  if (at) lastSyncedAt = at;
+  await reloadFromVault(key);
+  document.getElementById('startfresh-confirm').hidden = true;
+  syncSetStatus('ok', 'Synced');
+  refreshAgentCopies();
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.startFreshDone?.newValue) afterStartFresh().catch(() => {});
+  // Sync turned on or off elsewhere: the open Sync view follows. (This popup's
+  // own flows draw it themselves.)
+  if (area === 'local' && changes.syncEnabled && !_popupLocked && !_enablingSync && !_stoppingSync &&
+      !_syncInProgress && !_firstPulling && document.getElementById('sync-panel').style.display !== 'none') {
+    renderSyncPanel();
+  }
+});
 
 // ── Personal trial ────────────────────────────────────────────────────────────
 // 30 days of Personal, no card (api/src/trial.rs). sync-user reports it
@@ -5623,6 +5697,7 @@ async function setTrialBanner(patch) {
 }
 
 const HB_ICONS = {
+  fresh:  '<path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   key:    '<circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3 20 3M16 7l3 3"/>',
   nudge:  '<path d="M17.5 19a4.5 4.5 0 1 0-1.4-8.8A6 6 0 0 0 4.5 12 3.5 3.5 0 0 0 6 19z"/>',
   ending: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -5635,12 +5710,19 @@ async function renderHomeBanner() {
   if (!el) return;
   const run = ++_bannerRender;
   let b = null;
-  try { b = await homeBanner(); } catch { /* storage / network: no banner */ }
+  try {
+    b = (await CloudSync.startFreshPending()) ? { kind: 'fresh' } : await homeBanner();
+  } catch { /* storage / network: no banner */ }
   if (run !== _bannerRender) return; // a newer render started meanwhile
   if (!b) { el.hidden = true; el.replaceChildren(); return; }
 
   const items = accounts.length + otherItems.length;
   const copy = {
+    fresh: {
+      tone: 'warn', title: "Start fresh isn't finished",
+      sub: 'The data on the server is only partly replaced. Your items here are safe.',
+      go: 'Open Sync', x: null,
+    },
     key: {
       tone: 'warn', title: 'Check your recovery key',
       sub: 'Without a copy, a lost browser or password can mean a lost vault.',
@@ -5686,6 +5768,7 @@ async function renderHomeBanner() {
   el.hidden = false;
 
   go.onclick = async () => {
+    if (b.kind === 'fresh') { showView('sync'); return; }
     if (b.kind === 'key') {
       // The screen shows the key: the password first, as in Settings.
       if (await askMasterPassword('Enter your master password to see your recovery key.') && !_popupLocked) await openRecoveryKit();
@@ -5724,7 +5807,7 @@ async function renderHomeBanner() {
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && ['userTrial', 'userPlan', 'cloudSession', 'recoveryKeyAcknowledged', 'recoveryKeyChecked', 'recoveryKeyRemindAt'].some(k => k in changes)) renderHomeBanner();
+  if (area === 'local' && ['pendingStartFresh', 'userTrial', 'userPlan', 'cloudSession', 'recoveryKeyAcknowledged', 'recoveryKeyChecked', 'recoveryKeyRemindAt'].some(k => k in changes)) renderHomeBanner();
 });
 
 // Sync view, Free plan: start the trial, or say it ended.
@@ -5930,19 +6013,7 @@ async function reloadFromVault(key) {
 // what this device last exported (or a 1.x device just changed it). Accounts
 // that left the vault since the last export get v1 tombstones (keyed by name),
 // or a 1.x device would push them back.
-// Only logins with a 2FA secret exist for 1.x devices: a password-only login
-// would show there as an empty 2FA entry, and deleting that entry would
-// tombstone the real login by name. They're left out of the export and of
-// the merge with a 1.x blob.
-const v1Exportable = list => list.filter(a => a.secret);
-const v1Fields = a => ({ name: a.name, email: a.email || '', secret: a.secret, urls: a.urls || '', autofill: a.autofill !== false, category: a.category || '', domain: a.domain || '' });
-// SHA-256 of the v1 view: what's compared with the last export. Only the hash
-// is stored (the view contains secrets); names are kept for the tombstones
-// and are already in the plaintext vaultIndex.
-async function v1Snapshot(list) {
-  const bytes = new TextEncoder().encode(JSON.stringify(list.map(v1Fields)));
-  return VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-}
+const { v1Exportable, v1Snapshot } = VaultSync;
 // Returns false when the server kept a newer blob instead (written meanwhile
 // by another device): nothing is recorded, so the caller merges it and retries.
 async function exportV1Blob(serverMeta, fromV1Device) {
@@ -5972,7 +6043,8 @@ async function exportV1Blob(serverMeta, fromV1Device) {
 }
 
 // One pass of the v1 transition: merge a blob from a 1.x device, then export.
-async function syncV1Blob(key) {
+const syncV1Blob = key => VaultSync.normally(() => syncV1BlobNow(key));
+async function syncV1BlobNow(key) {
   const serverMeta = await CloudSync.getServerMeta();
   const restoring = await unfinishedRestore();
   const fromV1Device = !!serverMeta && serverMeta.writer !== 'v2' &&
@@ -6026,6 +6098,8 @@ async function doSync() {
     // 1.x devices in step during the transition. Blobs written by 2.0 devices
     // carry writer 'v2' and are ignored here (their items already arrived);
     // only a blob from a 1.x device is merged in.
+    // Sync may have been turned off since this view was drawn.
+    if (!(await CloudSync.isSyncEnabled())) { await renderSyncPanel(); return; }
     const key = await VaultKeys.getKey();
     if (!key) throw new Error('vault is locked');
     Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped);
@@ -6065,7 +6139,7 @@ async function doSync() {
       await renderSyncPanel();
       return;
     }
-    syncSetStatus('error', msg);
+    await showSyncError(e);
   } finally {
     syncDone();
   }
@@ -6133,7 +6207,7 @@ let _enablingSync = false;
 document.getElementById('btn-confirm-newkey').addEventListener('click', async () => {
   const enabling = !_showingKey;
   // What was asked for, as of the click: navigating meanwhile resets _startFresh.
-  const startFresh = enabling && _startFresh;
+  const startFresh = (enabling && _startFresh) || null;
   if (enabling) {
     if (_enablingSync) return;
     _enablingSync = true;
@@ -6143,6 +6217,12 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
 });
 
 async function confirmNewKey(enabling, startFresh) {
+  // The key "Start fresh" was confirmed with: another one by the end of the
+  // check cancels it.
+  // First: from here on (and since it was chosen) turning sync off anywhere
+  // cancels it.
+  const intent = startFresh ? await CloudSync.newStartFreshIntent(startFresh) : null;
+  const confirmedKey = startFresh ? await VaultKeys.getKey() : null;
   // A copy nobody checked: check it (or put it off) before sync turns on.
   if (enabling && !(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
   setNewKeyMode(false);
@@ -6151,32 +6231,54 @@ async function confirmNewKey(enabling, startFresh) {
   // Until the server's data is replaced, no other sync of this popup reads it.
   if (startFresh) _syncInProgress = true;
   try {
-    if (enabling) await CloudSync.generateSyncKey();
-    await CloudSync.syncUser();
     if (startFresh) {
-      // Overwrite the server blob with the new key directly — do NOT read/merge
-      // the existing blob (it was encrypted with a different key and can't be
-      // decrypted, which would otherwise fail the whole sync).
-      // Same for the per-item vault: its items may be encrypted with the lost
-      // key, so they're deleted and this device's vault is uploaded instead.
+      // Replace the server's data (maybe under a lost key: never read or
+      // merged) with this vault. Recorded first, so it's finished later if
+      // this popup doesn't get there (vaultSync.js).
+      try {
+        await VaultSync.beginStartFresh(confirmedKey, startFresh.user, intent);
+      } catch (e) {
+        // Nothing recorded: back to choosing, saying why (unless signing out,
+        // which draws its own view).
+        if (_stoppingSync) return;
+        await renderSyncPanel();
+        document.getElementById('sync-restore-err').textContent = e.message;
+        setStatus(e.message, false);
+        return;
+      }
       _startFresh = false;
-      const now = new Date().toISOString();
-      const exported = v1Exportable(accounts);
-      await CloudSync.push(exported, tombstones, now, 'v2');
-      await chrome.storage.local.set({ v1Export: { snapshot: await v1Snapshot(exported), names: exported.map(a => a.name) } });
-      await writeLastSyncedAt(now);
-      await VaultSync.wipeServer();
-      await VaultSync.sync(await VaultKeys.getKey());
-      syncSetStatus('ok', 'Synced');
+      await CloudSync.syncUser();
+      const done = await VaultSync.finishStartFresh(confirmedKey);
+      Object.assign(_idRemaps, done?.remapped);
+      // Gone without having finished: cancelled meanwhile.
+      if (await CloudSync.isSyncEnabled()) syncSetStatus('ok', 'Synced');
+      else if (!_stoppingSync) await renderSyncPanel();
     } else {
+      if (enabling) await CloudSync.generateSyncKey();
+      await CloudSync.syncUser();
       await stampLocalChange(); // force initial push so other devices can detect existing sync
       await doSync();
     }
   } catch (e) {
-    syncSetStatus('error', e.message);
+    await showSyncError(e);
   } finally {
     if (startFresh) syncDone();
   }
+}
+
+async function showSyncError(e) {
+  Object.assign(_idRemaps, e.remapped); // moved before it failed
+  // A remote disconnect / erase ran: the view it leaves says so.
+  if (e.remoteCommand) return renderSyncPanel();
+  await renderStartFreshConfirm();
+  syncSetStatus('error', await syncError(e.message ?? 'Sync failed'));
+}
+
+// A sync's error as the Sync view shows it.
+async function syncError(message) {
+  return (await CloudSync.startFreshPending())
+    ? `Start fresh isn't finished (${message}). Press Sync now to try again.`
+    : message;
 }
 
 // Restore: submit key
@@ -6300,7 +6402,13 @@ async function downloadRestored() {
 document.getElementById('btn-overwrite-server').addEventListener('click', async () => {
   const newKey = await VaultKeys.init();
   if (!newKey) return; // locked meanwhile
-  _startFresh = true;
+  // The account it's chosen for: confirming it in another one, or after a
+  // cancellation, does nothing.
+  _startFresh = await CloudSync.chooseStartFresh();
+  if (!_startFresh) { _startFresh = false; await renderSyncPanel(); return; }
+  const account = document.getElementById('newkey-startfresh');
+  account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}. ${START_FRESH_LOSES}`;
+  account.hidden = false;
   setSyncKeyDisplay(newKey);
   syncShowView('sv-newkey');
 });
@@ -6320,14 +6428,23 @@ document.getElementById('btn-check-synckey').addEventListener('click', () => ope
 
 // Sign out — free plan view (no sync key, no confirmation needed)
 let _stopSyncMode = 'free';
+let _stoppingSync = false; // the handlers below draw the view themselves
 document.getElementById('btn-free-signout').addEventListener('click', async () => {
-  try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
-  await SupabaseAuth.signOut();
-  await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
-  localChangedAt = null;
-  lastSyncedAt   = null;
-  tombstones     = {};
-  await renderSyncPanel();
+  _stoppingSync = true;
+  try {
+    await CloudSync.dropStartFreshIntent(); // one still waiting to start
+    // Cancelled before any network: closing the popup meanwhile can't leave it on.
+    if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
+    try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
+    await SupabaseAuth.signOut();
+    await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
+    localChangedAt = null;
+    lastSyncedAt   = null;
+    tombstones     = {};
+    await renderSyncPanel();
+  } finally {
+    _stoppingSync = false;
+  }
 });
 
 // Stop syncing — active view (show confirmation)
@@ -6343,20 +6460,27 @@ document.getElementById('btn-cancel-stop-sync').addEventListener('click', () => 
 
 // Stop sync: confirm
 document.getElementById('btn-confirm-stop-sync').addEventListener('click', async () => {
-  try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
-  await SupabaseAuth.signOut();
-  if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
-  await new Promise(r => chrome.storage.local.remove(
-    ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
-  ));
-  localChangedAt = null;
-  lastSyncedAt   = null;
-  tombstones     = {};
-  document.querySelector('.kofi-footer').style.display = '';
-  syncShowView('sv-signin');
-  const btn = document.getElementById('btn-google-signin');
-  btn.disabled = false;
-  btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.7 2.5 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.4 13.1 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.5 2.8-2.1 5.2-4.5 6.8l7 5.4c4.1-3.8 6.4-9.4 6.4-16.2z"/><path fill="#FBBC05" d="M10.4 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.8-6A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7-5.4c-2 1.4-4.6 2.2-8.2 2.2-6.2 0-11.5-3.7-13.5-9.1l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg> Continue with Google';
+  _stoppingSync = true;
+  try {
+    await CloudSync.dropStartFreshIntent(); // one still waiting to start
+    // Off (and any "Start fresh" cancelled) before any network.
+    if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
+    try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
+    await SupabaseAuth.signOut();
+    await new Promise(r => chrome.storage.local.remove(
+      ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
+    ));
+    localChangedAt = null;
+    lastSyncedAt   = null;
+    tombstones     = {};
+    document.querySelector('.kofi-footer').style.display = '';
+    syncShowView('sv-signin');
+    const btn = document.getElementById('btn-google-signin');
+    btn.disabled = false;
+    btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 48 48"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.2l6.7-6.7C35.7 2.5 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.4 13.1 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.6 24.5c0-1.6-.1-3.1-.4-4.5H24v8.5h12.7c-.5 2.8-2.1 5.2-4.5 6.8l7 5.4c4.1-3.8 6.4-9.4 6.4-16.2z"/><path fill="#FBBC05" d="M10.4 28.7A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.7l-7.8-6A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.2 0 11.4-2 15.2-5.5l-7-5.4c-2 1.4-4.6 2.2-8.2 2.2-6.2 0-11.5-3.7-13.5-9.1l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg> Continue with Google';
+  } finally {
+    _stoppingSync = false;
+  }
 });
 
 // ── Ko-fi link ────────────────────────────────────────────────────────────────

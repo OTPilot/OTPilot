@@ -10,7 +10,7 @@ async function setup(context, extensionId, accounts = []) {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   await page.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
-  await seedUnlocked(page, { accounts });
+  await seedUnlocked(page, { accounts, syncEnabled: true });
   await page.reload();
   await waitForVault(page);
   await page.evaluate(() => {
@@ -461,7 +461,11 @@ test('Start fresh deletes the old items on the server and uploads this vault', a
     const lost = VaultCrypto.generateKey();
     const old = await VaultCrypto.encryptItem(Vault.newItem('note', { title: 'old' }), lost);
     fakeServer.items.set(old.id, { record: old, revision: ++fakeServer.rev, deleted: false });
-    _startFresh = true;
+    await chrome.storage.local.set({ cloudSession: { access_token: 't', refresh_token: 'r', expires_at: Date.now() + 3600e3, user: { id: 'u1' } } });
+    const real = CloudSync.api;
+    CloudSync.api = async (path, opts) => path === '/accounts' ? { status: 200, json: async () => null } : real(path, opts);
+    CloudSync.pendingCommand = async () => null;
+    _startFresh = await CloudSync.chooseStartFresh();
     CloudSync.syncUser = async () => ({});
     document.getElementById('btn-confirm-newkey').click();
     await new Promise(r => setTimeout(r, 1500));
