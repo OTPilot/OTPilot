@@ -720,8 +720,8 @@ export const GUIDES: Guide[] = [
           },
           {
             h3: '5. Add the tools to Claude Code',
-            command: 'claude mcp add otpilot -- npx -y @otpilot/mcp@latest',
-            after: ['Restart Claude Code, and that\'s it.'],
+            command: 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest',
+            after: ['`--scope user` makes it available in all your projects. If another agent was already connected on this computer, use the line `connect` printed instead: it names this agent\'s profile. Restart Claude Code, and that\'s it.'],
           },
           {
             paragraphs: ['Or, instead of that command, install the plugin: the same server, plus a skill that teaches Claude Code when to use it. Type this inside Claude Code:'],
@@ -762,7 +762,7 @@ export const GUIDES: Guide[] = [
           ],
         },
         after: [
-          '**The session matters too.** Whoever has it is signed in as you. OTPilot deletes the file after an hour, but that doesn\'t sign you out of the site. For anything sensitive, give Claude Code its own user with only the permissions it needs.',
+          '**The session matters too.** Whoever has it is signed in as you. OTPilot deletes the file after an hour (or the next time it starts, if Claude Code was closed by then), but that doesn\'t sign you out of the site. For anything sensitive, give Claude Code its own user with only the permissions it needs.',
           '**So do the commands it runs.** A command Claude runs could print what it receives, and an agent with a shell on your machine could read the MCP server\'s stored key. Allow only what you would trust Claude with.',
         ],
       },
