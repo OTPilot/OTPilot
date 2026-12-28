@@ -28,10 +28,8 @@ use crate::{
 /// (who signs in again) from recovering.
 const PER_SESSION: i64 = 5;
 const PER_ACCOUNT: i64 = 20;
-/// Publications, and removals of ids that aren't the current copy, an hour.
-/// Removing the current copy is never limited.
+/// Publications an hour. Removals are never limited: they store nothing new.
 const PUTS_PER_HOUR: u32 = 10;
-const RETIRES_PER_HOUR: u32 = 30;
 /// The same notice isn't emailed twice within this.
 const MAIL_DEDUPE: std::time::Duration = std::time::Duration::from_secs(600);
 const HOUR: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -175,11 +173,16 @@ async fn save(
         .bind(auth.id)
         .fetch_one(&mut *tx)
         .await?;
-    // The same publication again (its answer was lost): nothing to do or say.
-    if row.copy_id == Some(body.copy_id) && row.wrapped.as_deref() == Some(wrapped.as_str()) {
-        return Ok(Json(row.status()).into_response());
-    }
     let conflict = |row: &Row| (StatusCode::CONFLICT, Json(row.status())).into_response();
+    // The same publication again (its answer was lost): nothing to do or say.
+    // An id never takes another content.
+    if row.copy_id == Some(body.copy_id) {
+        return Ok(if row.wrapped.as_deref() == Some(wrapped.as_str()) {
+            Json(row.status()).into_response()
+        } else {
+            conflict(&row)
+        });
+    }
     if row.revision != body.base_revision {
         return Ok(conflict(&row));
     }
@@ -188,18 +191,6 @@ async fn save(
         .check(&format!("recovery-put:{}", auth.id), PUTS_PER_HOUR, HOUR)
     {
         return Err(ApiError::TooManyRequests);
-    }
-    let fresh = sqlx::query(
-        "INSERT INTO key_recovery_ids (user_id, copy_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
-    .bind(auth.id)
-    .bind(body.copy_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
-    if !fresh {
-        return Ok(conflict(&row));
     }
     let saved = sqlx::query_as::<_, Row>(&format!(
         "UPDATE key_recovery
@@ -229,8 +220,9 @@ struct Remove {
     copy_id: Uuid,
 }
 
-/// Retires `copy_id` (an upload of it still on its way will be refused) and
-/// deletes the copy only if that's the one kept.
+/// Deletes the copy only if `copy_id` is the one kept. Either way the revision
+/// goes up, so an upload still on its way (that copy's, or any prepared
+/// before) is refused.
 async fn remove(
     State(state): State<AppState>,
     auth: AuthUser,
@@ -252,36 +244,20 @@ async fn remove(
         return Ok(Json(Row::default().status()));
     };
     let current = row.copy_id == Some(query.copy_id);
-    if !current
-        && !state.rate_limiter.check(
-            &format!("recovery-retire:{}", auth.id),
-            RETIRES_PER_HOUR,
-            HOUR,
-        )
-    {
-        return Err(ApiError::TooManyRequests);
-    }
-    sqlx::query(
-        "INSERT INTO key_recovery_ids (user_id, copy_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
-    )
+    let after = sqlx::query_as::<_, Row>(&format!(
+        "UPDATE key_recovery
+         SET revision = revision + 1,
+             copy_id = CASE WHEN $2 THEN NULL ELSE copy_id END,
+             wrapped = CASE WHEN $2 THEN NULL ELSE wrapped END,
+             device_name = CASE WHEN $2 THEN NULL ELSE device_name END,
+             set_at = CASE WHEN $2 THEN NULL ELSE set_at END
+         WHERE user_id = $1
+         RETURNING {COLUMNS}"
+    ))
     .bind(auth.id)
-    .bind(query.copy_id)
-    .execute(&mut *tx)
+    .bind(current)
+    .fetch_one(&mut *tx)
     .await?;
-    let after = if current {
-        sqlx::query_as::<_, Row>(&format!(
-            "UPDATE key_recovery
-             SET revision = revision + 1, copy_id = NULL, wrapped = NULL,
-                 device_name = NULL, set_at = NULL
-             WHERE user_id = $1
-             RETURNING {COLUMNS}"
-        ))
-        .bind(auth.id)
-        .fetch_one(&mut *tx)
-        .await?
-    } else {
-        row
-    };
     tx.commit().await?;
 
     if current {
@@ -512,9 +488,9 @@ mod tests {
         assert_eq!(after["exists"], false);
         assert_eq!(after["revision"], 2);
         assert_eq!(download_as(&c, user, "s").await.0, StatusCode::NOT_FOUND);
-        // Removing it again changes and says nothing.
+        // Removing it again deletes and says nothing, but moves the revision on.
         let (_, again) = req(&c, user, Method::DELETE, &uri, None).await;
-        assert_eq!(again["revision"], 2);
+        assert_eq!(again["revision"], 3);
         assert_eq!(
             mails(&mut c),
             [
@@ -551,15 +527,15 @@ mod tests {
         assert_eq!(put(upload(ids[1], 1)).await.0, StatusCode::OK);
         // Turning the first off late leaves the second.
         assert_eq!(del(ids[0]).await.1["copy_id"], ids[1].to_string());
-        assert_eq!(del(ids[1]).await.1["revision"], 3);
+        assert_eq!(del(ids[1]).await.1["revision"], 4);
         // Neither a retry nor a delayed upload brings one back.
         assert_eq!(put(upload(ids[1], 1)).await.0, StatusCode::CONFLICT);
-        assert_eq!(put(upload(ids[1], 3)).await.0, StatusCode::CONFLICT);
         assert_eq!(put(upload(ids[2], 2)).await.0, StatusCode::CONFLICT);
+        assert_eq!(put(upload(ids[2], 3)).await.0, StatusCode::CONFLICT);
         // Cancelled while on its way: refused when it arrives.
-        assert_eq!(del(ids[3]).await.1["revision"], 3);
-        assert_eq!(put(upload(ids[3], 3)).await.0, StatusCode::CONFLICT);
-        assert_eq!(put(upload(ids[4], 3)).await.0, StatusCode::OK);
+        assert_eq!(del(ids[3]).await.1["revision"], 5);
+        assert_eq!(put(upload(ids[3], 4)).await.0, StatusCode::CONFLICT);
+        assert_eq!(put(upload(ids[4], 5)).await.0, StatusCode::OK);
         // (The same notice from the same browser isn't sent twice.)
         assert_eq!(
             mails(&mut c),
@@ -585,18 +561,19 @@ mod tests {
         let body = Some(upload(Uuid::new_v4(), i64::from(PUTS_PER_HOUR)));
         let (status, _) = req(&c, user, Method::PUT, "/recovery-copy", body).await;
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-        for _ in 0..RETIRES_PER_HOUR {
+        // Removals, of any id, never run out; they leave nothing behind.
+        for _ in 0..100 {
             let uri = format!("/recovery-copy?copy_id={}", Uuid::new_v4());
             assert_eq!(
                 req(&c, user, Method::DELETE, &uri, None).await.0,
                 StatusCode::OK
             );
         }
-        let uri = format!("/recovery-copy?copy_id={}", Uuid::new_v4());
-        assert_eq!(
-            req(&c, user, Method::DELETE, &uri, None).await.0,
-            StatusCode::TOO_MANY_REQUESTS
-        );
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM key_recovery")
+            .fetch_one(&c.db.pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 1);
         let uri = format!("/recovery-copy?copy_id={last}");
         let (status, after) = req(&c, user, Method::DELETE, &uri, None).await;
         assert_eq!(
@@ -785,8 +762,7 @@ mod tests {
             .await
             .unwrap();
         let left: i64 = sqlx::query_scalar(
-            "SELECT (SELECT COUNT(*) FROM key_recovery) + (SELECT COUNT(*) FROM key_recovery_ids)
-                  + (SELECT COUNT(*) FROM key_recovery_downloads)",
+            "SELECT (SELECT COUNT(*) FROM key_recovery) + (SELECT COUNT(*) FROM key_recovery_downloads)",
         )
         .fetch_one(&c.db.pool)
         .await
