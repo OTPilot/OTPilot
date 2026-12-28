@@ -12,6 +12,8 @@ use crate::{error::ApiError, AppState};
 struct Claims {
     sub: String,
     email: Option<String>,
+    /// Supabase's id for this sign-in (kept across token refreshes).
+    session_id: Option<String>,
     #[allow(dead_code)]
     exp: usize,
 }
@@ -20,6 +22,7 @@ struct Claims {
 pub struct AuthUser {
     pub id: Uuid,
     pub email: Option<String>,
+    pub session_id: Option<String>,
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -75,6 +78,7 @@ impl FromRequestParts<AppState> for AuthUser {
         Ok(AuthUser {
             id,
             email: data.claims.email,
+            session_id: data.claims.session_id,
         })
     }
 }

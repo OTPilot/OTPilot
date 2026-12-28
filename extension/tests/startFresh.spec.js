@@ -1018,6 +1018,8 @@ for (const [what, before, method, whys] of [
   ['the blob', () => nth(2, get('/accounts')), 'PUT', [CANCELLED, RAN_OUT]],
   // After Alpha and Beta, updates. (An upload goes on however old: no expiry.)
   ['the batch upload', () => nth(2, (m, p) => m === 'PUT' && p.startsWith('/vault/')), 'POST', [CANCELLED]],
+  // The third listing is the upload's pull: the first update comes next.
+  ['an update', () => nth(3, get('/vault/items')), 'PUT', [CANCELLED]],
 ]) {
   for (const why of whys) {
     test(`${what} waiting for its token when ${why} is never sent`, async ({ context, extensionId }) => {
@@ -1026,7 +1028,8 @@ for (const [what, before, method, whys] of [
       server.before = async (m, p) => { if (match(m, p)) await holdToken(page); };
       await confirm(page);
       await expect.poll(() => page.evaluate(() => !!window.__waiting)).toBe(true);
-      expect(server.calls.filter(c => c.startsWith(`${method} /vault`) || c === `${method} /accounts`)).toEqual([]);
+      // (The blob was written before an update's turn.)
+      expect(server.calls.filter(c => c.startsWith(`${method} /vault`) || (what !== 'an update' && c === `${method} /accounts`))).toEqual([]);
       server.calls = [];
       if (why === RAN_OUT) await age(page, 25 * 3600e3);
       else {
@@ -1042,3 +1045,46 @@ for (const [what, before, method, whys] of [
     });
   }
 }
+
+test('a token renewed while a request waits for the lock is the one sent', async ({ context, extensionId }) => {
+  const sent = [];
+  const server = { blob: null, items: [], calls: [], tokens: { at: 'u1', at2: 'u1' } };
+  await fakeServer(context, server);
+  await context.route('http://localhost:9999/devices', route => {
+    sent.push(route.request().headers().authorization);
+    return route.fulfill({ contentType: 'application/json', body: '[]' });
+  });
+  const page = await openPopup(context, extensionId, signedIn());
+  await page.evaluate(async () => {
+    let held;
+    const taken = new Promise(r => { held = r; });
+    navigator.locks.request('otpilot-vault', () => new Promise(r => { window.__release = r; held(); }));
+    await taken;
+    window.__request = CloudSync.api('/devices', { asUser: 'u1', guard: async () => {} });
+  });
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.some(l => l.name === 'otpilot-vault'))).toBe(true);
+  await signIn(page, { access_token: 'at2' });
+  await page.evaluate(async () => { window.__release(); await window.__request; });
+  expect(sent).toEqual(['Bearer at2']);
+});
+
+test('a guarded request that fails on the network rejects, and nothing is left unhandled', async ({ context, extensionId }) => {
+  await fakeServer(context, { blob: null, items: [], calls: [] });
+  await context.route('http://localhost:9999/devices', route => route.abort());
+  const page = await openPopup(context, extensionId, signedIn());
+  const result = await page.evaluate(async () => {
+    let unhandled = 0;
+    addEventListener('unhandledrejection', () => unhandled++);
+    // Letting go of the locks takes longer than the failure.
+    const request = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = async (...args) => {
+      const out = await request(...args);
+      if (args[0] === 'otpilot-vault') await new Promise(r => setTimeout(r, 300));
+      return out;
+    };
+    const error = await CloudSync.api('/devices', { asUser: 'u1', guard: async () => {} }).then(() => null, e => e.name);
+    await new Promise(r => setTimeout(r, 100));
+    return { error, unhandled };
+  });
+  expect(result).toEqual({ error: 'TypeError', unhandled: 0 });
+});

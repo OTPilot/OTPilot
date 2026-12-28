@@ -95,6 +95,7 @@ export async function fakeServer(context, server) {
       server.command = null;
       return json({ ok: true });
     }
+    if (path.startsWith('/recovery-copy')) return recovery(server, request, url, json);
     if (path === '/accounts') {
       if (request.method() === 'GET') {
         // A command is its account's and its device's (the first that asks, unless set).
@@ -166,3 +167,41 @@ export async function watchEmptyHome(page) {
 }
 
 export const emptyHomeSeen = page => page.evaluate(() => !!window.__emptySeen);
+
+// Items stop coming after the key has been checked (which lists them once):
+// the download that follows fails, until `server.before` is cleared.
+export function failDownload(server) {
+  let listings = 0;
+  server.before = (method, path) => (path === '/vault/items' && ++listings > 1 ? 500 : undefined);
+}
+
+// /recovery-copy as the API keeps it (api/src/routes/recovery.rs):
+// `server.recovery` = { revision, copy: { copy_id, wrapped, device_name } | null,
+// downloads }.
+function recovery(server, request, url, json) {
+  const r = server.recovery ||= { revision: 0, copy: null, downloads: 0 };
+  const status = () => ({
+    exists: !!r.copy, copy_id: r.copy?.copy_id ?? null, revision: r.revision,
+    device_name: r.copy?.device_name ?? null, set_at: r.copy ? '2026-06-01T12:00:00.000Z' : null,
+  });
+  const method = request.method();
+  if (url.pathname === '/recovery-copy/download') {
+    if (!r.copy) return json({}, 404);
+    r.downloads++;
+    return json({ copy_id: r.copy.copy_id, device_name: r.copy.device_name, wrapped: r.copy.wrapped });
+  }
+  if (method === 'GET') return json(status());
+  if (method === 'DELETE') {
+    const id = url.searchParams.get('copy_id');
+    if (!id) return json({}, 400);
+    if (r.copy?.copy_id === id) r.copy = null;
+    r.revision++;
+    return json(status());
+  }
+  const { copy_id, base_revision, wrapped, device_name } = request.postDataJSON();
+  if (r.copy?.copy_id === copy_id) return json(status(), JSON.stringify(r.copy.wrapped) === JSON.stringify(wrapped) ? 200 : 409);
+  if (base_revision !== r.revision) return json(status(), 409);
+  r.copy = { copy_id, wrapped, device_name };
+  r.revision++;
+  return json(status());
+}

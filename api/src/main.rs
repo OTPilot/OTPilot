@@ -46,6 +46,8 @@ pub struct AppState {
     pub agent_limit_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
     #[cfg(all(test, feature = "db-tests"))]
     pub welcome_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
+    #[cfg(all(test, feature = "db-tests"))]
+    pub recovery_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
     /// New accounts start the Personal trial, and existing Free ones may
     /// (`PERSONAL_TRIAL`, off by default). Trials already running end and
     /// get their emails either way.
@@ -183,6 +185,8 @@ async fn main() -> anyhow::Result<()> {
         agent_limit_mailbox: None,
         #[cfg(all(test, feature = "db-tests"))]
         welcome_mailbox: None,
+        #[cfg(all(test, feature = "db-tests"))]
+        recovery_mailbox: None,
         trial_enabled,
         supabase_url,
         supabase_service_key,
@@ -209,6 +213,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(routes::notifications::router())
         .merge(routes::feedback::router())
         .merge(routes::agents::router())
+        .merge(routes::recovery::router())
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state);

@@ -1077,6 +1077,13 @@
     }
     #lock-overlay.hidden { display: none; }
 
+    .rc-section { margin-top:16px; border-top:1px solid var(--border); padding-top:12px; display:flex; flex-direction:column; gap:8px; }
+    .rc-text { font-size:11px; color:var(--ink-4); line-height:1.5; margin:0; }
+    .rc-warn { color:var(--warning); }
+    .rc-section [hidden], #kit-recovery [hidden] { display:none !important; }
+    /* A label with its own display would show despite `hidden`. */
+    .lock-remember[hidden] { display:none !important; }
+    #rc-form, #kit-recovery, #kit-recovery-form { display:flex; flex-direction:column; gap:8px; }
     #lock-setup, #lock-login, #lock-kit, #lock-recover, #lock-reset {
       width: 100%;
       background: var(--surface);
@@ -1592,6 +1599,15 @@
         <button class="lock-btn secondary" id="lock-kit-copy">Copy</button>
         <button class="lock-btn secondary" id="lock-kit-download">Download Emergency Kit</button>
       </div>
+      <div id="kit-recovery" hidden>
+        <label class="lock-remember"><input type="checkbox" id="kit-recovery-check"> Also let me recover with my master password</label>
+        <div id="kit-recovery-form" hidden>
+          <p class="rc-text" id="kit-recovery-risk"></p>
+          <input type="password" id="kit-recovery-password" class="lock-input" placeholder="Your master password" autocomplete="off">
+          <button class="lock-btn secondary" id="kit-recovery-confirm">Confirm</button>
+        </div>
+        <p class="rc-text" id="kit-recovery-msg" aria-live="polite"></p>
+      </div>
       <button class="lock-btn" id="lock-kit-next">I saved it, check my copy</button>
     </div>
     <div class="lock-step" id="lock-kit-check" style="display:none">
@@ -1989,6 +2005,22 @@
       <input type="password" id="change-pw-confirm" class="lock-input" placeholder="Confirm new password" autocomplete="new-password" style="margin-top:8px">
       <div class="lock-err" id="change-pw-err"></div>
       <button class="lock-btn" id="change-pw-submit">Update password</button>
+
+      <div class="rc-section">
+        <div class="settings-subview-title">Recover with your master password</div>
+        <p class="rc-text" id="rc-state" aria-live="polite"></p>
+        <p class="rc-text rc-warn" id="rc-notice" hidden></p>
+        <div id="rc-form" hidden>
+          <p class="rc-text" id="rc-risk"></p>
+          <input type="password" id="rc-password" class="lock-input" placeholder="Your master password" autocomplete="off">
+          <div class="lock-err" id="rc-err" aria-live="polite"></div>
+          <button class="lock-btn" id="rc-confirm">Save recovery copy</button>
+        </div>
+        <button class="lock-btn" id="rc-on" hidden>Turn on</button>
+        <button class="lock-btn secondary" id="rc-retry" hidden>Check again</button>
+        <button class="lock-btn secondary" id="rc-cancel" hidden>Cancel</button>
+        <button class="lock-btn secondary" id="rc-off" hidden>Turn off</button>
+      </div>
     </div>
 
     <!-- Sub-view: Auto-fill & sign-in (popup.js AUTO_PREFS) -->
@@ -2243,6 +2275,7 @@
     <button class="btn-sync-ghost" id="btn-copy-synckey">Copy key</button>
     <button class="btn-sync-ghost" id="btn-check-synckey" hidden>Check my saved copy</button>
     <div class="sync-err" id="newkey-startfresh" hidden></div>
+    <label class="lock-remember" id="newkey-recovery" hidden><input type="checkbox" id="newkey-recovery-check"> <span id="newkey-recovery-text"></span></label>
     <button class="btn-sync-primary" id="btn-confirm-newkey">I've saved it — Enable sync</button>
   </div>
 
@@ -2257,6 +2290,13 @@
     <div class="sync-hint">Your master password re-protects the restored key on this device.</div>
     <div class="sync-err" id="sync-restore-err"></div>
     <button class="btn-sync-primary" id="btn-restore-key">Restore accounts</button>
+    <div id="restore-copy" hidden>
+      <div class="sync-hint" id="restore-copy-text"></div>
+      <input type="password" class="sync-input" id="restore-copy-password" placeholder="That master password" autocomplete="off">
+      <input type="password" class="sync-input" id="restore-copy-local" placeholder="This browser's master password" autocomplete="current-password" hidden>
+      <div class="sync-err" id="restore-copy-err" aria-live="polite"></div>
+      <button class="btn-sync-ghost" id="btn-restore-copy">Use your master password</button>
+    </div>
     <button class="btn-sync-danger" id="btn-overwrite-server">Start fresh (replaces server data)</button>
   </div>
 
@@ -2275,6 +2315,10 @@
       <div class="sync-err" id="trial-err"></div>
     </div>
     <div class="sync-desc" id="sv-free-trial-ended" hidden></div>
+    <div id="free-recovery" hidden>
+      <div class="sync-hint" id="free-recovery-text"></div>
+      <button class="btn-sync-danger" id="btn-free-recovery-off">Turn off recovery</button>
+    </div>
     <div class="sync-err" id="sv-free-startfresh" hidden>Start fresh isn't finished: the data on the server is only partly replaced. It can be finished when your plan includes sync (after a day, once you confirm it again); signing out cancels it.</div>
     <a id="link-upgrade" href="#" target="_blank" class="btn-sync-primary" style="display:block;text-align:center;text-decoration:none;margin-top:4px">Upgrade to Personal</a>
     <button class="btn-sync-danger" id="btn-free-signout">Sign out</button>
@@ -2302,6 +2346,15 @@
       <button class="btn-sync-danger" id="btn-startfresh-confirm">Replace server data</button>
       <button class="btn-sync-ghost" id="btn-startfresh-cancel">Cancel Start fresh</button>
     </div>
+    <div class="sync-err" id="sync-unreadable" hidden></div>
+    <div id="sync-held" hidden>
+      <div class="sync-err" id="sync-held-text"></div>
+      <button class="btn-sync-ghost" id="btn-sync-held"></button>
+    </div>
+    <div id="sync-recovery" hidden>
+      <div class="sync-hint" id="sync-recovery-text"></div>
+      <button class="btn-sync-ghost" id="btn-sync-recovery">Master password recovery…</button>
+    </div>
     <button class="btn-sync-primary" id="btn-sync-now">Sync now</button>
     <button class="btn-sync-ghost" id="btn-show-recovery">Show recovery key</button>
     <a id="link-dashboard" href="#" target="_blank" class="btn-sync-ghost" style="display:block;text-align:center;text-decoration:none">Go to dashboard →</a>
@@ -2313,6 +2366,8 @@
     <div class="sync-heading">Stop syncing?</div>
     <div class="sync-desc">Your accounts will remain on this device. Your encrypted data stays on the server until you sign back in.</div>
     <div class="sync-warn">⚠ Make sure you have your recovery key saved if you want to sync on another device later.</div>
+    <label class="lock-remember" id="stop-recovery" hidden><input type="checkbox" id="stop-recovery-check"> Also delete the master password recovery copy from your account</label>
+    <div class="sync-err" id="stop-recovery-err" aria-live="polite"></div>
     <button class="btn-sync-danger" id="btn-confirm-stop-sync">Yes, stop syncing</button>
     <button class="btn-sync-ghost" id="btn-cancel-stop-sync">Cancel</button>
   </div>
@@ -2378,10 +2433,13 @@
 <script src="loginActivity.js"></script>
 <script src="vaultSync.js"></script>
 <script src="vaultLock.js"></script>
+<script src="passwordStrength.js"></script>
+<script src="recoveryCopy.js"></script>
 <script src="generator.js"></script>
 <script src="totp.js"></script>
 <script src="jsqr.js"></script>
 <script src="googleAuthMigration.js"></script>
+<script src="recoveryView.js"></script>
 <script src="popup.js"></script>
 <script src="agentsView.js"></script>
 <script src="providerSplit.js"></script>
