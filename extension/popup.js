@@ -1644,6 +1644,7 @@ async function refreshSharedItemsNow() {
   const { userPlan } = await chrome.storage.local.get('userPlan');
   _teamPlan = ['team_lite', 'team_pro'].includes(userPlan);
   if (!_teamPlan) { collections = []; sharedItems = []; _sharedKnown = true; return; }
+  const account = await CloudSync.currentAccount();
   // Collections failing to load (offline, API down) keep the ones shown;
   // items shared with me are refreshed either way.
   let list = null;
@@ -1659,7 +1660,11 @@ async function refreshSharedItemsNow() {
   } else {
     out.push(...sharedItems.filter(s => s.collection));
   }
-  sharedItems = [...out, ...await sharedWithMe(true)];
+  const loaded = [...out, ...await sharedWithMe(true)];
+  // Signed out or in to another account meanwhile: none of it is shown.
+  const now = await CloudSync.currentAccount();
+  if (now?.user !== account?.user || now?.signInId !== account?.signInId) { collections = []; sharedItems = []; return; }
+  sharedItems = loaded;
   _sharedKnown = true;
   sharingChanged();
   if (activeSharedId && !homeShared().some(a => a._id === activeSharedId)) activeSharedId = null; // no longer shared
@@ -5710,7 +5715,9 @@ document.getElementById('btn-other-take').addEventListener('click', async () => 
   syncShowView('sv-other');
 });
 
+let _confirmation = 0; // Cancel (or a newer Continue) drops the one checking the password
 document.getElementById('btn-other-cancel').addEventListener('click', () => {
+  _confirmation++;
   document.getElementById('other-password').value = '';
   document.getElementById('other-confirm').hidden = true;
   document.getElementById('other-choices').hidden = false;
@@ -5718,14 +5725,21 @@ document.getElementById('btn-other-cancel').addEventListener('click', () => {
 
 document.getElementById('btn-other-confirm').addEventListener('click', async () => {
   const field = document.getElementById('other-password');
+  const confirmation = ++_confirmation;
+  const question = _question;
   const account = await CloudSync.currentAccount();
-  if (!(await VaultKeys.verifyPassword(field.value))) {
+  const right = await VaultKeys.verifyPassword(field.value);
+  // Cancelled, or the view asks something else now.
+  if (confirmation !== _confirmation || question !== _question) return;
+  if (!right) {
     document.getElementById('other-err').textContent = 'Incorrect master password.';
     return;
   }
   field.value = '';
   // Confirmed for the account shown, not one signed in since.
-  if (account?.user === _question.user) _takeOver = account;
+  const now = await CloudSync.currentAccount();
+  if (confirmation !== _confirmation) return;
+  if (account?.user === question.user && now?.signInId === account.signInId && now?.user === account.user) _takeOver = account;
   await renderSyncPanel();
 });
 
@@ -7000,7 +7014,7 @@ async function renderSharedCodes() {
     // Passive display fetch — no reason → not audited.
     const fetchCode = async (reason) => {
       try {
-        const code = await Sharing.requestTotp(team.id, c.id, c.k1, reason, c.collection_id);
+        const code = await Sharing.requestTotp(team.id, c.id, c.k1, reason, c.collection_id, c.account);
         row.dataset.code = code || '';
         paint(row);
         return code;

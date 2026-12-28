@@ -317,6 +317,33 @@ const CloudSync = (() => {
     return { [OWNER]: ownerOf(cloudSession), [CHECKED]: null };
   }
 
+  // ── Shared keys (collections, shares) ─────────────────────────────────────
+  // What's shared belongs to an account, not to the device: the session's keys
+  // say whose they are, are written only while that account is signed in (under
+  // the vault lock, which signing out's cleanup takes too: supabase.js), and
+  // are read only by it.
+  const KEYS_OF = 'sharedKeysOf';
+  const KEY_MAPS = ['collectionKeys', 'shareKeys'];
+
+  function cacheSharedKeys(account, name, add) {
+    return navigator.locks.request('otpilot-vault', async () => {
+      if (!(await VaultKeys.getKey())) throw new Error('vault is locked');
+      await assertAccount(account);
+      const user = account?.user ?? null;
+      const d = await chrome.storage.session.get([name, KEYS_OF]);
+      const theirs = (d[KEYS_OF] ?? null) !== user;
+      if (theirs) await chrome.storage.session.remove([...KEY_MAPS, 'sharedKeysReady']);
+      await chrome.storage.session.set({ [name]: { ...(theirs ? {} : d[name]), ...add }, [KEYS_OF]: user });
+    });
+  }
+
+  async function sharedKeyMaps() {
+    const d = await chrome.storage.session.get([...KEY_MAPS, KEYS_OF]);
+    const { cloudSession } = await chrome.storage.local.get('cloudSession');
+    const mine = (d[KEYS_OF] ?? null) === (cloudSession?.user?.id ?? null);
+    return { collectionKeys: (mine && d.collectionKeys) || {}, shareKeys: (mine && d.shareKeys) || {} };
+  }
+
   // ── Encoding helpers ───────────────────────────────────────────────────────
 
   const enc = buf => btoa(String.fromCharCode(...new Uint8Array(buf instanceof ArrayBuffer ? buf : buf.buffer)));
@@ -553,7 +580,8 @@ const CloudSync = (() => {
     if (account && !isAccount((await chrome.storage.local.get('cloudSession')).cloudSession, account)) return;
     if (teamKey && typeof TeamKeys !== 'undefined') {
       try {
-        const changed = await TeamKeys.adoptPrivJwk(teamKey);
+        // Asked again under the lock it's written with.
+        const changed = await TeamKeys.adoptPrivJwk(teamKey, account && (() => assertAccount(account)));
         if (changed) await syncUser();
       } catch { /* ignore */ }
     }
@@ -656,7 +684,7 @@ const CloudSync = (() => {
 
   // Starts the 30-day Personal trial, then refreshes plan + trial.
   async function startTrial() {
-    const res = await apiFetch('/billing/trial', { method: 'POST' });
+    const res = await apiFetch('/billing/trial', { method: 'POST', asUser: (await currentAccount()) ?? undefined });
     if (!res.ok) throw new Error(res.status === 400 ? 'This account already had its trial' : `trial ${res.status}`);
     return syncUser();
   }
@@ -676,10 +704,11 @@ const CloudSync = (() => {
 
   // The item of the per-item vault with the highest revision (deletions don't
   // count), or null.
-  async function newestServerItem() {
+  async function newestServerItem(account) {
+    account ??= (await currentAccount()) ?? undefined;
     let newest = null;
     for (let since = 0;;) {
-      const res = await apiFetch(`/vault/items?since=${since}`);
+      const res = await apiFetch(`/vault/items?since=${since}`, { asUser: account });
       if (!res.ok) throw new Error(`vault list ${res.status}`);
       const body = await res.json();
       for (const item of body.items || []) {
@@ -694,10 +723,11 @@ const CloudSync = (() => {
   // never have written one, an item of the per-item vault. Throws when the
   // server doesn't say (500, 429…): that is never "no data".
   async function serverHasData() {
-    const res = await apiFetch('/accounts');
+    const account = (await currentAccount()) ?? undefined;
+    const res = await apiFetch('/accounts', { asUser: account });
     if (!res.ok) throw new Error(`accounts ${res.status}`);
     if ((await res.json()) !== null) return true;
-    return !!(await newestServerItem());
+    return !!(await newestServerItem(account));
   }
 
   // What `keyB64` opens of everything the account holds: the v1 blob and every
@@ -746,12 +776,13 @@ const CloudSync = (() => {
   async function pull(keyB64 = null) {
     keyB64 = keyB64 || await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
+    const account = (await currentAccount()) ?? undefined;
     const res  = await apiFetch('/accounts');
     if (!res.ok) throw new Error(`pull ${res.status}`);
     const body = await res.json();
     if (!body) return null;
     const out = await decrypt(body.encrypted_blob, keyB64);
-    await adoptTeamKey(out.teamKey);
+    await adoptTeamKey(out.teamKey, account);
     return out;
   }
 
@@ -944,12 +975,12 @@ const CloudSync = (() => {
 
   async function leaveDevice() {
     const device_id = await getDeviceId();
-    const res = await apiFetch(`/devices/${encodeURIComponent(device_id)}/leave`, { method: 'POST' });
+    const res = await apiFetch(`/devices/${encodeURIComponent(device_id)}/leave`, { method: 'POST', asUser: (await currentAccount()) ?? undefined });
     if (!res.ok) throw new Error(`leaveDevice ${res.status}`);
   }
 
   return {
-    currentAccount, assertAccount, standing, settledStanding, mayAct, agentsMayAct, notYours, verifyOwner, claimForWrite, claimVault, ownerQuestion,
+    cacheSharedKeys, sharedKeyMaps, currentAccount, assertAccount, standing, settledStanding, mayAct, agentsMayAct, notYours, verifyOwner, claimForWrite, claimVault, ownerQuestion,
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled, startFreshPending, updateStartFresh, chooseStartFresh, newStartFreshIntent, dropStartFreshIntent, commitStartFresh, sessionChanged, pendingCommand, convertLegacyKey,
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,

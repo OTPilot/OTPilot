@@ -249,7 +249,7 @@ test("a sign-in in the frame with a shared login saved for the frame's host gets
     Vault.getField(item, 'username').value = 'team@apple.test';
     Vault.getField(item, 'password').value = 'team-pass';
     await chrome.storage.local.set({ [`cr:${cid}:${item.id}`]: await VaultCrypto.encryptItem(item, ck) });
-    await chrome.storage.session.set({ collectionKeys: { [cid]: ck }, sharedKeysReady: true });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck }, sharedKeysReady: 'user-me' });
     await chrome.storage.local.set({ cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
   }, ID);
   const site = await context.newPage();

@@ -249,6 +249,7 @@ function loadSharedKeys() {
   _sharedKeysLoad = (async () => {
     const { userPlan } = await chrome.storage.local.get('userPlan');
     if (!['team_lite', 'team_pro'].includes(userPlan) || (await VaultLock.state()) !== 'unlocked') return;
+    const account = await CloudSync.currentAccount();
     let ok = true;
     try {
       const list = await VaultCollections.list();
@@ -258,20 +259,26 @@ function loadSharedKeys() {
     const shares = await VaultShares.refresh().catch(() => null);
     if (!shares || shares.offline) ok = false;
     // Both loaded from the server, for this unlocked session: not again until
-    // the keys go. A part that failed — or only came from the offline cache,
-    // which opens no key — is retried after the minute.
-    if (ok && (await VaultLock.state()) === 'unlocked') await chrome.storage.session.set({ [SHARED_KEYS_READY]: true });
+    // the keys go (or another account signs in). A part that failed — or only
+    // came from the offline cache, which opens no key — is retried after the
+    // minute.
+    if (ok && account && (await VaultLock.state()) === 'unlocked') {
+      await navigator.locks.request('otpilot-vault', async () => {
+        await CloudSync.assertAccount(account);
+        await chrome.storage.session.set({ [SHARED_KEYS_READY]: account.user });
+      });
+    }
   })().catch(() => {}).finally(() => { _sharedKeysLoad = null; });
   return _sharedKeysLoad;
 }
-// This session's keys, loaded first unless they were this session (≤ 5 s).
+// The signed-in account's keys of this session, loaded first unless they were
+// (≤ 5 s).
 async function sharedKeys() {
-  const get = () => chrome.storage.session.get(['collectionKeys', 'shareKeys', SHARED_KEYS_READY]);
-  let { collectionKeys = {}, shareKeys = {}, [SHARED_KEYS_READY]: ready } = await get();
-  if (!ready) {
+  const { [SHARED_KEYS_READY]: ready } = await chrome.storage.session.get(SHARED_KEYS_READY);
+  if (ready !== (await CloudSync.currentAccount())?.user) {
     await Promise.race([loadSharedKeys(), new Promise(res => setTimeout(res, 5000))]);
-    ({ collectionKeys = {}, shareKeys = {} } = await get());
   }
+  const { collectionKeys, shareKeys } = await CloudSync.sharedKeyMaps();
   return { keys: collectionKeys, shareKeys };
 }
 

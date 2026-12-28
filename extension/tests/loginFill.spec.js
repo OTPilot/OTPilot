@@ -200,7 +200,7 @@ test('logins in a team collection unlocked this session are offered and filled t
     Vault.getField(item, 'username').value = 'ops@team.test';
     Vault.getField(item, 'password').value = 'team-pass';
     await chrome.storage.local.set({ [`cr:${cid}:${item.id}`]: await VaultCrypto.encryptItem(item, ck) });
-    await chrome.storage.session.set({ collectionKeys: { [cid]: ck } });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck } });
     await chrome.storage.local.set({ cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } }); // shared items are an account's
   });
   const site = await context.newPage();
@@ -562,7 +562,7 @@ test('shared logins are offered before the popup opened this session: the backgr
   await worker.evaluate(({ cid, ck }) => {
     _sharedKeysAt = 0;
     // What the server would give: the collection's key (wrapped to me), opened.
-    VaultCollections.list = async () => { await chrome.storage.session.set({ collectionKeys: { [cid]: ck } }); return []; };
+    VaultCollections.list = async () => { await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck } }); return []; };
     VaultShares.refresh = async () => [];
   }, { cid, ck });
   const site = await context.newPage();
@@ -591,11 +591,11 @@ test('loading the shared keys retries the part that failed, even with the other 
   await worker.evaluate(({ cid, ck, sid, sk }) => {
     _sharedKeysAt = 0;
     let shareCalls = 0;
-    VaultCollections.list = async () => { await chrome.storage.session.set({ collectionKeys: { [cid]: ck } }); return []; };
+    VaultCollections.list = async () => { await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck } }); return []; };
     VaultShares.refresh = async () => {
       // Offline first: the cached list, no key opened.
       if (++shareCalls === 1) return Object.assign([], { offline: true });
-      await chrome.storage.session.set({ shareKeys: { [sid]: sk } });
+      await chrome.storage.session.set({ sharedKeysOf: 'user-me', shareKeys: { [sid]: sk } });
       return [];
     };
   }, ids);

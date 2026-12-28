@@ -93,12 +93,13 @@ const TeamKeys = (() => {
   // For cloudSync: adopt the keypair restored from the synced vault, so every
   // device of this user shares one keypair. Validates the JWK before storing.
   // Returns true if the stored key actually changed.
-  async function adoptPrivJwk(jwk) {
+  async function adoptPrivJwk(jwk, guard) {
     if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' || !jwk.d) return false;
     try {
       await crypto.subtle.importKey('jwk', jwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveKey']);
     } catch { return false; }
     return withVault(async key => {
+      await guard?.();
       const current = await read(key);
       if (current && current.d === jwk.d) return false; // already the same key
       await store(jwk, key);

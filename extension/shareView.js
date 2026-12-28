@@ -70,13 +70,15 @@ async function loadItemSharing(itemId) {
   const key = await VaultKeys.getKey();
   const item = key && await VaultStore.get(itemId, key).catch(() => null);
   if (!item) return { item: null };
+  // What the page shows, and what's done from it, is this sign-in's.
+  const account = (await CloudSync.currentAccount()) ?? undefined;
   let myId = null;
   try { myId = (await SupabaseAuth.getSession())?.user?.id ?? null; } catch { /* ignore */ }
-  const team = await Sharing.getMyTeam();
+  const team = await Sharing.getMyTeam(account);
   if (!team?.id) return { item, team: null };
   // Not me (by id, or by my public key when the session isn't loaded yet).
   const myKey = await TeamKeys.getPublicKeyB64().catch(() => null);
-  const all = await Sharing.getMembers(team.id);
+  const all = await Sharing.getMembers(team.id, account);
   const members = all.filter(m => m.user_id !== myId && !(myKey && m.public_key === myKey));
   // The owner's invitations still waiting: shown (greyed out) with why they
   // can't be picked yet.
@@ -84,7 +86,7 @@ async function loadItemSharing(itemId) {
   const mine = (await VaultShares.mine()).filter(s => s.item_id === itemId);
   let codes = [], codesFailed = false;
   if (item.totp?.secret) {
-    try { codes = codesOfItem(await Sharing.getMyCodes(team.id), item); } catch { codesFailed = true; }
+    try { codes = codesOfItem(await Sharing.getMyCodes(team.id, account), item); } catch { codesFailed = true; }
     // An older API says how many have a code, not who: nothing can be
     // replaced safely then (it would drop them).
     if (codes.some(c => !Array.isArray(c.recipient_ids))) codesFailed = true;
@@ -107,7 +109,7 @@ async function loadItemSharing(itemId) {
   const [newest, ...older] = codes;
   const within = (c, n) => c.recipient_ids.every(u => n.recipient_ids.includes(u)) && (c.collection_ids || []).every(x => (n.collection_ids || []).includes(x));
   const staleCodes = codesFailed || !newest ? [] : older.filter(c => within(c, newest));
-  return { item, team, members, invites, allMembers: all, myId, rows, codes, codesFailed, staleCodes };
+  return { item, team, account, members, invites, allMembers: all, myId, rows, codes, codesFailed, staleCodes };
 }
 
 // How a row reads: { av, title, sub, what } (sub: what they have, and their access).
@@ -190,14 +192,15 @@ async function stopSharing(ctx, r) {
   if (r.kind === 'code') {
     // Every code they're in; a code they're the last one of goes altogether.
     let failed = 0;
+    const account = ctx.account ?? await CloudSync.currentAccount();
     for (const c of r.codes) {
       const others = c.recipient_ids.filter(u => u !== r.userId).length + (c.collection_ids || []).filter(x => x !== r.collectionId).length;
-      const ok = await (!others ? Sharing.revokeCode(ctx.team.id, c.id)
-        : r.collectionId ? Sharing.revokeCollection(ctx.team.id, c.id, r.collectionId)
-          : Sharing.revokeAccess(ctx.team.id, c.id, r.userId)).catch(() => false);
+      const ok = await (!others ? Sharing.revokeCode(ctx.team.id, c.id, account)
+        : r.collectionId ? Sharing.revokeCollection(ctx.team.id, c.id, r.collectionId, account)
+          : Sharing.revokeAccess(ctx.team.id, c.id, r.userId, account)).catch(() => false);
       if (!ok) failed++;
     }
-    mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
+    mySharedCodes = await Sharing.getMyCodes(ctx.team.id, account).catch(() => mySharedCodes);
     refreshSharedBadges();
     sharingChanged();
     if (failed) throw new Error('Could not stop sharing. Check your connection.');
@@ -484,13 +487,14 @@ async function riskyShareOk(item, keys) {
 // the old ones as they were).
 async function shareLiveCodes(ctx, users, colls = []) {
   const item = ctx.item;
-  if ((await CloudSync.standing()) === 'other') throw await CloudSync.notYours();
+  const account = ctx.account ?? await CloudSync.currentAccount();
+  await CloudSync.claimForWrite(await VaultKeys.getKey(), account);
   if (!item.totp?.secret) throw new Error('This item has no 2FA secret to share');
   if (ctx.codesFailed) throw new Error('Couldn\'t check who gets its codes now. Try again.');
   // Who gets them must still be who this page showed: one removed on
   // another device meanwhile would get them back.
   const sig = cs => JSON.stringify(cs.map(c => [c.id, Array.isArray(c.recipient_ids) ? [...c.recipient_ids].sort() : null, [...(c.collection_ids || [])].sort()]).sort());
-  const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id), item);
+  const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id, account), item);
   if (sig(now) !== sig(ctx.codes)) throw new Error('Who gets its live codes changed meanwhile. Close this and try again.');
   const had = new Set(ctx.codes.flatMap(c => c.recipient_ids));
   // Never drop someone silently: everyone who has them must be shareable again.
@@ -502,11 +506,11 @@ async function shareLiveCodes(ctx, users, colls = []) {
   const keepColls = collections.filter(c => hadColls.has(c.id) && c.key);
   if (keepColls.length < hadColls.size) throw new Error('A collection that gets its codes now isn\'t open on this device. Stop sharing with it first, or try again.');
   const collRecipients = [...keepColls, ...colls.filter(c => !hadColls.has(c.id))].map(c => ({ id: c.id, key: c.key }));
-  const ok = await Sharing.shareCode(ctx.team.id, item.title || '', Vault.getValue(item, 'username') || '', item.totp.secret, recipients, collRecipients);
+  const ok = await Sharing.shareCode(ctx.team.id, item.title || '', Vault.getValue(item, 'username') || '', item.totp.secret, recipients, collRecipients, account);
   if (!ok) throw new Error('Share failed. Check your connection.');
   let failed = 0;
-  for (const c of ctx.codes) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
-  mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
+  for (const c of ctx.codes) if (!(await Sharing.revokeCode(ctx.team.id, c.id, account).catch(() => false))) failed++;
+  mySharedCodes = await Sharing.getMyCodes(ctx.team.id, account).catch(() => mySharedCodes);
   refreshSharedBadges();
   sharingChanged();
   if (failed) {
@@ -522,7 +526,8 @@ async function finishCodeReplacement(ctx) {
   // As the server has them now: the replacement must still be there, still
   // with everyone the old copies have (revoked elsewhere meanwhile, the old
   // copy is the only one left and stays).
-  const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id), ctx.item);
+  const account = ctx.account ?? await CloudSync.currentAccount();
+  const now = codesOfItem(await Sharing.getMyCodes(ctx.team.id, account), ctx.item);
   const [newest] = now;
   const stale = ctx.staleCodes.map(c => now.find(x => x.id === c.id)).filter(Boolean);
   if (!newest || !Array.isArray(newest.recipient_ids) || stale.some(c => c === newest || !Array.isArray(c.recipient_ids) || !c.recipient_ids.every(u => newest.recipient_ids.includes(u))
@@ -530,8 +535,8 @@ async function finishCodeReplacement(ctx) {
     throw new Error('Its live codes changed meanwhile. Close this page and open it again.');
   }
   let failed = 0;
-  for (const c of stale) if (!(await Sharing.revokeCode(ctx.team.id, c.id).catch(() => false))) failed++;
-  mySharedCodes = await Sharing.getMyCodes(ctx.team.id).catch(() => mySharedCodes);
+  for (const c of stale) if (!(await Sharing.revokeCode(ctx.team.id, c.id, account).catch(() => false))) failed++;
+  mySharedCodes = await Sharing.getMyCodes(ctx.team.id, account).catch(() => mySharedCodes);
   refreshSharedBadges();
   sharingChanged();
   if (failed) throw new Error('Could not remove it. Check your connection.');

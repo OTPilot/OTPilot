@@ -937,3 +937,182 @@ test("signed out, the address offered is the vault's, not the last one that sign
   await page.click('#nav-sync');
   await expect(page.locator('#signin-email')).toHaveValue('ana@acme.io');
 });
+
+// ── Live codes ──
+
+// Every write to the team's live codes, with the token it was sent with.
+async function teamCodes(context) {
+  const writes = [];
+  await context.route('http://localhost:9999/teams/**', route => {
+    const request = route.request();
+    if (request.method() !== 'GET') writes.push(`${request.method()} ${request.headers().authorization?.slice(7)}`);
+    return route.fulfill({ contentType: 'application/json', body: request.method() === 'GET' ? '[]' : '{}' });
+  });
+  return writes;
+}
+
+const shareCode = page => page.evaluate(async () => {
+  const me = { user_id: 'u9', public_key: await TeamKeys.getPublicKeyB64() };
+  return Sharing.shareCode('t1', 'Alpha', '', 'JBSWY3DPEHPK3PXP', [me]).then(() => 'sent', e => e.message);
+});
+
+for (const [name, arrange, said] of [
+  ['unreadable', page => page.evaluate(() => chrome.storage.local.set({ ownerCheck: { u2: 'unreadable' }, ownerCheckAt: { u2: Date.now() } })), /couldn't check/],
+  ['not checked for a server error', (page, B) => { B.fail = { '/vault/items': 500, '/accounts': 500 }; }, /500|couldn't check/],
+]) {
+  test(`live codes of a vault ${name} are not sent`, async ({ context, extensionId }) => {
+    const { page, B } = await ana(context, extensionId);
+    const writes_ = await teamCodes(context);
+    await page.evaluate(() => TeamKeys.getPrivateKey());
+    await signIn(page, null);
+    await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
+    await arrange(page, B);
+    await signIn(page, sB());
+    expect(await shareCode(page)).toMatch(said);
+    const again = await page.evaluate(() => shareLiveCodes({ item: { totp: { secret: 'JBSWY3DPEHPK3PXP' } }, team: { id: 't1' }, codes: [], members: [] }, []).then(() => 'sent', e => e.message));
+    expect(again).toMatch(said);
+    expect(writes_).toEqual([]);
+  });
+}
+
+test("live codes with sync off record the vault's owner first", async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const writes_ = await teamCodes(context);
+  await page.evaluate(() => chrome.storage.local.remove(['vaultOwner', 'syncEnabled']));
+  expect(await shareCode(page)).toBe('sent');
+  expect(await get(page, 'vaultOwner')).toEqual(owner(ANA));
+  expect(writes_).toEqual(['POST atA']);
+});
+
+// Holds `TeamKeys[name]` (the slow part of a preparation) until released.
+const holdKeys = (page, name) => page.evaluate(n => {
+  const real = TeamKeys[n];
+  window.__asked = false;
+  const released = new Promise(r => { window.__release = r; });
+  TeamKeys[n] = async (...args) => { window.__asked = true; await released; return real(...args); };
+}, name);
+const asked_ = page => expect.poll(() => page.evaluate(() => window.__asked)).toBe(true);
+
+test('another account signing in while live codes are being prepared gets nothing', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const writes_ = await teamCodes(context);
+  await page.evaluate(() => TeamKeys.getPrivateKey());
+  await holdKeys(page, 'wrapUserShare');
+  const sent = shareCode(page);
+  await asked_(page);
+  await signIn(page, sB());
+  await page.evaluate(() => window.__release());
+  expect(await sent).toMatch(/account changed/);
+  expect(writes_).toEqual([]);
+});
+
+// ── Shared keys ──
+
+const sessionKeys = page => page.evaluate(() => chrome.storage.session.get(['collectionKeys', 'shareKeys']));
+// Signed out (as an expired session is: cleanup included), then Bruno in.
+const leaveAndEnter = async page => {
+  await page.evaluate(() => SupabaseAuth.clearExpiredSession());
+  await signIn(page, sB());
+};
+
+// A collection of Ana's with one login in it, its key wrapped to this
+// browser's team key: the listing, and what's cached of it.
+async function collection(context, page) {
+  const made = await page.evaluate(async () => {
+    const id = crypto.randomUUID(), raw = VaultCrypto.generateKey(), key = VaultCrypto.b64e(raw);
+    const item = { ...Vault.newItem('login'), title: 'Team login', urls: ['acme.io'] };
+    Vault.getField(item, 'password').value = 'hunter2';
+    return {
+      id, key, item: item.id, record: await VaultCrypto.encryptItem(item, key),
+      row: { id, team_id: 't1', role: 'manage', members: 1, encrypted_name: await VaultCrypto.encryptName('Infra', key, id), wrapped_key: await TeamKeys.wrapUserShare(raw, await TeamKeys.getPublicKeyB64()) },
+    };
+  });
+  await context.route('http://localhost:9999/collections', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ collections: [made.row] }) }));
+  return made;
+}
+
+test('a collection key still being opened when the account changes is not kept', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  await collection(context, page);
+  await holdKeys(page, 'unwrapUserShare');
+  const listed = page.evaluate(() => VaultCollections.list().then(l => l.map(c => c.key), e => e.message));
+  await asked_(page);
+  await leaveAndEnter(page);
+  await page.evaluate(() => window.__release());
+  expect(await listed).toMatch(/account changed/);
+  expect((await sessionKeys(page)).collectionKeys).toBeUndefined();
+});
+
+test("a collection's create answered after the account changed leaves no key", async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  let posted = false;
+  await context.route('http://localhost:9999/teams/t1/collections', async route => {
+    posted = true;
+    await leaveAndEnter(page);
+    return route.fulfill({ contentType: 'application/json', body: '{}' });
+  });
+  const result = await page.evaluate(() => VaultCollections.create('t1', 'Infra').then(() => 'created', e => e.message));
+  expect(posted).toBe(true);
+  expect(result).toMatch(/account changed/);
+  expect((await sessionKeys(page)).collectionKeys).toBeUndefined();
+});
+
+test('a share key still being opened when the account changes is not kept', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const row = await page.evaluate(async () => {
+    const id = crypto.randomUUID(), raw = VaultCrypto.generateKey();
+    const record = await VaultCrypto.encryptItem({ ...Vault.newItem('login'), id, title: 'Shared with Ana' }, VaultCrypto.b64e(raw));
+    return { id, record, role: 'view', whole: true, revision: 1, owner: { email: 'owner@acme.io' }, via: [{ user_id: 'u1', wrapped_key: await TeamKeys.wrapUserShare(raw, await TeamKeys.getPublicKeyB64()) }] };
+  });
+  await context.route('http://localhost:9999/shares/with-me', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ shares: [row] }) }));
+  await holdKeys(page, 'unwrapUserShare');
+  const refreshed = page.evaluate(() => VaultShares.refresh().then(() => 'ok', e => e.message));
+  await asked_(page);
+  await leaveAndEnter(page);
+  await page.evaluate(() => window.__release());
+  expect(await refreshed).toMatch(/account changed/);
+  expect((await sessionKeys(page)).shareKeys).toBeUndefined();
+  expect(await get(page, `sr:${row.id}`)).toBeUndefined();
+});
+
+test("keys left by another account open nothing: not for autofill, not for agents", async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const made = await collection(context, page);
+  await context.route('http://localhost:9999/collections/**', route => route.fulfill({ contentType: 'application/json', body: '{"items":[],"revision":0,"more":false}' }));
+  await page.evaluate(async c => {
+    await chrome.storage.local.set({ [`cr:${c.id}:${c.item}`]: c.record, userPlan: 'team_lite' });
+    await VaultCollections.list();
+  }, made);
+  const sw = await worker(context);
+  const logins = () => sw.evaluate(async () => (await sharedLogins()).map(i => i.title));
+  const forAgents = () => page.evaluate(async () => (await Agents.vaultItems(await VaultKeys.getKey())).map(i => i.title));
+  expect(await logins()).toEqual(['Team login']);
+  expect(await forAgents()).toContain('Team login');
+  // Straight from one account to the other: no sign-out, so nothing cleaned up.
+  await context.route('http://localhost:9999/collections', route => route.fulfill({ status: 500, body: '{}' }));
+  await signIn(page, sB());
+  expect((await sessionKeys(page)).collectionKeys).toBeTruthy();
+  expect(await logins()).toEqual([]);
+  expect(await forAgents()).not.toContain('Team login');
+});
+
+test('Cancel while the takeover password is being checked takes nothing over', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  await signIn(page, sB());
+  await page.reload();
+  await page.click('#btn-other-take');
+  await page.evaluate(() => {
+    const real = VaultKeys.verifyPassword;
+    const released = new Promise(r => { window.__release = r; });
+    VaultKeys.verifyPassword = async p => { window.__asked = true; await released; const ok = await real(p); window.__checked = true; return ok; };
+  });
+  await page.fill('#other-password', TEST_PASSWORD);
+  await page.click('#btn-other-confirm');
+  await asked_(page);
+  await page.click('#btn-other-cancel');
+  await page.evaluate(() => window.__release());
+  await expect.poll(() => page.evaluate(() => window.__checked)).toBe(true);
+  expect(await page.evaluate(() => takeOverFor())).toBeNull();
+  await expect(page.locator('#btn-other-take')).toBeVisible();
+  await expect(page.locator('#sv-newkey')).toBeHidden();
+});

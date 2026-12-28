@@ -248,11 +248,15 @@ const SupabaseAuth = (() => {
 
   // Shared teardown of team/shared-item data: called by both explicit sign-out
   // and session expiry, without a remote logout request on the expiry path.
+  // Under the vault lock, which every write of these takes after checking the
+  // session (cloudSync.js): one under way lands before this, or not at all.
   async function cleanupSharedData() {
     try {
-      const all = await chrome.storage.local.get(null);
-      await chrome.storage.local.remove(Object.keys(all).filter(k => k.startsWith('sr:') || k === 'sharesWithMe' || k === 'sharesPublished'));
-      await chrome.storage.session.remove(['shareKeys', 'collectionKeys']);
+      await navigator.locks.request('otpilot-vault', async () => {
+        const all = await chrome.storage.local.get(null);
+        await chrome.storage.local.remove(Object.keys(all).filter(k => k.startsWith('sr:') || k === 'sharesWithMe' || k === 'sharesPublished'));
+        await chrome.storage.session.remove(['shareKeys', 'collectionKeys', 'sharedKeysOf', 'sharedKeysReady']);
+      });
     } catch { /* storage unavailable */ }
   }
 

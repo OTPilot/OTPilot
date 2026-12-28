@@ -740,7 +740,8 @@ function openCollCodesSheet(c, r) {
     confirm: 'Remove from collection',
     onConfirm: async () => {
       const last = !r.code.recipient_ids.length && (r.code.collection_ids || []).every(x => x === c.id);
-      const ok = await (last ? Sharing.revokeCode(_teamData.team.id, r.code.id) : Sharing.revokeCollection(_teamData.team.id, r.code.id, c.id)).catch(() => false);
+      const account = await CloudSync.currentAccount();
+      const ok = await (last ? Sharing.revokeCode(_teamData.team.id, r.code.id, account) : Sharing.revokeCollection(_teamData.team.id, r.code.id, c.id, account)).catch(() => false);
       if (!ok) throw new Error('Could not remove it — check your connection');
       mySharedCodes = await Sharing.getMyCodes(_teamData.team.id).catch(() => mySharedCodes);
       refreshSharedBadges();
