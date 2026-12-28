@@ -17,8 +17,9 @@
 //                          prior: [copyId], why: 'unchecked' | 'inconsistent' }
 //                        `user` null: asked before sync was on; it does nothing
 //                        until the click that turns sync on binds it.
-//   recoveryCopyOff      { opId, user, copyIds }: turning off. Bound to the
-//                        account and the copies only, and it wins over the rest.
+//   recoveryCopyOff      { [user]: { opId, copyIds } }: turning off, one per
+//                        account. Bound to the account and the copies only,
+//                        and it wins over the rest.
 //   recoveryCopyOwned    { user, copyId, blobHash, keyHash,
 //                          check: 'verified' | 'unchecked' | 'inconsistent',
 //                          prior: [copyId] }: what this browser saved.
@@ -84,6 +85,13 @@ const RecoveryCopy = (() => {
   }
 
   const write = values => locked(() => local.set(values));
+  const offOf = async user => (await read(OFF))?.[user] ?? null;
+  // Sets or removes one account's pending removal. Under the cancellation lock.
+  async function setOff(user, op) {
+    const all = { ...(await read(OFF)) };
+    if (op) all[user] = op; else delete all[user];
+    return { [OFF]: Object.keys(all).length ? all : null };
+  }
 
   // Changes the operation `opId`; false when another one took its place.
   const amend = (opId, patch) => locked(async () => {
@@ -114,10 +122,10 @@ const RecoveryCopy = (() => {
     const checked = await checkPassword(password);
     if (!checked.ok) return checked;
     let revision = shown?.revision ?? 0;
-    if (await read(OFF)) {
+    if (s && await offOf(s.user)) {
       // Turning off goes first, and moves the revision on.
       await run().catch(() => {});
-      if (await read(OFF)) return { ok: false, reason: 'It’s still being turned off. Try again in a moment.' };
+      if (await offOf(s.user)) return { ok: false, reason: 'It’s still being turned off. Try again in a moment.' };
       const now = await serverStatus().catch(() => null);
       if (now && !now.exists) revision = now.revision;
     }
@@ -168,9 +176,11 @@ const RecoveryCopy = (() => {
     await locked(async () => {
       const pending = await read(PENDING);
       const sent = pending?.sent ? [pending.copyId, ...pending.prior] : [];
+      const off = sent.length && s?.user === pending.user ? await offOf(s.user) : null;
       await local.set({
         [PENDING]: null, [NOTICE]: null, [ATTEMPT]: null,
-        ...(sent.length && s?.user === pending.user ? { [OFF]: { opId: crypto.randomUUID(), user: s.user, copyIds: sent } } : {}),
+        ...(sent.length && s?.user === pending.user
+          ? await setOff(s.user, { opId: crypto.randomUUID(), copyIds: [...new Set([...(off?.copyIds ?? []), ...sent])] }) : {}),
       });
     });
     await run().catch(() => {});
@@ -184,26 +194,46 @@ const RecoveryCopy = (() => {
     const s = await session();
     if (!s) throw new Error('Not signed in');
     await locked(async () => {
-      const [pending, owned, off] = [await read(PENDING), await read(OWNED), await read(OFF)];
-      const ids = [copyId, ...(off?.user === s.user ? off.copyIds : []),
+      const [pending, owned, off] = [await read(PENDING), await read(OWNED), await offOf(s.user)];
+      const ids = [copyId, ...(off?.copyIds ?? []),
         ...(pending?.sent ? [pending.copyId, ...pending.prior] : []), ...(owned?.user === s.user ? owned.prior : [])];
-      await local.set({ [OFF]: { opId: crypto.randomUUID(), user: s.user, copyIds: [...new Set(ids.filter(Boolean))] }, [PENDING]: null, [NOTICE]: null, [ATTEMPT]: null });
+      await local.set({ ...(await setOff(s.user, { opId: crypto.randomUUID(), copyIds: [...new Set(ids.filter(Boolean))] })), [PENDING]: null, [NOTICE]: null, [ATTEMPT]: null });
     });
     return run();
+  }
+
+  // The user chose to keep the copy after all: the removal waiting for this
+  // account is withdrawn (after one being sent). Returns what the server says
+  // then: 'present', 'gone' (a removal had arrived, or it was deleted) or
+  // 'unknown'; null when nothing was waiting.
+  async function keep() {
+    const s = await session();
+    if (!s) return null;
+    const withdrawn = await one(() => locked(async () => {
+      if (!(await offOf(s.user))) return false;
+      await local.set({ ...(await setOff(s.user, null)), [NOTICE]: null });
+      return true;
+    }));
+    if (!withdrawn) return null;
+    const status = await serverStatus().catch(() => null);
+    return !status ? 'unknown' : status.exists ? 'present' : 'gone';
   }
 
   // Writes a new wrapper (master password set or changed) together with what it
   // means for the copy, in one storage write. Called by vaultKeys.js, holding
   // the vault lock.
-  function commitWrapper(writes, password) {
+  function commitWrapper(writes, password, key) {
     const wrapped = writes.vaultKeyWrapped;
     // Checked before the lock (it may load zxcvbn), and only when there is a
     // copy or an intent to decide about.
     const check = async () => (await read(PENDING) || await read(OWNED)) && typeof PasswordStrength !== 'undefined' &&
       (await PasswordStrength.check(password, (await session())?.email)).ok;
     return check().then(strong => locked(async () => {
-      const [pending, owned, off, s] = [await read(PENDING), await read(OWNED), await read(OFF), await session()];
+      const [pending, owned, s] = [await read(PENDING), await read(OWNED), await session()];
       if (!pending && !owned) return local.set(writes);
+      const off = s ? await offOf(s.user) : null;
+      // A copy of another key (a restore since) isn't brought up to date.
+      const sameKey = !!owned && !!key && await hashKey(key) === owned.keyHash;
       const blobHash = await hashBlob(wrapped);
       const maybe = pending?.sent ? [...pending.prior, pending.copyId] : pending?.prior ?? [];
       const more = {};
@@ -214,7 +244,10 @@ const RecoveryCopy = (() => {
         more[NOTICE] = owned ? 'weak-previous' : 'weak';
       } else if (pending?.op === 'activate') {
         more[PENDING] = { ...pending, opId: crypto.randomUUID(), blobHash, copyId: crypto.randomUUID(), sent: false, prior: maybe };
-      } else if (owned && s?.user === owned.user && off?.user !== s.user) {
+      } else if (owned && s?.user === owned.user && !off && !sameKey) {
+        more[PENDING] = null;
+        more[NOTICE] = 'key-changed';
+      } else if (owned && s?.user === owned.user && !off) {
         more[PENDING] = {
           opId: crypto.randomUUID(), op: 'update', user: s.user, signInId: s.signInId, keyHash: owned.keyHash,
           blobHash, copyId: crypto.randomUUID(), sent: false, prior: maybe,
@@ -228,20 +261,22 @@ const RecoveryCopy = (() => {
   // password and (activating) key. Under the cancellation locks: reads only.
   const guardFor = pending => async () => {
     const stop = () => { throw new Error('the recovery copy operation was cancelled'); };
-    if ((await read(PENDING))?.opId !== pending.opId || !boundTo(pending, await session()) || (await read(OFF))?.user === pending.user) stop();
+    if ((await read(PENDING))?.opId !== pending.opId || !boundTo(pending, await session()) || await offOf(pending.user)) stop();
     if ((await blobNow())?.hash !== pending.blobHash) stop();
     const key = await VaultKeys.getKey();
-    if (pending.op === 'activate' && (!key || await hashKey(key) !== pending.keyHash)) stop();
+    // (An update also goes out locked: the wrapper's hash pins its key.)
+    if (pending.op === 'activate' && !key) stop();
+    if (key && await hashKey(key) !== pending.keyHash) stop();
   };
 
   // Turning off first: it needs neither sync nor the key, and any sign-in of
   // the same account finishes it.
   function runOff() {
     return one(async () => {
-      const off = await read(OFF);
       const s = await session();
+      if (!s) return (await read(OFF)) ? 'waiting' : null;
+      const off = await offOf(s.user);
       if (!off) return null;
-      if (s?.user !== off.user) return 'waiting';
       let status;
       for (const id of off.copyIds) {
         const res = await call(`/recovery-copy?copy_id=${encodeURIComponent(id)}`, { method: 'DELETE', asUser: s.user });
@@ -249,8 +284,12 @@ const RecoveryCopy = (() => {
         status = res.body;
       }
       await locked(async () => {
-        if ((await read(OFF))?.opId !== off.opId) return;
-        await local.set({ [OFF]: null, [OWNED]: null, ...(status?.exists ? { [NOTICE]: 'still-on' } : {}) });
+        if ((await offOf(s.user))?.opId !== off.opId) return;
+        const owned = await read(OWNED);
+        await local.set({
+          ...(await setOff(s.user, null)), ...(owned?.user === s.user ? { [OWNED]: null } : {}),
+          ...(status?.exists ? { [NOTICE]: 'still-on' } : {}),
+        });
       });
       return 'done';
     });
@@ -266,7 +305,11 @@ const RecoveryCopy = (() => {
     if (!waiting.user) return 'waiting';
     if (!PLANS.includes(await read('userPlan')) || !(await CloudSync.isSyncEnabled())) return 'waiting';
     if (await CloudSync.startFreshPending()) return 'waiting';
-    return VaultSync.normally(() => one(save));
+    const update = waiting.op === 'update';
+    const result = await VaultSync.normally(() => one(save));
+    // A new password's copy is checked like any other, not taken as checked.
+    if (update && result === 'done') await verify();
+    return result;
   }
 
   async function save() {
@@ -275,14 +318,21 @@ const RecoveryCopy = (() => {
     if (!pending?.user) return null;
     // Another account, or signed out since.
     if (!boundTo(pending, s)) { await finish(pending.opId); return null; }
-    if ((await read(OFF))?.user === s.user) return 'waiting';
+    if (await offOf(s.user)) return 'waiting';
     const blob = await blobNow();
     if (blob?.hash !== pending.blobHash) { await finish(pending.opId); return null; }
     const status = await serverStatus();
     const owned = await read(OWNED);
+    if (pending.op === 'update') {
+      const key = await VaultKeys.getKey();
+      if (owned?.keyHash !== pending.keyHash || (key && await hashKey(key) !== owned.keyHash)) {
+        await finish(pending.opId, { [NOTICE]: 'key-changed' });
+        return null;
+      }
+    }
     const done = async () => {
       const saved = await finish(pending.opId, {
-        [OWNED]: { user: s.user, copyId: pending.copyId, blobHash: pending.blobHash, keyHash: pending.keyHash, prior: [], check: pending.op === 'activate' ? 'verified' : owned?.check ?? 'unchecked' },
+        [OWNED]: { user: s.user, copyId: pending.copyId, blobHash: pending.blobHash, keyHash: pending.keyHash, prior: [], check: pending.op === 'activate' ? 'verified' : 'unchecked' },
         [NOTICE]: null,
       });
       return saved ? 'done' : null;
@@ -371,12 +421,12 @@ const RecoveryCopy = (() => {
     }
     const mine = remote === 'present' && owned?.user === s?.user && owned?.copyId === status.copy_id;
     if (mine && recheck) await verify();
-    const [pending, off, notice, blob] = [await read(PENDING), await read(OFF), await read(NOTICE), await blobNow()];
+    const [pending, off, notice, blob] = [await read(PENDING), s ? await offOf(s.user) : null, await read(NOTICE), await blobNow()];
     owned = await read(OWNED);
     const current = pending && (!pending.user || boundTo(pending, s)) ? pending : null;
     return {
       remote, status, signedIn: !!s, plan: await read('userPlan'), notice, pending: current,
-      op: off && off.user === s?.user ? 'off' : current?.op ?? 'none',
+      op: off ? 'off' : current?.op ?? 'none',
       mine, check: mine ? owned.check : 'unchecked', previous: mine && blob?.hash !== owned.blobHash,
     };
   }
@@ -399,6 +449,6 @@ const RecoveryCopy = (() => {
 
   return {
     PENDING, OFF, OWNED, NOTICE, inUse, serverStatus, checkPassword, request, intent, bind, dropIntent, cancel, seen,
-    turnOff, commitWrapper, run, verify, view, download,
+    turnOff, keep, commitWrapper, run, verify, view, download,
   };
 })();

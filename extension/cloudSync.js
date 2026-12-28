@@ -388,7 +388,7 @@ const CloudSync = (() => {
   // What `keyB64` opens of everything the account holds: the v1 blob and every
   // item. Reads only (nothing adopted or written), for one sign-in from start to
   // end. Throws when the server can't be asked or the account changed.
-  // { blob: true | false | null (none), blobAt, items, unreadable }.
+  // { blob: true | false | null (none), blobAt, items, unreadable, unreadableIds }.
   async function checkKey(keyB64) {
     const who = async () => {
       const { cloudSession } = await chrome.storage.local.get('cloudSession');
@@ -403,7 +403,7 @@ const CloudSync = (() => {
     };
     const opens = fn => fn().then(() => true, () => false);
     const account = await get('/accounts');
-    const out = { blob: null, blobAt: account?.updated_at ?? null, items: 0, unreadable: 0 };
+    const out = { blob: null, blobAt: account?.updated_at ?? null, items: 0, unreadable: 0, unreadableIds: [] };
     if (account?.encrypted_blob) out.blob = await opens(() => decrypt(account.encrypted_blob, keyB64));
     for (let since = 0, more = true; more;) {
       const body = await get(`/vault/items?since=${since}`);
@@ -411,7 +411,7 @@ const CloudSync = (() => {
         if (item.deleted) continue;
         const readable = await opens(() => VaultCrypto.decryptItem(item.record, keyB64));
         out.items++;
-        if (!readable) out.unreadable++;
+        if (!readable) { out.unreadable++; out.unreadableIds.push(item.id); }
       }
       more = !!body.more;
       since = body.revision;

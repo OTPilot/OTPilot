@@ -1081,6 +1081,8 @@
     .rc-text { font-size:11px; color:var(--ink-4); line-height:1.5; margin:0; }
     .rc-warn { color:var(--warning); }
     .rc-section [hidden], #kit-recovery [hidden] { display:none !important; }
+    /* A label with its own display would show despite `hidden`. */
+    .lock-remember[hidden] { display:none !important; }
     #rc-form, #kit-recovery, #kit-recovery-form { display:flex; flex-direction:column; gap:8px; }
     #lock-setup, #lock-login, #lock-kit, #lock-recover, #lock-reset {
       width: 100%;

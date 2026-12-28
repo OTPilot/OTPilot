@@ -4057,9 +4057,10 @@ document.getElementById('change-pw-submit').addEventListener('click', async () =
     await runRecovery();
     const recovery = (await RecoveryCopy.inUse()) ? await RecoveryCopy.view() : null;
     // A recovery copy that didn't follow: stay, the section below says it.
-    if (recovery && (recovery.previous || recovery.op === 'update' || recovery.notice)) {
+    const behind = recovery && recoveryAfterPasswordChange(recovery);
+    if (behind) {
       await renderRecoverySection();
-      setStatus('Master password updated. Recovery still uses your previous one.', false);
+      setStatus(`Master password updated. ${behind}`, false);
       return;
     }
     showSettingsSubview('settings-list');
@@ -6084,7 +6085,12 @@ async function syncV1BlobNow(key) {
     tombstones = { ...(serverMeta?.tombstones || {}) };
     await saveTombstones();
   }
-  if (restoring && fromV1Device) {
+  // A restore that left items unread: the blob may hold the last readable copy
+  // of their codes, and the export below would write it away. Recovered first,
+  // whoever wrote it.
+  const unread = restoring && !!serverMeta &&
+    Object.keys((await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.unread ?? {}).length > 0;
+  if (restoring && (fromV1Device || unread)) {
     await VaultAccounts.addMissing(v1Exportable(serverMeta.accounts), key, { tombstones, deletedIds: restoring.deleted });
     Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
     await reloadFromVault(key);
@@ -6246,7 +6252,7 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
 });
 
 async function confirmNewKey(enabling, startFresh) {
-  const recovery = enabling ? await newKeyRecoveryChoice() : null;
+  const choosing = enabling ? newKeyRecoveryChoice() : null;
   // The key "Start fresh" was confirmed with: another one by the end of the
   // check cancels it.
   // First: from here on (and since it was chosen) turning sync off anywhere
@@ -6255,6 +6261,7 @@ async function confirmNewKey(enabling, startFresh) {
   const confirmedKey = startFresh ? await VaultKeys.getKey() : null;
   // A copy nobody checked: check it (or put it off) before sync turns on.
   if (enabling && !(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
+  const recovery = await choosing;
   setNewKeyMode(false);
   syncShowView('sv-active');
   syncSetStatus('syncing', 'Uploading…');
@@ -6384,7 +6391,8 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
       guard: async () => { if (!(await restoreAlive(op))) throw new Error('restore abandoned'); },
       also: {
         [RESTORE_UNFINISHED]: { user: op.account?.user ?? null, deleted },
-        restoreUnreadable: found.blob === false ? { keepBlob: found.blobAt } : {},
+        // What the user was told stays as it is on the server (vaultSync.js).
+        restoreUnreadable: { ids: found.unreadableIds ?? [], ...(found.blob === false ? { keepBlob: found.blobAt } : {}) },
       },
     });
   } catch (e) {
@@ -6534,7 +6542,7 @@ document.getElementById('btn-confirm-stop-sync').addEventListener('click', async
     await CloudSync.dropStartFreshIntent(); // one still waiting to start
     // Off (and any "Start fresh" cancelled) before any network.
     if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
-    if (!(await deleteCopyOnStop())) return;
+    if (!(await settleCopyOnStop())) return;
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
     await new Promise(r => chrome.storage.local.remove(

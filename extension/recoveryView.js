@@ -16,6 +16,7 @@ const RECOVERY_NOTICES = {
   'weak-previous': 'Your new master password isn’t strong enough for recovery: the saved copy still uses the previous one.',
   'intent-dropped': 'The recovery you asked for when installing didn’t carry over to the restored key. Turn it on again here.',
   'still-on': 'Another copy was saved meanwhile: recovery is still on.',
+  'key-changed': 'The saved recovery copy is of your previous recovery key. Turn recovery on again to save one of this key.',
 };
 
 const rc = id => document.getElementById(id);
@@ -26,6 +27,18 @@ const otherCopy = status => `the copy saved from ${status.device_name} on ${onDa
 
 // Runs what's waiting, quietly: the view says how it went.
 const runRecovery = () => RecoveryCopy.run().catch(() => null);
+
+// What a master password change left of the copy, as it really is; '' when it
+// followed (or there's nothing to follow).
+function recoveryAfterPasswordChange(v) {
+  if (v.notice === 'weak-previous') return 'Recovery still uses your previous one.';
+  if (v.notice === 'weak') return 'Recovery wasn’t turned on: it needs a stronger one.';
+  if (v.notice === 'replaced') return 'The recovery copy changed meanwhile: check it below.';
+  if (v.notice === 'key-changed') return 'The recovery copy is of your previous key: see below.';
+  if (v.op === 'update') return 'The recovery copy isn’t updated yet: it still uses the previous one.';
+  if (v.previous) return 'Recovery still uses your previous one.';
+  return '';
+}
 
 // What Settings says about it. Never "on and fine" without a check.
 function recoveryState(v) {
@@ -191,7 +204,14 @@ rc('kit-recovery-password').addEventListener('keydown', e => { if (e.key === 'En
 // ── Enabling sync (#sv-newkey) ─────────────────────────────────────────────
 
 let _newKeyShown; // the server's status when the line was drawn
-async function renderNewKeyRecovery() {
+let _newKeyDrawing = Promise.resolve();
+const NEW_KEY_WAIT_MS = 3000;
+function renderNewKeyRecovery() {
+  _newKeyShown = undefined;
+  _newKeyDrawing = drawNewKeyRecovery().catch(() => {});
+  return _newKeyDrawing;
+}
+async function drawNewKeyRecovery() {
   const intent = await RecoveryCopy.intent();
   const session = await SupabaseAuth.getSession();
   if (!intent || !session) { rcShow('newkey-recovery', false); return; }
@@ -203,10 +223,17 @@ async function renderNewKeyRecovery() {
   rcShow('newkey-recovery', true);
 }
 
-// What the click on "Enable sync" decided, taken before anything it starts.
+// What the click on "Enable sync" decided. A quick one waits (a while) for the
+// line to be drawn; if it never is, what was asked at install still stands, and
+// without the server's answer it can't replace anyone's copy.
 async function newKeyRecoveryChoice() {
-  if (rc('newkey-recovery').hidden) return null;
-  return { intent: rc('newkey-recovery-check').checked ? await RecoveryCopy.intent() : null, shown: _newKeyShown };
+  const unticked = !rc('newkey-recovery').hidden && !rc('newkey-recovery-check').checked;
+  await Promise.race([_newKeyDrawing, new Promise(r => setTimeout(r, NEW_KEY_WAIT_MS))]);
+  const drawn = !rc('newkey-recovery').hidden;
+  const wanted = drawn ? rc('newkey-recovery-check').checked : !unticked;
+  const intent = await RecoveryCopy.intent();
+  if (!intent) return null;
+  return { intent: wanted ? intent : null, shown: _newKeyShown };
 }
 async function applyRecoveryChoice(choice) {
   if (!choice) return;
@@ -250,13 +277,15 @@ async function restoreOmissions() {
   ].filter(Boolean).join(' ');
 }
 
-function confirmPartialRestore({ blob, items, unreadable }) {
+async function confirmPartialRestore({ blob, items, unreadable, unreadableIds = [] }) {
   const read = items - unreadable;
+  const here = Object.keys(await VaultStore.listRecords()).filter(id => unreadableIds.includes(id)).length;
   return askConfirm({
     title: 'Some of your synced data can’t be read',
     text: [
       `${itemCount(read)} can be read with this key and ${unreadable} can’t.`,
       unreadable ? 'The ones that can’t stay on the server as they are.' : '',
+      here ? `${here} of them ${here === 1 ? 'is' : 'are'} also on this browser: what’s here won’t be uploaded over ${here === 1 ? 'it' : 'them'}.` : '',
       blob === false ? 'The backup kept for OTPilot 1.x devices can’t be read either; it’s left as it is.' : '',
     ].filter(Boolean).join(' '),
     confirm: 'Restore what can be read',
@@ -299,15 +328,34 @@ async function renderStopRecovery() {
   if (v.remote !== 'present') return;
   rc('stop-recovery').dataset.copy = v.status.copy_id;
   rcShow('stop-recovery', true);
+  if (v.op === 'off') rc('stop-recovery-err').textContent = 'A deletion you asked for is still waiting. Left unchecked, the copy is kept.';
 }
 
-// False when the copy was to be deleted and wasn't: nothing claims it was.
-async function deleteCopyOnStop() {
-  if (rc('stop-recovery').hidden || !rc('stop-recovery-check').checked) return true;
+// What "Yes, stop syncing" does about the copy. False: it stays on the
+// confirmation, saying what is true; nothing claims a deletion that isn't.
+async function settleCopyOnStop() {
+  const note = rc('stop-recovery-err');
+  if (rc('stop-recovery').hidden) return true;
+  if (!rc('stop-recovery-check').checked) {
+    // Kept: a deletion still waiting from an earlier try must not come later.
+    const now = await RecoveryCopy.keep();
+    if (now === null || now === 'present') return true;
+    rcShow('stop-recovery', false);
+    note.textContent = now === 'gone'
+      ? 'The recovery copy had already been deleted: it isn’t on your account any more. Press again to sign out.'
+      : 'Couldn’t check whether the recovery copy is still on your account; it may have been deleted already. Press again to sign out.';
+    return false;
+  }
   const done = await RecoveryCopy.turnOff(rc('stop-recovery').dataset.copy).catch(() => null);
-  const status = done === 'done' ? await RecoveryCopy.serverStatus().catch(() => null) : null;
-  if (status && !status.exists) return true;
-  rc('stop-recovery-err').textContent = 'Syncing stopped on this browser, but the recovery copy couldn’t be deleted: it’s still on your account. Try again, or uncheck the box to sign out and keep it.';
+  // Asked even when the answer was lost: it may have been deleted.
+  const status = await RecoveryCopy.serverStatus().catch(() => null);
+  if (status && !status.exists) {
+    if (done !== 'done') await RecoveryCopy.keep(); // nothing left to delete
+    return true;
+  }
+  note.textContent = status
+    ? 'Syncing stopped on this browser, but the recovery copy couldn’t be deleted: it’s still on your account. Try again, or uncheck the box to sign out and keep it.'
+    : 'Syncing stopped on this browser, but we couldn’t confirm the recovery copy was deleted. Try again, or uncheck the box to sign out and keep it if it’s still there.';
   return false;
 }
 

@@ -139,10 +139,20 @@ const VaultSync = (() => {
   const unread = new WeakMap();
   const unreadIn = stats => { if (!unread.has(stats)) unread.set(stats, new Set()); return unread.get(stats); };
 
+  // Records a restore found unreadable and the user was told would stay as
+  // they are (`restoreUnreadable.ids`): never replaced or deleted from here,
+  // for as long as they can't be read.
+  async function promised(state) {
+    const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
+    return new Set((restoreUnreadable?.ids ?? []).filter(id => state.unread[id] !== undefined));
+  }
+
   async function settleStale(tx, state, key, stats) {
     const local = await tx.listRecords();
     const tombs = await tx.listTombstones();
+    const kept = await promised(state);
     for (const [id, rev] of Object.entries(state.stale || {})) {
+      if (kept.has(id)) { delete state.stale[id]; continue; }
       const mine = local[id];
       const ours = (mine && await decryptOrNull(mine, key)) || (!mine && tombs[id]);
       if (!ours) { delete state.stale[id]; continue; }
@@ -346,7 +356,9 @@ const VaultSync = (() => {
     const conflicted = [];
     const local = await VaultStore.listRecords();
     const creates = [];
+    const kept = await promised(state);
     for (const [id, rec] of Object.entries(local)) {
+      if (kept.has(id)) continue;
       const known = state.synced[id];
       if (!known) { creates.push([id, rec]); continue; }
       if (known.fp === fp(rec)) continue;
@@ -408,6 +420,7 @@ const VaultSync = (() => {
     const tombs = await VaultStore.listTombstones();
     const done = [];
     for (const id of Object.keys(tombs)) {
+      if (kept.has(id)) continue;
       const known = state.synced[id];
       if (!known) {
         // Never reached the server — unless its copy there is one this key

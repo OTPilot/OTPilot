@@ -547,6 +547,32 @@ mod tests {
         );
     }
 
+    /// Cancelled before the account ever had a row: the upload arriving late
+    /// still finds the revision moved.
+    #[tokio::test]
+    async fn a_removal_before_any_copy_refuses_the_upload_on_its_way() {
+        let c = ctx().await;
+        let user = create_user(&c.db.pool, "personal").await;
+        let copy = Uuid::new_v4();
+        let uri = format!("/recovery-copy?copy_id={copy}");
+        let (status, after) = req(&c, user, Method::DELETE, &uri, None).await;
+        assert_eq!(
+            (status, after["revision"].clone()),
+            (StatusCode::OK, json!(1))
+        );
+        let (status, _) = req(
+            &c,
+            user,
+            Method::PUT,
+            "/recovery-copy",
+            Some(upload(copy, 0)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (_, state) = req(&c, user, Method::GET, "/recovery-copy", None).await;
+        assert_eq!(state["exists"], false);
+    }
+
     #[tokio::test]
     async fn publishing_is_limited_but_turning_off_never_is() {
         let c = ctx().await;
