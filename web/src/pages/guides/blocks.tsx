@@ -32,18 +32,22 @@ export function CodeBlock({ code }: { code: string }) {
 export function GuideVideoPlayer({ video }: { video: GuideVideo }) {
   if (!video.published) return null
   return (
-    <video
-      controls
-      preload="none"
-      playsInline
-      poster={video.poster}
-      width={1920}
-      height={1080}
-      aria-label={video.name}
-      className="w-full h-auto aspect-video rounded-2xl border border-white/10 bg-black my-12"
-    >
-      <source src={video.src} type="video/mp4" />
-      <track kind="captions" src={video.captions} srcLang="en" label="English" default />
-    </video>
+    <figure className="my-12">
+      <video
+        controls
+        preload="none"
+        playsInline
+        poster={video.poster}
+        width={1920}
+        height={1080}
+        aria-label={video.name}
+        className="w-full h-auto aspect-video rounded-2xl border border-white/10 bg-black"
+      >
+        <source src={video.src} type="video/mp4" />
+        {/* Not on by default: the subtitles are already burned into the picture. */}
+        <track kind="captions" src={video.captions} srcLang="en" label="English" />
+      </video>
+      {video.note && <figcaption className="mt-3 text-sm text-zinc-500">{video.note}</figcaption>}
+    </figure>
   )
 }

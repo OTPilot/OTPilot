@@ -58,8 +58,8 @@ export default function GuidePage({ guide }: { guide: Guide }) {
               )}
               <Paragraphs text={s.paragraphs} />
               {s.subsections?.map((sub) => (
-                <div key={sub.h3}>
-                  <h3 className="text-lg font-semibold text-zinc-200 mt-7 mb-2">{sub.h3}</h3>
+                <div key={sub.h3 ?? sub.command}>
+                  {sub.h3 && <h3 className="text-lg font-semibold text-zinc-200 mt-7 mb-2">{sub.h3}</h3>}
                   <Paragraphs text={sub.paragraphs} />
                   {sub.command && <CodeBlock code={sub.command} />}
                   <Paragraphs text={sub.after} />
