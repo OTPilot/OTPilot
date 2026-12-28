@@ -38,7 +38,7 @@
 
 ### API
 
-- `/recovery-copy` (migration `0039`): stores, returns and deletes the recovery copy of the vault key; downloads limited per sign-in and per account, each change and download emailed.
+- `/recovery-copy` (migration `0039`): stores, returns and deletes the recovery copy of the vault key; downloads limited per sign-in and per account, changes and downloads emailed (the same notice close together is sent once).
 - **New device email** (plans with sync) no longer says the vault was synced: it explains how to finish on the new browser with the recovery key, and that OTPilot doesn't have it and never asks for it by email.
 - **Out of free agent uses**: the email now says when agents come back ("Your AI agents are paused until January 1") and, to an account that can still start the Personal trial, offers it instead of the upgrade. Still once a month.
 - **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.
