@@ -27,6 +27,7 @@ export default function Security() {
                   <li>Your plan</li>
                   <li>Device metadata & last sync</li>
                   <li>Encrypted vault items it cannot read</li>
+                  <li>Only if you turn it on: your vault key, encrypted with your master password</li>
                   <li>Team collections: membership & roles</li>
                   <li>A shared 2FA code's account name and email</li>
                   <li>The team activity log (who viewed or copied a team code, invites, removals)</li>
@@ -50,7 +51,14 @@ export default function Security() {
 
           <section>
             <h2 className="text-white font-semibold text-lg mb-3">Personal sync — zero-knowledge</h2>
-            <p>Every item in your vault is encrypted on your device with AES-256-GCM, each with its own key, before it leaves it. Those keys are protected by your vault key (your recovery key) — generated locally, it never leaves your devices, and on each device it is itself locked by your master password. The server only ever holds ciphertext it cannot read. If our database were stolen, your data would be unreadable.</p>
+            <p>Every item in your vault is encrypted on your device with AES-256-GCM, each with its own key, before it leaves it. Those keys are protected by your vault key (your recovery key) — generated locally, and on each device itself locked by your master password. By default it never leaves your devices. The server holds only ciphertext it cannot read.</p>
+          </section>
+
+          <section>
+            <h2 className="text-white font-semibold text-lg mb-3">Recovery with your master password — optional</h2>
+            <p>Off unless you turn it on. OTPilot then keeps a copy of your vault key encrypted with your master password (PBKDF2-SHA256, 600,000 iterations, then AES-256-GCM), so you can recover your synced vault with your account and that password after losing your computer and your recovery key. Your master password is never sent, and we keep no hash of it.</p>
+            <p className="mt-3"><strong className="text-zinc-300">The risk.</strong> Anyone who gets that copy, from a breach of our database or by getting into your account, can try passwords against it offline, with no limit we can enforce. A long password you use nowhere else lowers that risk; it doesn't remove it. OTPilot asks for a strong one before saving a copy.</p>
+            <p className="mt-3">Each download is limited and emailed to you. Turning it off deletes our copy, not one already downloaded, and changing your master password doesn't cancel one either. Recovering needs a plan with sync; the copy is kept if your plan ends.</p>
           </section>
 
           <section>

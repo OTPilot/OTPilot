@@ -1004,7 +1004,7 @@ fn new_device(device_name: &str, plan: &str) -> Mail {
             title: "A new device connected to your account".into(),
             paras: vec![
                 "If your saved logins don't show up in that browser, there is one step left. On a device where OTPilot already works, open OTPilot → Sync → Show recovery key. In the new browser, open Sync, paste the key, enter that browser's master password and choose Restore accounts.".into(),
-                "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit.".into(),
+                "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that.".into(),
                 "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it by email.".into(),
             ],
             details: vec![("Device", device_name.to_string())],
