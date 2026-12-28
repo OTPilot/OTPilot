@@ -199,6 +199,21 @@ const CloudSync = (() => {
     await markLock(() => chrome.storage.local.remove(START_FRESH));
   }
 
+  // A recovery copy's publication already sent is about to be forgotten with
+  // its operation (recoveryCopy.js): its ids are kept for the account first, so
+  // turning recovery off still reaches it. Under markLock.
+  async function noteSentCopies() {
+    const d = await chrome.storage.local.get(['recoveryCopyPending', 'recoveryCopySent', 'recoveryCopyOwned']);
+    const { recoveryCopyPending: pending, recoveryCopyOwned: owned } = d;
+    if (!pending?.sent || !pending.user) return;
+    const ids = [pending.copyId, ...(pending.prior ?? [])];
+    const merged = list => [...new Set([...(list ?? []), ...ids])];
+    await chrome.storage.local.set({
+      recoveryCopySent: { ...d.recoveryCopySent, [pending.user]: merged(d.recoveryCopySent?.[pending.user]) },
+      ...(owned?.user === pending.user ? { recoveryCopyOwned: { ...owned, prior: merged(owned.prior) } } : {}),
+    });
+  }
+
   // Turns sync off. The key stays: it also encrypts the local vault.
   async function deleteSyncKey() {
     // Also forget per-item sync progress, here rather than via VaultSync so it
@@ -208,7 +223,7 @@ const CloudSync = (() => {
     // "Start fresh", whose server data stays as far as it got).
     // So does a recovery copy waiting to be saved (recoveryCopy.js); turning
     // it off (`recoveryCopyOff`) stays.
-    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending', 'recoveryCopyAttempt']));
+    await markLock(() => noteSentCopies().then(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending', 'recoveryCopyAttempt'])));
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────

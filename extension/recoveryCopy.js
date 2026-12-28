@@ -23,6 +23,9 @@
 //   recoveryCopyOwned    { user, copyId, blobHash, keyHash,
 //                          check: 'verified' | 'unchecked' | 'inconsistent',
 //                          prior: [copyId] }: what this browser saved.
+//   recoveryCopySent     { [user]: [copyId] }: sent, then forgotten with their
+//                        operation by turning sync off (cloudSync.js). Turn off
+//                        deletes them too.
 //   recoveryCopyNotice   why something was dropped, until seen.
 //   recoveryCopyAttempt  the confirmation still checking its password: Cancel,
 //                        Turn off and turning sync off take it away.
@@ -36,6 +39,7 @@ const RecoveryCopy = (() => {
   const OWNED = 'recoveryCopyOwned';
   const NOTICE = 'recoveryCopyNotice';
   const ATTEMPT = 'recoveryCopyAttempt';
+  const SENT = 'recoveryCopySent';
   const PLANS = ['personal', 'team_lite', 'team_pro'];
 
   const local = chrome.storage.local;
@@ -186,7 +190,10 @@ const RecoveryCopy = (() => {
     await run().catch(() => {});
   }
 
-  const seen = () => write({ [NOTICE]: null });
+  // ('weak' stays until a strong password, or turning it on, answers it.)
+  const seen = () => locked(async () => {
+    if ((await read(NOTICE)) !== 'weak') await local.set({ [NOTICE]: null });
+  });
 
   // Turns it off: deletes the copy the user was shown (`copyId`), and whatever
   // this browser has on its way.
@@ -195,28 +202,30 @@ const RecoveryCopy = (() => {
     if (!s) throw new Error('Not signed in');
     await locked(async () => {
       const [pending, owned, off] = [await read(PENDING), await read(OWNED), await offOf(s.user)];
-      const ids = [copyId, ...(off?.copyIds ?? []),
+      const ids = [copyId, ...(off?.copyIds ?? []), ...((await read(SENT))?.[s.user] ?? []),
         ...(pending?.sent ? [pending.copyId, ...pending.prior] : []), ...(owned?.user === s.user ? owned.prior : [])];
       await local.set({ ...(await setOff(s.user, { opId: crypto.randomUUID(), copyIds: [...new Set(ids.filter(Boolean))] })), [PENDING]: null, [NOTICE]: null, [ATTEMPT]: null });
     });
     return run();
   }
 
-  // The user chose to keep the copy after all: the removal waiting for this
-  // account is withdrawn (after one being sent). Returns what the server says
-  // then: 'present', 'gone' (a removal had arrived, or it was deleted) or
-  // 'unknown'; null when nothing was waiting.
-  async function keep() {
-    const s = await session();
-    if (!s) return null;
-    const withdrawn = await one(() => locked(async () => {
-      if (!(await offOf(s.user))) return false;
-      await local.set({ ...(await setOff(s.user, null)), [NOTICE]: null });
-      return true;
+  // The user chose to keep the copy after all: the removal waiting for `user`
+  // (the account named when they were asked, signed in or not by now) is
+  // withdrawn, after one being sent. Returns what the server says then, always
+  // asked: 'present', 'gone' (a removal had arrived, here or from the
+  // background) or 'unknown'.
+  async function keep(user) {
+    await one(() => locked(async () => {
+      if (await offOf(user)) await local.set({ ...(await setOff(user, null)), [NOTICE]: null });
     }));
-    if (!withdrawn) return null;
-    const status = await serverStatus().catch(() => null);
-    return !status ? 'unknown' : status.exists ? 'present' : 'gone';
+    const s = await session();
+    const status = s?.user === user ? await serverStatus().catch(() => null) : null;
+    if (!status) return 'unknown';
+    if (status.exists) return 'present';
+    await locked(async () => {
+      if ((await read(OWNED))?.user === user) await local.set({ [OWNED]: null });
+    });
+    return 'gone';
   }
 
   // Writes a new wrapper (master password set or changed) together with what it
@@ -226,17 +235,20 @@ const RecoveryCopy = (() => {
     const wrapped = writes.vaultKeyWrapped;
     // Checked before the lock (it may load zxcvbn), and only when there is a
     // copy or an intent to decide about.
-    const check = async () => (await read(PENDING) || await read(OWNED)) && typeof PasswordStrength !== 'undefined' &&
+    const check = async () => (await read(PENDING) || await read(OWNED) || await read(NOTICE) === 'weak') && typeof PasswordStrength !== 'undefined' &&
       (await PasswordStrength.check(password, (await session())?.email)).ok;
     return check().then(strong => locked(async () => {
       const [pending, owned, s] = [await read(PENDING), await read(OWNED), await session()];
-      if (!pending && !owned) return local.set(writes);
+      const notice = await read(NOTICE);
+      // Refused before for a weak password: it isn't on by itself now.
+      if (!pending && !owned) return local.set(strong && notice === 'weak' ? { ...writes, [NOTICE]: 'turn-on-again' } : writes);
       const off = s ? await offOf(s.user) : null;
       // A copy of another key (a restore since) isn't brought up to date.
       const sameKey = !!owned && !!key && await hashKey(key) === owned.keyHash;
       const blobHash = await hashBlob(wrapped);
       const maybe = pending?.sent ? [...pending.prior, pending.copyId] : pending?.prior ?? [];
-      const more = {};
+      // A strong password: what was said about the weak one no longer holds.
+      const more = strong && (notice === 'weak' || notice === 'weak-previous') ? { [NOTICE]: null } : {};
       if (!strong) {
         // The copy, if any, keeps the previous password.
         if (pending) more[PENDING] = null;
@@ -286,8 +298,10 @@ const RecoveryCopy = (() => {
       await locked(async () => {
         if ((await offOf(s.user))?.opId !== off.opId) return;
         const owned = await read(OWNED);
+        const sent = { ...(await read(SENT)) };
+        delete sent[s.user];
         await local.set({
-          ...(await setOff(s.user, null)), ...(owned?.user === s.user ? { [OWNED]: null } : {}),
+          ...(await setOff(s.user, null)), ...(owned?.user === s.user ? { [OWNED]: null } : {}), [SENT]: sent,
           ...(status?.exists ? { [NOTICE]: 'still-on' } : {}),
         });
       });

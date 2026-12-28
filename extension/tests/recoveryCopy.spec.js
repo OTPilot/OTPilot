@@ -937,3 +937,212 @@ test('a damaged 2FA login keeps its code: recovered from the blob before it is w
   expect(inBlob).toEqual([SECRET]);
   expect(acct.server.items[0]).toEqual(damaged);
 });
+
+// ── Review of the third version ──────────────────────────────────────────────
+
+// The box was ticked, the deletion failed: it waits.
+async function deletionWaiting(context, extensionId) {
+  const server = newServer();
+  const { page } = await activated(context, extensionId, server);
+  await stopSync(page);
+  await page.locator('#stop-recovery-check').check();
+  server.fail = { 'DELETE /recovery-copy': 500 };
+  await page.locator('#btn-confirm-stop-sync').click();
+  await expect(page.locator('#stop-recovery-err')).toContainText('still on your account');
+  server.fail = {};
+  await page.locator('#stop-recovery-check').uncheck();
+  return { server, page };
+}
+
+test('a deletion the background finished before the confirmation is never called kept', async ({ context, extensionId }) => {
+  const { server, page } = await deletionWaiting(context, extensionId);
+  await context.serviceWorkers()[0].evaluate(() => RecoveryCopy.run());
+  expect(server.recovery.copy).toBeNull();
+  await page.locator('#btn-confirm-stop-sync').click();
+  await expect(page.locator('#stop-recovery-err')).toContainText('had already been deleted');
+  expect(await stored(page, 'recoveryCopyOwned')).toBeNull();
+});
+
+test('a session expiring before the confirmation still withdraws the deletion', async ({ context, extensionId }) => {
+  const { server, page } = await deletionWaiting(context, extensionId);
+  await page.evaluate(() => chrome.storage.local.remove('cloudSession'));
+  await page.locator('#btn-confirm-stop-sync').click();
+  await expect(page.locator('#stop-recovery-err')).toContainText('Couldn’t check');
+  expect(await stored(page, 'recoveryCopyOff')).toBeNull();
+  await page.locator('#btn-confirm-stop-sync').click();
+  await backAgain(page);
+  expect(server.recovery.copy).toBeTruthy();
+});
+
+test('Cancel says a deletion is still pending', async ({ context, extensionId }) => {
+  const { page } = await deletionWaiting(context, extensionId);
+  await page.locator('#btn-cancel-stop-sync').click();
+  await expect(page.locator('#status-msg')).toContainText('still pending');
+  // Sync is off by now: the view says so.
+  await expect(page.locator('#sv-restore')).toBeVisible();
+});
+
+test('held items are counted on Sync, never a bare "Synced", until uploaded on request', async ({ context, extensionId }) => {
+  const { acct, page } = await partial(context, extensionId, {
+    items: [{ type: 'note', title: 'Held' }, { type: 'note', title: 'Latest' }],
+    damage: items => { items[0].record = broken(items[0].record); },
+    local: [0],
+  });
+  const damaged = structuredClone(acct.server.items[0]);
+  await page.getByRole('button', { name: 'Restore what can be read' }).click();
+  await expect(page.locator('#sync-status-text')).toContainText('couldn’t be read', { timeout: UNLOCK_MS });
+  await page.locator('#lock-kit-later').click();
+  await synced(page);
+  await expect(page.locator('#sync-held-text')).toContainText('1 item on this browser isn’t uploaded');
+  await expect(page.locator('#sync-status-text')).toHaveText(/^Synced · .* · 1 item from this browser not uploaded$/);
+  // Still said after reopening.
+  await page.reload();
+  await page.locator('#nav-sync').click();
+  await expect(page.locator('#sync-held')).toBeVisible();
+  await expect(page.locator('#sync-status-text')).toContainText('not uploaded');
+  expect(acct.server.items[0]).toEqual(damaged);
+  await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
+  await page.locator('#btn-sync-held').click();
+  await expect(page.locator('#sync-held')).toBeHidden({ timeout: 15_000 });
+  await expect(page.locator('#sync-status-text')).toHaveText(/^Synced · [^·]*$/);
+  expect(acct.server.items[0].revision).toBeGreaterThan(damaged.revision);
+  const title = await page.evaluate(async ([r, k]) => (await VaultCrypto.decryptItem(r, k)).title, [acct.server.items[0].record, acct.key]);
+  expect(title).toBe('Held');
+});
+
+test('from a 2.0 blob only what could not be read comes back', async ({ context, extensionId }) => {
+  const [LOST, GONE, OLD, NEW] = ['JBSWY3DPEHPK3PXP', 'KRSXG5CTMVRXEZLU', 'MFRGGZDFMZTWQ2LK', 'NBSWY3DPO5XXE3DE'];
+  const acct = await account(context, extensionId, [
+    { title: 'Damaged', secret: LOST }, { title: 'Rotated', secret: NEW },
+  ], { blob: true });
+  const [damagedId, rotatedId] = acct.server.items.map(i => i.id);
+  // The blob as a 2.0 device left it, before a code was deleted and another rotated.
+  const made = await account(context, extensionId, [{ title: 'x' }], { blob: true });
+  const seal = await context.newPage();
+  await seal.goto(`chrome-extension://${extensionId}/popup.html`);
+  const entry = (_id, name, secret) => ({ _id, name, email: '', secret, urls: '' });
+  acct.server.blob.encrypted_blob = await seal.evaluate(async ([k, accounts]) => {
+    const raw = await crypto.subtle.importKey('raw', VaultCrypto.b64d(k), 'AES-GCM', false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, raw, new TextEncoder().encode(JSON.stringify({ accounts, tombstones: {}, writer: 'v2' })));
+    return JSON.stringify({ v: 1, iv: VaultCrypto.b64e(iv), data: VaultCrypto.b64e(new Uint8Array(data)) });
+  }, [acct.key, [entry(damagedId, 'Damaged', LOST), entry(made.server.items[0].id, 'Deleted', GONE), entry(rotatedId, 'Rotated', OLD)]]);
+  await seal.close();
+  acct.server.items[0].record = broken(acct.server.items[0].record);
+  await fakeServer(context, acct.server);
+  const page = await openPopup(context, extensionId, signedIn());
+  await waitForVault(page);
+  await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
+  await page.locator('#nav-sync').click();
+  await page.locator('#sync-restore-input').fill(acct.key);
+  await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
+  await page.locator('#btn-restore-key').click();
+  await page.getByRole('button', { name: 'Restore what can be read' }).click();
+  await expect(page.locator('#sync-status-text')).toContainText('couldn’t be read', { timeout: UNLOCK_MS });
+  expect((await readAccounts(page)).map(a => [a.name, a.secret]).sort()).toEqual([['Damaged', LOST], ['Rotated', NEW]]);
+});
+
+for (const answer of ['Cancel', 'Replace it']) {
+  test(`Enable sync clicked before the line said it replaces a copy: asked, then ${answer}`, async ({ context, extensionId }) => {
+    const server = newServer();
+    server.recovery = { revision: 3, copy: { copy_id: 'b7a1f0c2-0000-4000-8000-000000000001', wrapped: {}, device_name: 'Chrome · Linux' }, downloads: 0 };
+    await fakeServer(context, server);
+    const page = await openPopup(context, extensionId, { recoveryKeyChecked: true });
+    await waitForVault(page);
+    await usePassword(page, STRONG);
+    await page.evaluate(p => RecoveryCopy.request(p), STRONG);
+    const held = [];
+    let open = false;
+    server.before = (m, p) => (!open && m === 'GET' && p === '/recovery-copy' ? new Promise(r => { held.push(r); }) : undefined);
+    await page.evaluate(local => chrome.storage.local.set(local), signedIn());
+    await page.locator('#nav-sync').click();
+    await expect.poll(() => held.length).toBeGreaterThan(0);
+    await page.locator('#btn-confirm-newkey').click();
+    open = true;
+    held.splice(0).forEach(r => r());
+    await expect(page.locator('.ag-confirm')).toContainText('the copy saved from Chrome · Linux');
+    expect(server.recovery.copy.copy_id).toContain('b7a1f0c2');
+    await page.getByRole('button', { name: answer }).click();
+    await expect(page.locator('#sync-status-text')).toHaveText(/^Synced/, { timeout: 15_000 });
+    await run(page);
+    expect(server.recovery.copy.copy_id.startsWith('b7a1f0c2')).toBe(answer === 'Cancel');
+    expect(await stored(page, 'recoveryCopyPending')).toBeNull();
+  });
+}
+
+test('a weak password refusal is cleared by a strong one, which says to turn it on again', async ({ context, extensionId }) => {
+  const server = newServer();
+  const { page } = await syncing(context, extensionId, server);
+  server.before = (m, p) => (m === 'PUT' && p === '/recovery-copy' ? 403 : undefined);
+  await page.evaluate(async p => RecoveryCopy.request(p, await RecoveryCopy.serverStatus()), STRONG);
+  await settings(page);
+  await changePassword(page, STRONG, TEST_PASSWORD);
+  await expect(page.locator('#rc-notice')).toContainText('isn’t strong enough', { timeout: UNLOCK_MS });
+  server.before = null;
+  // Opening Settings again doesn't take it for answered.
+  await settings(page);
+  await changePassword(page, TEST_PASSWORD, STRONGER);
+  await expect(page.locator('#status-msg')).toHaveText('Master password updated. Turn recovery on again to use it.', { timeout: UNLOCK_MS });
+  await expect(page.locator('#rc-notice')).toContainText('turn it on again');
+  expect(server.recovery?.copy ?? null).toBeNull();
+});
+
+for (const from of ['the typed key', 'the saved copy']) {
+  test(`Start fresh clicked while ${from} is still on its way: the late answer adopts nothing`, async ({ context, extensionId }) => {
+    const server = newServer();
+    await activated(context, extensionId, server);
+    const { browser, page } = await newComputer(server);
+    try {
+      let release;
+      if (from === 'the saved copy') {
+        server.before = (m, p) => (p === '/recovery-copy/download' ? new Promise(r => { release = r; }) : undefined);
+        await page.locator('#restore-copy-password').fill(STRONG);
+        await page.locator('#btn-restore-copy').click();
+        await expect.poll(() => !!release).toBe(true);
+      } else {
+        await hold(page, 'CloudSync', 'checkKey');
+        await page.locator('#sync-restore-input').fill(TEST_VAULT_KEY);
+        await page.locator('#sync-restore-password').fill(STRONG);
+        await page.locator('#btn-restore-key').click();
+        await waiting(page);
+        release = () => page.evaluate(() => window.__release());
+      }
+      const state = () => page.evaluate(async () => ({ ...(await chrome.storage.local.get(['vaultKeyWrapped', 'syncEnabled'])), key: await VaultKeys.getKey() }));
+      const before = await state();
+      server.calls = [];
+      await page.locator('#btn-overwrite-server').click();
+      await expect(page.locator('#sv-newkey')).toBeVisible();
+      await release();
+      // The typed path shows nothing when dropped: wait for the check itself.
+      if (from === 'the saved copy') await expect.poll(() => page.evaluate(() => document.getElementById('btn-restore-copy').disabled)).toBe(false);
+      else await expect.poll(() => server.calls.filter(c => c === 'GET /vault/items').length).toBeGreaterThan(0);
+      await page.waitForTimeout(1000);
+      expect(await state()).toEqual(before);
+      expect(server.calls.filter(c => /^(PUT|POST|DELETE) \/(accounts|vault)/.test(c))).toEqual([]);
+      await expect(page.locator('#sv-newkey')).toBeVisible();
+    } finally { await browser.close(); }
+  });
+}
+
+test('stop syncing with the box checked while another window is sending a new copy: none is left', async ({ context, extensionId }) => {
+    const server = newServer();
+    const { page } = await activated(context, extensionId, server);
+    // A second window over the same profile, as it is.
+    const other = await context.newPage();
+    await other.goto(`chrome-extension://${extensionId}/popup.html`);
+    let release;
+    server.before = (m, p) => (m === 'PUT' && p === '/recovery-copy' && !release ? new Promise(r => { release = r; }) : undefined);
+    await other.evaluate(([a, b]) => {
+      VaultLock.changePassword(a, b).then(() => RecoveryCopy.run()).catch(() => {});
+    }, [STRONG, STRONGER]);
+    await expect.poll(() => !!release, { timeout: UNLOCK_MS }).toBe(true);
+    await page.bringToFront();
+    await stopSync(page);
+    await page.locator('#stop-recovery-check').check();
+    await page.locator('#btn-confirm-stop-sync').click();
+    await expect.poll(async () => await stored(page, 'syncEnabled')).toBeNull();
+    release();
+    await expect(page.locator('#sv-signin')).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => server.recovery.copy).toBeNull();
+    expect(await stored(page, 'recoveryCopyOff')).toBeNull();
+});

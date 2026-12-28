@@ -5471,6 +5471,9 @@ function maskSyncKey() {
 }
 
 function syncShowView(id) {
+  // Leaving the restore view abandons a restore still on its way (the finished
+  // one moves on to sv-active after it has committed).
+  if (id !== 'sv-restore') forgetRecoveryCopy();
   ['sv-signin', 'sv-newkey', 'sv-restore', 'sv-active', 'sv-free', 'sv-stop-confirm'].forEach(v => {
     const el = document.getElementById(v);
     if (el) el.classList.toggle('hidden', v !== id);
@@ -5579,7 +5582,7 @@ async function renderSyncPanel() {
   } else if (await CloudSync.startFreshPending()) {
     syncSetStatus('error', "Start fresh isn't finished. Press Sync now to try again.");
   } else {
-    syncSetStatus('idle', readyText);
+    await syncSetDone('idle', readyText);
   }
 }
 
@@ -5630,7 +5633,7 @@ async function afterStartFresh() {
   if (at) lastSyncedAt = at;
   await reloadFromVault(key);
   document.getElementById('startfresh-confirm').hidden = true;
-  syncSetStatus('ok', 'Synced');
+  await syncSetDone('ok', 'Synced');
   refreshAgentCopies();
 }
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -6091,7 +6094,11 @@ async function syncV1BlobNow(key) {
   const unread = restoring && !!serverMeta &&
     Object.keys((await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.unread ?? {}).length > 0;
   if (restoring && (fromV1Device || unread)) {
-    await VaultAccounts.addMissing(v1Exportable(serverMeta.accounts), key, { tombstones, deletedIds: restoring.deleted });
+    // From a 2.0 device's blob only what couldn't be read: anything else it
+    // lacks here was deleted or changed since it was written.
+    const missing = (await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.unread ?? {};
+    const lost = fromV1Device ? serverMeta.accounts : serverMeta.accounts.filter(a => !a._id || missing[a._id] !== undefined);
+    await VaultAccounts.addMissing(v1Exportable(lost), key, { tombstones, deletedIds: restoring.deleted });
     Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
     await reloadFromVault(key);
   } else if (fromV1Device) {
@@ -6153,7 +6160,7 @@ async function doSync() {
       return;
     }
 
-    syncSetStatus('ok', `Synced · ${new Date().toLocaleTimeString()}`);
+    await syncSetDone('ok', `Synced · ${new Date().toLocaleTimeString()}`);
     runRecovery();
   } catch (e) {
     const msg = e.message ?? 'Sync failed';
@@ -6291,7 +6298,7 @@ async function confirmNewKey(enabling, startFresh) {
       Object.assign(_idRemaps, done?.remapped);
       // Gone without having finished: cancelled meanwhile.
       if (await CloudSync.isSyncEnabled()) {
-        syncSetStatus('ok', 'Synced');
+        await syncSetDone('ok', 'Synced');
         await runRecovery();
         renderSyncRecovery();
       } else if (!_stoppingSync) await renderSyncPanel();
@@ -6452,7 +6459,8 @@ async function finishRestore() {
   // What the download itself left out, not what the check saw.
   const omitted = await restoreOmissions();
   if (omitted) syncSetStatus('error', omitted);
-  else syncSetStatus('ok', 'Restored');
+  else await syncSetDone('ok', 'Restored');
+  await renderHeld();
   runRecovery();
   renderSyncRecovery();
   // Show the new key now if the vault is still unlocked; otherwise the
@@ -6475,6 +6483,7 @@ async function downloadRestored() {
 
 // Restore: start fresh (replaces server data, encrypted with this device's vault key)
 document.getElementById('btn-overwrite-server').addEventListener('click', async () => {
+  forgetRecoveryCopy(); // at the click: what follows asks the server first
   const newKey = await VaultKeys.init();
   if (!newKey) return; // locked meanwhile
   // The account it's chosen for: confirming it in another one, or after a
@@ -6531,8 +6540,11 @@ document.getElementById('btn-cloud-signout').addEventListener('click', () => {
 });
 
 // Stop sync: cancel
-document.getElementById('btn-cancel-stop-sync').addEventListener('click', () => {
-  syncShowView(_stopSyncMode === 'free' ? 'sv-free' : 'sv-active');
+document.getElementById('btn-cancel-stop-sync').addEventListener('click', async () => {
+  // A failed "delete the copy" already turned sync off: show what is.
+  if (_stopSyncMode === 'active' && !(await CloudSync.isSyncEnabled())) await renderSyncPanel();
+  else syncShowView(_stopSyncMode === 'free' ? 'sv-free' : 'sv-active');
+  await warnPendingRemoval();
 });
 
 // Stop sync: confirm

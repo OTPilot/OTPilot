@@ -489,7 +489,8 @@ function renderCollectionPage(detail, c) {
       await VaultSync.sync(key);
       await reloadFromVault(key);
       _convertNotSynced = false;
-      setStatus('Synced');
+      const held = (await VaultSync.held()).length;
+      setStatus(held ? `Synced, but ${held} of this browser’s items aren’t uploaded: see Sync` : 'Synced', !held);
     } catch { setStatus('Sync failed — check your connection', false); }
     renderTeamPanel();
   });

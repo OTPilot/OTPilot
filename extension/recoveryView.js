@@ -16,6 +16,7 @@ const RECOVERY_NOTICES = {
   'weak-previous': 'Your new master password isn’t strong enough for recovery: the saved copy still uses the previous one.',
   'intent-dropped': 'The recovery you asked for when installing didn’t carry over to the restored key. Turn it on again here.',
   'still-on': 'Another copy was saved meanwhile: recovery is still on.',
+  'turn-on-again': 'Your new master password is strong enough. Recovery isn’t on: turn it on again to use it.',
   'key-changed': 'The saved recovery copy is of your previous recovery key. Turn recovery on again to save one of this key.',
 };
 
@@ -32,6 +33,7 @@ const runRecovery = () => RecoveryCopy.run().catch(() => null);
 // followed (or there's nothing to follow).
 function recoveryAfterPasswordChange(v) {
   if (v.notice === 'weak-previous') return 'Recovery still uses your previous one.';
+  if (v.notice === 'turn-on-again') return 'Turn recovery on again to use it.';
   if (v.notice === 'weak') return 'Recovery wasn’t turned on: it needs a stronger one.';
   if (v.notice === 'replaced') return 'The recovery copy changed meanwhile: check it below.';
   if (v.notice === 'key-changed') return 'The recovery copy is of your previous key: see below.';
@@ -137,7 +139,15 @@ rc('rc-retry').addEventListener('click', async () => {
 rc('rc-cancel').addEventListener('click', async () => {
   await RecoveryCopy.cancel();
   await renderRecoverySection();
+  await warnPendingRemoval();
 });
+
+// A removal still waiting survives a Cancel: said, so it isn't taken for undone.
+async function warnPendingRemoval() {
+  if ((await RecoveryCopy.inUse()) && (await RecoveryCopy.view()).op === 'off') {
+    setStatus('The deletion of your recovery copy is still pending: it will be deleted.', false);
+  }
+}
 
 rc('row-settings-password').addEventListener('click', () => {
   closeRecoveryForm();
@@ -227,13 +237,21 @@ async function drawNewKeyRecovery() {
 // line to be drawn; if it never is, what was asked at install still stands, and
 // without the server's answer it can't replace anyone's copy.
 async function newKeyRecoveryChoice() {
-  const unticked = !rc('newkey-recovery').hidden && !rc('newkey-recovery-check').checked;
+  const unseen = rc('newkey-recovery').hidden;
+  const unticked = !unseen && !rc('newkey-recovery-check').checked;
   await Promise.race([_newKeyDrawing, new Promise(r => setTimeout(r, NEW_KEY_WAIT_MS))]);
   const drawn = !rc('newkey-recovery').hidden;
   const wanted = drawn ? rc('newkey-recovery-check').checked : !unticked;
   const intent = await RecoveryCopy.intent();
   if (!intent) return null;
-  return { intent: wanted ? intent : null, shown: _newKeyShown };
+  const shown = _newKeyShown;
+  // Clicked before the line said it replaces a copy: asked now.
+  if (wanted && unseen && shown?.exists && !(await askConfirm({
+    title: 'Replace the saved recovery copy?',
+    text: `Master password recovery would replace ${otherCopy(shown)}: recovering would then need this browser’s master password.`,
+    confirm: 'Replace it',
+  }))) return { intent: null, shown: undefined };
+  return { intent: wanted ? intent : null, shown };
 }
 async function applyRecoveryChoice(choice) {
   if (!choice) return;
@@ -246,7 +264,37 @@ async function applyRecoveryChoice(choice) {
 // Set after a restore or Start fresh: the card offers to save a copy.
 const RECOVERY_OFFER = 'recoveryOffer';
 
+// This browser's items not uploaded because the restore found the server's
+// record unreadable and said it would stay. Draws the notice; returns how many.
+async function renderHeld() {
+  const n = (await VaultSync.held()).length;
+  rcShow('sync-held', !!n);
+  rc('sync-held-text').textContent = n ? `${itemCount(n)} on this browser ${n === 1 ? 'isn’t' : 'aren’t'} uploaded: the server’s copy of ${n === 1 ? 'it' : 'them'} couldn’t be read with your key, and is kept as it is. Uploading replaces that copy.` : '';
+  rc('btn-sync-held').textContent = `Upload this browser’s version`;
+  return n;
+}
+
+// The Sync view's "it worked": never a bare "Synced" while something is held.
+async function syncSetDone(state, text) {
+  const n = await renderHeld();
+  syncSetStatus(n ? 'error' : state, n ? `${text} · ${itemCount(n)} from this browser not uploaded` : text);
+}
+
+rc('btn-sync-held').addEventListener('click', async () => {
+  rc('btn-sync-held').disabled = true;
+  try {
+    await VaultSync.release(await VaultKeys.getKey());
+    await doSync();
+  } catch (e) {
+    setStatus(e.message, false);
+  } finally {
+    rc('btn-sync-held').disabled = false;
+    await renderHeld();
+  }
+});
+
 async function renderSyncRecovery() {
+  await renderHeld();
   rcShow('sync-recovery', false);
   const omitted = await restoreOmissions();
   rcShow('sync-unreadable', !!omitted);
@@ -277,11 +325,12 @@ async function restoreOmissions() {
   ].filter(Boolean).join(' ');
 }
 
+const PARTIAL_RESTORE_TITLE = 'Some of your synced data can’t be read';
 async function confirmPartialRestore({ blob, items, unreadable, unreadableIds = [] }) {
   const read = items - unreadable;
   const here = Object.keys(await VaultStore.listRecords()).filter(id => unreadableIds.includes(id)).length;
   return askConfirm({
-    title: 'Some of your synced data can’t be read',
+    title: PARTIAL_RESTORE_TITLE,
     text: [
       `${itemCount(read)} can be read with this key and ${unreadable} can’t.`,
       unreadable ? 'The ones that can’t stay on the server as they are.' : '',
@@ -327,6 +376,8 @@ async function renderStopRecovery() {
   const v = await RecoveryCopy.view();
   if (v.remote !== 'present') return;
   rc('stop-recovery').dataset.copy = v.status.copy_id;
+  // Whose it is, for a confirmation after the session expired.
+  rc('stop-recovery').dataset.user = (await SupabaseAuth.getSession())?.user?.id ?? '';
   rcShow('stop-recovery', true);
   if (v.op === 'off') rc('stop-recovery-err').textContent = 'A deletion you asked for is still waiting. Left unchecked, the copy is kept.';
 }
@@ -338,8 +389,9 @@ async function settleCopyOnStop() {
   if (rc('stop-recovery').hidden) return true;
   if (!rc('stop-recovery-check').checked) {
     // Kept: a deletion still waiting from an earlier try must not come later.
-    const now = await RecoveryCopy.keep();
-    if (now === null || now === 'present') return true;
+    // Said to be kept only if the server says it's there.
+    const now = await RecoveryCopy.keep(rc('stop-recovery').dataset.user);
+    if (now === 'present') return true;
     rcShow('stop-recovery', false);
     note.textContent = now === 'gone'
       ? 'The recovery copy had already been deleted: it isn’t on your account any more. Press again to sign out.'
@@ -350,7 +402,7 @@ async function settleCopyOnStop() {
   // Asked even when the answer was lost: it may have been deleted.
   const status = await RecoveryCopy.serverStatus().catch(() => null);
   if (status && !status.exists) {
-    if (done !== 'done') await RecoveryCopy.keep(); // nothing left to delete
+    await RecoveryCopy.keep(rc('stop-recovery').dataset.user); // nothing left to delete
     return true;
   }
   note.textContent = status
@@ -370,7 +422,7 @@ let _restoreGen = 0;
 function forgetRecoveryCopy() {
   _restoreGen++;
   // A question it was waiting on is answered "Cancel".
-  for (const b of document.querySelectorAll('.ag-layer-own [data-act=cancel]')) b.click();
+  document.querySelector(`.ag-layer-own [aria-label="${PARTIAL_RESTORE_TITLE}"] [data-act=cancel]`)?.click();
   _copy = null;
   for (const id of ['restore-copy-password', 'restore-copy-local']) rc(id).value = '';
   rcShow('restore-copy-local', false);
