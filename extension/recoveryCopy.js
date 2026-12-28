@@ -1,0 +1,377 @@
+'use strict';
+
+// Opt-in recovery with the master password (needs vaultKeys.js, cloudSync.js,
+// vaultSync.js, vaultCrypto.js; passwordStrength.js where a password is typed).
+//
+// The copy the account keeps is this browser's `vaultKeyWrapped`, byte for
+// byte: the vault key under the master password. The server never gets the
+// password, the key, or anything derived from them. So a retry needs neither:
+// what was approved (password checked for strength) is named by its hash.
+//
+// Nothing here deletes the copy on its own: only "Turn off" (and its checkbox
+// when stopping sync). In doubt it stays, and the user is told.
+//
+// chrome.storage.local (null = absent):
+//   recoveryCopyPending  { opId, op: 'activate' | 'update', user, signInId,
+//                          keyHash, blobHash, copyId, baseRevision, sent,
+//                          prior: [copyId], why: 'unchecked' | 'inconsistent' }
+//                        `user` null: asked before sync was on; it does nothing
+//                        until the click that turns sync on binds it.
+//   recoveryCopyOff      { opId, user, copyIds }: turning off. Bound to the
+//                        account and the copies only, and it wins over the rest.
+//   recoveryCopyOwned    { user, copyId, blobHash, keyHash,
+//                          check: 'verified' | 'unchecked' | 'inconsistent',
+//                          prior: [copyId] }: what this browser saved.
+//   recoveryCopyNotice   why something was dropped, until seen.
+// Changes go under the lock every cancellation takes. Web Locks, in order:
+// otpilot-server-data → otpilot-vault-sync → otpilot-recovery-copy →
+// otpilot-vault → otpilot-start-fresh. Nothing syncs while holding
+// otpilot-recovery-copy.
+const RecoveryCopy = (() => {
+  const PENDING = 'recoveryCopyPending';
+  const OFF = 'recoveryCopyOff';
+  const OWNED = 'recoveryCopyOwned';
+  const NOTICE = 'recoveryCopyNotice';
+  const PLANS = ['personal', 'team_lite', 'team_pro'];
+
+  const local = chrome.storage.local;
+  const locked = fn => CloudSync.underCancellationLock(fn);
+  const one = fn => navigator.locks.request('otpilot-recovery-copy', fn);
+  const read = async key => (await local.get(key))[key] ?? null;
+
+  const sha = async bytes => VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+  const hashBlob = w => sha(new TextEncoder().encode(JSON.stringify([w.v, w.kdf, w.iterations, w.salt, w.iv, w.ct])));
+  const hashKey = key => sha(VaultCrypto.b64d(key));
+  const blobNow = async () => {
+    const wrapped = await read('vaultKeyWrapped');
+    return wrapped && { wrapped, hash: await hashBlob(wrapped) };
+  };
+
+  async function session() {
+    const s = await read('cloudSession');
+    return s && { user: s.user?.id, email: s.user?.email ?? '', signInId: s.signInId };
+  }
+
+  const boundTo = (op, s) => !!s && op.user === s.user && op.signInId === s.signInId;
+
+  async function call(path, opts = {}) {
+    const res = await CloudSync.api(path, opts);
+    return { status: res.status, body: await res.json().catch(() => null), headers: res.headers };
+  }
+
+  // What the server holds, never the copy itself. Null when signed out; throws
+  // when it can't be asked.
+  async function serverStatus() {
+    const s = await session();
+    if (!s) return null;
+    const { status, body } = await call('/recovery-copy', { asUser: s.user });
+    if (status !== 200) throw new Error(`recovery copy ${status}`);
+    return body;
+  }
+
+  // The master password of this browser, checked, and strong enough to be
+  // guessed at offline. { ok } or { ok: false, weak, reason }.
+  async function checkPassword(password) {
+    const blob = await blobNow();
+    if (!blob) return { ok: false, reason: 'Set a master password first.' };
+    try { (await VaultCrypto.unwrapVaultKey(blob.wrapped, password)).fill(0); }
+    catch { return { ok: false, reason: 'Incorrect master password.' }; }
+    const strength = PasswordStrength.check(password, (await session())?.email);
+    return strength.ok ? { ok: true, blobHash: blob.hash } : { ok: false, weak: true, reason: strength.reason };
+  }
+
+  const write = values => locked(() => local.set(values));
+
+  // Changes the operation `opId`; false when another one took its place.
+  const amend = (opId, patch) => locked(async () => {
+    const pending = await read(PENDING);
+    if (pending?.opId !== opId) return false;
+    await local.set({ [PENDING]: { ...pending, ...patch } });
+    return true;
+  });
+
+  // Ends it, writing `values` with it; false (nothing written) when replaced.
+  const finish = (opId, values = {}) => locked(async () => {
+    if ((await read(PENDING))?.opId !== opId) return false;
+    await local.set({ ...values, [PENDING]: null });
+    return true;
+  });
+
+  const bound = async (s, key) => ({ user: s.user, signInId: s.signInId, keyHash: await hashKey(key) });
+
+  // Turning it on, confirmed with the master password; returns checkPassword's
+  // answer. `shown`: the server status on screen at the confirmation (absent
+  // when unknown: then another browser's copy is never replaced).
+  async function request(password, shown) {
+    const checked = await checkPassword(password);
+    if (!checked.ok) return checked;
+    const s = await session();
+    const key = await VaultKeys.getKey();
+    const syncing = s && key && (await CloudSync.isSyncEnabled());
+    const off = await read(OFF); // runs first, and changes the revision
+    await write({
+      [PENDING]: {
+        opId: crypto.randomUUID(), op: 'activate', blobHash: checked.blobHash, copyId: crypto.randomUUID(), prior: [],
+        ...(syncing ? { ...(await bound(s, key)), ...(off ? {} : { baseRevision: shown?.revision }) } : { user: null }),
+      },
+      [NOTICE]: null,
+    });
+    return checked;
+  }
+
+  // The intent asked for before sync, if the password approved is still this
+  // browser's.
+  async function intent() {
+    const pending = await read(PENDING);
+    if (!pending || pending.user) return null;
+    return (await blobNow())?.hash === pending.blobHash ? pending : null;
+  }
+
+  // The click that turns sync on, naming the account.
+  async function bind(approved, shown) {
+    const s = await session();
+    const key = await VaultKeys.getKey();
+    if (!approved || !s || !key || (await blobNow())?.hash !== approved.blobHash) return;
+    await write({ [PENDING]: { ...approved, opId: crypto.randomUUID(), ...(await bound(s, key)), baseRevision: shown?.revision } });
+  }
+
+  // A restore brought another key: what was asked for doesn't carry to it.
+  async function dropIntent() {
+    const pending = await read(PENDING);
+    if (pending && !pending.user) await write({ [PENDING]: null, [NOTICE]: 'intent-dropped' });
+  }
+
+  // Cancels what's waiting. A publication already sent is retired on the
+  // server too, which deletes it if it arrived.
+  async function cancel() {
+    const s = await session();
+    await locked(async () => {
+      const pending = await read(PENDING);
+      const sent = pending?.sent ? [pending.copyId, ...pending.prior] : [];
+      await local.set({
+        [PENDING]: null, [NOTICE]: null,
+        ...(sent.length && s?.user === pending.user ? { [OFF]: { opId: crypto.randomUUID(), user: s.user, copyIds: sent } } : {}),
+      });
+    });
+    await run().catch(() => {});
+  }
+
+  const seen = () => write({ [NOTICE]: null });
+
+  // Turns it off: deletes the copy the user was shown (`copyId`), and whatever
+  // this browser has on its way.
+  async function turnOff(copyId) {
+    const s = await session();
+    if (!s) throw new Error('Not signed in');
+    await locked(async () => {
+      const [pending, owned, off] = [await read(PENDING), await read(OWNED), await read(OFF)];
+      const ids = [copyId, ...(off?.user === s.user ? off.copyIds : []),
+        ...(pending?.sent ? [pending.copyId, ...pending.prior] : []), ...(owned?.user === s.user ? owned.prior : [])];
+      await local.set({ [OFF]: { opId: crypto.randomUUID(), user: s.user, copyIds: [...new Set(ids.filter(Boolean))] }, [PENDING]: null, [NOTICE]: null });
+    });
+    return run();
+  }
+
+  // Writes a new wrapper (master password set or changed) together with what it
+  // means for the copy, in one storage write. Called by vaultKeys.js, holding
+  // the vault lock.
+  function commitWrapper(writes, password) {
+    const wrapped = writes.vaultKeyWrapped;
+    return locked(async () => {
+      const [pending, owned, off, s] = [await read(PENDING), await read(OWNED), await read(OFF), await session()];
+      if (!pending && !owned) return local.set(writes);
+      const strong = typeof PasswordStrength !== 'undefined' && PasswordStrength.check(password, s?.email).ok;
+      const blobHash = await hashBlob(wrapped);
+      const maybe = pending?.sent ? [...pending.prior, pending.copyId] : pending?.prior ?? [];
+      const more = {};
+      if (!strong) {
+        // The copy, if any, keeps the previous password.
+        if (pending) more[PENDING] = null;
+        if (owned) more[OWNED] = { ...owned, prior: [...new Set([...owned.prior, ...maybe])] };
+        more[NOTICE] = owned ? 'weak-previous' : 'weak';
+      } else if (pending?.op === 'activate') {
+        more[PENDING] = { ...pending, opId: crypto.randomUUID(), blobHash, copyId: crypto.randomUUID(), sent: false, prior: maybe };
+      } else if (owned && s?.user === owned.user && off?.user !== s.user) {
+        more[PENDING] = {
+          opId: crypto.randomUUID(), op: 'update', user: s.user, signInId: s.signInId, keyHash: owned.keyHash,
+          blobHash, copyId: crypto.randomUUID(), sent: false, prior: maybe,
+        };
+      }
+      return local.set({ ...writes, ...more });
+    });
+  }
+
+  // Sends the last word on `pending`: still the same one, for the same sign-in,
+  // password and (activating) key. Under the cancellation locks: reads only.
+  const guardFor = pending => async () => {
+    const stop = () => { throw new Error('the recovery copy operation was cancelled'); };
+    if ((await read(PENDING))?.opId !== pending.opId || !boundTo(pending, await session()) || (await read(OFF))?.user === pending.user) stop();
+    if ((await blobNow())?.hash !== pending.blobHash) stop();
+    const key = await VaultKeys.getKey();
+    if (pending.op === 'activate' && (!key || await hashKey(key) !== pending.keyHash)) stop();
+  };
+
+  // Turning off first: it needs neither sync nor the key, and any sign-in of
+  // the same account finishes it.
+  function runOff() {
+    return one(async () => {
+      const off = await read(OFF);
+      const s = await session();
+      if (!off) return null;
+      if (s?.user !== off.user) return 'waiting';
+      let status;
+      for (const id of off.copyIds) {
+        const res = await call(`/recovery-copy?copy_id=${encodeURIComponent(id)}`, { method: 'DELETE', asUser: s.user });
+        if (res.status !== 200) throw new Error(`recovery copy ${res.status}`);
+        status = res.body;
+      }
+      await locked(async () => {
+        if ((await read(OFF))?.opId !== off.opId) return;
+        await local.set({ [OFF]: null, [OWNED]: null, ...(status?.exists ? { [NOTICE]: 'still-on' } : {}) });
+      });
+      return 'done';
+    });
+  }
+
+  // Does what's waiting. 'done', 'waiting' (it can't yet) or null (nothing to
+  // do); throws when the server can't be asked, keeping it.
+  async function run() {
+    const off = await runOff();
+    if (off === 'waiting') return off;
+    const waiting = await read(PENDING);
+    if (!waiting) return off;
+    if (!waiting.user) return 'waiting';
+    if (!PLANS.includes(await read('userPlan')) || !(await CloudSync.isSyncEnabled())) return 'waiting';
+    if (await CloudSync.startFreshPending()) return 'waiting';
+    return VaultSync.normally(() => one(save));
+  }
+
+  async function save() {
+    const pending = await read(PENDING);
+    const s = await session();
+    if (!pending?.user) return null;
+    // Another account, or signed out since.
+    if (!boundTo(pending, s)) { await finish(pending.opId); return null; }
+    if ((await read(OFF))?.user === s.user) return 'waiting';
+    const blob = await blobNow();
+    if (blob?.hash !== pending.blobHash) { await finish(pending.opId); return null; }
+    const status = await serverStatus();
+    const owned = await read(OWNED);
+    const done = async () => {
+      const saved = await finish(pending.opId, {
+        [OWNED]: { user: s.user, copyId: pending.copyId, blobHash: pending.blobHash, keyHash: pending.keyHash, prior: [], check: pending.op === 'activate' ? 'verified' : owned?.check ?? 'unchecked' },
+        [NOTICE]: null,
+      });
+      return saved ? 'done' : null;
+    };
+    // Saved already, its answer lost.
+    if (status.copy_id === pending.copyId) return done();
+    const drop = async notice => { await finish(pending.opId, { [NOTICE]: notice }); return null; };
+
+    // A publication of this browser's that did arrive is its own to replace.
+    const ours = !!status.copy_id && (pending.prior.includes(status.copy_id) ||
+      (owned?.user === s.user && [owned.copyId, ...owned.prior].includes(status.copy_id)));
+    let base;
+    if (pending.op === 'update') {
+      if (!ours) return drop('replaced');
+      base = status.revision;
+    } else {
+      if (ours) base = status.revision;
+      // What the user saw at the confirmation; the server refuses any change since.
+      else if (pending.baseRevision !== undefined) base = pending.baseRevision;
+      else if (status.exists) return drop('replaced');
+      else {
+        base = status.revision;
+        if (!(await amend(pending.opId, { baseRevision: base }))) return null;
+      }
+      const key = await VaultKeys.getKey();
+      if (!key) return 'waiting';
+      if (await hashKey(key) !== pending.keyHash) { await finish(pending.opId); return null; }
+      const notVerified = async why => { await amend(pending.opId, { why }); return 'waiting'; };
+      // The vault has been synced with this key, and the key opens all there is.
+      if (!(await read(VaultSync.STATE))?.pulled) return notVerified('unchecked');
+      let verdict;
+      try { verdict = CloudSync.keyVerdict(await CloudSync.checkKey(key)); }
+      catch (e) { await notVerified('unchecked'); throw e; }
+      if (verdict !== 'verified') return notVerified(verdict);
+    }
+    if (!(await amend(pending.opId, { sent: true, why: null }))) return null;
+    const res = await call('/recovery-copy', {
+      method: 'PUT', asUser: s.user, guard: guardFor(pending),
+      body: JSON.stringify({ copy_id: pending.copyId, base_revision: base, wrapped: blob.wrapped, device_name: CloudSync.deviceName() }),
+    });
+    if (res.status === 409) return drop('replaced');
+    if (res.status === 403 || res.status === 429) return 'waiting';
+    if (res.status !== 200) throw new Error(`recovery copy ${res.status}`);
+    return done();
+  }
+
+  // Whether this browser's copy still matches the account's data. Records the
+  // answer; never deletes anything.
+  function verify() {
+    return one(async () => {
+      const owned = await read(OWNED);
+      const s = await session();
+      if (!owned || owned.user !== s?.user) return;
+      let check = 'unchecked';
+      try {
+        const key = await VaultKeys.getKey();
+        if (key && (await CloudSync.isSyncEnabled()) && !(await CloudSync.startFreshPending()) && (await read(VaultSync.STATE))?.pulled) {
+          check = (await hashKey(key)) === owned.keyHash ? CloudSync.keyVerdict(await CloudSync.checkKey(key)) : 'inconsistent';
+        }
+      } catch { /* offline, refused or unreadable: not checked */ }
+      await locked(async () => {
+        const now = await read(OWNED);
+        if (now?.copyId === owned.copyId) await local.set({ [OWNED]: { ...now, check } });
+      });
+    });
+  }
+
+  // For the popup: what the server holds (never a remembered answer), what this
+  // browser is doing about it, and whether its copy was checked.
+  async function view({ recheck = false } = {}) {
+    let status = null, remote = 'unknown';
+    const s = await session();
+    try {
+      status = await serverStatus();
+      if (status) remote = status.exists ? 'present' : 'absent';
+    } catch { /* unknown */ }
+    let owned = await read(OWNED);
+    if (status?.exists && owned && owned.user === s?.user && owned.prior.includes(status.copy_id)) {
+      // An earlier publication of ours arrived after all.
+      owned = { ...owned, copyId: status.copy_id, blobHash: null, prior: [] };
+      await write({ [OWNED]: owned });
+    }
+    const mine = remote === 'present' && owned?.user === s?.user && owned?.copyId === status.copy_id;
+    if (mine && recheck) await verify();
+    const [pending, off, notice, blob] = [await read(PENDING), await read(OFF), await read(NOTICE), await blobNow()];
+    owned = await read(OWNED);
+    const current = pending && (!pending.user || boundTo(pending, s)) ? pending : null;
+    return {
+      remote, status, signedIn: !!s, plan: await read('userPlan'), notice, pending: current,
+      op: off && off.user === s?.user ? 'off' : current?.op ?? 'none',
+      mine, check: mine ? owned.check : 'unchecked', previous: mine && blob?.hash !== owned.blobHash,
+    };
+  }
+
+  // The copy, for a restore. Counted and announced by email: only on a click.
+  async function download() {
+    const s = await session();
+    if (!s) throw new Error('Sign in first.');
+    const { status, body, headers } = await call('/recovery-copy/download', {
+      method: 'POST', asUser: s.user, body: JSON.stringify({ device_name: CloudSync.deviceName() }),
+    });
+    if (status === 429) {
+      const hours = Math.max(1, Math.ceil(Number(headers.get('retry-after') || 3600) / 3600));
+      throw new Error(`Too many downloads of this copy. Try again in ${hours} h, or use your recovery key.`);
+    }
+    if (status === 404) throw new Error('There is no saved copy any more. Use your recovery key.');
+    if (status !== 200) throw new Error("Couldn't get the saved copy. Try again.");
+    return body;
+  }
+
+  return {
+    PENDING, OFF, OWNED, NOTICE, serverStatus, checkPassword, request, intent, bind, dropIntent, cancel, seen,
+    turnOff, commitWrapper, run, verify, view, download,
+  };
+})();

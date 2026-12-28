@@ -3874,6 +3874,7 @@ function keepFocus(view, had) {
 }
 
 function showView(view, opts = {}) {
+  if (view !== 'sync') forgetRecoveryCopy();
   const had = document.activeElement;
   queueMicrotask(() => keepFocus(view, had));
   _loginSettingsReturn = view === 'settings' && (opts.fromLogin === true || _loginSettingsReturn);
@@ -4051,6 +4052,15 @@ document.getElementById('change-pw-submit').addEventListener('click', async () =
       return;
     }
     ['change-pw-current', 'change-pw-new', 'change-pw-confirm'].forEach(id => document.getElementById(id).value = '');
+    setLockButtonState(btn, false);
+    await runRecovery();
+    const recovery = await RecoveryCopy.view();
+    // A recovery copy that didn't follow: stay, the section below says it.
+    if (recovery.previous || recovery.op === 'update' || recovery.notice) {
+      await renderRecoverySection();
+      setStatus('Master password updated. Recovery still uses your previous one.', false);
+      return;
+    }
     showSettingsSubview('settings-list');
     setStatus('Master password updated');
   } catch {
@@ -5167,7 +5177,7 @@ async function completeUnlock() {
     const note = (await VaultLock.wasRecoveryKeyReplaced()) ? KEY_REPLACED_NOTE : '';
     // Cancelled when the vault locks while the screen is up: the waiters stay
     // queued for the next unlock.
-    if (!(await showRecoveryKit(note))) return;
+    if (!(await showRecoveryKit(note, { offer: true }))) return;
   }
   // Never drop the lock screen unless the vault really is unlocked.
   if ((await VaultLock.state()) !== 'unlocked') { showLockOverlay('login'); return; }
@@ -5194,7 +5204,7 @@ async function releaseUnlocked() {
 let _kitSettle = null;
 let _kitToken = 0;
 let _kitKey = '';
-async function showRecoveryKit(note = '', { step = 'save' } = {}) {
+async function showRecoveryKit(note = '', { step = 'save', offer = false } = {}) {
   _kitSettle?.(false);
   _kitSettle = null;
   const token = ++_kitToken;
@@ -5212,6 +5222,7 @@ async function showRecoveryKit(note = '', { step = 'save' } = {}) {
   document.getElementById('lock-kit-later').textContent = checked ? 'Close' : 'Remind me later';
   document.getElementById('lock-kit-later').dataset.checked = checked ? '1' : '';
   showKitStep(step);
+  renderKitOffer(offer);
   return new Promise(resolve => { _kitSettle = resolve; });
 }
 
@@ -5347,6 +5358,7 @@ document.getElementById('lock-recover-btn').addEventListener('click', async () =
     const recovered = await VaultLock.recover(key, pw1);
     document.getElementById('lock-recover-key').value = '';
     await VaultLock.markRecoveryKeyChecked(recovered); // they just pasted it
+    runRecovery(); // the copy follows the new password
     await completeUnlock();
   } catch (e) {
     err.textContent = e.message === 'wrong recovery key'
@@ -5382,6 +5394,9 @@ async function lockPopup() {
   clearInterval(timerInterval);
   clearInterval(_sharedRefreshTimer);
   cancelRecoveryKit();
+  forgetRecoveryCopy();
+  document.getElementById('rc-password').value = '';
+  document.getElementById('kit-recovery-password').value = '';
   document.querySelector('#mp-prompt .mp-cancel')?.click();
   // Passwords start masked again after unlocking.
   document.getElementById('home-creds').innerHTML = '';
@@ -5504,6 +5519,7 @@ async function renderSyncPanel() {
     renderFreeTrial(trial);
     document.getElementById('sv-free-startfresh').hidden = !(await CloudSync.startFreshPending());
     syncShowView('sv-free');
+    renderFreeRecovery();
     return;
   }
 
@@ -5546,10 +5562,13 @@ async function renderSyncPanel() {
     document.getElementById('newkey-disconnected-hint').hidden = !(syncDisconnectedRemotely && targetView === 'sv-newkey');
     if (syncDisconnectedRemotely) chrome.storage.local.remove('syncDisconnectedRemotely').catch(() => {});
     syncShowView(targetView);
+    if (targetView === 'sv-restore') renderRestoreCopy();
+    else renderNewKeyRecovery();
     return;
   }
 
   syncShowView('sv-active');
+  renderSyncRecovery();
   const readyText = lastSyncedAt
     ? `Last synced ${formatRelativeTime(lastSyncedAt)}`
     : 'Ready';
@@ -5564,6 +5583,10 @@ async function renderSyncPanel() {
 
 // Deleting an item on the server takes its shares and agent grants with it.
 const START_FRESH_LOSES = 'Vault items you shared stop being shared, and AI agents lose access to your vault items.';
+// The recovery copy stays on the account: Start fresh can't tell whether it
+// still opens what will be there.
+const startFreshLoses = async () => START_FRESH_LOSES + ((await RecoveryCopy.serverStatus().catch(() => null))?.exists
+  ? ' Your master password recovery copy is kept, but it may no longer work: save a new one when this finishes.' : '');
 
 // A "Start fresh" confirmed over a day ago asks again; true while it does.
 async function renderStartFreshConfirm() {
@@ -5574,7 +5597,7 @@ async function renderStartFreshConfirm() {
   const session = await SupabaseAuth.getSession();
   el.dataset.user = pending.user;
   document.getElementById('startfresh-confirm-text').textContent =
-    `Start fresh stopped a while ago. Finishing it replaces the server data of ${session?.user?.email ?? 'this account'}, including anything your other devices saved since then. ${START_FRESH_LOSES}`;
+    `Start fresh stopped a while ago. Finishing it replaces the server data of ${session?.user?.email ?? 'this account'}, including anything your other devices saved since then. ${await startFreshLoses()}`;
   return true;
 }
 
@@ -6120,6 +6143,7 @@ async function doSync() {
     }
 
     syncSetStatus('ok', `Synced · ${new Date().toLocaleTimeString()}`);
+    runRecovery();
   } catch (e) {
     const msg = e.message ?? 'Sync failed';
     // 'Not signed in': getAccessToken returned null (session already gone).
@@ -6217,6 +6241,7 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
 });
 
 async function confirmNewKey(enabling, startFresh) {
+  const recovery = enabling ? await newKeyRecoveryChoice() : null;
   // The key "Start fresh" was confirmed with: another one by the end of the
   // check cancels it.
   // First: from here on (and since it was chosen) turning sync off anywhere
@@ -6247,14 +6272,22 @@ async function confirmNewKey(enabling, startFresh) {
         return;
       }
       _startFresh = false;
+      await chrome.storage.local.set({ [RECOVERY_OFFER]: 'startfresh' });
+      await applyRecoveryChoice(recovery);
       await CloudSync.syncUser();
       const done = await VaultSync.finishStartFresh(confirmedKey);
       Object.assign(_idRemaps, done?.remapped);
       // Gone without having finished: cancelled meanwhile.
-      if (await CloudSync.isSyncEnabled()) syncSetStatus('ok', 'Synced');
-      else if (!_stoppingSync) await renderSyncPanel();
+      if (await CloudSync.isSyncEnabled()) {
+        syncSetStatus('ok', 'Synced');
+        await runRecovery();
+        renderSyncRecovery();
+      } else if (!_stoppingSync) await renderSyncPanel();
     } else {
-      if (enabling) await CloudSync.generateSyncKey();
+      if (enabling) {
+        await CloudSync.generateSyncKey();
+        await applyRecoveryChoice(recovery);
+      }
       await CloudSync.syncUser();
       await stampLocalChange(); // force initial push so other devices can detect existing sync
       await doSync();
@@ -6291,29 +6324,37 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   if (_pendingRestore) { await finishRestore(); return; } // Try again: the key is in
   if (!keyB64) { errEl.textContent = 'Paste your recovery key.'; return; }
   if (!password) { errEl.textContent = 'Enter your master password.'; return; }
+  await adoptRestoredKey(keyB64, password, { errEl });
+});
+
+// Makes a recovery key from this account this browser's, and brings its data
+// down. `fromCopy`: it came out of the recovery copy, so it never reaches the
+// page: no field holds it and no screen shows it.
+async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false }) {
   // Validate the key against the server's data before adopting it: adopting
   // re-wraps the local vault to this key, so a typo must never get that far.
-  let valid;
+  const account = async () => {
+    const { cloudSession } = await chrome.storage.local.get('cloudSession');
+    return `${cloudSession?.user?.id}/${cloudSession?.signInId}`;
+  };
+  const checkedFor = await account();
+  let found;
   try {
-    valid = !!(await CloudSync.pull(keyB64));
-    // No v1 blob: the key has to open the vault's latest item (older ones may
-    // be leftovers under an earlier key).
-    if (!valid) {
-      const item = await CloudSync.newestServerItem();
-      if (item) await VaultCrypto.decryptItem(item.record, keyB64).catch(() => { throw new DOMException('not this key', 'OperationError'); });
-      valid = !!item;
-    }
-  } catch (e) {
-    // What decrypting or reading a mistyped key throws; anything else is the
-    // server or the network.
-    errEl.textContent = ['OperationError', 'DataError', 'InvalidCharacterError'].includes(e.name)
-      ? 'Invalid key or decryption failed.'
-      : "Couldn't check your key. Check your connection and try again.";
+    found = await CloudSync.checkKey(keyB64);
+  } catch {
+    errEl.textContent = "Couldn't check your key. Check your connection and try again.";
     return;
   }
-  if (!valid) {
+  if (found.blob === null && !found.items) {
     // Nothing on the server to decrypt, so the key can't be checked.
     errEl.textContent = 'There is no synced data to check this key against. Use "Start fresh" instead.';
+    return;
+  }
+  // The v1 blob and the latest item (older ones may be leftovers under an
+  // earlier key) both have to open.
+  if (found.blob === false || found.newest === false) {
+    errEl.textContent = fromCopy ? "This saved copy doesn't open your synced data. Use your recovery key."
+      : 'Invalid key or decryption failed.';
     return;
   }
   // The vault may have locked (lock button, auto-lock) while the server
@@ -6327,6 +6368,7 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
   _firstPulling = true; // before Home hears that sync is on
   _startFresh = false;
   const session = await SupabaseAuth.getSession();
+  const intent = await RecoveryCopy.intent();
   try {
     // On disk before sync is on: closed at any point from here, the next sync
     // still merges as a restore.
@@ -6334,6 +6376,7 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
     const deleted = Object.keys(await VaultStore.listTombstones());
     await chrome.storage.local.set({ [RESTORE_UNFINISHED]: { user: session?.user?.id ?? null, deleted } });
     await chrome.storage.local.remove('v1Export'); // an earlier account's export says nothing here
+    if ((await account()) !== checkedFor) throw new Error('account changed');
     await CloudSync.saveSyncKey(keyB64, password);
   } catch (e) {
     await chrome.storage.local.remove(RESTORE_UNFINISHED);
@@ -6342,14 +6385,26 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
     return;
   }
   document.getElementById('sync-restore-password').value = '';
-  input.value = '';
+  document.getElementById('sync-restore-input').value = '';
+  forgetRecoveryCopy();
+  // Said until sync is turned off: what couldn't be read isn't here.
+  if (found.unreadable) await chrome.storage.local.set({ restoreUnreadable: found.unreadable });
+  else await chrome.storage.local.remove('restoreUnreadable');
+  await chrome.storage.local.set({ [RECOVERY_OFFER]: 'restore' });
+  // What was asked for before belongs to the key it was asked with.
+  if (keyB64 === previousKey) await RecoveryCopy.bind(intent);
+  else await RecoveryCopy.dropIntent();
   // The device key is now the restored one: record it right away, before any
   // network work that could fail, so the stale-Emergency-Kit warning can't be lost.
   const keyReplaced = keyB64 !== previousKey;
-  if (keyReplaced) await VaultLock.recoveryKeyReplaced();
-  _pendingRestore = { keyReplaced };
+  if (keyReplaced) {
+    await VaultLock.recoveryKeyReplaced();
+    // Without the key on screen; Home asks in a few days.
+    if (fromCopy) await VaultLock.postponeRecoveryKeyCheck(KEY_REMIND_DAYS);
+  }
+  _pendingRestore = { keyReplaced, fromCopy };
   await finishRestore();
-});
+}
 
 // This popup's restore still to finish (the Try again button).
 let _pendingRestore = null;
@@ -6361,7 +6416,7 @@ function restoreButton(label, disabled = false) {
 }
 
 async function finishRestore() {
-  const { keyReplaced } = _pendingRestore;
+  const { keyReplaced, fromCopy } = _pendingRestore;
   const errEl = document.getElementById('sync-restore-err');
   errEl.textContent = '';
   restoreButton('Restoring…', true);
@@ -6379,10 +6434,14 @@ async function finishRestore() {
   _pendingRestore = null;
   restoreButton('Restore accounts');
   syncShowView('sv-active');
-  syncSetStatus('ok', 'Restored');
+  const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
+  if (restoreUnreadable) syncSetStatus('error', unreadableText(restoreUnreadable));
+  else syncSetStatus('ok', 'Restored');
+  runRecovery();
+  renderSyncRecovery();
   // Show the new key now if the vault is still unlocked; otherwise the
   // recorded change shows it after the next unlock.
-  if (keyReplaced && await showRecoveryKit(KEY_REPLACED_NOTE)) await releaseUnlocked();
+  if (keyReplaced && !fromCopy && await showRecoveryKit(KEY_REPLACED_NOTE)) await releaseUnlocked();
 }
 
 // Every item of the account first (/vault/items), then the blob (syncV1Blob,
@@ -6407,10 +6466,11 @@ document.getElementById('btn-overwrite-server').addEventListener('click', async 
   _startFresh = await CloudSync.chooseStartFresh();
   if (!_startFresh) { _startFresh = false; await renderSyncPanel(); return; }
   const account = document.getElementById('newkey-startfresh');
-  account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}. ${START_FRESH_LOSES}`;
+  account.textContent = `Start fresh replaces the server data of ${_startFresh.email || 'this account'}. ${await startFreshLoses()}`;
   account.hidden = false;
   setSyncKeyDisplay(newKey);
   syncShowView('sv-newkey');
+  renderNewKeyRecovery();
 });
 
 // Sync now
@@ -6450,6 +6510,7 @@ document.getElementById('btn-free-signout').addEventListener('click', async () =
 // Stop syncing — active view (show confirmation)
 document.getElementById('btn-cloud-signout').addEventListener('click', () => {
   _stopSyncMode = 'active';
+  renderStopRecovery();
   syncShowView('sv-stop-confirm');
 });
 
@@ -6465,6 +6526,7 @@ document.getElementById('btn-confirm-stop-sync').addEventListener('click', async
     await CloudSync.dropStartFreshIntent(); // one still waiting to start
     // Off (and any "Start fresh" cancelled) before any network.
     if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
+    if (!(await deleteCopyOnStop())) return;
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
     await new Promise(r => chrome.storage.local.remove(

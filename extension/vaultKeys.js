@@ -147,11 +147,16 @@ const VaultKeys = (() => {
       if (!key) throw new Error('vault is locked');
       if ((await local.get('syncKey')).syncKey) throw new Error('sync key is still stored in plaintext');
       const wrapped = await VaultCrypto.wrapVaultKey(key, newPassword);
-      await local.set({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) });
+      await writeWrapper({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) }, newPassword);
       await session.set({ [UNLOCKED]: key });
       await local.remove(PLAIN);
     });
   }
+
+  // A new master password: the recovery copy's state changes in the same write
+  // (recoveryCopy.js, where it's loaded).
+  const writeWrapper = (writes, password) => (typeof RecoveryCopy !== 'undefined'
+    ? RecoveryCopy.commitWrapper(writes, password) : local.set(writes));
 
   // "Forgot master password": proves the recovery key (= VK) against what this
   // device holds, then wraps it with a new password and unlocks. Nothing in the
@@ -167,7 +172,7 @@ const VaultKeys = (() => {
       if (match === null) throw new Error("recovery key can't be checked");
       if (!match) throw new Error('wrong recovery key');
       const wrapped = await VaultCrypto.wrapVaultKey(key, newPassword);
-      await local.set({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) });
+      await writeWrapper({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) }, newPassword);
       await session.set({ [UNLOCKED]: key });
       await local.remove(PLAIN);
       return key;

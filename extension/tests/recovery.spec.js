@@ -202,6 +202,7 @@ test('restoring a different recovery key shows the new key and warns the old kit
   await page.reload();
   const recovery = await page.evaluate(() => VaultCrypto.b64e(VaultCrypto.generateKey()));
   await page.evaluate(([k, pw]) => {
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => ({});
     CloudSync.getServerMeta = async () => null;
@@ -221,6 +222,7 @@ test('a restore that locks during the upload never puts the recovery-key screen 
   await page.reload();
   const recovery = await page.evaluate(() => VaultCrypto.b64e(VaultCrypto.generateKey()));
   await page.evaluate(([k, pw]) => {
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => { await VaultLock.lock(); return {}; }; // locks mid-restore
     CloudSync.getServerMeta = async () => null;
@@ -250,6 +252,7 @@ test('if the upload after a restore fails, the stale-kit warning still shows nex
   await page.reload();
   const recovery = await page.evaluate(() => VaultCrypto.b64e(VaultCrypto.generateKey()));
   await page.evaluate(([k, pw]) => {
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => { throw new Error('offline'); };
     CloudSync.getServerMeta = async () => null;

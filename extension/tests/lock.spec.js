@@ -232,6 +232,7 @@ test('restoring a recovery key needs the master password and keeps the key wrapp
   // No network here: the server pull/push are stubbed; this exercises the
   // restore handler from "key validated" on.
   const restore = (key, pw) => page.evaluate(([k, p]) => {
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => ({});
     CloudSync.getServerMeta = async () => null;
@@ -264,6 +265,7 @@ test('restoring a recovery key keeps password-only logins out of the v1 blob and
   const recovery = await page.evaluate(() => VaultCrypto.b64e(VaultCrypto.generateKey()));
   await page.evaluate(k => {
     // The server blob: GitHub, and a 1.x tombstone named like the password-only login.
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [{ name: 'GitHub', email: '', secret: 'JBSWY3DPEHPK3PXP', urls: '' }], tombstones: { Bank: '2099-01-01T00:00:00.000Z' } });
     CloudSync.getServerMeta = async () => ({ ...await CloudSync.pull(), updatedAt: '2026-01-01T00:00:00.000Z' });
     VaultSync.sync = async () => ({ remapped: {} });
@@ -290,6 +292,7 @@ test('a restore that finishes after the vault locked does not reopen it', async 
   const recovery = await page.evaluate(() => VaultCrypto.b64e(VaultCrypto.generateKey()));
   const state = await page.evaluate(async ([k, pw]) => {
     // The server answers only after the vault has locked.
+    CloudSync.checkKey = async () => { await VaultLock.lock(); return { blob: true, items: 0, unreadable: 0, newest: null }; };
     CloudSync.pull = async () => { await VaultLock.lock(); return { accounts: [], tombstones: {} }; };
     CloudSync.push = async () => ({});
     CloudSync.getServerMeta = async () => null;

@@ -205,7 +205,9 @@ const CloudSync = (() => {
     // 'disconnect' commands and doesn't load vaultSync.js).
     // (an unfinished restore goes with it: popup.js; so does an unfinished
     // "Start fresh", whose server data stays as far as it got).
-    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished']));
+    // So does a recovery copy waiting to be saved (recoveryCopy.js); turning
+    // it off (`recoveryCopyOff`) stays.
+    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending']));
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -369,6 +371,49 @@ const CloudSync = (() => {
     if ((await res.json()) !== null) return true;
     return !!(await newestServerItem());
   }
+
+  // What `keyB64` opens of everything the account holds: the v1 blob and every
+  // item. Reads only (nothing adopted or written), for one sign-in from start to
+  // end. Throws when the server can't be asked or the account changed.
+  // { blob: true | false | null (none), items, unreadable, newest: whether the
+  // item of the highest revision opens (null without items) }.
+  async function checkKey(keyB64) {
+    const who = async () => {
+      const { cloudSession } = await chrome.storage.local.get('cloudSession');
+      return { user: cloudSession?.user?.id, signInId: cloudSession?.signInId };
+    };
+    const { user, signInId } = await who();
+    if (!user) throw new Error('Not signed in');
+    const get = async path => {
+      const res = await apiFetch(path, { asUser: user });
+      if (!res.ok) throw new Error(`${path.split('?')[0]} ${res.status}`);
+      return res.json();
+    };
+    const opens = fn => fn().then(() => true, () => false);
+    const account = await get('/accounts');
+    const out = { blob: null, items: 0, unreadable: 0, newest: null };
+    if (account?.encrypted_blob) out.blob = await opens(() => decrypt(account.encrypted_blob, keyB64));
+    let revision = -1;
+    for (let since = 0, more = true; more;) {
+      const body = await get(`/vault/items?since=${since}`);
+      for (const item of body.items || []) {
+        if (item.deleted) continue;
+        const readable = await opens(() => VaultCrypto.decryptItem(item.record, keyB64));
+        out.items++;
+        if (!readable) out.unreadable++;
+        if (item.revision > revision) { revision = item.revision; out.newest = readable; }
+      }
+      more = !!body.more;
+      since = body.revision;
+    }
+    const now = await who();
+    if (now.user !== user || now.signInId !== signInId) throw new Error('the account changed during the check');
+    return out;
+  }
+
+  // 'verified' only when there is something to check and all of it opens.
+  const keyVerdict = ({ blob, items, unreadable }) => (blob === false || unreadable ? 'inconsistent'
+    : blob === null && !items ? 'unchecked' : 'verified');
 
   // Pull + decrypt. Returns { accounts, tombstones } or null if server has no data.
   // `keyB64` overrides the stored key, to validate a recovery key before
@@ -568,6 +613,9 @@ const CloudSync = (() => {
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled, startFreshPending, updateStartFresh, chooseStartFresh, newStartFreshIntent, dropStartFreshIntent, commitStartFresh, sessionChanged, pendingCommand, convertLegacyKey,
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
-    api: apiFetch, // authenticated API call, for vaultSync.js
+    api: apiFetch, // authenticated API call, for vaultSync.js and recoveryCopy.js
+    checkKey, keyVerdict,
+    deviceName: () => parseDeviceInfo().name,
+    underCancellationLock: markLock, // the lock every cancellation takes
   };
 })();

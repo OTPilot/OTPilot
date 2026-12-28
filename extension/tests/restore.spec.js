@@ -1,5 +1,5 @@
 import { test, expect, readAccounts, waitForVault, TEST_PASSWORD, confirmRecoveryKit } from './fixtures.js';
-import { account, session, fakeServer, openPopup, watchEmptyHome, emptyHomeSeen } from './fakeAccount.js';
+import { account, session, fakeServer, openPopup, watchEmptyHome, emptyHomeSeen, failDownload } from './fakeAccount.js';
 
 // A signed-in account with saved data, on a browser without its recovery key.
 
@@ -62,7 +62,7 @@ test('a restore whose download fails keeps the key and offers Try again', async 
   await fakeServer(context, server);
   const page = await openPopup(context, extensionId, personal);
   await expect(page.locator('#sv-restore')).toBeVisible();
-  server.fail = { '/vault/items': 500 };
+  failDownload(server);
   await watchEmptyHome(page);
   await restore(page, acct.key);
   await expect(page.locator('#sync-restore-err')).toContainText('Could not finish syncing');
@@ -75,7 +75,7 @@ test('a restore whose download fails keeps the key and offers Try again', async 
   await expect(page.locator('#home-wait-text')).toHaveText("Couldn't get your saved logins yet.");
   await expect(page.locator('#home-wait-retry')).toBeVisible();
 
-  server.fail = {};
+  server.before = null;
   await page.locator('#home-wait-retry').click();
   await expect(page.locator('#home-list')).toContainText('Bank');
   expect(await emptyHomeSeen(page)).toBe(false);
@@ -86,10 +86,10 @@ test('Try again in the restore view finishes the restore', async ({ context, ext
   await fakeServer(context, acct.server);
   const page = await openPopup(context, extensionId, personal);
   await expect(page.locator('#sv-restore')).toBeVisible();
-  acct.server.fail = { '/vault/items': 500 };
+  failDownload(acct.server);
   await restore(page, acct.key);
   await expect(page.locator('#btn-restore-key')).toHaveText('Try again');
-  acct.server.fail = {};
+  acct.server.before = null;
   await page.locator('#btn-restore-key').click();
   await expect(page.locator('#sync-status-text')).toHaveText('Restored');
   expect((await readAccounts(page)).map(a => a.name)).toEqual(['Bank']);
