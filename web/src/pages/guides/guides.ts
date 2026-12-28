@@ -31,7 +31,7 @@ export function videoObject(v: GuideVideo) {
     description: v.description,
     thumbnailUrl: `https://otpilot.app${v.poster}`,
     contentUrl: `https://otpilot.app${v.src}`,
-    uploadDate: v.published,
+    uploadDate: `${v.published}T00:00:00Z`,
     duration: `PT${v.seconds}S`,
   } : null
 }
@@ -693,6 +693,7 @@ export const GUIDES: Guide[] = [
         h2: 'What you need',
         list: [
           'Claude Code, and Node.js 20 or newer.',
+          'Playwright, or another browser tool that can load a saved session, to use the site once signed in. Claude Code can install it for you.',
           'Chrome, with the OTPilot extension signed in. A free account is enough to try it.',
           'A site where your 2FA code comes from an authenticator app. (Codes sent by email or SMS are different: see below.)',
         ],
@@ -720,13 +721,13 @@ export const GUIDES: Guide[] = [
           },
           {
             h3: '5. Add the tools to Claude Code',
-            command: 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest',
-            after: ['`--scope user` makes it available in all your projects. If another agent was already connected on this computer, use the line `connect` printed instead: it names this agent\'s profile. Restart Claude Code, and that\'s it.'],
+            command: 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest --profile claude-code',
+            after: ['`--scope user` makes it available in all your projects. `--profile` is the agent you connected at step 2. Restart Claude Code, and that\'s it.'],
           },
           {
             paragraphs: ['Or, instead of that command, install the plugin: the same server, plus a skill that teaches Claude Code when to use it. Type this inside Claude Code:'],
             command: '/plugin install otpilot --marketplace OTPilot/OTPilot',
-            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`.'],
+            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`. Restart Claude Code afterwards, or run `/reload-plugins`.'],
           },
         ],
       },
@@ -740,6 +741,7 @@ export const GUIDES: Guide[] = [
           {
             paragraphs: ['Then, instead of step 5, add the server to `claude_desktop_config.json`, under `mcpServers`, and restart Claude Desktop:'],
             command: '"otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }',
+            after: ['To work in the site once it\'s signed in, Claude Desktop also needs a browser tool, such as the Playwright MCP server.'],
           },
         ],
       },
@@ -780,8 +782,8 @@ export const GUIDES: Guide[] = [
     faq: [
       { q: 'Can\'t I just put the password in a `.env` file?', a: 'You can, but Claude Code can read files in your project, so the password can end up in the conversation. And a `.env` doesn\'t solve the 2FA code.' },
       { q: 'Is it safe to keep passwords and 2FA codes together?', a: 'It\'s a trade-off. Someone who gets into your vault has both, so use a strong master password. It still protects you when a password leaks from a site or is guessed.' },
-      { q: 'Does it work with Codex or Cursor?', a: 'Yes, with any agent that supports MCP. Steps 1 to 4 are the same; for step 5, `connect` prints the setup for your app.' },
-      { q: 'What does it cost?', a: `Free includes ${FREE_AGENTS} agent and ${FREE_AGENT_USES} uses a month (each sign-in is one). Personal is $${PERSONAL_PRICE.monthly} a month or $${PERSONAL_PRICE.yearly} a year, with no limit.` },
+      { q: 'Does it work with Codex or Cursor?', a: 'Yes, with any agent that supports MCP. The steps are the same, but use your app\'s own name at step 2 (`--name Codex`), so each agent is connected and approved on its own. For step 5, `connect` prints the setup for your app.' },
+      { q: 'What does it cost?', a: `Free includes ${FREE_AGENTS} agent and ${FREE_AGENT_USES} uses a month (a sign-in, or a command run with a secret, is one). Personal is $${PERSONAL_PRICE.monthly} a month or $${PERSONAL_PRICE.yearly} a year, with no limit.` },
     ],
     closing: {
       title: 'Let your agent finish the job',
