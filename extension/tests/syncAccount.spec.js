@@ -764,3 +764,152 @@ for (const verdict of ['doubt', 'unreadable']) {
     expect((await get(page, 'vaultOwner')).user).toBe('u2');
   });
 }
+
+test('Cancel while a takeover is being saved stops it', async ({ context, extensionId }) => {
+  const { page, B } = await ana(context, extensionId);
+  await popupSync(page);
+  const key = await brunosData(page, B);
+  await signIn(page, sB());
+  await page.reload();
+  await confirmTakeOver(page);
+  // The write waits for the vault lock: held until Cancel has been clicked.
+  await page.evaluate(() => new Promise(held => {
+    navigator.locks.request('otpilot-vault', () => new Promise(release => { window.__release = release; held(); }));
+  }));
+  await page.fill('#sync-restore-input', key);
+  await page.fill('#sync-restore-password', TEST_PASSWORD);
+  await page.click('#btn-restore-key');
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).pending.filter(l => l.name === 'otpilot-vault').length)).toBeGreaterThan(0);
+  // The view Cancel goes back to asks the server first: no answer until the
+  // save has had its turn, so only Cancel itself can have stopped it.
+  let answer;
+  const answered = new Promise(r => { answer = r; });
+  await context.route('http://localhost:9999/auth/sync-user', async route => {
+    await answered;
+    return route.fulfill({ contentType: 'application/json', body: '{"plan":"personal"}' });
+  });
+  await page.click('#btn-restore-cancel');
+  await page.evaluate(() => window.__release());
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held.filter(l => l.name === 'otpilot-vault').length)).toBe(0);
+  answer();
+  await expect(page.locator('#sv-other')).toBeVisible();
+  await expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held.filter(l => l.name === 'otpilot-vault').length)).toBe(0);
+  expect((await get(page, 'vaultOwner')).user).toBe('u1');
+  expect(await page.evaluate(() => VaultKeys.getKey())).toBe(TEST_VAULT_KEY);
+  expect(await page.evaluate(() => CloudSync.isSyncEnabled())).toBe(false);
+  expect(writes(B)).toEqual([]);
+});
+
+for (const [verdict, text] of [['doubt', /isn't sure/], ['unreadable', /couldn't check/]]) {
+  test(`Free, ${verdict}: the Sync view explains it and when it's settled`, async ({ context, extensionId }) => {
+    const { page } = await freeUnchecked(context, extensionId);
+    await context.route('http://localhost:9999/auth/sync-user', route => route.fulfill({ contentType: 'application/json', body: '{"plan":"free"}' }));
+    await page.evaluate(v => chrome.storage.local.set({ ownerCheck: { u1: v }, ownerCheckAt: { u1: Date.now() } }), verdict);
+    await page.reload();
+    await page.click('#nav-sync');
+    await expect(page.locator('#free-other-text')).toContainText(text);
+    await expect(page.locator('#free-other-text')).toContainText('once your plan includes sync');
+    await expect(page.locator('#btn-free-other-owner')).toBeHidden();
+  });
+}
+
+test('a vault that could not be checked is not said to be another account\'s', async ({ context, extensionId }) => {
+  const { page, A } = await upgraded(context, extensionId);
+  A.fail = { '/vault/items': 500 };
+  const said = await page.evaluate(async () => {
+    const e = await CloudSync.notYours();
+    return { message: e.message, ownership: !!e.ownership };
+  });
+  expect(said.message).toContain("couldn't check whose");
+  expect(said.message).not.toContain('another account');
+  expect(said.ownership).toBe(false);
+});
+
+test('another account signing in while the agents list is on its way keeps the approval', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const agents = await agentWith(context, page, 'Alpha');
+  await remove(page, 'Alpha');
+  // Registered last, so it answers first: the list, then Bruno is in, and his
+  // account has no such grant.
+  const deletes = [];
+  await context.route('http://localhost:9999/agents**', async route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      await signIn(page, sB());
+      return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ agents: [agents.agent], requests: [] }) });
+    }
+    deletes.push(request.headers().authorization);
+    return route.fulfill({ status: 404, contentType: 'application/json', body: '{}' });
+  });
+  await copies(page).catch(() => {});
+  expect((await get(page, 'cloudSession')).user.id).toBe('u2');
+  expect(deletes).toEqual([]);
+  expect(Object.keys(await get(page, 'agentsApproved'))).toEqual([`ag1:${agents.item}`]);
+});
+
+test("another account's vault: a recovery code is not approved", async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const agents = await agentWith(context, page, 'Alpha');
+  const ids = await page.evaluate(async () => {
+    const item = { ...Vault.newItem('login'), title: 'npm', urls: ['www.npmjs.com'] };
+    item.fields.push({ id: 'rc1', label: 'Recovery code', value: 'abc123def456', kind: 'hidden', format: 'recovery-code', custom: true });
+    await VaultAccounts.addItem(item, await VaultKeys.getKey());
+    return item.id;
+  });
+  await signIn(page, sB());
+  const error = await page.evaluate(async ([agent, id]) => Agents.approveRecovery(agent, { id: 'r1', tool: 'npm_recovery', agent_id: 'ag1', item_id: id }, 'rc1').then(() => 'ok', e => e.message), [agents.agent, ids]);
+  expect(error).toMatch(/another account/);
+  expect(agents.writes).toEqual([]);
+});
+
+test('another account signing in while the listing is being refused opens nothing', async ({ context, extensionId }) => {
+  const { page, A, agents } = await freeUnchecked(context, extensionId);
+  let asked = false;
+  A.fail = null;
+  A.before = async (method, path) => {
+    if (path !== '/accounts') return;
+    asked = true;
+    await signIn(page, sB());
+    return 403;
+  };
+  expect(await page.evaluate(() => CloudSync.agentsMayAct())).toBe(false);
+  expect(asked).toBe(true);
+  expect(agents.writes).toEqual([]);
+});
+
+test("what another account deleted meanwhile is removed from the owner's server and agents when they return", async ({ context, extensionId }) => {
+  const { page, A } = await ana(context, extensionId);
+  await popupSync(page);
+  const agents = await agentWith(context, page, 'Alpha');
+  await signIn(page, sB());
+  await remove(page, 'Alpha');
+  await copies(page);
+  expect(agents.writes).toEqual([]);
+  await signIn(page, sA());
+  await copies(page);
+  expect(agents.writes).toEqual(['DELETE']);
+  expect(agents.tokens).toEqual(['Bearer atA']);
+  expect(await sync(page)).toBe('ok');
+  expect(await titles(page, A)).toEqual(['Beta']);
+});
+
+test('signing out with the session already gone keeps what the sync left', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  await popupSync(page);
+  await idle(page);
+  await page.evaluate(() => chrome.storage.local.set({ userPlan: 'free', tombstones: { Gone: '2026-01-01T00:00:00.000Z' } }));
+  await signIn(page, null);
+  await page.evaluate(() => document.getElementById('btn-free-signout').click());
+  await expect.poll(() => get(page, 'userPlan')).toBeUndefined();
+  expect(await get(page, 'tombstones')).toBeTruthy();
+  expect(await get(page, 'lastSyncedAt')).toBeTruthy();
+});
+
+test("signed out, the address offered is the vault's, not the last one that signed in", async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  await signIn(page, null);
+  await page.evaluate(e => chrome.storage.local.set({ lastSignedInEmail: e }), BRUNO.email);
+  await page.reload();
+  await page.click('#nav-sync');
+  await expect(page.locator('#signin-email')).toHaveValue('ana@acme.io');
+});

@@ -5610,8 +5610,15 @@ async function takeOverFor() {
 async function renderFreeOther() {
   const q = await CloudSync.ownerQuestion();
   const box = document.getElementById('free-other');
-  box.hidden = q?.variant !== 'other';
+  box.hidden = !q;
   if (box.hidden) return;
+  if (q.variant !== 'other') {
+    document.getElementById('free-other-text').textContent = q.variant === 'doubt'
+      ? `OTPilot isn't sure this browser's vault is ${q.email}'s. You can settle it once your plan includes sync again.`
+      : `OTPilot couldn't check that this browser's vault is ${q.email}'s. It's checked again once your plan includes sync.`;
+    document.getElementById('btn-free-other-owner').hidden = true;
+    return;
+  }
   const recreated = !!q.owner?.email && q.owner.email === q.email;
   const theirs = recreated ? `an earlier account of ${q.email}` : q.owner?.email || 'another account';
   document.getElementById('free-other-text').textContent = `The items saved on this browser were last synced with ${theirs}.`;
@@ -5643,7 +5650,7 @@ async function renderOtherAccount(question) {
   document.getElementById('other-desc').textContent = desc;
   const meanwhile = document.getElementById('other-meanwhile');
   meanwhile.hidden = variant !== 'other' || recreated;
-  meanwhile.textContent = `What you save here meanwhile will be uploaded to ${owner?.email ? `${owner.email}'s account` : 'that account'} when you sign back in with it.`;
+  meanwhile.textContent = `What you save or delete here meanwhile will also be uploaded to ${owner?.email ? `${owner.email}'s account` : 'that account'} when you sign back in with it.`;
   const back = document.getElementById('btn-other-owner');
   back.hidden = !owner?.email || recreated;
   back.textContent = `Sign out and use ${owner?.email}`;
@@ -5739,6 +5746,8 @@ document.getElementById('btn-other-signout').addEventListener('click', signOutOf
 document.getElementById('btn-free-other-owner').addEventListener('click', signOutOfOtherAccount);
 // Out of a takeover not finished: nothing was written.
 document.getElementById('btn-restore-cancel').addEventListener('click', async () => {
+  // First: a restore already saving the key stops at its commit (restoreAlive).
+  forgetRecoveryCopy();
   _takeOver = null;
   document.getElementById('sync-restore-input').value = '';
   document.getElementById('sync-restore-password').value = '';
@@ -6614,6 +6623,8 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
     return;
   }
   _takeOver = null;
+  // Written: there's nothing left to cancel.
+  document.getElementById('btn-restore-cancel').hidden = true;
   document.getElementById('sync-restore-password').value = '';
   document.getElementById('sync-restore-input').value = '';
   forgetRecoveryCopy();

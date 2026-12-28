@@ -98,10 +98,15 @@ const CloudSync = (() => {
     doubt: "OTPilot isn't sure this browser's vault is this account's. See Sync.",
     unreadable: "OTPilot couldn't check that this browser's vault is this account's. See Sync.",
   };
-  // The refusal as this account would have it explained.
+  // The refusal as this account would have it explained. Not checked at all
+  // (no connection, a server error) says nothing about whose the vault is, and
+  // isn't the Sync view's to ask about.
   async function notYours() {
     const { [CHECKED]: checked, cloudSession } = await chrome.storage.local.get([CHECKED, 'cloudSession']);
-    return ownership(WHY_NOT[checked?.[cloudSession?.user?.id]] ?? NOT_YOURS);
+    const found = WHY_NOT[checked?.[cloudSession?.user?.id]];
+    if (found) return ownership(found);
+    return (await standing()) === 'other' ? ownership(NOT_YOURS)
+      : new Error("OTPilot couldn't check whose this browser's vault is. Check your connection and try again.");
   }
 
   // What the signed-in account is to this browser's vault:
@@ -460,6 +465,8 @@ const CloudSync = (() => {
       guard: async () => {
         await guard?.();
         Object.assign(write, await turningOn(takeOver), { [ENABLED]: true, [SYNC_STATE]: null }, also);
+        // Again, as late as it can be: cancelled while that was read.
+        await guard?.();
       },
       also: write,
     });

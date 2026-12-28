@@ -47,8 +47,9 @@ const Agents = (() => {
   }
 
   // ── API ────────────────────────────────────────────────────────────────
-  async function ok(path, opts) {
-    const res = await CloudSync.api(path, opts);
+  // `account`: the sign-in a pass started for; its requests are its own.
+  async function ok(path, opts, account) {
+    const res = await CloudSync.api(path, account ? { ...opts, asUser: account } : opts);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw Object.assign(new Error(body?.error || `agents ${res.status}`), { status: res.status, body });
     return body;
@@ -321,7 +322,7 @@ const Agents = (() => {
       ...(opts.createOnly ? { create_only: true } : {}),
       ...(opts.moveFrom ? { move_from: opts.moveFrom } : {}),
     };
-    const written = await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
+    const written = await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) }, opts.account);
     await noteApproved(`${agent.id}:${item.id}`, item._shared ? { ...scope, from: item._shared } : scope);
     await notePublished([[`${agent.id}:${item.id}`, { fp: await fingerprint(item, meta), revision: written.revision }]]);
     if (opts.moveFrom) {
@@ -331,9 +332,9 @@ const Agents = (() => {
     return written;
   }
 
-  async function ungrant(agentId, itemId) {
+  async function ungrant(agentId, itemId, account) {
     try {
-      await ok(`/agents/${agentId}/grants/${itemId}`, { method: 'DELETE' });
+      await ok(`/agents/${agentId}/grants/${itemId}`, { method: 'DELETE' }, account);
     } catch (e) { if (e.status !== 404) throw e; }
     await notePublished([[`${agentId}:${itemId}`, null]]);
     await noteApproved(`${agentId}:${itemId}`, null);
@@ -616,6 +617,9 @@ const Agents = (() => {
 
   async function syncCopiesNow(key) {
     if (!(await SupabaseAuth.getSession().catch(() => null))) return 0;
+    // The whole pass is this sign-in's: sent as another, a removal would answer
+    // 404 and forget an approval that isn't that account's.
+    const account = await CloudSync.currentAccount();
     // Nothing from another account's vault, not even removals: what was
     // deleted in it says nothing about this one.
     if ((await CloudSync.standing()) === 'other') return 0;
@@ -630,7 +634,7 @@ const Agents = (() => {
     // share or a changed password is seen here. A failed refresh changes no
     // list, so it never reads as lost access.
     if (may && Object.values(ok_).some(s => s?.from)) await refreshShared();
-    const { agents, requests = [] } = await ok('/agents');
+    const { agents, requests = [] } = await ok('/agents', undefined, account);
     // A sign-in waiting for a site to be added needs the copy it opened:
     // addSite rewrites it, or the request ends.
     const waitingSite = new Set(requests.filter(r => r.tool === 'add_site').map(r => `${r.agent_id}:${r.item_id}`));
@@ -655,10 +659,10 @@ const Agents = (() => {
         const item = byId.get(g.item_id);
         const now = !item && moved[g.item_id] && byId.get(finalId(g.item_id));
         if (now && may) {
-          if (agent.grants.some(x => x.item_id === now.id)) { await ungrant(agent.id, g.item_id).catch(() => {}); continue; }
+          if (agent.grants.some(x => x.item_id === now.id)) { await ungrant(agent.id, g.item_id, account).catch(() => {}); continue; }
           // One step on the server: only the grant as read, and no new slot.
           try {
-            await grant(agent, now, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision, moveFrom: g.item_id });
+            await grant(agent, now, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision, account, moveFrom: g.item_id });
             written++;
           } catch (e) { if (e.status !== 404) throw e; }
           continue;
@@ -668,7 +672,7 @@ const Agents = (() => {
           // item this device never had, isn't one), or a shared item the
           // user can no longer open.
           if (deleted.has(g.item_id) || (may && mine.from && await sharedGone(mine.from, g.item_id))) {
-            await ungrant(agent.id, g.item_id).catch(() => {});
+            await ungrant(agent.id, g.item_id, account).catch(() => {});
           }
           continue;
         }
@@ -677,7 +681,7 @@ const Agents = (() => {
         if (fpOf(pub[`${agent.id}:${item.id}`]) === await fingerprint(item, meta)) continue;
         // Only the grant as read: one removed or narrowed meanwhile stays so.
         try {
-          await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+          await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision, account });
         } catch (e) { if (e.status === 404) continue; throw e; }
         written++;
       }
