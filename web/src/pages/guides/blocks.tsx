@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { GuideVideo } from './guides'
+import { embedUrl, youtubeId, type GuideVideo } from './guides'
 
 /** A guide's text, with its `code` and **bold** marks. */
 export function Inline({ text }: { text: string }) {
@@ -28,26 +28,45 @@ export function CodeBlock({ code }: { code: string }) {
   )
 }
 
-/** Nothing until the video is published. 16:9, its height reserved. */
+/** The YouTube player, loaded only once the visitor asks to play. */
+export function YouTubeFrame({ id, title }: { id: string; title: string }) {
+  return (
+    <iframe
+      src={`${embedUrl(id)}?autoplay=1`}
+      title={title}
+      allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
+      allowFullScreen
+      // The play button is gone: keep the keyboard on the player.
+      ref={(frame) => frame?.focus()}
+      className="w-full h-full border-0"
+    />
+  )
+}
+
+/** Nothing until the video is on YouTube. Our own poster, 16:9 with its height
+ * reserved; nothing is asked of YouTube before the click. */
 export function GuideVideoPlayer({ video }: { video: GuideVideo }) {
-  if (!video.published) return null
+  const [playing, setPlaying] = useState(false)
+  const id = youtubeId(video)
+  if (!id) return null
   return (
     <figure className="my-12">
-      <video
-        controls
-        preload="none"
-        playsInline
-        poster={video.poster}
-        width={1920}
-        height={1080}
-        aria-label={video.name}
-        className="w-full h-auto aspect-video rounded-2xl border border-white/10 bg-black"
-      >
-        <source src={video.src} type="video/mp4" />
-        {/* Not on by default: the subtitles are already burned into the picture. */}
-        <track kind="captions" src={video.captions} srcLang="en" label="English" />
-      </video>
-      {video.note && <figcaption className="mt-3 text-sm text-zinc-500">{video.note}</figcaption>}
+      <div className="aspect-video overflow-hidden rounded-2xl border border-white/10 bg-black">
+        {playing ? <YouTubeFrame id={id} title={video.name} /> : (
+          <button type="button" aria-label={`Play video: ${video.name}`} onClick={() => setPlaying(true)} className="group relative block w-full h-full cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-400">
+            <img src={video.poster} alt="" width={1920} height={1080} className="w-full h-full object-cover" />
+            <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+              <span className="flex h-16 w-16 items-center justify-center rounded-full bg-zinc-950/80 text-white border border-white/20 group-hover:bg-teal-500 group-hover:text-zinc-950 transition-colors">
+                <svg className="ml-1 h-7 w-7" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+              </span>
+            </span>
+          </button>
+        )}
+      </div>
+      <figcaption className="mt-3 text-sm text-zinc-500">
+        {video.note && <>{video.note} </>}
+        <a href={`https://www.youtube.com/watch?v=${id}`} target="_blank" rel="noopener noreferrer" className="text-teal-400 hover:text-teal-300">Watch on YouTube</a>
+      </figcaption>
     </figure>
   )
 }

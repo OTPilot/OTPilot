@@ -8,30 +8,37 @@ const AS_OF = 'October 2026'
 const COST = 'Free for unlimited passwords, 2FA codes and items on one browser. Sync across devices is $3/month or $30/year.'
 
 export type GuideVideo = {
-  src: string
+  /** The video on YouTube (the 11 characters after `v=`). Until it is there,
+   * null: no player and no VideoObject. */
+  youtubeId: string | null
+  /** Our own image, shown until the visitor presses play. */
   poster: string
-  /** WebVTT subtitles, in English. */
-  captions: string
   /** Shown under the player. */
   note?: string
   name: string
   description: string
   seconds: number
-  /** The day the files went up in web/public/videos (YYYY-MM-DD). Until then
-   * null: no player and no VideoObject, so never a broken video. */
-  published: string | null
+  /** The day it went up on YouTube (YYYY-MM-DD): set it with the id. */
+  uploadDate: string
 }
 
-/** schema.org data for a published video, else null. */
+/** The video's id when it has the form of one, else null. */
+export const youtubeId = (v: GuideVideo) => (v.youtubeId && /^[A-Za-z0-9_-]{11}$/.test(v.youtubeId) ? v.youtubeId : null)
+
+/** YouTube's player without cookies until it plays. */
+export const embedUrl = (id: string) => `https://www.youtube-nocookie.com/embed/${id}`
+
+/** schema.org data for a video that is up, else null. */
 export function videoObject(v: GuideVideo) {
-  return v.published ? {
+  const id = youtubeId(v)
+  return id ? {
     '@context': 'https://schema.org',
     '@type': 'VideoObject',
     name: v.name,
     description: v.description,
     thumbnailUrl: `https://otpilot.app${v.poster}`,
-    contentUrl: `https://otpilot.app${v.src}`,
-    uploadDate: `${v.published}T00:00:00Z`,
+    embedUrl: embedUrl(id),
+    uploadDate: `${v.uploadDate}T00:00:00Z`,
     duration: `PT${v.seconds}S`,
   } : null
 }
@@ -679,14 +686,13 @@ export const GUIDES: Guide[] = [
     intro: 'You ask Claude Code to check something on your staging site. It reaches the login page and stops: it needs a password, and then a 6-digit code from your phone.',
     introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own and never sees either.'],
     video: {
-      src: '/videos/claude-code-2fa.mp4',
-      poster: '/videos/claude-code-2fa.webp',
-      captions: '/videos/claude-code-2fa.vtt',
+      youtubeId: null,
+      poster: '/screens/claude-code-2fa.webp',
       name: 'Claude Code signs in to a site with 2FA',
       description: 'Connect Claude Code to OTPilot once, allow an account, and it signs in by itself, 2FA included.',
       note: 'The terminal is a recreation; the connection, the approval and the sign-in are real, on a made-up site.',
       seconds: 39,
-      published: '2026-12-28',
+      uploadDate: '2026-12-28',
     },
     sections: [
       {

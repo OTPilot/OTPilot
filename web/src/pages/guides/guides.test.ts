@@ -5,13 +5,14 @@ import vercel from '../../../vercel.json?raw'
 import llms from '../../../public/llms.txt?raw'
 import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 import { PUBLIC_PAGES } from '../../publicPages'
-import { CodeBlock, Inline, GuideVideoPlayer } from './blocks'
+import { CodeBlock, Inline, GuideVideoPlayer, YouTubeFrame } from './blocks'
 import { GUIDES, plain, videoObject } from './guides'
 
 const PATH = '/guides/claude-sign-in-2fa'
 const guide = () => GUIDES.find(g => g.path === PATH)!
 const html = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el)
-const videoFiles = Object.keys(import.meta.glob('/public/videos/*'))
+const screens = Object.keys(import.meta.glob('/public/screens/*'))
+const ID = 'demo-vid_01'
 
 describe('the Claude and 2FA guide', () => {
   it('is one public guide, with its limits and prices from lib/agents', () => {
@@ -31,19 +32,38 @@ describe('the Claude and 2FA guide', () => {
     for (const part of ['--profile', 'claude-desktop', '/plugin install otpilot --marketplace OTPilot/OTPilot', 'read the MCP server\'s stored key', 'activity', 'revoke', 'the site\'s address, username and password', 'Codes match · Continue', 'Codes match · Connect']) expect(text).toContain(part)
   })
 
-  it('serves its video: captioned, its height reserved, subtitles off by default, never autoplaying', () => {
+  it('has no video until it is on YouTube: no player, poster, note or VideoObject', () => {
     const video = guide().video!
-    for (const file of [video.src, video.poster, video.captions]) expect(videoFiles).toContain(`/public${file}`)
-    const out = html(createElement(GuideVideoPlayer, { video }))
-    for (const part of ['controls=""', 'preload="none"', 'playsInline=""', 'poster="/videos/claude-code-2fa.webp"', 'width="1920"', 'height="1080"', 'aspect-video', 'src="/videos/claude-code-2fa.mp4"', 'kind="captions"', 'src="/videos/claude-code-2fa.vtt"', 'The terminal is a recreation']) expect(out).toContain(part)
-    expect(out).not.toMatch(/autoplay|default=""/i)
-    expect(videoObject(video)).toMatchObject({ '@type': 'VideoObject', duration: 'PT39S', uploadDate: '2026-12-28T00:00:00Z', contentUrl: 'https://otpilot.app/videos/claude-code-2fa.mp4' })
-  })
-
-  it('shows nothing for a video not published yet', () => {
-    const video = { ...guide().video!, published: null }
+    expect(video.youtubeId).toBeNull()
     expect(html(createElement(GuideVideoPlayer, { video }))).toBe('')
     expect(videoObject(video)).toBeNull()
+  })
+
+  it('with an id: its own poster behind a named button, a YouTube link, and nothing from YouTube yet', () => {
+    const video = { ...guide().video!, youtubeId: ID }
+    expect(screens).toContain(`/public${video.poster}`)
+    const out = html(createElement(GuideVideoPlayer, { video }))
+    for (const part of ['<button type="button" aria-label="Play video: ', 'src="/screens/claude-code-2fa.webp"', 'width="1920"', 'height="1080"', 'aspect-video', 'The terminal is a recreation', `href="https://www.youtube.com/watch?v=${ID}"`, '>Watch on YouTube</a>']) expect(out).toContain(part)
+    expect(out).not.toMatch(/<iframe|youtube-nocookie|ytimg/)
+  })
+
+  it('on play: the no-cookie embed, titled, able to go full screen', () => {
+    const out = html(createElement(YouTubeFrame, { id: ID, title: 'A title' }))
+    for (const part of [`src="https://www.youtube-nocookie.com/embed/${ID}?autoplay=1"`, 'title="A title"', 'allow="autoplay; ', 'allowFullScreen=""']) expect(out).toContain(part)
+  })
+
+  it('describes it with embedUrl and our own thumbnail', () => {
+    const data = videoObject({ ...guide().video!, youtubeId: ID })!
+    expect(data).toMatchObject({ '@type': 'VideoObject', duration: 'PT39S', uploadDate: '2026-12-28T00:00:00Z', embedUrl: `https://www.youtube-nocookie.com/embed/${ID}`, thumbnailUrl: 'https://otpilot.app/screens/claude-code-2fa.webp' })
+    expect(data).not.toHaveProperty('contentUrl')
+  })
+
+  it('takes only an id of YouTube\'s form (not a URL or anything else)', () => {
+    for (const youtubeId of ['', 'short', 'https://youtu.be/abc', 'abc"onload=1', `${ID}x`]) {
+      const video = { ...guide().video!, youtubeId }
+      expect(html(createElement(GuideVideoPlayer, { video })), youtubeId).toBe('')
+      expect(videoObject(video), youtubeId).toBeNull()
+    }
   })
 
   it('shows commands with a Copy button', () => {
