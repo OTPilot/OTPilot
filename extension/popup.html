@@ -2300,6 +2300,26 @@
     <button class="btn-sync-danger" id="btn-overwrite-server">Start fresh (replaces server data)</button>
   </div>
 
+  <!-- View: signed in to an account this browser's vault isn't (known to be) -->
+  <div id="sv-other" class="sync-view hidden">
+    <div class="sync-heading" id="other-heading"></div>
+    <div class="sync-desc" id="other-desc"></div>
+    <div class="sync-hint" id="other-meanwhile"></div>
+    <div id="other-choices" class="signin-email">
+      <button class="btn-sync-primary" id="btn-other-claim" hidden>This is my account, keep syncing</button>
+      <button class="btn-sync-primary" id="btn-other-owner" hidden></button>
+      <button class="btn-sync-ghost" id="btn-other-take"></button>
+      <button class="btn-sync-danger" id="btn-other-signout">Sign out</button>
+    </div>
+    <div id="other-confirm" class="signin-email" hidden>
+      <div class="sync-warn" id="other-confirm-text"></div>
+      <input type="password" class="sync-input" id="other-password" placeholder="Your master password" autocomplete="current-password">
+      <button class="btn-sync-primary" id="btn-other-confirm">Continue</button>
+      <button class="btn-sync-ghost" id="btn-other-cancel">Cancel</button>
+    </div>
+    <div class="sync-err" id="other-err" aria-live="polite"></div>
+  </div>
+
   <!-- View D: active — signed in, sync key set -->
   <!-- View: signed in, free plan → upgrade prompt -->
   <div id="sv-free" class="sync-view hidden">

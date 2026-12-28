@@ -26,14 +26,15 @@ const VaultShares = (() => {
   const MINE = 'sharesPublished'; // local: { [shareId]: { rev, fp } } what this device last published / saw
   const LIST = 'sharesWithMe';   // local: { userId, shares: [{ id, owner, role, whole, revision, via }] }
 
-  async function api(path, opts) {
-    const res = await CloudSync.api(path, opts);
+  // `account`: the sign-in an operation started for; its requests are its own.
+  async function api(path, opts, account) {
+    const res = await CloudSync.api(path, account ? { ...opts, asUser: account } : opts);
     const body = await res.json().catch(() => null);
     return { status: res.status, body };
   }
 
-  async function ok(path, opts) {
-    const { status, body } = await api(path, opts);
+  async function ok(path, opts, account) {
+    const { status, body } = await api(path, opts, account);
     if (status !== 200) throw Object.assign(new Error(body?.error || `shares ${status}`), { status, body });
     return body;
   }
@@ -87,6 +88,13 @@ const VaultShares = (() => {
     return (await local.get(MINE))[MINE] || {};
   }
 
+  const stillSame = async account => { if (account) await CloudSync.assertAccount(account); };
+  // Another account's vault: nothing of it is asked or sent.
+  async function ownAccount() {
+    if ((await CloudSync.standing()) === 'other') throw Object.assign(new Error("this browser's vault was last synced with another account"), { ownership: true });
+    return CloudSync.currentAccount();
+  }
+
   async function noteMine(id, rev, fp) {
     const all = await readMine();
     all[id] = { rev, fp };
@@ -121,11 +129,12 @@ const VaultShares = (() => {
     const whole = !chosen;
     // Only a share the server still has (its last grant may have gone
     // elsewhere meanwhile); one it lost is dropped from the item.
-    const onServer = new Set((await mine()).map(x => x.id));
+    const account = await ownAccount();
+    const onServer = new Set((await mine(account)).map(x => x.id));
     item = { ...item, shares: (item.shares || []).filter(x => onServer.has(x.id)) };
     const existing = item.shares.find(s => samePartsAs(s, whole, chosen || []));
     if (existing) {
-      for (const g of grants) await ok(`/shares/${existing.id}/grants`, { method: 'PUT', body: JSON.stringify(await grantBody(existing, g)) });
+      for (const g of grants) await ok(`/shares/${existing.id}/grants`, { method: 'PUT', body: JSON.stringify(await grantBody(existing, g)) }, account);
       return item;
     }
     const s = { id: crypto.randomUUID(), sk: VaultCrypto.b64e(VaultCrypto.generateKey()), whole, parts: whole ? null : [...chosen] };
@@ -136,7 +145,7 @@ const VaultShares = (() => {
         id: s.id, item_id: item.id, whole, record: await VaultCrypto.encryptItem(copy, s.sk),
         grants: await Promise.all(grants.map(g => grantBody(s, g))),
       }),
-    });
+    }, account);
     await noteMine(s.id, body.revision, await fingerprint(copy));
     return { ...item, shares: [...item.shares, s] };
   }
@@ -160,13 +169,15 @@ const VaultShares = (() => {
   // grant, nor touches the item — one removed meanwhile (here or on another
   // device) fails with 404 instead of being restored.
   async function setRole(shareId, target, role) {
-    await ok(`/shares/${shareId}/grants`, { method: 'PATCH', body: JSON.stringify({ ...target, role }) });
+    await ok(`/shares/${shareId}/grants`, { method: 'PATCH', body: JSON.stringify({ ...target, role }) }, await ownAccount());
   }
 
   // Removes one grant; the share goes with its last grant (server side).
   async function unshare(item, shareId, target) {
     const q = target.user_id ? `user_id=${encodeURIComponent(target.user_id)}` : `collection_id=${encodeURIComponent(target.collection_id)}`;
-    const body = await ok(`/shares/${shareId}/grants?${q}`, { method: 'DELETE' });
+    const account = await ownAccount();
+    const body = await ok(`/shares/${shareId}/grants?${q}`, { method: 'DELETE' }, account);
+    await stillSame(account);
     if (!body.share_deleted) return item;
     await forgetMine([shareId]);
     return { ...item, shares: (item.shares || []).filter(s => s.id !== shareId) };
@@ -174,8 +185,8 @@ const VaultShares = (() => {
 
   // My shares with their grants ({ id, item_id, whole, revision, record,
   // grants: [{ user_id | collection_id, role }] }).
-  async function mine() {
-    return (await ok('/shares/mine')).shares || [];
+  async function mine(account) {
+    return (await ok('/shares/mine', undefined, account)).shares || [];
   }
 
   // ── Owner: keeping copies current ──────────────────────────────────────
@@ -216,7 +227,7 @@ const VaultShares = (() => {
   // Rewrites the copies whose content changed since this device last
   // published them. A copy that moved on meanwhile (409) is left for the
   // next pullEdits + publish.
-  async function publish(items, server) {
+  async function publish(items, server, account) {
     const revs = new Map(server.map(x => [x.id, x.revision]));
     const published = await readMine();
     let written = 0;
@@ -229,7 +240,7 @@ const VaultShares = (() => {
         const { status, body } = await api(`/shares/${s.id}`, {
           method: 'PUT',
           body: JSON.stringify({ record: await VaultCrypto.encryptItem(copy, s.sk), base_revision: revs.get(s.id) }),
-        });
+        }, account);
         if (status === 200) { await noteMine(s.id, body.revision, fp); written++; }
         else if (status !== 409) throw new Error(`share publish ${status}`);
       }
@@ -240,17 +251,21 @@ const VaultShares = (() => {
   // The owner's whole pass: editors' changes in, then fresh copies out.
   // Writes changed items under the vault lock (only when the key is still
   // the vault key). Returns how many items changed locally.
-  async function syncOwner(key) {
+  async function syncOwner(key, account) {
     const { items } = await VaultStore.readAll(key);
     const shared = items.filter(i => (i.shares || []).length);
     if (!shared.length) return 0;
-    const server = await mine();
+    // Only for the vault's owner: another account's list would drop every share.
+    account ??= await CloudSync.currentAccount();
+    if (!(await CloudSync.mayAct(key))) return 0;
+    const server = await mine(account);
     const { changed, seen } = await pullEdits(shared, server);
     const read = new Map(shared.map(i => [i.id, i]));
     let applied = new Set();
     if (changed.size) {
       applied = await VaultStore.transaction(async tx => {
         if ((await VaultKeys.getKey()) !== key) throw new Error('the vault key changed');
+        await stillSame(account);
         const records = await tx.listRecords();
         const done = new Set();
         for (const item of changed.values()) {
@@ -274,7 +289,7 @@ const VaultShares = (() => {
     // Copies are republished only from what's stored (an item skipped above
     // is republished on the next pass, after its new version is read).
     const current = shared.filter(i => !changed.has(i.id) || applied.has(i.id)).map(i => (applied.has(i.id) ? changed.get(i.id) : i));
-    await publish(current, server);
+    await publish(current, server, account);
     return applied.size;
   }
 
@@ -286,9 +301,10 @@ const VaultShares = (() => {
 
   // Caches SKs for the session — only while the vault is unlocked (a lock
   // clears chrome.storage.session; it mustn't be undone).
-  function cacheKeys(add) {
+  function cacheKeys(add, account) {
     return navigator.locks.request('otpilot-vault', async () => {
       if (!(await VaultKeys.getKey())) throw new Error('vault is locked');
+      await stillSame(account);
       await session.set({ [KEYS]: { ...(await cachedKeys()), ...add } });
     });
   }
@@ -324,11 +340,13 @@ const VaultShares = (() => {
 
   async function refreshNow() {
     const userId = await currentUserId();
+    const account = await CloudSync.currentAccount();
     let rows;
     try {
-      rows = (await ok('/shares/with-me')).shares || [];
+      rows = (await ok('/shares/with-me', undefined, account)).shares || [];
     } catch (e) {
       if (e.status) throw e;
+      await stillSame(account);
       const cachedList = (await local.get(LIST))[LIST];
       if (!userId || cachedList?.userId !== userId) throw e;
       // The cached list (no connection): `offline` says the keys weren't opened.
@@ -344,12 +362,15 @@ const VaultShares = (() => {
       if (!keys[row.id]) opened[row.id] = sk;
       if (row.record) sets[COPY(row.id)] = row.record;
     }
-    if (Object.keys(opened).length) await cacheKeys(opened).catch(() => {});
+    if (Object.keys(opened).length) await cacheKeys(opened, account).catch(() => {});
     const keep = new Set(rows.map(r => r.id));
-    const stale = Object.keys(await local.get(null)).filter(k => k.startsWith('sr:') && !keep.has(k.slice(3)));
-    if (stale.length) await local.remove(stale);
     const list = rows.map(({ record, ...meta }) => meta);
-    await local.set({ ...sets, [LIST]: { userId, shares: list } });
+    await navigator.locks.request('otpilot-vault', async () => {
+      await stillSame(account);
+      const stale = Object.keys(await local.get(null)).filter(k => k.startsWith('sr:') && !keep.has(k.slice(3)));
+      if (stale.length) await local.remove(stale);
+      await local.set({ ...sets, [LIST]: { userId, shares: list } });
+    });
     return readable(list);
   }
 
@@ -378,9 +399,11 @@ const VaultShares = (() => {
     const sk = keys[row.id];
     if (!sk) throw new Error('This share is not open on this device');
     const record = await VaultCrypto.encryptItem({ ...item, id: row.id, updatedAt: new Date().toISOString() }, sk);
-    const { status, body } = await api(`/shares/${row.id}`, { method: 'PUT', body: JSON.stringify({ record, base_revision: row.revision }) });
+    const account = await CloudSync.currentAccount();
+    const { status, body } = await api(`/shares/${row.id}`, { method: 'PUT', body: JSON.stringify({ record, base_revision: row.revision }) }, account);
     if (status === 409) return { conflict: true };
     if (status !== 200) throw Object.assign(new Error(body?.error || `share save ${status}`), { status });
+    await stillSame(account);
     await local.set({ [COPY(row.id)]: record });
     const cachedList = (await local.get(LIST))[LIST];
     if (cachedList) {

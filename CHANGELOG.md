@@ -6,6 +6,8 @@
 
 <!-- Add extension changes here from now on. -->
 
+- Fixed: **sync is tied to one account**. Signing in to another account on the same browser (or an expired session followed by another sign-in) no longer lets this vault, its sync progress, shares or team key reach that account: sync stays off for it, nothing is deleted, and the Sync view says whose vault it is and lets you switch back or, with your master password, use it with the new account.
+
 - **Recover with your master password** (optional, off by default): your account can keep a copy of your vault key encrypted with your master password, to recover your synced vault without the recovery key. Turn it on from the recovery-key screen or Settings → Master password; it asks for a strong password. Recover from Sync on a new browser with **Use your master password**. Turn off deletes our copy (not one already downloaded). The master password is never sent.
 - Restoring a recovery key now reads every item first. It accepts a key that opens your synced data even in part: when something can't be read (or the backup for 1.x devices), it says how much and asks before restoring what it can; the rest stays on the server.
 - Fixed: after another account signed in while a "Start fresh" was unfinished, a background sync could still upload this vault to that account.

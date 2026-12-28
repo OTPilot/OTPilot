@@ -23,8 +23,9 @@ importScripts(
 let _vaultSyncRun = null, _vaultSyncAgain = false;
 async function vaultSyncReady() {
   if (!(await SupabaseAuth.getSession())) return false;
-  const { syncEnabled, userPlan } = await chrome.storage.local.get(['syncEnabled', 'userPlan']);
-  if (!syncEnabled || !['personal', 'team_lite', 'team_pro'].includes(userPlan)) return false;
+  const { userPlan } = await chrome.storage.local.get('userPlan');
+  // (Off for another account's vault; an unverified one is checked by the sync.)
+  if (!(await CloudSync.isSyncEnabled()) || !['personal', 'team_lite', 'team_pro'].includes(userPlan)) return false;
   return (await VaultLock.state()) === 'unlocked';
 }
 function queueVaultSync() {
@@ -2287,9 +2288,11 @@ function endDashboardUnlock(req, answer) {
   return true;
 }
 
-async function syncOn() {
-  const { syncEnabled, syncKey } = await chrome.storage.local.get(['syncEnabled', 'syncKey']);
-  return !!(syncEnabled || syncKey);
+// Sync on, for the vault's owner: the only one handed its keys. `verified`
+// false lets one not checked yet through to the window, where it can unlock.
+async function syncOn(verified = true) {
+  const standing = await CloudSync.settledStanding();
+  return standing === 'mine' || (!verified && standing === 'unverified');
 }
 
 // 'same' | 'other' | 'signed-out': the account the dashboard shows vs this one's.
@@ -2304,7 +2307,7 @@ async function dashboardAccount(userId) {
 async function requestDashboardUnlock(userId) {
   const { account, session } = await dashboardAccount(userId);
   if (account !== 'same') return { ok: false, error: account };
-  if (!(await syncOn())) return { ok: false, error: 'no-sync' };
+  if (!(await syncOn(false))) return { ok: false, error: 'no-sync' };
   endDashboardUnlock(_dashboardUnlock, { ok: false, error: 'superseded' });
   const req = { id: crypto.randomUUID(), userId, email: session.user.email || '', windowId: null };
   const answer = new Promise(resolve => { req.resolve = resolve; });
@@ -2477,6 +2480,7 @@ chrome.alarms.onAlarm.addListener(async alarm => {
     chrome.storage.local.get(['syncEnabled', 'syncKey', 'lastSyncedAt'], r)
   );
   if (!stored.syncEnabled && !stored.syncKey) return;
+  if ((await CloudSync.standing()) === 'other') return;
   queueVaultSync(); // items: pushed and pulled here (unlocked vault only)
 
   try {

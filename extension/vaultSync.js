@@ -66,17 +66,29 @@ const VaultSync = (() => {
     if ((await VaultKeys.getKey()) !== key) throw new Error('the vault was locked, reset or re-keyed during sync');
   }
 
-  function saveStateFor(state, key) {
+  // A run also belongs to the account it started for (`account`, absent inside
+  // a "Start fresh", which has its own checks): read again, under the vault
+  // lock, before anything it brought or did is written.
+  async function checkRun(key, account) {
+    await checkKey(key);
+    if (account !== undefined) await CloudSync.assertAccount(account);
+  }
+
+  function saveStateFor(state, key, account) {
     return navigator.locks.request('otpilot-vault', async () => {
-      await checkKey(key);
+      await checkRun(key, account);
       await saveState(state);
     });
   }
 
-  async function api(path, opts) {
+  async function api(path, opts, account) {
     if (replacing) {
       await replacing.check();
-      opts = { ...opts, asUser: replacing.user, guard: replacing.guard };
+      opts = { ...opts, asUser: replacing.account, guard: replacing.guard };
+    } else if (account) {
+      opts = { ...opts, asUser: account };
+    } else if (account === null) {
+      await CloudSync.assertAccount(null);
     }
     const res = await CloudSync.api(path, opts);
     const body = await res.json().catch(() => null);
@@ -104,12 +116,12 @@ const VaultSync = (() => {
 
   // ── Pull ────────────────────────────────────────────────────────────────
 
-  async function pull(state, key, stats) {
+  async function pull(state, key, stats, account) {
     for (let more = true; more;) {
-      const { status, body } = await api(`/vault/items?since=${state.cursor}`);
+      const { status, body } = await api(`/vault/items?since=${state.cursor}`, undefined, account);
       if (status !== 200) throw new Error(`vault pull ${status}`);
       await VaultStore.transaction(async tx => {
-        await checkKey(key);
+        await checkRun(key, account);
         await applyPulled(tx, body.items || [], state, key, stats);
         state.cursor = body.revision ?? state.cursor;
         await saveState(state); // a later failure doesn't re-pull this page
@@ -119,7 +131,7 @@ const VaultSync = (() => {
     // Once every page is in (`readRev` final), the copies this key couldn't open.
     if (Object.keys(state.stale).length) {
       await VaultStore.transaction(async tx => {
-        await checkKey(key);
+        await checkRun(key, account);
         await settleStale(tx, state, key, stats);
         await saveState(state);
       });
@@ -376,14 +388,14 @@ const VaultSync = (() => {
   // server's revision: move the cursor back so the item comes again. Without
   // the revision (an older server), from the start. Otherwise the same 409
   // repeats on every sync.
-  async function pullFromBefore(state, key, revision) {
+  async function pullFromBefore(state, key, revision, account) {
     const to = Number.isFinite(revision) ? Math.max(0, revision - 1) : 0;
     if (state.cursor <= to) return;
     state.cursor = to;
-    await saveStateFor(state, key);
+    await saveStateFor(state, key, account);
   }
 
-  async function push(state, key, stats) {
+  async function push(state, key, stats, account) {
     const taken = [];
     const conflicted = [];
     const local = await VaultStore.listRecords();
@@ -397,18 +409,18 @@ const VaultSync = (() => {
       const { status, body } = await api(`/vault/items/${id}`, {
         method: 'PUT',
         body: JSON.stringify({ record: rec, base_revision: known.rev, counts_for_limit: await countsForLimit(rec, key) }),
-      });
+      }, account);
       if (status === 200) {
         state.synced[id] = { rev: body.revision, fp: fp(rec) };
         stats.pushed++;
-        await saveStateFor(state, key);
+        await saveStateFor(state, key, account);
       } else if (status !== 409) {
         throw new Error(`vault push ${status}`);
       } else {
         // 409: the server moved on; the next pull brings it in and settles it —
         // only if the cursor isn't already past that revision (sync state
         // from another server, a lost pull): then pull from before it.
-        await pullFromBefore(state, key, body?.item?.revision);
+        await pullFromBefore(state, key, body?.item?.revision, account);
       }
     }
 
@@ -419,7 +431,7 @@ const VaultSync = (() => {
       if (!batch.length) return;
       const items = [];
       for (const [id, rec] of batch) items.push({ id, record: rec, counts_for_limit: await countsForLimit(rec, key) });
-      const { status, body } = await api('/vault/items/batch', { method: 'POST', body: JSON.stringify({ items }) });
+      const { status, body } = await api('/vault/items/batch', { method: 'POST', body: JSON.stringify({ items }) }, account);
       if (status !== 200) throw new Error(`vault batch ${status}`);
       const byId = Object.fromEntries(batch);
       for (const c of body.created || []) {
@@ -428,7 +440,7 @@ const VaultSync = (() => {
       }
       taken.push(...(body.taken || []));
       conflicted.push(...(body.conflicts || []));
-      await saveStateFor(state, key);
+      await saveStateFor(state, key, account);
       batch = [];
       bytes = 0;
     };
@@ -442,11 +454,11 @@ const VaultSync = (() => {
     // `conflicts`: ids of mine already on the server that this device never
     // pulled (its cursor moved past them): pull everything again next time,
     // where the newer edit wins. Left alone they'd retry here forever.
-    if (conflicted.length) { state.cursor = 0; await saveStateFor(state, key); }
+    if (conflicted.length) { state.cursor = 0; await saveStateFor(state, key, account); }
     // `taken`: ids another account (or a collection) holds — e.g. this
     // browser was signed in to another OTPilot account with the same vault.
     // They can never go up under those ids.
-    if (taken.length) stats.rehomed = await rehome(taken, conflicted, key, stats);
+    if (taken.length) stats.rehomed = await rehome(taken, conflicted, key, stats, account);
 
     // Local deletions.
     const tombs = await VaultStore.listTombstones();
@@ -460,19 +472,22 @@ const VaultSync = (() => {
         if (!state.stale[id]) done.push(id);
         continue;
       }
-      const { status } = await api(`/vault/items/${id}?base_revision=${known.rev}`, { method: 'DELETE' });
+      const { status } = await api(`/vault/items/${id}?base_revision=${known.rev}`, { method: 'DELETE' }, account);
       if (status === 200 || status === 404) {
         delete state.synced[id];
         done.push(id);
         stats.deleted++;
-        await saveStateFor(state, key);
+        await saveStateFor(state, key, account);
       } else if (status !== 409) {
         throw new Error(`vault delete ${status}`);
       } else {
-        await pullFromBefore(state, key, null);
+        await pullFromBefore(state, key, null, account);
       }
     }
-    if (done.length) await VaultStore.dropTombstones(done);
+    if (done.length) {
+      if (account !== undefined) await CloudSync.assertAccount(account);
+      await VaultStore.dropTombstones(done);
+    }
   }
 
   // What an item holds, to tell an exact copy: everything but its id and
@@ -487,10 +502,10 @@ const VaultSync = (() => {
   // synced here (the same account, migrated twice) is dropped — that one
   // stays; any other gets a new id (re-encrypted: the id is bound into the
   // record) and goes up on the next push. Items linking a moved one follow.
-  async function rehome(ids, unsettled, key, stats) {
+  async function rehome(ids, unsettled, key, stats, account) {
     let moved = 0;
     await VaultStore.transaction(async tx => {
-      await checkKey(key);
+      await checkRun(key, account);
       const recs = await tx.listRecords();
       const taken = new Set(ids);
       const items = {};
@@ -565,15 +580,15 @@ const VaultSync = (() => {
   }
 
   // Pull, then push.
-  async function run(key) {
+  async function run(key, account) {
     const stats = { pulled: 0, pushed: 0, deleted: 0, unreadable: 0, remapped: {} };
     const state = await loadState();
-    await pull(state, key, stats);
-    if (!state.pulled) { state.pulled = true; await saveStateFor(state, key); }
-    await push(state, key, stats);
+    await pull(state, key, stats, account);
+    if (!state.pulled) { state.pulled = true; await saveStateFor(state, key, account); }
+    await push(state, key, stats, account);
     // Items that got a new id go up now, not on the next sync.
-    if (stats.rehomed) await push(state, key, stats);
-    await saveStateFor(state, key);
+    if (stats.rehomed) await push(state, key, stats, account);
+    await saveStateFor(state, key, account);
     return stats;
   }
 
@@ -592,7 +607,14 @@ const VaultSync = (() => {
   // `onlyIfOn`: the automatic sync, which only runs while sync is on — checked
   // under the lock, since a cancellation (another account) may have turned it
   // off after the caller looked. (Sharing syncs on request, sync on or not.)
-  async function sync(key, { onlyIfOn = false } = {}) {
+  // `account`: who it syncs as (captured by a caller that goes on with more
+  // writes); only the vault's owner does (cloudSync.js).
+  async function sync(key, { onlyIfOn = false, account } = {}) {
+    account ??= await CloudSync.currentAccount();
+    // Before anything is written, a "Start fresh" included.
+    if ((await chrome.storage.local.get('syncEnabled')).syncEnabled && (await CloudSync.standing()) === 'unverified') {
+      await CloudSync.verifyOwner(key, account);
+    }
     const moved = {};
     for (;;) {
       Object.assign(moved, (await finishStartFresh(key))?.remapped);
@@ -600,7 +622,8 @@ const VaultSync = (() => {
         // (Asking may itself cancel it, and turn sync off.)
         if (await CloudSync.startFreshPending()) return null;
         if (onlyIfOn) await stillOn();
-        return run(key);
+        await CloudSync.claimForWrite(key, account);
+        return run(key, account);
       });
       if (stats) return { ...stats, remapped: { ...moved, ...stats.remapped } };
     }
@@ -623,7 +646,8 @@ const VaultSync = (() => {
   // records the operation in one write, once no sync is under way.
   // `user`: the account it was chosen for. `intent`: from
   // CloudSync.newStartFreshIntent, taken when it was confirmed.
-  async function beginStartFresh(key, user, intent) {
+  // `takeOver`: the account another one's vault was confirmed for.
+  async function beginStartFresh(key, user, intent, takeOver) {
     if (!key) throw new Error('vault is locked');
     await CloudSync.convertLegacyKey();
     await exclusively(async () => {
@@ -632,7 +656,7 @@ const VaultSync = (() => {
       // Sync was off: progress left by a request in flight back then is stale.
       if (!(await chrome.storage.local.get('syncEnabled')).syncEnabled) await reset();
       const mark = { id: crypto.randomUUID(), user, key: await keyHash(key), stage: 'replace', confirmedAt: Date.now() };
-      if (!(await CloudSync.commitStartFresh(intent, mark))) throw new Error('Start fresh was cancelled');
+      if (!(await CloudSync.commitStartFresh(intent, mark, takeOver))) throw new Error('Start fresh was cancelled');
     });
   }
 
@@ -696,8 +720,11 @@ const VaultSync = (() => {
         await checkKey(key);
         return now;
       };
+      // This attempt's sign-in: a new one ends it (the next sync goes on).
+      const signedIn = await CloudSync.currentAccount();
       replacing = {
         user: pending.user,
+        account: signedIn?.user === pending.user ? signedIn : pending.user,
         alive,
         // The last word before a request goes out (apiFetch asks it under the
         // cancellation locks: read only, startFreshPending would take them).
@@ -759,9 +786,9 @@ const VaultSync = (() => {
     const held = Date.parse(body?.updated_at) || 0;
     const now = new Date(Math.max(Date.now(), held + 1)).toISOString();
     const exported = v1Exportable(await VaultAccounts.load(key));
-    const { tombstones = {} } = await chrome.storage.local.get('tombstones');
+    const tombstones = (await chrome.storage.local.get('tombstones')).tombstones ?? {};
     await replacing.check();
-    const res = await CloudSync.push(exported, tombstones, now, 'v2', replacing.user, replacing.guard);
+    const res = await CloudSync.push(exported, tombstones, now, 'v2', replacing.account, replacing.guard);
     if (res?.conflict) throw new Error('the server data changed meanwhile');
     await chrome.storage.local.set({ v1Export: { snapshot: await v1Snapshot(exported), names: exported.map(a => a.name) } });
     return now;

@@ -11,7 +11,7 @@ async function setup(context, extensionId, { locked = false, sync = true } = {})
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
   await popup.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
-  await seedUnlocked(popup, { cloudSession: SESSION, userPlan: 'team_lite', ...(sync ? { syncEnabled: true } : {}) });
+  await seedUnlocked(popup, { cloudSession: SESSION, userPlan: 'team_lite', ...(sync ? { syncEnabled: true, vaultOwner: { user: ME.id, email: ME.email } } : {}) });
   // The team keypair, as the extension makes it on first use.
   const pub = await popup.evaluate(async () => { await TeamKeys.getPrivateKey(); return TeamKeys.getPublicKeyB64(); });
   if (locked) await seedLocked(popup);

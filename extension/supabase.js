@@ -63,7 +63,9 @@ const SupabaseAuth = (() => {
       if (area !== 'local' || !changes[STORE_KEY]) return;
       // Another context removed the session: invalidate our cache so the next
       // getAccessToken() reads from storage and finds nothing.
-      if (!changes[STORE_KEY].newValue) _memSession = null;
+      // Or signed another one in: ours is no longer the session.
+      const next = changes[STORE_KEY].newValue;
+      if (!next || next.user?.id !== _memSession?.user?.id) _memSession = null;
     });
   }
 
@@ -258,7 +260,13 @@ const SupabaseAuth = (() => {
   // from the API that couldn't be a transient failure) but the user did NOT
   // explicitly sign out.  Clears the session and shared data, writes 'expired'
   // only if no reason is already set so the refresh path's value is preserved.
-  async function clearExpiredSession() {
+  // `account`: the one the refused request was for. Its late 401 never ends a
+  // session signed in since.
+  async function clearExpiredSession(account) {
+    if (account) {
+      const { [STORE_KEY]: now } = await chrome.storage.local.get(STORE_KEY);
+      if (now && (now.user?.id !== account.user || now.signInId !== account.signInId)) return;
+    }
     await clearSession();
     await cleanupSharedData();
     const { signOutReason } = await chrome.storage.local.get('signOutReason').catch(() => ({}));

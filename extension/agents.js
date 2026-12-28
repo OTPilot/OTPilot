@@ -297,6 +297,7 @@ const Agents = (() => {
     if (opts.scope !== undefined && !validScope(opts.scope)) throw new Error(BAD_SCOPE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
+    if (!(await CloudSync.mayAct())) throw new Error('This browser\'s vault was last synced with another account. See Sync.');
     // keepScope: an add_site rewrite, which the agent checks against the
     // grant as its sign-in opened it.
     const scope = opts.keepScope ? opts.scope : cleanScope(item, opts.scope || defaultScope(item));
@@ -610,6 +611,8 @@ const Agents = (() => {
 
   async function syncCopiesNow(key) {
     if (!(await SupabaseAuth.getSession().catch(() => null))) return 0;
+    // Never from a vault that isn't this account's.
+    if (!(await CloudSync.mayAct(key))) return 0;
     const p = await pins();
     if (!Object.keys(p).length) return 0;
     const ok_ = await approved();

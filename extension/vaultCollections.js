@@ -30,14 +30,23 @@ const VaultCollections = (() => {
   const local = chrome.storage.local;
   const session = chrome.storage.session;
 
-  async function api(path, opts) {
-    const res = await CloudSync.api(path, opts);
+  // `account`: the sign-in an operation started for; its requests are its own,
+  // and nothing it brought is stored once another is signed in.
+  async function api(path, opts, account) {
+    const res = await CloudSync.api(path, account ? { ...opts, asUser: account } : opts);
     const body = await res.json().catch(() => null);
     return { status: res.status, body };
   }
 
-  async function ok(path, opts) {
-    const { status, body } = await api(path, opts);
+  const stillSame = async account => { if (account) await CloudSync.assertAccount(account); };
+  // Writes under the vault lock, only for that account.
+  const storeAs = (account, fn) => navigator.locks.request('otpilot-vault', async () => {
+    await stillSame(account);
+    await fn();
+  });
+
+  async function ok(path, opts, account) {
+    const { status, body } = await api(path, opts, account);
     if (status !== 200) throw Object.assign(new Error(body?.error || `collections ${status}`), { status, body });
     return body;
   }
@@ -82,14 +91,16 @@ const VaultCollections = (() => {
   async function list() {
     let collections, offline = false;
     const userId = await currentUserId();
+    const account = await CloudSync.currentAccount();
     try {
-      ({ collections = [] } = await ok('/collections'));
-      await local.set({ [LIST_CACHE]: { userId, collections } });
+      ({ collections = [] } = await ok('/collections', undefined, account));
+      await storeAs(account, () => local.set({ [LIST_CACHE]: { userId, collections } }));
     } catch (e) {
       // No connection (or the API is down): the last known list, if it is
       // this user's. An answer from the server (e.g. 401/403) isn't
       // "offline" — rethrown.
       if (e.status) throw e;
+      await stillSame(account);
       const cached = (await local.get(LIST_CACHE))[LIST_CACHE];
       if (!userId || cached?.userId !== userId || !Array.isArray(cached.collections)) throw e;
       collections = cached.collections;
@@ -104,12 +115,18 @@ const VaultCollections = (() => {
       } catch { key = null; }
       out.push({ id: c.id, teamId: c.team_id, name, role: c.role, members: c.members, key, offline });
     }
-    if (!offline) await forgetOthers(new Set(collections.map(c => c.id)));
+    if (!offline) {
+      await stillSame(account);
+      await forgetOthers(new Set(collections.map(c => c.id)));
+    }
     // `offline` on the list too (an empty cached one has no entry to say it).
     return Object.assign(out, { offline });
   }
 
   async function create(teamId, name) {
+    const account = await CloudSync.currentAccount();
+    // Its key is wrapped to this vault's team key: only the vault's owner.
+    if (!(await CloudSync.mayAct())) throw new Error("this browser's vault was last synced with another account");
     const id = crypto.randomUUID();
     const raw = VaultCrypto.generateKey();
     const key = VaultCrypto.b64e(raw);
@@ -120,7 +137,7 @@ const VaultCollections = (() => {
         encrypted_name: await VaultCrypto.encryptName(name, key, id),
         wrapped_key: await TeamKeys.wrapUserShare(raw, await TeamKeys.getPublicKeyB64()),
       }),
-    });
+    }, account);
     await cacheKey(id, key);
     return { id, teamId, name, role: 'manage', members: 1, key };
   }
@@ -176,10 +193,11 @@ const VaultCollections = (() => {
   }
 
   async function pullNow(c) {
+    const account = await CloudSync.currentAccount();
     const state = await loadState(c.id);
     let pulled = 0, deleted = 0, unreadable = 0;
     for (let more = true; more;) {
-      const body = await ok(`/collections/${c.id}/items?since=${state.cursor}`);
+      const body = await ok(`/collections/${c.id}/items?since=${state.cursor}`, undefined, account);
       const sets = {}, dels = [];
       for (const r of body.items || []) {
         if (r.deleted) {
@@ -195,8 +213,10 @@ const VaultCollections = (() => {
       }
       state.cursor = body.revision ?? state.cursor;
       more = !!body.more;
-      if (dels.length) await local.remove(dels);
-      await local.set({ ...sets, [STATE(c.id)]: state });
+      await storeAs(account, async () => {
+        if (dels.length) await local.remove(dels);
+        await local.set({ ...sets, [STATE(c.id)]: state });
+      });
     }
     return { pulled, deleted, unreadable };
   }
@@ -233,17 +253,18 @@ const VaultCollections = (() => {
   }
 
   async function saveNow(c, item, baseRevision) {
+    const account = await CloudSync.currentAccount();
     const state = await loadState(c.id);
     const record = await VaultCrypto.encryptItem({ ...item, updatedAt: new Date().toISOString() }, c.key);
     const base = baseRevision ?? state.revs[item.id];
     const { status, body } = await api(`/collections/${c.id}/items/${item.id}`, {
       method: 'PUT',
       body: JSON.stringify({ record, ...(base !== undefined ? { base_revision: base } : {}) }),
-    });
+    }, account);
     if (status === 409) { await pullNow(c); return { conflict: true }; }
     if (status !== 200) throw Object.assign(new Error(body?.error || `collection item ${status}`), { status });
     state.revs[item.id] = body.revision;
-    await local.set({ [RECORD(c.id) + item.id]: record, [STATE(c.id)]: state });
+    await storeAs(account, () => local.set({ [RECORD(c.id) + item.id]: record, [STATE(c.id)]: state }));
     return { ok: true };
   }
 
@@ -253,15 +274,18 @@ const VaultCollections = (() => {
   }
 
   async function deleteNow(c, id, baseRevision) {
+    const account = await CloudSync.currentAccount();
     const state = await loadState(c.id);
     const base = baseRevision ?? state.revs[id];
     if (base === undefined) return { ok: false };
-    const { status } = await api(`/collections/${c.id}/items/${id}?base_revision=${base}`, { method: 'DELETE' });
+    const { status } = await api(`/collections/${c.id}/items/${id}?base_revision=${base}`, { method: 'DELETE' }, account);
     if (status === 409) { await pullNow(c); return { conflict: true }; }
     if (status !== 200 && status !== 404) throw Object.assign(new Error(`collection delete ${status}`), { status });
     delete state.revs[id];
-    await local.remove(RECORD(c.id) + id);
-    await local.set({ [STATE(c.id)]: state });
+    await storeAs(account, async () => {
+      await local.remove(RECORD(c.id) + id);
+      await local.set({ [STATE(c.id)]: state });
+    });
     return { ok: true };
   }
 

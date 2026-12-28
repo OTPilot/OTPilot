@@ -5474,7 +5474,7 @@ function syncShowView(id) {
   // Leaving the restore view abandons a restore still on its way (the finished
   // one moves on to sv-active after it has committed).
   if (id !== 'sv-restore') forgetRecoveryCopy();
-  ['sv-signin', 'sv-newkey', 'sv-restore', 'sv-active', 'sv-free', 'sv-stop-confirm'].forEach(v => {
+  ['sv-signin', 'sv-newkey', 'sv-restore', 'sv-other', 'sv-active', 'sv-free', 'sv-stop-confirm'].forEach(v => {
     const el = document.getElementById(v);
     if (el) el.classList.toggle('hidden', v !== id);
   });
@@ -5537,7 +5537,14 @@ async function renderSyncPanel() {
   const emailEl = document.getElementById('sync-email');
   if (emailEl) emailEl.textContent = email;
 
-  const syncKey = await CloudSync.getSyncKey();
+  // Another account's vault (or one nobody has shown is this account's): ask,
+  // unless the user just confirmed taking it over.
+  await CloudSync.settledStanding();
+  const takingOver = await takeOverFor();
+  const question = takingOver ? null : await CloudSync.ownerQuestion();
+  if (question) { await renderOtherAccount(question); return; }
+
+  const syncKey = takingOver ? null : await CloudSync.getSyncKey();
 
   if (!syncKey) {
     _pendingRestore = null;
@@ -5586,6 +5593,138 @@ async function renderSyncPanel() {
   }
 }
 
+// ── Another account's vault ──
+// The account the user confirmed uploading this vault to: { user, signInId }.
+// Only here, until the write that turns sync on for it (cloudSync.js): closing
+// the popup first leaves the vault where it was.
+let _takeOver = null;
+async function takeOverFor() {
+  const now = await CloudSync.currentAccount();
+  return _takeOver && now?.user === _takeOver.user && now.signInId === _takeOver.signInId ? _takeOver : null;
+}
+
+let _question = null;
+async function renderOtherAccount(question) {
+  _question = question;
+  const { variant, email, owner } = question;
+  const count = Object.keys(await chrome.storage.local.get(null)).filter(k => k.startsWith('vi:')).length;
+  const items = `The ${count} item${count === 1 ? '' : 's'} saved on this browser`;
+  // The same address under another id: the account was deleted and made again.
+  const recreated = !!owner?.email && owner.email === email;
+  const theirs = recreated ? `an earlier account of ${email}` : owner?.email || 'another account';
+  const [heading, desc] = variant === 'doubt' ? [
+    'Is this your vault?',
+    `Only part of what this browser synced before is in ${email}. Your vault isn't uploaded to ${email} until you say it's yours.`,
+  ] : variant === 'unreadable' ? [
+    "OTPilot couldn't check this account",
+    `This browser's key doesn't open what's saved in ${email}. Your vault isn't uploaded to ${email}, and nothing was deleted.`,
+  ] : [
+    "This browser's vault belongs to another account",
+    `${items} were last synced with ${theirs}. Your vault isn't uploaded to ${email}, and nothing was deleted.`,
+  ];
+  document.getElementById('other-heading').textContent = heading;
+  document.getElementById('other-desc').textContent = desc;
+  const meanwhile = document.getElementById('other-meanwhile');
+  meanwhile.hidden = variant !== 'other' || recreated;
+  meanwhile.textContent = `What you save here meanwhile will be uploaded to ${owner?.email ? `${owner.email}'s account` : 'that account'} when you sign back in with it.`;
+  const back = document.getElementById('btn-other-owner');
+  back.hidden = !owner?.email || recreated;
+  back.textContent = `Sign out and use ${owner?.email}`;
+  document.getElementById('btn-other-signout').hidden = !back.hidden;
+  document.getElementById('btn-other-take').textContent = `Use this vault with ${email}…`;
+  document.getElementById('other-confirm').hidden = true;
+  document.getElementById('other-choices').hidden = false;
+  document.getElementById('other-err').textContent = '';
+  const claim = document.getElementById('btn-other-claim');
+  claim.hidden = true;
+  syncShowView('sv-other');
+  if (variant === 'other') return;
+  // "Keep syncing" only where this vault's key opens something of the account.
+  try {
+    const found = await CloudSync.checkKey(await VaultKeys.getKey());
+    if (_question === question) claim.hidden = !(found.blob === true || found.items > found.unreadable);
+  } catch { /* offline: the other ways out stay */ }
+}
+
+document.getElementById('btn-other-claim').addEventListener('click', async () => {
+  try {
+    const account = await CloudSync.currentAccount();
+    if (account?.user !== _question.user) return await renderSyncPanel();
+    await CloudSync.claimVault(await VaultKeys.getKey(), account);
+  } catch {
+    document.getElementById('other-err').textContent = "Couldn't check this account. Check your connection and try again.";
+    return;
+  }
+  await renderSyncPanel();
+  await doSync();
+});
+
+document.getElementById('btn-other-take').addEventListener('click', async () => {
+  const question = _question;
+  // A copy of this key first: restoring another one replaces it here.
+  if (!(await VaultLock.isRecoveryKeyChecked()) && !(await openRecoveryKit({ step: 'check' }))) return;
+  document.getElementById('other-confirm-text').textContent =
+    `The items saved on this browser will be uploaded to ${question.email}. Their shares don't carry over. ` +
+    'Both accounts may end up with the same recovery key, and restoring a different one replaces the key on this browser.';
+  document.getElementById('other-password').value = '';
+  document.getElementById('other-err').textContent = '';
+  document.getElementById('other-choices').hidden = true;
+  document.getElementById('other-confirm').hidden = false;
+  syncShowView('sv-other');
+});
+
+document.getElementById('btn-other-cancel').addEventListener('click', () => {
+  document.getElementById('other-password').value = '';
+  document.getElementById('other-confirm').hidden = true;
+  document.getElementById('other-choices').hidden = false;
+});
+
+document.getElementById('btn-other-confirm').addEventListener('click', async () => {
+  const field = document.getElementById('other-password');
+  const account = await CloudSync.currentAccount();
+  if (!(await VaultKeys.verifyPassword(field.value))) {
+    document.getElementById('other-err').textContent = 'Incorrect master password.';
+    return;
+  }
+  field.value = '';
+  // Confirmed for the account shown, not one signed in since.
+  if (account?.user === _question.user) _takeOver = account;
+  await renderSyncPanel();
+});
+
+// Leaving this account: what the vault's owner synced stays for when it's back.
+async function signOutOfOtherAccount() {
+  _stoppingSync = true;
+  try {
+    _takeOver = null;
+    await CloudSync.dropStartFreshIntent();
+    try { await CloudSync.leaveDevice(); } catch (e) { console.error('leaveDevice:', e); }
+    await SupabaseAuth.signOut();
+    await chrome.storage.local.remove(['userPlan', 'userTrial']);
+    await renderSyncPanel();
+  } finally {
+    _stoppingSync = false;
+  }
+}
+document.getElementById('btn-other-owner').addEventListener('click', signOutOfOtherAccount);
+document.getElementById('btn-other-signout').addEventListener('click', signOutOfOtherAccount);
+
+// Signing out as the vault's owner also clears what its sync left in this
+// popup; as anyone else, that stays.
+async function ownsSync() {
+  return ['mine', 'off'].includes(await CloudSync.standing()) || !!(await CloudSync.startFreshPending());
+}
+const SIGNED_OUT_KEYS = ['userPlan', 'userTrial'];
+const OWN_SIGNED_OUT_KEYS = ['localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export'];
+
+// Another popup (or this one) forgot what another account's sync had left.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return;
+  if (changes.tombstones && !changes.tombstones.newValue) tombstones = {};
+  if (changes.lastSyncedAt && !changes.lastSyncedAt.newValue) lastSyncedAt = null;
+  if (changes.localChangedAt && !changes.localChangedAt.newValue) localChangedAt = null;
+});
+
 // Deleting an item on the server takes its shares and agent grants with it.
 const START_FRESH_LOSES = 'Vault items you shared stop being shared, and AI agents lose access to your vault items.';
 // The recovery copy stays on the account: Start fresh can't tell whether it
@@ -5627,7 +5766,8 @@ document.getElementById('btn-startfresh-cancel').addEventListener('click', async
 
 // A "Start fresh" finished (here or by the background): show what it left.
 async function afterStartFresh() {
-  const { syncEnabled, lastSyncedAt: at } = await chrome.storage.local.get(['syncEnabled', 'lastSyncedAt']);
+  const syncEnabled = await CloudSync.isSyncEnabled();
+  const { lastSyncedAt: at } = await chrome.storage.local.get('lastSyncedAt');
   const key = await VaultKeys.getKey();
   if (!syncEnabled || !key || _popupLocked) return; // cancelled, or locked
   if (at) lastSyncedAt = at;
@@ -6044,7 +6184,7 @@ async function reloadFromVault(key) {
 const { v1Exportable, v1Snapshot } = VaultSync;
 // Returns false when the server kept a newer blob instead (written meanwhile
 // by another device): nothing is recorded, so the caller merges it and retries.
-async function exportV1Blob(serverMeta, fromV1Device) {
+async function exportV1Blob(serverMeta, fromV1Device, account) {
   const { v1Export } = await chrome.storage.local.get('v1Export');
   const exported = v1Exportable(accounts);
   const snapshot = await v1Snapshot(exported);
@@ -6052,6 +6192,7 @@ async function exportV1Blob(serverMeta, fromV1Device) {
   // after the one it holds, so a clock behind another device's still wins.
   const serverMs = serverMeta?.updatedAt ? Date.parse(serverMeta.updatedAt) : NaN;
   const now = new Date(Math.max(Date.now(), Number.isNaN(serverMs) ? 0 : serverMs + 1)).toISOString();
+  await CloudSync.assertAccount(account);
   if (!fromV1Device && serverMeta && v1Export?.snapshot === snapshot) {
     // Up to date (possibly written by another 2.0 device): nothing to upload.
     if (lastSyncedAt === null || serverMeta.updatedAt > lastSyncedAt) await writeLastSyncedAt(serverMeta.updatedAt);
@@ -6063,18 +6204,21 @@ async function exportV1Blob(serverMeta, fromV1Device) {
   }
   for (const name of current) delete tombstones[name];
   await saveTombstones();
-  const res = await CloudSync.push(exported, tombstones, now, 'v2');
+  const res = await CloudSync.push(exported, tombstones, now, 'v2', account);
   if (res?.conflict) return false;
+  await CloudSync.assertAccount(account);
   await chrome.storage.local.set({ v1Export: { snapshot, names: [...current] } });
   await writeLastSyncedAt(now);
   return true;
 }
 
 // One pass of the v1 transition: merge a blob from a 1.x device, then export.
-const syncV1Blob = key => VaultSync.normally(() => syncV1BlobNow(key));
-async function syncV1BlobNow(key) {
-  const serverMeta = await CloudSync.getServerMeta();
+// `account`: whose blob it is; nothing is written once another one is signed in.
+const syncV1Blob = (key, account) => VaultSync.normally(async () => syncV1BlobNow(key, account ?? await CloudSync.currentAccount()));
+async function syncV1BlobNow(key, account) {
+  const serverMeta = await CloudSync.getServerMeta(account);
   const restoring = await unfinishedRestore();
+  await CloudSync.assertAccount(account);
   if (serverMeta?.unreadable) {
     if (restoring) await chrome.storage.local.remove(RESTORE_UNFINISHED);
     return { serverMeta, exported: true };
@@ -6098,8 +6242,9 @@ async function syncV1BlobNow(key) {
     // lacks here was deleted or changed since it was written.
     const missing = (await chrome.storage.local.get(VaultSync.STATE))[VaultSync.STATE]?.unread ?? {};
     const lost = fromV1Device ? serverMeta.accounts : serverMeta.accounts.filter(a => !a._id || missing[a._id] !== undefined);
+    await CloudSync.assertAccount(account);
     await VaultAccounts.addMissing(v1Exportable(lost), key, { tombstones, deletedIds: restoring.deleted });
-    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
+    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true, account })).remapped);
     await reloadFromVault(key);
   } else if (fromV1Device) {
     // Entries without a secret in the blob are password-only logins an
@@ -6108,14 +6253,15 @@ async function syncV1BlobNow(key) {
     const { accounts: merged, tombstones: mergedTombs } = CloudSync.mergeWithTombstones(
       v1Exportable(accounts), tombstones, v1Exportable(serverMeta.accounts), serverMeta.tombstones, lastSyncedAt
     );
+    await CloudSync.assertAccount(account);
     accounts   = [...merged, ...passwordOnly];
     tombstones = mergedTombs;
     await saveState();
     await saveTombstones();
-    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped); // so the 1.x edits reach other 2.0 devices too
+    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true, account })).remapped); // so the 1.x edits reach other 2.0 devices too
     await reloadFromVault(key);
   }
-  const exported = await exportV1Blob(serverMeta, fromV1Device);
+  const exported = await exportV1Blob(serverMeta, fromV1Device, account);
   if (restoring && exported) await chrome.storage.local.remove(RESTORE_UNFINISHED);
   return { serverMeta, exported };
 }
@@ -6133,7 +6279,9 @@ async function doSync() {
   if (_syncInProgress) return;
   _syncInProgress = true;
   syncSetStatus('syncing', 'Syncing…');
+  let account = null; // the whole pass is this sign-in's
   try {
+    account = await CloudSync.currentAccount();
     if (!(await wholeCopy())) _firstPulling = true;
     // 2.0: the vault syncs item by item (/vault/items); the v1 blob only keeps
     // 1.x devices in step during the transition. Blobs written by 2.0 devices
@@ -6143,16 +6291,16 @@ async function doSync() {
     if (!(await CloudSync.isSyncEnabled())) { await renderSyncPanel(); return; }
     const key = await VaultKeys.getKey();
     if (!key) throw new Error('vault is locked');
-    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true })).remapped);
+    Object.assign(_idRemaps, (await VaultSync.sync(key, { onlyIfOn: true, account })).remapped);
     await reloadFromVault(key);
     // My shared items: editors' changes in, fresh copies out.
-    if (_teamPlan && await VaultShares.syncOwner(key).catch(() => 0)) await reloadFromVault(key);
+    if (_teamPlan && await VaultShares.syncOwner(key, account).catch(() => 0)) await reloadFromVault(key);
     refreshAgentCopies();
 
-    let { serverMeta, exported } = await syncV1Blob(key);
+    let { serverMeta, exported } = await syncV1Blob(key, account);
     // Refused: a blob written meanwhile by another device. Merge it and export
     // again, once; past that the next sync picks it up.
-    if (!exported) ({ serverMeta } = await syncV1Blob(key));
+    if (!exported) ({ serverMeta } = await syncV1Blob(key, account));
 
     if (serverMeta?.command) {
       await CloudSync.executeCommand(serverMeta.command);
@@ -6171,16 +6319,18 @@ async function doSync() {
     // and must NOT clear the session; show the error so the user can retry.
     if (/not signed in/i.test(msg)) {
       _syncInProgress = false;
-      await SupabaseAuth.clearExpiredSession();
+      await SupabaseAuth.clearExpiredSession(account);
       await renderSyncPanel();
       return;
     }
     if (/\b401\b/.test(msg)) {
       _syncInProgress = false;
-      await SupabaseAuth.clearExpiredSession();
+      await SupabaseAuth.clearExpiredSession(account);
       await renderSyncPanel();
       return;
     }
+    // Not this account's vault: the view asks.
+    if (e.ownership) { await renderSyncPanel(); return; }
     await showSyncError(e);
   } finally {
     syncDone();
@@ -6260,6 +6410,7 @@ document.getElementById('btn-confirm-newkey').addEventListener('click', async ()
 
 async function confirmNewKey(enabling, startFresh) {
   const choosing = enabling ? newKeyRecoveryChoice() : null;
+  const takeOver = _takeOver;
   // The key "Start fresh" was confirmed with: another one by the end of the
   // check cancels it.
   // First: from here on (and since it was chosen) turning sync off anywhere
@@ -6280,7 +6431,7 @@ async function confirmNewKey(enabling, startFresh) {
       // merged) with this vault. Recorded first, so it's finished later if
       // this popup doesn't get there (vaultSync.js).
       try {
-        await VaultSync.beginStartFresh(confirmedKey, startFresh.user, intent);
+        await VaultSync.beginStartFresh(confirmedKey, startFresh.user, intent, takeOver);
       } catch (e) {
         // Nothing recorded: back to choosing, saying why (unless signing out,
         // which draws its own view).
@@ -6291,6 +6442,7 @@ async function confirmNewKey(enabling, startFresh) {
         return;
       }
       _startFresh = false;
+      _takeOver = null;
       await chrome.storage.local.set({ [RECOVERY_OFFER]: 'startfresh' });
       await applyRecoveryChoice(recovery);
       await CloudSync.syncUser();
@@ -6304,7 +6456,8 @@ async function confirmNewKey(enabling, startFresh) {
       } else if (!_stoppingSync) await renderSyncPanel();
     } else {
       if (enabling) {
-        await CloudSync.generateSyncKey();
+        await CloudSync.generateSyncKey({ takeOver });
+        _takeOver = null;
         await applyRecoveryChoice(recovery);
       }
       await CloudSync.syncUser();
@@ -6395,6 +6548,7 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
     // One write: the key, sync on, and the mark that makes every sync merge as
     // a restore until it's done (closed at any point from here).
     await CloudSync.saveSyncKey(keyB64, password, {
+      takeOver: _takeOver,
       guard: async () => { if (!(await restoreAlive(op))) throw new Error('restore abandoned'); },
       also: {
         [RESTORE_UNFINISHED]: { user: op.account?.user ?? null, deleted },
@@ -6409,6 +6563,7 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
     }
     return;
   }
+  _takeOver = null;
   document.getElementById('sync-restore-password').value = '';
   document.getElementById('sync-restore-input').value = '';
   forgetRecoveryCopy();
@@ -6520,9 +6675,10 @@ document.getElementById('btn-free-signout').addEventListener('click', async () =
     await CloudSync.dropStartFreshIntent(); // one still waiting to start
     // Cancelled before any network: closing the popup meanwhile can't leave it on.
     if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
+    const owns = await ownsSync();
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
-    await new Promise(r => chrome.storage.local.remove(['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r));
+    await chrome.storage.local.remove([...SIGNED_OUT_KEYS, ...(owns ? [...OWN_SIGNED_OUT_KEYS, RESTORE_UNFINISHED] : [])]);
     localChangedAt = null;
     lastSyncedAt   = null;
     tombstones     = {};
@@ -6552,14 +6708,14 @@ document.getElementById('btn-confirm-stop-sync').addEventListener('click', async
   _stoppingSync = true;
   try {
     await CloudSync.dropStartFreshIntent(); // one still waiting to start
-    // Off (and any "Start fresh" cancelled) before any network.
-    if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey();
+    // Off (and any "Start fresh" cancelled) before any network. Not for a
+    // vault nobody has shown is this account's: what says whose it is stays.
+    const owns = await ownsSync();
+    if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey({ keepTrace: !owns });
     if (!(await settleCopyOnStop())) return;
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
-    await new Promise(r => chrome.storage.local.remove(
-      ['userPlan', 'userTrial', 'localChangedAt', 'lastSyncedAt', 'tombstones', 'v1Export', RESTORE_UNFINISHED], r
-    ));
+    await chrome.storage.local.remove([...SIGNED_OUT_KEYS, ...(owns ? [...OWN_SIGNED_OUT_KEYS, RESTORE_UNFINISHED] : [])]);
     localChangedAt = null;
     lastSyncedAt   = null;
     tombstones     = {};
@@ -6587,6 +6743,7 @@ document.getElementById('kofi-link').addEventListener('click', e => {
 // Guards session + key so doSync is never called without credentials.
 async function silentPullSync() {
   if (_syncInProgress) return;
+  const account = await CloudSync.currentAccount();
   try {
     const session = await SupabaseAuth.getSession();
     if (!session) return;
@@ -6598,7 +6755,7 @@ async function silentPullSync() {
   } catch (e) {
     const msg = e?.message ?? '';
     if (/not signed in/i.test(msg) || /\b401\b/.test(msg)) {
-      await SupabaseAuth.clearExpiredSession();
+      await SupabaseAuth.clearExpiredSession(account);
       await renderSyncPanel();
     }
     // transient errors (offline, 5xx) — ignore silently, session stays intact
@@ -6655,7 +6812,8 @@ async function silentPullSync() {
       if (!session) return;
       const syncKey = await CloudSync.getSyncKey();
       // Opened for an agent waiting: it stays on the Agents view.
-      if (!syncKey && !forAgents) showView('sync');
+      await CloudSync.settledStanding();
+      if ((!syncKey || await CloudSync.ownerQuestion()) && !forAgents) showView('sync');
     } catch {}
   })();
 

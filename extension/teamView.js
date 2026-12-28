@@ -809,18 +809,19 @@ function openAddItemSheet(c, inIt) {
 // the server before they got here.
 async function convertCollectionItems(c, onlyId = null) {
   const key = await VaultKeys.getKey();
+  const account = await CloudSync.currentAccount();
   Object.assign(_idRemaps, (await VaultSync.finishStartFresh(key))?.remapped);
-  return VaultSync.normally(() => convertItemsNow(c, onlyId, key));
+  return VaultSync.normally(() => convertItemsNow(c, onlyId, key, account));
 }
 
-async function convertItemsNow(c, onlyId, key) {
+async function convertItemsNow(c, onlyId, key, account) {
   let done = 0, failed = 0;
   for (const { item, revision } of (await VaultCollections.snapshot(c)).filter(x => !onlyId || x.item.id === onlyId)) {
-    let res = await convertOne(c, item, revision, key);
+    let res = await convertOne(c, item, revision, key, account);
     if (res === 'conflict') {
       await VaultCollections.pull(c).catch(() => {});
       const fresh = (await VaultCollections.snapshot(c)).find(x => x.item.id === item.id);
-      res = fresh ? await convertOne(c, fresh.item, fresh.revision, key) : 'gone';
+      res = fresh ? await convertOne(c, fresh.item, fresh.revision, key, account) : 'gone';
     }
     if (res === 'ok') done++;
     else if (res !== 'gone') failed++;
@@ -829,7 +830,7 @@ async function convertItemsNow(c, onlyId, key) {
   // leave the collection's local copy. Reloaded whatever happened; a failed
   // sync is reported (the items are on the server, not here yet).
   let refreshed = true;
-  try { Object.assign(_idRemaps, (await VaultSync.sync(key)).remapped); } catch { refreshed = false; }
+  try { Object.assign(_idRemaps, (await VaultSync.sync(key, { account })).remapped); } catch { refreshed = false; }
   await VaultCollections.pull(c).catch(() => {});
   await reloadFromVault(key);
   _convertNotSynced = !refreshed && done > 0;
@@ -840,13 +841,16 @@ async function convertItemsNow(c, onlyId, key) {
 // the conversion): the collection's page offers to sync again.
 let _convertNotSynced = false;
 
-async function convertOne(c, source, revision, key) {
+async function convertOne(c, source, revision, key, account) {
+  // The new item is encrypted with this vault's key: only for its owner.
+  if (!(await CloudSync.mayAct(key))) return 'error';
   const s = { id: crypto.randomUUID(), sk: VaultCrypto.b64e(VaultCrypto.generateKey()), whole: true, parts: null };
   const mine = { ...source, id: crypto.randomUUID(), tags: source.tags || [], shares: [s], updatedAt: source.updatedAt || new Date().toISOString() };
   let status;
   try {
     ({ status } = await CloudSync.api(`/collections/${c.id}/items/${source.id}/convert`, {
       method: 'POST',
+      asUser: account ?? undefined,
       body: JSON.stringify({
         base_revision: revision,
         item: { id: mine.id, record: await VaultCrypto.encryptItem(mine, key), counts_for_limit: Vault.countsForLimit(mine) },
