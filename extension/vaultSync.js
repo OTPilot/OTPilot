@@ -147,35 +147,36 @@ const VaultSync = (() => {
     return new Set((restoreUnreadable?.ids ?? []).filter(id => state.unread[id] !== undefined));
   }
 
-  // Ids of those this device holds (or deleted): what it isn't uploading.
+  // Those this device has something of: the items it isn't uploading
+  // (`records`) and the deletions made here it isn't applying (`deletions`).
   async function held() {
-    const kept = await promised(await loadState());
-    if (!kept.size) return [];
-    const mine = { ...await VaultStore.listRecords(), ...await VaultStore.listTombstones() };
-    return [...kept].filter(id => id in mine);
+    const kept = [...await promised(await loadState())];
+    if (!kept.length) return { records: [], deletions: [] };
+    const records = await VaultStore.listRecords();
+    const tombs = await VaultStore.listTombstones();
+    return { records: kept.filter(id => id in records), deletions: kept.filter(id => !(id in records) && id in tombs) };
   }
 
-  // The user's explicit choice to upload this device's version of them after
-  // all: each goes up over the revision found unreadable (or its deletion).
+  // The user's confirmed choice to upload this device's version of the held
+  // items: each goes up over the revision found unreadable. Items only — a
+  // held deletion stays held, so this never deletes anything on the server.
   function release(key) {
     if (!key) throw new Error('vault is locked');
-    return navigator.locks.request(SYNC_LOCK, async () => {
-      const ids = await held();
-      await navigator.locks.request('otpilot-vault', async () => {
-        await checkKey(key);
-        const state = await loadState();
-        for (const id of ids) {
-          state.synced[id] = { rev: state.unread[id], fp: null };
-          delete state.unread[id];
-          delete state.stale[id];
-        }
-        const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
-        await chrome.storage.local.set({
-          [STATE]: state,
-          restoreUnreadable: { ...restoreUnreadable, ids: (restoreUnreadable?.ids ?? []).filter(id => !ids.includes(id)) },
-        });
+    return navigator.locks.request(SYNC_LOCK, () => navigator.locks.request('otpilot-vault', async () => {
+      await checkKey(key);
+      const ids = (await held()).records;
+      const state = await loadState();
+      for (const id of ids) {
+        state.synced[id] = { rev: state.unread[id], fp: null };
+        delete state.unread[id];
+        delete state.stale[id];
+      }
+      const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
+      await chrome.storage.local.set({
+        [STATE]: state,
+        restoreUnreadable: { ...restoreUnreadable, ids: (restoreUnreadable?.ids ?? []).filter(id => !ids.includes(id)) },
       });
-    });
+    }));
   }
 
   async function settleStale(tx, state, key, stats) {

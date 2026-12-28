@@ -267,20 +267,32 @@ const RECOVERY_OFFER = 'recoveryOffer';
 // This browser's items not uploaded because the restore found the server's
 // record unreadable and said it would stay. Draws the notice; returns how many.
 async function renderHeld() {
-  const n = (await VaultSync.held()).length;
-  rcShow('sync-held', !!n);
-  rc('sync-held-text').textContent = n ? `${itemCount(n)} on this browser ${n === 1 ? 'isn’t' : 'aren’t'} uploaded: the server’s copy of ${n === 1 ? 'it' : 'them'} couldn’t be read with your key, and is kept as it is. Uploading replaces that copy.` : '';
+  const { records, deletions } = await VaultSync.held();
+  const n = records.length, gone = deletions.length;
+  rcShow('sync-held', !!(n || gone));
+  rc('sync-held-text').textContent = [
+    n && `${itemCount(n)} on this browser ${n === 1 ? 'isn’t' : 'aren’t'} uploaded: the server’s copy couldn’t be read with your key, and is kept as it is. Uploading replaces that copy, which another device may still be able to read.`,
+    gone && `${gone} ${gone === 1 ? 'deletion' : 'deletions'} made here ${gone === 1 ? 'isn’t' : 'aren’t'} applied to the server either: the copy there is kept.`,
+  ].filter(Boolean).join(' ');
   rc('btn-sync-held').textContent = `Upload this browser’s version`;
-  return n;
+  rcShow('btn-sync-held', !!n);
+  return { n, gone };
 }
 
 // The Sync view's "it worked": never a bare "Synced" while something is held.
 async function syncSetDone(state, text) {
-  const n = await renderHeld();
-  syncSetStatus(n ? 'error' : state, n ? `${text} · ${itemCount(n)} from this browser not uploaded` : text);
+  const { n, gone } = await renderHeld();
+  const left = [n && `${itemCount(n)} from this browser not uploaded`, gone && `${gone} ${gone === 1 ? 'deletion' : 'deletions'} not applied`].filter(Boolean);
+  syncSetStatus(left.length ? 'error' : state, [text, ...left].join(' · '));
 }
 
 rc('btn-sync-held').addEventListener('click', async () => {
+  const n = (await VaultSync.held()).records.length;
+  if (!n || !(await askConfirm({
+    title: 'Replace the server’s copy?',
+    text: `This replaces the server’s copy of ${itemCount(n)} with this browser’s version. Your key can’t read that copy, but another device may still be able to.`,
+    confirm: 'Replace it',
+  }))) return;
   rc('btn-sync-held').disabled = true;
   try {
     await VaultSync.release(await VaultKeys.getKey());
