@@ -127,6 +127,11 @@ const VaultKeys = (() => {
     });
   }
 
+  // Whether `password` is this device's, without unlocking anything.
+  function verifyPassword(password) {
+    return exclusive(async () => !!(await unwrapWith(password)));
+  }
+
   // Also drops the team collection keys unwrapped this session
   // (vaultCollections.js), which are as sensitive as the vault key.
   function lock() {
@@ -147,11 +152,16 @@ const VaultKeys = (() => {
       if (!key) throw new Error('vault is locked');
       if ((await local.get('syncKey')).syncKey) throw new Error('sync key is still stored in plaintext');
       const wrapped = await VaultCrypto.wrapVaultKey(key, newPassword);
-      await local.set({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) });
+      await writeWrapper({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) }, newPassword, key);
       await session.set({ [UNLOCKED]: key });
       await local.remove(PLAIN);
     });
   }
+
+  // A new master password: the recovery copy's state changes in the same write
+  // (recoveryCopy.js, where it's loaded).
+  const writeWrapper = (writes, password, key) => (typeof RecoveryCopy !== 'undefined'
+    ? RecoveryCopy.commitWrapper(writes, password, key) : local.set(writes));
 
   // "Forgot master password": proves the recovery key (= VK) against what this
   // device holds, then wraps it with a new password and unlocks. Nothing in the
@@ -167,7 +177,7 @@ const VaultKeys = (() => {
       if (match === null) throw new Error("recovery key can't be checked");
       if (!match) throw new Error('wrong recovery key');
       const wrapped = await VaultCrypto.wrapVaultKey(key, newPassword);
-      await local.set({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) });
+      await writeWrapper({ [WRAPPED]: wrapped, [CHECK]: await makeCheck(key) }, newPassword, key);
       await session.set({ [UNLOCKED]: key });
       await local.remove(PLAIN);
       return key;
@@ -204,7 +214,9 @@ const VaultKeys = (() => {
   // vault are re-wrapped to the new key in the same storage write that stores
   // the key. With a master password set, `password` is required: it proves
   // access to the current key and re-wraps the new one.
-  function adoptKey(newKey, password) {
+  // `guard`: asked under the lock right before writing; it throws when the
+  // change mustn't happen any more (it takes no lock). `also`: written with it.
+  function adoptKey(newKey, password, { guard, also = {} } = {}) {
     return exclusive(async () => {
       if (VaultCrypto.b64d(newKey).length !== 32) throw new Error('key must be 32 bytes');
       const d = await local.get([PLAIN, WRAPPED]);
@@ -214,7 +226,11 @@ const VaultKeys = (() => {
         oldKey = await unwrapWith(password);
         if (!oldKey) throw new Error('wrong password');
       }
-      if (oldKey === newKey) return;
+      if (oldKey === newKey) {
+        await guard?.();
+        if (Object.keys(also).length) await local.set(also);
+        return;
+      }
 
       const writes = oldKey && typeof VaultStore !== 'undefined'
         ? await VaultStore.prepareRekey(oldKey, newKey)
@@ -230,8 +246,9 @@ const VaultKeys = (() => {
       const wasUnlocked = !!(await session.get(UNLOCKED))[UNLOCKED];
       // Another key: the user hasn't shown they have a copy of this one
       // (vaultLock.js). Before the write, so a popup closed here can't keep it.
+      await guard?.();
       await local.remove('recoveryKeyChecked');
-      await local.set(writes);
+      await local.set({ ...writes, ...also });
       if (d[WRAPPED] && wasUnlocked) await session.set({ [UNLOCKED]: newKey });
     });
   }
@@ -249,5 +266,5 @@ const VaultKeys = (() => {
     });
   }
 
-  return { status, getKey, init, unlock, lock, setPassword, removePassword, adoptKey, recover, wipe, whileKeyIs };
+  return { status, getKey, init, unlock, verifyPassword, lock, setPassword, removePassword, adoptKey, recover, wipe, whileKeyIs };
 })();

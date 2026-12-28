@@ -6,6 +6,11 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Recover with your master password** (optional, off by default): your account can keep a copy of your vault key encrypted with your master password, to recover your synced vault without the recovery key. Turn it on from the recovery-key screen or Settings → Master password; it asks for a strong password. Recover from Sync on a new browser with **Use your master password**. Turn off deletes our copy (not one already downloaded). The master password is never sent.
+- Restoring a recovery key now reads every item first. It accepts a key that opens your synced data even in part: when something can't be read (or the backup for 1.x devices), it says how much and asks before restoring what it can; the rest stays on the server.
+- Fixed: after another account signed in while a "Start fresh" was unfinished, a background sync could still upload this vault to that account.
+- Start fresh: a sign-in token renewed while a request waited is the one sent.
+
 - **Start fresh finishes what it starts**: closing OTPilot, locking or losing the connection half way no longer leaves the server half replaced, and a background sync in the middle can't make items disappear from this browser. It resumes on the next sync (popup or background); Home and Sync say it isn't finished until the server has been replaced. A disconnect or erase from the dashboard is obeyed first, and after a day it asks before going on. Turning sync off, signing out on Free, restoring a key or signing in to another account cancels it.
 - The lock button handles its lock once (the master password field is no longer cleared twice).
 - **Check your recovery key**: instead of ticking "I saved it", paste your saved copy or type its last 6 characters (the key is off screen meanwhile; compared on your device only). **Remind me later** lets you go on, and Home asks again after 3 days ("Not now": 14). If you ticked the old box, Home asks you once after updating. Also from Settings, from Sync → Show recovery key, and before sync is enabled.
@@ -33,6 +38,7 @@
 
 ### API
 
+- `/recovery-copy` (migration `0039`): stores, returns and deletes the recovery copy of the vault key; downloads limited per sign-in and per account, changes and downloads emailed (the same notice close together is sent once).
 - **New device email** (plans with sync) no longer says the vault was synced: it explains how to finish on the new browser with the recovery key, and that OTPilot doesn't have it and never asks for it by email.
 - **Out of free agent uses**: the email now says when agents come back ("Your AI agents are paused until January 1") and, to an account that can still start the Personal trial, offers it instead of the upgrade. Still once a month.
 - **Welcome email**: new subject ("Two minutes and your first login is saved"), one button first (Add OTPilot to Chrome), then the three steps, and the trial's end date last. Signing up in the extension gets only the last step; signing up from a team invitation gets no "add a team later" or "back to Free" lines.

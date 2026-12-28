@@ -1,5 +1,5 @@
 import { test, expect, readAccounts, TEST_PASSWORD, TEST_SECRET, confirmRecoveryKit } from './fixtures.js';
-import { account, session, fakeServer, openPopup, serverItems } from './fakeAccount.js';
+import { account, session, fakeServer, openPopup, serverItems, failDownload } from './fakeAccount.js';
 
 // Restoring over a v1 blob a 1.x device wrote: the vault downloaded from
 // /vault/items is the truth, and the blob only adds the codes it lacks.
@@ -120,13 +120,13 @@ test('a failed restore retried from Home merges the same way, without duplicates
   const { acct, page } = await start(context, extensionId, oneX([v1()]));
   const before = await serverItems(page, acct);
   // The items come down; the upload of the blob fails.
-  acct.server.fail = { '/vault/items': 500 };
+  failDownload(acct.server);
   await restore(page, acct.key);
   await expect(page.locator('#btn-restore-key')).toHaveText('Try again');
   expect(await marker(page)).toBeTruthy();
   await page.locator('#nav-home').click();
   await expect(page.locator('#home-wait-retry')).toBeVisible();
-  acct.server.fail = {};
+  acct.server.before = null;
   await page.locator('#home-wait-retry').click();
   await expect(page.locator('#home-list')).toContainText('Bank');
   await expect.poll(() => marker(page)).toBeUndefined();
@@ -137,11 +137,11 @@ test('a failed restore retried from Home merges the same way, without duplicates
 test('a restore cut short by closing the popup finishes the same way on reopening', async ({ context, extensionId }) => {
   const { acct, page } = await start(context, extensionId, oneX([v1()]));
   const before = await serverItems(page, acct);
-  acct.server.fail = { '/vault/items': 500 };
+  failDownload(acct.server);
   await restore(page, acct.key);
   await expect(page.locator('#btn-restore-key')).toHaveText('Try again');
   await page.close();
-  acct.server.fail = {};
+  acct.server.before = null;
   const again = await context.newPage();
   await again.goto(`chrome-extension://${extensionId}/popup.html`);
   // The restored key is shown first; the sync runs behind it.
@@ -206,7 +206,10 @@ test('without a blob, leftovers under an old key do not refuse the right one', a
   const { acct, page } = await start(context, extensionId, false);
   acct.server.items.unshift({ ...stale.server.items[0], revision: 0.5 });
   await restore(page, acct.key);
-  await restored(page);
+  await page.getByRole('button', { name: 'Restore what can be read' }).click();
+  // Accepted, but not called complete.
+  await expect(page.locator('#sync-status-text')).toHaveText('1 item on the server couldn’t be read with this key and wasn’t restored.');
+  await expect(page.locator('#sync-unreadable')).toBeVisible();
 });
 
 test('a server error is not an invalid key', async ({ context, extensionId }) => {

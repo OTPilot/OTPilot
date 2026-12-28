@@ -189,13 +189,29 @@ const CloudSync = (() => {
   // Turns sync on with a recovery key from another device. Callers validate it
   // first (pull(keyB64) decrypts the server's data with it); local vault items
   // are re-wrapped to it.
-  async function saveSyncKey(keyB64, password) {
+  // `guard`, `also`: see VaultKeys.adoptKey — sync goes on, items are
+  // re-paired from scratch and `also` is written together with the key.
+  async function saveSyncKey(keyB64, password, { guard, also = {} } = {}) {
     await convertLegacyKey();
     await dropStartFreshIntent();
-    await VaultKeys.adoptKey(keyB64, password);
-    await chrome.storage.local.set({ [ENABLED]: true });
+    await VaultKeys.adoptKey(keyB64, password, { guard, also: { [ENABLED]: true, [SYNC_STATE]: null, ...also } });
     // Restoring a key replaces the choice to start fresh.
-    await markLock(() => chrome.storage.local.remove([SYNC_STATE, START_FRESH])); // re-pair items from scratch
+    await markLock(() => chrome.storage.local.remove(START_FRESH));
+  }
+
+  // A recovery copy's publication already sent is about to be forgotten with
+  // its operation (recoveryCopy.js): its ids are kept for the account first, so
+  // turning recovery off still reaches it. Under markLock.
+  async function noteSentCopies() {
+    const d = await chrome.storage.local.get(['recoveryCopyPending', 'recoveryCopySent', 'recoveryCopyOwned']);
+    const { recoveryCopyPending: pending, recoveryCopyOwned: owned } = d;
+    if (!pending?.sent || !pending.user) return;
+    const ids = [pending.copyId, ...(pending.prior ?? [])];
+    const merged = list => [...new Set([...(list ?? []), ...ids])];
+    await chrome.storage.local.set({
+      recoveryCopySent: { ...d.recoveryCopySent, [pending.user]: merged(d.recoveryCopySent?.[pending.user]) },
+      ...(owned?.user === pending.user ? { recoveryCopyOwned: { ...owned, prior: merged(owned.prior) } } : {}),
+    });
   }
 
   // Turns sync off. The key stays: it also encrypts the local vault.
@@ -205,7 +221,9 @@ const CloudSync = (() => {
     // 'disconnect' commands and doesn't load vaultSync.js).
     // (an unfinished restore goes with it: popup.js; so does an unfinished
     // "Start fresh", whose server data stays as far as it got).
-    await markLock(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished']));
+    // So does a recovery copy waiting to be saved (recoveryCopy.js); turning
+    // it off (`recoveryCopyOff`) stays.
+    await markLock(() => noteSentCopies().then(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending', 'recoveryCopyAttempt'])));
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -257,14 +275,26 @@ const CloudSync = (() => {
   // point before fetch — getting the token can take long — under the locks every
   // cancellation takes, which are let go once it's sent (not held for the
   // answer). It must not take either.
+  // While set (a restore's download), every request of this page is for that
+  // sign-in only: one sent after the account changed throws instead.
+  let _only = null;
+  async function onlyFor(account, fn) {
+    _only = account ?? null;
+    try { return await fn(); } finally { _only = null; }
+  }
+
   async function apiFetch(path, { asUser, guard, ...opts } = {}) {
+    const only = _only;
+    if (only) asUser = only.user;
     let token = await SupabaseAuth.getAccessToken();
     if (!token) throw new Error('Not signed in');
     // The stored session's own token: this context's cached one may predate a
     // refresh (same account) or an account switch.
     const storedToken = async () => {
       const { cloudSession } = await chrome.storage.local.get('cloudSession');
-      if (cloudSession?.user?.id !== asUser) throw new Error('the account changed during sync');
+      if (cloudSession?.user?.id !== asUser || (only && cloudSession.signInId !== only.signInId)) {
+        throw new Error('the account changed during sync');
+      }
       return cloudSession.access_token;
     };
     if (asUser) token = await storedToken();
@@ -280,8 +310,12 @@ const CloudSync = (() => {
     // Wrapped, so leaving the locks doesn't wait for the answer.
     const sent = await navigator.locks.request('otpilot-vault', () => markLock(async () => {
       await guard();
-      if (asUser) await storedToken();
-      return { response: send() };
+      // Again: it may have been renewed while waiting for the locks.
+      if (asUser) token = await storedToken();
+      const response = send();
+      // It can fail before the caller has it (the locks are let go first).
+      response.catch(() => {});
+      return { response };
     }));
     return sent.response;
   }
@@ -366,6 +400,46 @@ const CloudSync = (() => {
     return !!(await newestServerItem());
   }
 
+  // What `keyB64` opens of everything the account holds: the v1 blob and every
+  // item. Reads only (nothing adopted or written), for one sign-in from start to
+  // end. Throws when the server can't be asked or the account changed.
+  // { blob: true | false | null (none), blobAt, items, unreadable, unreadableIds }.
+  async function checkKey(keyB64) {
+    const who = async () => {
+      const { cloudSession } = await chrome.storage.local.get('cloudSession');
+      return { user: cloudSession?.user?.id, signInId: cloudSession?.signInId };
+    };
+    const { user, signInId } = await who();
+    if (!user) throw new Error('Not signed in');
+    const get = async path => {
+      const res = await apiFetch(path, { asUser: user });
+      if (!res.ok) throw new Error(`${path.split('?')[0]} ${res.status}`);
+      return res.json();
+    };
+    const opens = fn => fn().then(() => true, () => false);
+    const account = await get('/accounts');
+    const out = { blob: null, blobAt: account?.updated_at ?? null, items: 0, unreadable: 0, unreadableIds: [] };
+    if (account?.encrypted_blob) out.blob = await opens(() => decrypt(account.encrypted_blob, keyB64));
+    for (let since = 0, more = true; more;) {
+      const body = await get(`/vault/items?since=${since}`);
+      for (const item of body.items || []) {
+        if (item.deleted) continue;
+        const readable = await opens(() => VaultCrypto.decryptItem(item.record, keyB64));
+        out.items++;
+        if (!readable) { out.unreadable++; out.unreadableIds.push(item.id); }
+      }
+      more = !!body.more;
+      since = body.revision;
+    }
+    const now = await who();
+    if (now.user !== user || now.signInId !== signInId) throw new Error('the account changed during the check');
+    return out;
+  }
+
+  // 'verified' only when there is something to check and all of it opens.
+  const keyVerdict = ({ blob, items, unreadable }) => (blob === false || unreadable ? 'inconsistent'
+    : blob === null && !items ? 'unchecked' : 'verified');
+
   // Pull + decrypt. Returns { accounts, tombstones } or null if server has no data.
   // `keyB64` overrides the stored key, to validate a recovery key before
   // adopting it.
@@ -397,7 +471,16 @@ const CloudSync = (() => {
       return command ? { accounts: [], tombstones: {}, updatedAt: null, command } : null;
     }
 
-    const { accounts, tombstones, teamKey, writer } = await decrypt(body.encrypted_blob, keyB64);
+    let opened;
+    try { opened = await decrypt(body.encrypted_blob, keyB64); }
+    catch (e) {
+      // The very blob a restore found it couldn't read, and the user chose to
+      // go on without: left as it is, neither merged nor written over.
+      const { restoreUnreadable } = await chrome.storage.local.get('restoreUnreadable');
+      if (restoreUnreadable?.keepBlob !== body.updated_at) throw e;
+      return { accounts: [], tombstones: {}, updatedAt: body.updated_at, command, unreadable: true };
+    }
+    const { accounts, tombstones, teamKey, writer } = opened;
     await adoptTeamKey(teamKey);
     return { accounts, tombstones, writer, updatedAt: body.updated_at, command };
   }
@@ -564,6 +647,10 @@ const CloudSync = (() => {
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled, startFreshPending, updateStartFresh, chooseStartFresh, newStartFreshIntent, dropStartFreshIntent, commitStartFresh, sessionChanged, pendingCommand, convertLegacyKey,
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
-    api: apiFetch, // authenticated API call, for vaultSync.js
+    api: apiFetch, // authenticated API call, for vaultSync.js and recoveryCopy.js
+    onlyFor,
+    checkKey, keyVerdict,
+    deviceName: () => parseDeviceInfo().name,
+    underCancellationLock: markLock, // the lock every cancellation takes
   };
 })();

@@ -11,6 +11,8 @@ importScripts(
   // 2.1 AI agents: their copies follow what pages save (keys.js wraps them),
   // shared items too (vaultCollections.js re-reads a collection's).
   'keys.js', 'vaultCollections.js', 'agents.js', 'loginActivity.js',
+  // The master password recovery copy: saved or deleted later, popup closed.
+  'recoveryCopy.js',
 );
 
 // Per-item sync (/vault/items) from the worker: after a page saved or changed
@@ -36,7 +38,7 @@ function queueVaultSync() {
         if (!key) return;
         let stats;
         try {
-          stats = await VaultSync.sync(key);
+          stats = await VaultSync.sync(key, { onlyIfOn: true });
           // My shared items' copies follow what a page just saved.
           await VaultShares.syncOwner(key).catch(() => {});
           await Agents.syncCopies(key).catch(() => {});
@@ -2467,6 +2469,7 @@ chrome.alarms.onAlarm.addListener(async alarm => {
   if (!session) return;
   refreshNotices(); // every signed-in user, sync or not (invitees are often on Free)
   refreshAgentCopies();
+  RecoveryCopy.run().catch(() => {}); // a copy to save or delete, popup closed
 
   // syncEnabled is the 2.0 flag; a v1 plaintext syncKey means the same until
   // CloudSync converts it into the vault key on the next popup open.

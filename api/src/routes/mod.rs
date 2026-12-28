@@ -7,6 +7,7 @@ pub mod devices;
 pub mod feedback;
 pub mod icons;
 pub mod notifications;
+pub mod recovery;
 pub mod shares;
 pub mod teams;
 pub mod vault;

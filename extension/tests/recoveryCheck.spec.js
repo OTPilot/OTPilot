@@ -251,6 +251,7 @@ test('a restore that ends while another screen waits for the unlock releases it'
   const page = await popup(context, extensionId, {});
   const recovery = await page.evaluate(() => VaultCrypto.b64e(VaultCrypto.generateKey()));
   await page.evaluate(([k, pw]) => {
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = () => new Promise(r => { window.__release = () => r({}); });
     CloudSync.getServerMeta = async () => null;
@@ -356,6 +357,7 @@ test('a restore and "Forgot your master password?" leave no key behind in their 
   expect(await keyOnPage(page)).toBe(false);
 
   await page.evaluate(([k, pw]) => {
+    CloudSync.checkKey = async () => ({ blob: true, items: 0, unreadable: 0, newest: null });
     CloudSync.pull = async () => ({ accounts: [], tombstones: {} });
     CloudSync.push = async () => ({});
     CloudSync.getServerMeta = async () => null;

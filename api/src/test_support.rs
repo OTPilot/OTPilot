@@ -116,6 +116,7 @@ pub fn test_state(db: PgPool) -> AppState {
         send_emails: false,
         agent_limit_mailbox: None,
         welcome_mailbox: None,
+        recovery_mailbox: None,
         trial_enabled: false,
         supabase_url: SUPABASE_URL.to_string(),
         supabase_service_key: String::new(),
@@ -138,6 +139,15 @@ pub async fn create_user(db: &PgPool, plan: &str) -> Uuid {
 
 /// A token that also carries an `email` claim (invitations match by email).
 pub fn token_with_email(user: Uuid, email: Option<&str>) -> String {
+    token(user, email, None)
+}
+
+/// A token of one sign-in (`session_id`).
+pub fn token_with_session(user: Uuid, session: &str) -> String {
+    token(user, Some("ana@acme.io"), Some(session))
+}
+
+fn token(user: Uuid, email: Option<&str>, session: Option<&str>) -> String {
     let mut header = Header::new(Algorithm::ES256);
     header.kid = Some(KID.into());
     let mut claims = json!({
@@ -148,6 +158,9 @@ pub fn token_with_email(user: Uuid, email: Option<&str>) -> String {
     });
     if let Some(email) = email {
         claims["email"] = json!(email);
+    }
+    if let Some(session) = session {
+        claims["session_id"] = json!(session);
     }
     encode(
         &header,
