@@ -126,7 +126,7 @@ const VaultCollections = (() => {
   async function create(teamId, name) {
     const account = await CloudSync.currentAccount();
     // Its key is wrapped to this vault's team key: only the vault's owner.
-    if (!(await CloudSync.mayAct())) throw new Error("this browser's vault was last synced with another account");
+    if (!(await CloudSync.mayAct())) throw await CloudSync.notYours();
     const id = crypto.randomUUID();
     const raw = VaultCrypto.generateKey();
     const key = VaultCrypto.b64e(raw);

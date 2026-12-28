@@ -297,7 +297,7 @@ const Agents = (() => {
     if (opts.scope !== undefined && !validScope(opts.scope)) throw new Error(BAD_SCOPE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
-    if (!(await CloudSync.mayAct())) throw new Error('This browser\'s vault was last synced with another account. See Sync.');
+    if (!(await CloudSync.agentsMayAct())) throw await CloudSync.notYours();
     // keepScope: an add_site rewrite, which the agent checks against the
     // grant as its sign-in opened it.
     const scope = opts.keepScope ? opts.scope : cleanScope(item, opts.scope || defaultScope(item));
@@ -374,6 +374,7 @@ const Agents = (() => {
     const pin = (await pins())[agent.id];
     if (!pin || pin.key !== agent.public_key) throw new Error('Check this agent’s code on this device first');
     const { item, key, fields } = await recoveryItem(request);
+    if (!(await CloudSync.agentsMayAct(key))) throw await CloudSync.notYours();
     const value = fields.find(f => f.id === fieldId)?.value.trim();
     if (!value || value.length > 256 || /\s/.test(value)) throw new Error('Choose a field containing one recovery code');
     const code_tag = await recoveryTag(key, item.id, value);
@@ -492,6 +493,9 @@ const Agents = (() => {
       if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
       const key = await VaultKeys.getKey();
       if (!key || await VaultLock.state() !== 'unlocked') throw new Error('Unlock your vault first');
+      // Whose vault it is, before the login is changed.
+      const account = await CloudSync.currentAccount();
+      if (!(await CloudSync.agentsMayAct(key))) throw await CloudSync.notYours();
       const check = await siteCheck(request, key);
       if (!check.ok) throw new Error(check.why);
       const live = await ok('/agents');
@@ -516,6 +520,7 @@ const Agents = (() => {
         && fpOf(receipt) === await fingerprint(it, meta));
       if (!await unchanged(check.item) || Vault.loginCoversHost(check.item.urls || [], check.host))
         throw new Error('The saved login or the published copy changed. Deny this request and sign in again.');
+      await CloudSync.assertAccount(account);
       const item = await addUrl(check.item, check.host, check.where, key);
       if (item?.urls?.at(-1) !== check.host || !await unchanged({ ...item, urls: item.urls.slice(0, -1) }))
         throw new Error('The login changed while the site was added. The session was not approved.');
@@ -611,8 +616,12 @@ const Agents = (() => {
 
   async function syncCopiesNow(key) {
     if (!(await SupabaseAuth.getSession().catch(() => null))) return 0;
-    // Never from a vault that isn't this account's.
-    if (!(await CloudSync.mayAct(key))) return 0;
+    // Nothing from another account's vault, not even removals: what was
+    // deleted in it says nothing about this one.
+    if ((await CloudSync.standing()) === 'other') return 0;
+    // Writing needs a vault shown to be this account's; removing the copies of
+    // what was deleted here doesn't.
+    const may = await CloudSync.agentsMayAct(key);
     const p = await pins();
     if (!Object.keys(p).length) return 0;
     const ok_ = await approved();
@@ -620,7 +629,7 @@ const Agents = (() => {
     // (the background may run long after the popup last did), so a revoked
     // share or a changed password is seen here. A failed refresh changes no
     // list, so it never reads as lost access.
-    if (Object.values(ok_).some(s => s?.from)) await refreshShared();
+    if (may && Object.values(ok_).some(s => s?.from)) await refreshShared();
     const { agents, requests = [] } = await ok('/agents');
     // A sign-in waiting for a site to be added needs the copy it opened:
     // addSite rewrites it, or the request ends.
@@ -645,7 +654,7 @@ const Agents = (() => {
         if (!mine || !sameScope(mine, g.scope)) continue;
         const item = byId.get(g.item_id);
         const now = !item && moved[g.item_id] && byId.get(finalId(g.item_id));
-        if (now) {
+        if (now && may) {
           if (agent.grants.some(x => x.item_id === now.id)) { await ungrant(agent.id, g.item_id).catch(() => {}); continue; }
           // One step on the server: only the grant as read, and no new slot.
           try {
@@ -658,12 +667,12 @@ const Agents = (() => {
           // Only a deletion this device knows of (an unreadable record, or an
           // item this device never had, isn't one), or a shared item the
           // user can no longer open.
-          if (deleted.has(g.item_id) || (mine.from && await sharedGone(mine.from, g.item_id))) {
+          if (deleted.has(g.item_id) || (may && mine.from && await sharedGone(mine.from, g.item_id))) {
             await ungrant(agent.id, g.item_id).catch(() => {});
           }
           continue;
         }
-        if (waitingSite.has(`${agent.id}:${item.id}`)) continue;
+        if (!may || waitingSite.has(`${agent.id}:${item.id}`)) continue;
         const meta = { scope: cleanScope(item, g.scope), expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
         if (fpOf(pub[`${agent.id}:${item.id}`]) === await fingerprint(item, meta)) continue;
         // Only the grant as read: one removed or narrowed meanwhile stays so.

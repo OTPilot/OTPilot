@@ -91,7 +91,7 @@ const VaultShares = (() => {
   const stillSame = async account => { if (account) await CloudSync.assertAccount(account); };
   // Another account's vault: nothing of it is asked or sent.
   async function ownAccount() {
-    if ((await CloudSync.standing()) === 'other') throw Object.assign(new Error("this browser's vault was last synced with another account"), { ownership: true });
+    if ((await CloudSync.standing()) === 'other') throw await CloudSync.notYours();
     return CloudSync.currentAccount();
   }
 

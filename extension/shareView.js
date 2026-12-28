@@ -484,6 +484,7 @@ async function riskyShareOk(item, keys) {
 // the old ones as they were).
 async function shareLiveCodes(ctx, users, colls = []) {
   const item = ctx.item;
+  if ((await CloudSync.standing()) === 'other') throw await CloudSync.notYours();
   if (!item.totp?.secret) throw new Error('This item has no 2FA secret to share');
   if (ctx.codesFailed) throw new Error('Couldn\'t check who gets its codes now. Try again.');
   // Who gets them must still be who this page showed: one removed on

@@ -5523,6 +5523,7 @@ async function renderSyncPanel() {
     document.getElementById('sync-plan-badge-free').textContent = labels[plan] ?? 'Free';
     renderFreeTrial(trial);
     document.getElementById('sv-free-startfresh').hidden = !(await CloudSync.startFreshPending());
+    await renderFreeOther();
     syncShowView('sv-free');
     renderFreeRecovery();
     return;
@@ -5545,6 +5546,7 @@ async function renderSyncPanel() {
   if (question) { await renderOtherAccount(question); return; }
 
   const syncKey = takingOver ? null : await CloudSync.getSyncKey();
+  document.getElementById('btn-restore-cancel').hidden = !takingOver;
 
   if (!syncKey) {
     _pendingRestore = null;
@@ -5603,6 +5605,21 @@ async function takeOverFor() {
   return _takeOver && now?.user === _takeOver.user && now.signInId === _takeOver.signInId ? _takeOver : null;
 }
 
+// Another account's vault seen from a plan without sync: whose it is, and the
+// way back to it.
+async function renderFreeOther() {
+  const q = await CloudSync.ownerQuestion();
+  const box = document.getElementById('free-other');
+  box.hidden = q?.variant !== 'other';
+  if (box.hidden) return;
+  const recreated = !!q.owner?.email && q.owner.email === q.email;
+  const theirs = recreated ? `an earlier account of ${q.email}` : q.owner?.email || 'another account';
+  document.getElementById('free-other-text').textContent = `The items saved on this browser were last synced with ${theirs}.`;
+  const back = document.getElementById('btn-free-other-owner');
+  back.hidden = !q.owner?.email || recreated;
+  back.textContent = `Sign out and use ${q.owner?.email}`;
+}
+
 let _question = null;
 async function renderOtherAccount(question) {
   _question = question;
@@ -5637,6 +5654,7 @@ async function renderOtherAccount(question) {
   document.getElementById('other-err').textContent = '';
   const claim = document.getElementById('btn-other-claim');
   claim.hidden = true;
+  document.getElementById('btn-other-retry').hidden = variant !== 'unreadable';
   syncShowView('sv-other');
   if (variant === 'other') return;
   // "Keep syncing" only where this vault's key opens something of the account.
@@ -5645,6 +5663,16 @@ async function renderOtherAccount(question) {
     if (_question === question) claim.hidden = !(found.blob === true || found.items > found.unreadable);
   } catch { /* offline: the other ways out stay */ }
 }
+
+document.getElementById('btn-other-retry').addEventListener('click', async () => {
+  try {
+    await CloudSync.verifyOwner(await VaultKeys.getKey(), await CloudSync.currentAccount(), { force: true });
+  } catch {
+    document.getElementById('other-err').textContent = "Couldn't check this account. Check your connection and try again.";
+    return;
+  }
+  await renderSyncPanel();
+});
 
 document.getElementById('btn-other-claim').addEventListener('click', async () => {
   try {
@@ -5708,10 +5736,20 @@ async function signOutOfOtherAccount() {
 }
 document.getElementById('btn-other-owner').addEventListener('click', signOutOfOtherAccount);
 document.getElementById('btn-other-signout').addEventListener('click', signOutOfOtherAccount);
+document.getElementById('btn-free-other-owner').addEventListener('click', signOutOfOtherAccount);
+// Out of a takeover not finished: nothing was written.
+document.getElementById('btn-restore-cancel').addEventListener('click', async () => {
+  _takeOver = null;
+  document.getElementById('sync-restore-input').value = '';
+  document.getElementById('sync-restore-password').value = '';
+  await renderSyncPanel();
+});
 
 // Signing out as the vault's owner also clears what its sync left in this
 // popup; as anyone else, that stays.
 async function ownsSync() {
+  // With the session gone there's no telling whose it was: kept.
+  if (!(await CloudSync.currentAccount())) return false;
   return ['mine', 'off'].includes(await CloudSync.standing()) || !!(await CloudSync.startFreshPending());
 }
 const SIGNED_OUT_KEYS = ['userPlan', 'userTrial'];
@@ -5822,7 +5860,8 @@ async function trialHomeBanner() {
 
   // ── Signed-out state: decide first, before any trial logic ────────────────
   if (!d.cloudSession) {
-    const { lastSignedInEmail } = await chrome.storage.local.get('lastSignedInEmail');
+    const stored = await chrome.storage.local.get(['vaultOwner', 'lastSignedInEmail']);
+    const lastSignedInEmail = stored.vaultOwner?.email || stored.lastSignedInEmail;
     if (lastSignedInEmail) {
       // Honour explicit dismissals so we don't re-pester.
       if ((seen.nudgeDismissals ?? 0) >= TRIAL_NUDGE_MAX || seen.nudgeUntil > now) return null;
@@ -6037,8 +6076,9 @@ const bgAsk = msg => new Promise((resolve, reject) => {
 // Personalises the signed-out view when we recognise a returning user:
 // we know their email from the last session and/or they already have items.
 async function renderSignedOutContext() {
-  const stored = await chrome.storage.local.get(['lastSignedInEmail', 'trialUsedHere', 'signOutReason']);
-  const email = stored.lastSignedInEmail ?? null;
+  const stored = await chrome.storage.local.get(['vaultOwner', 'lastSignedInEmail', 'trialUsedHere', 'signOutReason']);
+  // The vault's account, not just the last one that signed in here.
+  const email = stored.vaultOwner?.email || stored.lastSignedInEmail || null;
 
   // Count personal vault items without decrypting: every `vi:` key in
   // chrome.storage.local is an encrypted record (tombstones are `vt:`).
@@ -6076,7 +6116,7 @@ async function renderSignedOutContext() {
 
     // Pre-fill the email field if no code is pending (don’t overwrite a typed address)
     const emailInput = document.getElementById('signin-email');
-    if (email && !emailInput.value) emailInput.value = email;
+    if (email && (!emailInput.value || emailInput.value === stored.lastSignedInEmail)) emailInput.value = email;
   }
 
   // Show the trial hint only to new users (no previous session, no trial used)
@@ -6538,19 +6578,29 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
   }
   const previousKey = await VaultKeys.getKey();
   if (!previousKey) return; // locked meanwhile: the lock screen is up
+  // Taking the vault over with another key loses this one here, and the other
+  // account may need it: only with a copy shown to be saved.
+  if (_takeOver && keyB64 !== previousKey && !(await VaultLock.isRecoveryKeyChecked())) {
+    await openRecoveryKit({ step: 'check' });
+    if (!(await VaultLock.isRecoveryKeyChecked())) {
+      errEl.textContent = "Restoring this key replaces the one on this browser, which the other account's data needs. Check your saved copy of it first, or press Cancel.";
+      return;
+    }
+    if (!(await restoreAlive(op))) return;
+  }
   _firstPulling = true; // before Home hears that sync is on
   _startFresh = false;
   const intent = await RecoveryCopy.intent();
   try {
     // `deleted`: items deleted here, whose tombstones the first sync drops.
     const deleted = Object.keys(await VaultStore.listTombstones());
-    await chrome.storage.local.remove('v1Export'); // an earlier account's export says nothing here
     // One write: the key, sync on, and the mark that makes every sync merge as
     // a restore until it's done (closed at any point from here).
     await CloudSync.saveSyncKey(keyB64, password, {
       takeOver: _takeOver,
       guard: async () => { if (!(await restoreAlive(op))) throw new Error('restore abandoned'); },
       also: {
+        v1Export: null, // an earlier account's export says nothing here
         [RESTORE_UNFINISHED]: { user: op.account?.user ?? null, deleted },
         // What the user was told stays as it is on the server (vaultSync.js).
         restoreUnreadable: { ids: found.unreadableIds ?? [], ...(found.blob === false ? { keepBlob: found.blobAt } : {}) },
@@ -6654,7 +6704,13 @@ document.getElementById('btn-overwrite-server').addEventListener('click', async 
 });
 
 // Sync now
-document.getElementById('btn-sync-now').addEventListener('click', doSync);
+document.getElementById('btn-sync-now').addEventListener('click', async () => {
+  // The user asked: an unchecked vault is looked at again.
+  if ((await CloudSync.standing()) === 'unverified') {
+    await CloudSync.verifyOwner(await VaultKeys.getKey(), await CloudSync.currentAccount(), { force: true }).catch(() => {});
+  }
+  await doSync();
+});
 
 // Show recovery key
 document.getElementById('btn-show-recovery').addEventListener('click', async () => {

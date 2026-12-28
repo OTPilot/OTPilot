@@ -149,6 +149,8 @@ const Sharing = (() => {
   // K1 wrapped to each recipient, or encrypted under each collection's key
   // (`collections`: [{ id, key }]) so its members — now and later — open it.
   async function shareCode(teamId, accountName, accountEmail, secret, recipients, collections = []) {
+    // Another account's vault: its secrets aren't this one's to send.
+    if ((await CloudSync.standing()) === 'other') throw await CloudSync.notYours();
     const k  = crypto.getRandomValues(new Uint8Array(32));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const aesKey = await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['encrypt']);

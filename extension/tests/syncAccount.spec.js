@@ -45,6 +45,52 @@ const backgroundSync = async context => (await worker(context)).evaluate(() => q
 const idle = page => expect.poll(() => page.evaluate(() => _syncInProgress), { timeout: 15_000 }).toBe(false);
 const popupSync = async page => { await idle(page); await page.evaluate(() => doSync()); };
 
+// The account's shares: none. `during`: run before the first answer.
+async function emptyShares(context, during) {
+  const asked = [];
+  await context.route('http://localhost:9999/shares/mine', async route => {
+    asked.push(route.request().headers().authorization);
+    if (asked.length === 1) await during?.();
+    return route.fulfill({ contentType: 'application/json', body: '{"shares":[]}' });
+  });
+  return asked;
+}
+
+const edit = (page, title, notes) => page.evaluate(async ([t, n]) => {
+  const key = await VaultKeys.getKey();
+  const item = (await VaultStore.readAll(key)).items.find(i => i.title === t);
+  await VaultStore.save([{ ...item, notes: n, updatedAt: new Date().toISOString() }], key);
+}, [title, notes]);
+const remove = (page, title) => page.evaluate(async t => {
+  const key = await VaultKeys.getKey();
+  await VaultAccounts.removeItem((await VaultStore.readAll(key)).items.find(i => i.title === t).id, key);
+}, title);
+
+// An agent of the account's, checked on this device and allowed the notes of
+// `title` here. `writes`: what reached its grants.
+async function agentWith(context, page, title) {
+  const made = await page.evaluate(async t => {
+    const key = await TeamKeys.getPublicKeyB64();
+    const item = (await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.title === t);
+    const scope = { kind: 'fields', parts: ['notes'] };
+    await chrome.storage.local.set({
+      agentPins: { ag1: { key, code: 'AAAA-BBBB' } }, agentsApproved: { [`ag1:${item.id}`]: scope },
+    });
+    return { agent: { id: 'ag1', status: 'active', public_key: key, grants: [{ item_id: item.id, scope, revision: 1 }] }, item: item.id };
+  }, title);
+  const agents = { ...made, writes: [], tokens: [] };
+  await context.route('http://localhost:9999/agents**', route => {
+    const request = route.request();
+    const method = request.method();
+    if (method !== 'GET') {
+      agents.writes.push(method);
+      agents.tokens.push(request.headers().authorization);
+    }
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify(method === 'GET' ? { agents: [agents.agent], requests: [] } : { revision: 2 }) });
+  });
+  return agents;
+}
+
 async function open(context, extensionId, local) {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
@@ -112,10 +158,13 @@ test('another account signs in between pages: the next page is not applied', asy
   await add(page, 'Gamma');
   A.pageSize = 1;
   await page.evaluate(() => chrome.storage.local.remove('vaultSyncState'));
-  const seen = switchAt(page, A, (m, p) => m === 'GET' && p === '/vault/items');
+  let pages = 0;
+  const seen = switchAt(page, A, (m, p) => m === 'GET' && p === '/vault/items' && ++pages === 2);
   expect(await sync(page)).toMatch(/account changed/);
   expect(seen.done).toBe(true);
-  expect(await get(page, 'vaultSyncState')).toBeUndefined();
+  // The first page stayed; the second wasn't applied.
+  expect(seen.state.cursor).toBeGreaterThan(0);
+  expect(await get(page, 'vaultSyncState')).toEqual(seen.state);
   expect(writes(B)).toEqual([]);
 });
 
@@ -183,7 +232,13 @@ test('expired, another account signs in, the first returns with edits made meanw
 test('taking the vault over needs a confirmation and the master password; closing half way changes nothing', async ({ context, extensionId }) => {
   const { page, A, B } = await ana(context, extensionId);
   await popupSync(page);
-  await page.evaluate(() => chrome.storage.local.set({ vaultRehome: { old: 'new' }, sharesWithMe: { userId: 'u1', shares: [] } }));
+  await page.evaluate(() => chrome.storage.local.set({
+    vaultRehome: { old: 'new' }, sharesWithMe: { userId: 'u1', shares: [] }, tombstones: { Gone: '2026-01-01T00:00:00.000Z' },
+    'sr:s1': {}, 'cr:c1:i1': {}, 'cs:c1': {}, agentsApproved: { 'a1:i1': { kind: '2fa' } },
+  }));
+  const second = await context.newPage();
+  await second.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect.poll(() => second.evaluate(() => Object.keys(tombstones))).toEqual(['Gone']);
   await signIn(page, sB());
   await page.reload();
   await page.click('#btn-other-take');
@@ -210,6 +265,10 @@ test('taking the vault over needs a confirmation and the master password; closin
   expect((await get(page, 'vaultOwner')).user).toBe('u2');
   expect(await get(page, 'sharesWithMe')).toBeFalsy();
   expect(await get(page, 'vaultRehome')).toEqual({ old: 'new' });
+  for (const key of ['sr:s1', 'cr:c1:i1', 'cs:c1']) expect(await get(page, key)).toBeUndefined();
+  expect(await get(page, 'agentsApproved')).toBeFalsy();
+  await expect.poll(() => second.evaluate(() => Object.keys(tombstones))).toEqual([]);
+  await second.close();
   expect(A.items).toEqual(before);
 
   // Ana back: it's another account's now.
@@ -339,7 +398,7 @@ test('only part of what was synced is there: it asks, and keeps syncing when tol
   const { page, A } = await upgraded(context, extensionId);
   A.items.pop();
   A.calls.length = 0;
-  expect(await sync(page)).toMatch(/another account/);
+  expect(await sync(page)).toMatch(/isn't sure/);
   expect(writes(A)).toEqual([]);
   await page.reload();
   await expect(page.locator('#sv-other')).toBeVisible();
@@ -367,7 +426,7 @@ for (const [name, seed, verdict] of [
     await signIn(page, null);
     await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
     await signIn(page, sB());
-    expect(await sync(page)).toMatch(/another account/);
+    expect(await sync(page)).toMatch(verdict === 'doubt' ? /isn't sure/ : /couldn't check/);
     expect((await get(page, 'ownerCheck')).u2).toBe(verdict);
     expect(await get(page, 'syncEnabled')).toBe(true);
     expect(writes(B)).toEqual([]);
@@ -415,6 +474,8 @@ for (const state of ['other', 'unverified']) {
   test(`${state}: no agent copies, no dashboard keys, no public key`, async ({ context, extensionId }) => {
     const { page, B } = await ana(context, extensionId);
     await page.evaluate(() => TeamKeys.getPrivateKey());
+    const agents = await agentWith(context, page, 'Alpha');
+    await edit(page, 'Alpha', 'changed');
     await signIn(page, null);
     if (state === 'unverified') await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
     await signIn(page, sB());
@@ -426,7 +487,7 @@ for (const state of ['other', 'unverified']) {
     });
     expect(await page.evaluate(() => CloudSync.standing())).toBe(state);
     expect(await page.evaluate(async () => Agents.syncCopies(await VaultKeys.getKey()))).toBe(0);
-    expect(B.calls.filter(c => c.includes('/agent'))).toEqual([]);
+    expect(agents.writes).toEqual([]);
     await page.evaluate(() => CloudSync.syncUser());
     expect(body.device_id).toBeTruthy();
     expect(body.public_key).toBeUndefined();
@@ -438,6 +499,7 @@ for (const state of ['other', 'unverified']) {
 
 test('shares are kept when another account is signed in', async ({ context, extensionId }) => {
   const { page, B } = await ana(context, extensionId);
+  await emptyShares(context);
   await page.evaluate(async () => {
     const key = await VaultKeys.getKey();
     await VaultAccounts.addItem({ ...Vault.newItem('note'), title: 'Shared', shares: [{ id: 's1', sk: VaultCrypto.b64e(VaultCrypto.generateKey()), whole: true, parts: null }] }, key);
@@ -449,6 +511,21 @@ test('shares are kept when another account is signed in', async ({ context, exte
   expect(writes(B)).toEqual([]);
 });
 
+const shareCount = page => page.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.title === 'Shared').shares?.length ?? 0);
+
+test('another account signing in while the list of shares is on its way keeps them', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    await VaultAccounts.addItem({ ...Vault.newItem('note'), title: 'Shared', shares: [{ id: 's1', sk: VaultCrypto.b64e(VaultCrypto.generateKey()), whole: true, parts: null }] }, key);
+  });
+  const asked = await emptyShares(context, () => signIn(page, sB()));
+  const result = await page.evaluate(async () => VaultShares.syncOwner(await VaultKeys.getKey()).catch(e => e.message));
+  expect(asked.length).toBeGreaterThan(0);
+  expect(result).toMatch(/account changed/);
+  expect(await shareCount(page)).toBe(1);
+});
+
 test('a conversion is refused before anything is sent for another account', async ({ context, extensionId }) => {
   const { page, B } = await ana(context, extensionId);
   await signIn(page, sB());
@@ -458,6 +535,33 @@ test('a conversion is refused before anything is sent for another account', asyn
   });
   expect(result).toBe('error');
   expect(B.calls.filter(c => c.includes('/collections'))).toEqual([]);
+  expect(writes(B)).toEqual([]);
+});
+
+test('another account signing in while a conversion is in flight gets none of the next ones', async ({ context, extensionId }) => {
+  const { page, B } = await ana(context, extensionId);
+  const posts = [];
+  await context.route('http://localhost:9999/collections/**', async route => {
+    const request = route.request();
+    const token = request.headers().authorization.slice(7);
+    if (request.method() !== 'POST') return route.fulfill({ contentType: 'application/json', body: '{"items":[],"revision":0,"more":false}' });
+    posts.push(token);
+    if (posts.length === 1) await signIn(page, sB());
+    return route.fulfill({ contentType: 'application/json', body: '{}' });
+  });
+  const result = await page.evaluate(async () => {
+    const c = { id: crypto.randomUUID(), key: VaultCrypto.b64e(VaultCrypto.generateKey()) };
+    const records = {}, revs = {};
+    for (const title of ['Old 1', 'Old 2']) {
+      const item = { ...Vault.newItem('note'), title };
+      records[`cr:${c.id}:${item.id}`] = await VaultCrypto.encryptItem(item, c.key);
+      revs[item.id] = 1;
+    }
+    await chrome.storage.local.set({ ...records, [`cs:${c.id}`]: { cursor: 1, revs } });
+    return convertCollectionItems(c);
+  });
+  expect(posts).toEqual(['atA']);
+  expect(result).toMatchObject({ done: 1, failed: 1 });
   expect(writes(B)).toEqual([]);
 });
 
@@ -484,3 +588,179 @@ test('turning sync on for a new browser records its owner', async ({ context, ex
   await expect(page.evaluate(() => CloudSync.generateSyncKey())).rejects.toThrow('another account');
   expect((await get(page, 'vaultOwner')).user).toBe('u1');
 });
+
+// ── Free: an unchecked vault on a plan the server lists nothing for ──
+
+const copies = page => page.evaluate(async () => Agents.syncCopies(await VaultKeys.getKey()));
+const REFUSED = { '/vault/items': 403, '/accounts': 403 };
+
+async function freeUnchecked(context, extensionId) {
+  const got = await ana(context, extensionId);
+  const agents = await agentWith(context, got.page, 'Alpha');
+  await got.page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
+  await got.page.evaluate(() => chrome.storage.local.set({ userPlan: 'free' }));
+  got.A.plan = 'free';
+  got.A.fail = { ...REFUSED };
+  return { ...got, agents };
+}
+
+test('on a refused listing agents go on as before: edits and deletions reach them, nothing else opens', async ({ context, extensionId }) => {
+  const { page, agents } = await freeUnchecked(context, extensionId);
+  await edit(page, 'Alpha', 'changed');
+  expect(await copies(page)).toBe(1);
+  expect(agents.writes).toEqual(['PUT']);
+  await page.evaluate(async ([a, id]) => {
+    const item = (await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.id === id);
+    await Agents.grant(a, item, { scope: { kind: 'fields', parts: ['notes'] } });
+  }, [agents.agent, agents.item]);
+  expect(agents.writes).toEqual(['PUT', 'PUT']);
+  await remove(page, 'Alpha');
+  await copies(page);
+  expect(agents.writes).toEqual(['PUT', 'PUT', 'DELETE']);
+  expect(await get(page, 'vaultOwner')).toBeUndefined();
+  expect(await page.evaluate(() => CloudSync.standing())).toBe('unverified');
+  expect(await page.evaluate(() => CloudSync.mayAct())).toBe(false);
+  const sw = await worker(context);
+  expect(await sw.evaluate(() => syncOn())).toBe(false);
+});
+
+for (const [name, break_] of [
+  ['a server error', A => { A.fail = { '/vault/items': 500, '/accounts': 500 }; }],
+  ['no connection', A => { A.lose = (m, p) => p === '/accounts' || p === '/vault/items'; }],
+]) {
+  test(`${name} opens nothing for agents, and removals still reach them`, async ({ context, extensionId }) => {
+    const { page, A, agents } = await freeUnchecked(context, extensionId);
+    break_(A);
+    await edit(page, 'Alpha', 'changed');
+    expect(await copies(page)).toBe(0);
+    expect(A.calls.filter(c => c === 'GET /accounts').length).toBeGreaterThan(0); // it did ask
+    expect(agents.writes).toEqual([]);
+    await remove(page, 'Alpha');
+    await copies(page);
+    expect(agents.writes).toEqual(['DELETE']);
+  });
+}
+
+test('a vault found doubtful stays closed to agents on a refused listing', async ({ context, extensionId }) => {
+  const { page, agents } = await freeUnchecked(context, extensionId);
+  await page.evaluate(() => chrome.storage.local.set({ ownerCheck: { u1: 'doubt' } }));
+  await edit(page, 'Alpha', 'changed');
+  expect(await copies(page)).toBe(0);
+  expect(agents.writes).toEqual([]);
+});
+
+test('once the plan syncs again, the vault is checked', async ({ context, extensionId }) => {
+  const { page, A } = await freeUnchecked(context, extensionId);
+  await copies(page);
+  expect(await get(page, 'vaultOwner')).toBeUndefined();
+  A.fail = null;
+  expect(await sync(page)).toBe('ok');
+  expect(await get(page, 'vaultOwner')).toEqual(owner(ANA));
+});
+
+test("Free, another account's vault: the Sync view says whose and offers the way back", async ({ context, extensionId }) => {
+  const { page, B } = await ana(context, extensionId);
+  await context.route('http://localhost:9999/auth/sync-user', route => route.fulfill({ contentType: 'application/json', body: '{"plan":"free"}' }));
+  await signIn(page, sB());
+  await page.reload();
+  await page.click('#nav-sync');
+  await expect(page.locator('#free-other-text')).toContainText('last synced with ana@acme.io');
+  await page.click('#btn-free-other-owner');
+  await expect(page.locator('#sv-signin')).toBeVisible();
+  await expect(page.locator('#signin-email')).toHaveValue('ana@acme.io');
+  expect(writes(B)).toEqual([]);
+});
+
+test("another account's vault: no live codes, no recovery code, no site added", async ({ context, extensionId }) => {
+  const { page, B } = await ana(context, extensionId);
+  const agents = await agentWith(context, page, 'Alpha');
+  await signIn(page, sB());
+  B.calls.length = 0;
+  const errors = await page.evaluate(async agent => {
+    const why = p => p.then(() => 'ok', e => e.message);
+    return [
+      await why(Sharing.shareCode('t1', 'Alpha', '', 'JBSWY3DPEHPK3PXP', [])),
+      await why(shareLiveCodes({ item: { totp: { secret: 'JBSWY3DPEHPK3PXP' } }, team: { id: 't1' }, codes: [], members: [] }, [])),
+      await why(Agents.addSite(agent, { tool: 'add_site', agent_id: 'ag1', item_id: 'x', query: 'app.acme.io' })),
+    ];
+  }, agents.agent);
+  for (const e of errors) expect(e).toMatch(/another account/);
+  expect(B.calls.filter(c => c.includes('/teams'))).toEqual([]);
+  expect(agents.writes).toEqual([]);
+});
+
+test('an unreadable account is checked once for many callers, again after a while or on a click', async ({ context, extensionId }) => {
+  const { page, B } = await ana(context, extensionId);
+  const record = await page.evaluate(async () => VaultCrypto.encryptItem(Vault.newItem('note'), VaultCrypto.b64e(VaultCrypto.generateKey())));
+  B.items.push({ id: 'theirs', record, revision: 1, deleted: false });
+  await signIn(page, null);
+  await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
+  await signIn(page, sB());
+  const asked = () => B.calls.filter(c => c === 'GET /accounts').length;
+  const check = force => page.evaluate(async f => {
+    const key = await VaultKeys.getKey(), account = await CloudSync.currentAccount();
+    return Promise.all([1, 2, 3].map(() => CloudSync.verifyOwner(key, account, { force: f })));
+  }, force);
+  expect(await check(false)).toEqual(['unreadable', 'unreadable', 'unreadable']);
+  const first = asked();
+  expect(first).toBeGreaterThan(0);
+  await check(false);
+  expect(asked()).toBe(first);
+  await check(true);
+  expect(asked()).toBe(first + 1);
+  await page.evaluate(() => chrome.storage.local.set({ ownerCheckAt: { u2: Date.now() - 3600e3 } }));
+  await check(false);
+  expect(asked()).toBe(first + 2);
+});
+
+test('an update with your own "Start fresh" still deleting finishes it', async ({ context, extensionId }) => {
+  const { page, A } = await upgraded(context, extensionId);
+  await add(page, 'Gamma');
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const hash = VaultCrypto.b64e(new Uint8Array(await crypto.subtle.digest('SHA-256', VaultCrypto.b64d(key))));
+    await chrome.storage.local.set({ pendingStartFresh: { id: 'sf', user: 'u1', key: hash, stage: 'replace', confirmedAt: Date.now() } });
+  });
+  expect(await sync(page)).toBe('ok');
+  expect(await get(page, 'pendingStartFresh')).toBeUndefined();
+  expect(await get(page, 'vaultOwner')).toEqual(owner(ANA));
+  expect(await titles(page, A)).toEqual(['Alpha', 'Beta', 'Gamma']);
+});
+
+test('restoring another key while taking over needs a saved copy of this one', async ({ context, extensionId }) => {
+  const { page, B } = await ana(context, extensionId);
+  await popupSync(page);
+  const key = await brunosData(page, B);
+  await signIn(page, sB());
+  await page.reload();
+  await confirmTakeOver(page);
+  // "Remind me later" isn't a saved copy.
+  await page.evaluate(() => chrome.storage.local.remove('recoveryKeyChecked'));
+  await page.fill('#sync-restore-input', key);
+  await page.fill('#sync-restore-password', TEST_PASSWORD);
+  await page.click('#btn-restore-key');
+  await page.click('#lock-kit-later');
+  await expect(page.locator('#sync-restore-err')).toContainText('Check your saved copy');
+  expect((await get(page, 'vaultOwner')).user).toBe('u1');
+  expect(await page.evaluate(() => VaultKeys.getKey())).toBe(TEST_VAULT_KEY);
+  await page.click('#btn-restore-cancel');
+  await expect(page.locator('#sv-other')).toBeVisible();
+  expect(writes(B)).toEqual([]);
+});
+
+for (const verdict of ['doubt', 'unreadable']) {
+  test(`from ${verdict}, the vault can be taken over`, async ({ context, extensionId }) => {
+    const { page, B } = await ana(context, extensionId);
+    await signIn(page, null);
+    await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
+    await page.evaluate(v => chrome.storage.local.set({ ownerCheck: { u2: v }, ownerCheckAt: { u2: Date.now() } }), verdict);
+    await signIn(page, sB());
+    await page.reload();
+    await page.click('#btn-other-take');
+    await page.fill('#other-password', TEST_PASSWORD);
+    await page.click('#btn-other-confirm');
+    await page.click('#btn-confirm-newkey');
+    await expect.poll(() => titles(page, B)).toEqual(['Alpha', 'Beta']);
+    expect((await get(page, 'vaultOwner')).user).toBe('u2');
+  });
+}
