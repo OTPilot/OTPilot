@@ -886,6 +886,88 @@ pub async fn send_personal_upgrade_email(
     send(enabled, api_key, from, to, mail).await;
 }
 
+/// What happened to the master password recovery copy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum RecoveryEvent {
+    On,
+    Replaced,
+    Off,
+    Downloaded,
+}
+
+/// A security notice about the recovery copy. Never carries a secret;
+/// `device` is the browser's own description of itself.
+pub async fn send_recovery_email(
+    state: &crate::AppState,
+    to: &str,
+    event: RecoveryEvent,
+    device: Option<&str>,
+) {
+    let mail = recovery(event, device);
+    #[cfg(all(test, feature = "db-tests"))]
+    if let Some(mailbox) = &state.recovery_mailbox {
+        mailbox
+            .send((to.to_string(), format!("{}\n{}", mail.subject, mail.text())))
+            .unwrap();
+        return;
+    }
+    send(
+        state.send_emails,
+        state.resend_api_key.as_deref(),
+        &state.from_email,
+        to,
+        mail,
+    )
+    .await;
+}
+
+fn recovery(event: RecoveryEvent, device: Option<&str>) -> Mail {
+    let (title, paras): (&str, Vec<&str>) = match event {
+        RecoveryEvent::On => (
+            "A master password recovery copy was saved",
+            vec![
+                "OTPilot now keeps a copy of your vault key, encrypted with your master password, to recover your synced vault with your account and that password. Your master password is never sent to us.",
+                "Anyone who gets the copy can try passwords against it. A long password used nowhere else lowers that risk; it doesn't remove it.",
+            ],
+        ),
+        RecoveryEvent::Replaced => (
+            "Your recovery copy was replaced",
+            vec![
+                "Master password recovery now uses the master password of the browser below, as it was when this copy was saved.",
+            ],
+        ),
+        RecoveryEvent::Off => (
+            "Your recovery copy was deleted",
+            vec![
+                "The copy of your vault key kept for master password recovery was deleted. That doesn't affect a copy someone already downloaded.",
+            ],
+        ),
+        RecoveryEvent::Downloaded => (
+            "Your recovery copy was downloaded",
+            vec![
+                "Someone signed in to your account downloaded the encrypted copy of your vault key, to recover it with your master password.",
+                "It can't be opened without that password, but passwords can be tried against it offline.",
+                "If this wasn't you: secure your email account, disconnect devices you don't know, change your master password to one you use nowhere else, and change your important passwords. None of this cancels a copy already downloaded.",
+            ],
+        ),
+    };
+    Mail {
+        subject: format!("OTPilot: {}", title.to_lowercase()),
+        eyebrow: "Security notice",
+        title: title.into(),
+        paras: paras.into_iter().map(String::from).collect(),
+        details: device
+            .map(|d| vec![("Browser", d.to_string())])
+            .unwrap_or_default(),
+        cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
+        footnote: Some(
+            "If this wasn't you, secure your email account and disconnect devices you don't know."
+                .into(),
+        ),
+        ..Default::default()
+    }
+}
+
 /// Sent when a new device connects to an existing account (security notice).
 pub async fn send_new_device_email(
     enabled: bool,
@@ -1224,5 +1306,27 @@ mod tests {
         assert!(text.starts_with("Eve <script> invited you\n\nOne & two\n\n"));
         assert!(text.contains("Team: \"Acme\" <ops>\n"));
         assert!(text.contains("Accept invitation: https://otpilot.app/teams/accept/abc?x=1&y=2"));
+    }
+
+    #[test]
+    fn recovery_notices_promise_nothing_and_carry_the_advice() {
+        use RecoveryEvent::*;
+        for event in [On, Replaced, Off, Downloaded] {
+            let mail = recovery(event, Some("Chrome on <Mac>"));
+            for body in [mail.text(), mail.html()] {
+                assert!(!body.contains("Start fresh"), "{body}");
+                assert!(body.contains("secure your email account"), "{body}");
+            }
+            assert!(mail.html().contains("Chrome on &lt;Mac&gt;"));
+        }
+        let downloaded = recovery(Downloaded, None).text();
+        for said in [
+            "disconnect devices",
+            "change your master password",
+            "important passwords",
+            "already downloaded",
+        ] {
+            assert!(downloaded.contains(said), "{said}");
+        }
     }
 }
