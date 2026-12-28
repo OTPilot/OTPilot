@@ -2,10 +2,40 @@
 // sitemap and the footer). Every claim here must match what the extension
 // does today: check before adding one. Claims about other products are dated
 // (AS_OF): re-check them before changing that date.
-import { FREE_AGENTS, FREE_AGENT_USES } from '../../lib/agents'
+import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 
 const AS_OF = 'October 2026'
 const COST = 'Free for unlimited passwords, 2FA codes and items on one browser. Sync across devices is $3/month or $30/year.'
+
+export type GuideVideo = {
+  src: string
+  poster: string
+  /** WebVTT subtitles, in English. */
+  captions: string
+  name: string
+  description: string
+  seconds: number
+  /** The day the files went up in web/public/videos (YYYY-MM-DD). Until then
+   * null: no player and no VideoObject, so never a broken video. */
+  published: string | null
+}
+
+/** schema.org data for a published video, else null. */
+export function videoObject(v: GuideVideo) {
+  return v.published ? {
+    '@context': 'https://schema.org',
+    '@type': 'VideoObject',
+    name: v.name,
+    description: v.description,
+    thumbnailUrl: `https://otpilot.app${v.poster}`,
+    contentUrl: `https://otpilot.app${v.src}`,
+    uploadDate: v.published,
+    duration: `PT${v.seconds}S`,
+  } : null
+}
+
+/** A guide's text without its `code` and **bold** marks (structured data). */
+export const plain = (text: string) => text.replace(/\*\*|`/g, '')
 
 export type Guide = {
   path: string
@@ -17,14 +47,25 @@ export type Guide = {
   description: string
   h1: string
   intro: string
+  /** More paragraphs of the introduction. */
+  introMore?: string[]
   image?: { src: string; alt: string }
+  video?: GuideVideo
+  /** The closing card, when the password manager one doesn't fit the page. */
+  closing?: { title: string; text: string; link: { href: string; label: string } }
   sections: {
     h2: string
+    /** An example request to an agent, quoted before the paragraphs. */
+    quote?: string
     paragraphs?: string[]
     steps?: string[]
     /** Shown after the steps (a caveat about them). */
     after?: string[]
     bullets?: { title: string; text: string }[]
+    /** Bullets without a title. */
+    list?: string[]
+    /** Titled steps (h3), each with its text and a command to copy. */
+    subsections?: { h3: string; paragraphs?: string[]; command?: string; after?: string[] }[]
     table?: { head: string[]; rows: string[][] }
   }[]
   faq: { q: string; a: string }[]
@@ -666,5 +707,100 @@ export const GUIDES: Guide[] = [
       { q: 'What if the site shows a captcha or sends a code by email?', a: 'OTPilot stops and tells Claude what the page asked for. A captcha can be cleared in a window OTPilot opens; a code sent by email or SMS isn\'t supported.' },
       { q: 'What does it cost?', a: `It's included in every plan. Free connects ${FREE_AGENTS} agent and allows ${FREE_AGENT_USES} uses a month; Personal and Team have no limit on uses.` },
     ],
+  },
+  {
+    path: '/claude-code-2fa',
+    kind: 'guide',
+    nav: 'Claude Code and 2FA',
+    title: 'Claude Code and 2FA: let it sign in without seeing your password | OTPilot',
+    description: 'Claude Code stops at the 2FA code, or you paste your password into the chat. Set it up once so it signs in by itself, without seeing the password or the code.',
+    h1: 'How to let Claude Code sign in to sites with 2FA',
+    intro: 'You ask Claude Code to check something on your staging site. It reaches the login page and stops: it needs a password, and then a 6-digit code from your phone.',
+    introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own and never sees either.'],
+    video: {
+      src: '/videos/claude-code-2fa.mp4',
+      poster: '/videos/claude-code-2fa.webp',
+      captions: '/videos/claude-code-2fa.vtt',
+      name: 'Claude Code signs in to a site with 2FA',
+      description: 'Connect Claude Code to OTPilot once, allow an account, and it signs in by itself, 2FA included.',
+      seconds: 40,
+      published: null,
+    },
+    sections: [
+      {
+        h2: 'What you need',
+        list: [
+          'Claude Code, and Node.js 20 or newer.',
+          'Chrome, with the OTPilot extension. A free account is enough to try it.',
+          'A site where your 2FA code comes from an authenticator app. (Codes sent by email or SMS are different: see below.)',
+        ],
+      },
+      {
+        h2: 'Set it up',
+        subsections: [
+          {
+            h3: '1. Save the login in OTPilot, with its 2FA',
+            paragraphs: ['Add the site\'s username and password. For the 2FA, use the setup key or QR code the site shows when you turn on two-factor authentication. If you already use another authenticator app, you may need to turn 2FA off and on again on that site to see it.'],
+          },
+          {
+            h3: '2. Connect Claude Code',
+            paragraphs: ['In a terminal:'],
+            command: 'npx -y @otpilot/mcp@latest connect --name "Claude Code"',
+            after: ['It shows a short code and opens a page. Sign in and check that it\'s the same code.'],
+          },
+          {
+            h3: '3. Approve it in the extension',
+            paragraphs: ['Open OTPilot → **Agents**. If the code matches again, approve it. Claude Code is now connected, but it can\'t use any account yet.'],
+          },
+          {
+            h3: '4. Choose the accounts it can use',
+            paragraphs: ['**+ Add account**, pick the site, and leave **Everything to sign in**. You can limit it to an hour, or have it ask you every time.'],
+          },
+          {
+            h3: '5. Add the tools to Claude Code',
+            command: 'claude mcp add otpilot -- npx -y @otpilot/mcp@latest',
+            after: ['Restart Claude Code, and that\'s it.'],
+          },
+        ],
+      },
+      {
+        h2: 'Try it',
+        quote: 'Sign in to Acme staging and check that the billing page loads.',
+        paragraphs: ['Claude Code asks OTPilot to sign in. OTPilot opens a browser, fills the username, the password and the current 2FA code, and gives Claude Code a signed-in session it can use with Playwright. If you haven\'t allowed that account yet, you get a request in the extension.'],
+      },
+      {
+        h2: 'What Claude Code sees, and what it doesn\'t',
+        table: {
+          head: ['It gets', 'It doesn\'t get'],
+          rows: [
+            ['The names and sites of the accounts you allowed', 'The password'],
+            ['A signed-in session for that site, in a file that expires in 1 hour', 'The 2FA code, or the key that makes them'],
+            ['Why a sign-in didn\'t work', 'Any other account in your vault'],
+          ],
+        },
+        after: ['**The session matters too.** Whoever has it is signed in as you. OTPilot deletes the file after an hour, but that doesn\'t sign you out of the site. For anything sensitive, give Claude Code its own user with only the permissions it needs.'],
+      },
+      {
+        h2: 'When it won\'t work by itself',
+        bullets: [
+          { title: 'Codes sent by email or SMS', text: 'OTPilot can\'t generate those: you finish the sign-in yourself, in a browser window it can open.' },
+          { title: 'Passkeys and security keys', text: 'If the site also accepts an authenticator app, OTPilot looks for that option. If not, it needs you.' },
+          { title: 'Captchas and bot checks', text: 'Some sites block automated browsers. You may be able to clear the check in a window; some never let it through.' },
+          { title: 'Services with an API', text: 'For GitHub, AWS or Cloudflare, an API token is usually the better way. Claude Code can use one from OTPilot without seeing it.' },
+        ],
+        after: ['When it can\'t finish, OTPilot stops and tells Claude Code why.'],
+      },
+    ],
+    faq: [
+      { q: 'Can\'t I just put the password in a `.env` file?', a: 'You can, but Claude Code can read files in your project, so the password can end up in the conversation. And a `.env` doesn\'t solve the 2FA code.' },
+      { q: 'Is it safe to keep passwords and 2FA codes together?', a: 'It\'s a trade-off. Someone who gets into your vault has both, so use a strong master password. It still protects you when a password leaks from a site or is guessed.' },
+      { q: 'Does it work with Codex or Cursor?', a: 'Yes, with any agent that supports MCP. Steps 1 to 4 are the same, with that agent\'s name.' },
+      { q: 'What does it cost?', a: `Free includes ${FREE_AGENTS} agent and ${FREE_AGENT_USES} uses a month (each sign-in is one). Personal is $${PERSONAL_PRICE.monthly} a month or $${PERSONAL_PRICE.yearly} a year, with no limit.` },
+    ],
+    closing: {
+      title: 'Let your agent finish the job',
+      text: 'Sign-ins, 2FA and secrets, handled by OTPilot. Free to start.',
+      link: { href: '/ai-agents', label: 'OTPilot for AI agents' },
+    },
   },
 ]

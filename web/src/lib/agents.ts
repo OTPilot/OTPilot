@@ -2,6 +2,8 @@
 // pricing table, the /ai-agents page, the FAQ and the comparison pages.
 export const FREE_AGENTS = 1
 export const FREE_AGENT_USES = 10
+// Personal, in USD.
+export const PERSONAL_PRICE = { monthly: 3, yearly: 30 } as const
 
 // Audit log retention (agent and team activity), by plan: api/src/retention.rs
 // keeps the same days. Usage counts (no sites or commands) are kept 12 months.

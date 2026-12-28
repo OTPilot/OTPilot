@@ -248,6 +248,8 @@ export default function AgentAutomation() {
             <a href="/guides/playwright-2fa-login" className="text-violet-300 hover:text-violet-200">Playwright login with 2FA →</a>
             <span className="mx-3 text-zinc-700">·</span>
             <a href="/guides/claude-sign-in-2fa" className="text-violet-300 hover:text-violet-200">Let Claude sign in with 2FA →</a>
+            <span className="mx-3 text-zinc-700">·</span>
+            <a href="/claude-code-2fa" className="text-violet-300 hover:text-violet-200">Claude Code and 2FA →</a>
           </p>
         </div>
       </section>
