@@ -10,4 +10,5 @@ pub mod notifications;
 pub mod recovery;
 pub mod shares;
 pub mod teams;
+pub mod transfer;
 pub mod vault;

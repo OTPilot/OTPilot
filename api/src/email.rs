@@ -893,6 +893,8 @@ pub enum RecoveryEvent {
     Replaced,
     Off,
     Downloaded,
+    /// Another computer asked for the one-time-code transfer of the vault key.
+    Transfer,
 }
 
 /// A security notice about the recovery copy. Never carries a secret;
@@ -950,6 +952,13 @@ fn recovery(event: RecoveryEvent, device: Option<&str>) -> Mail {
                 "If this wasn't you: secure your email account, disconnect devices you don't know, change your master password to one you use nowhere else, and change your important passwords. None of this cancels a copy already downloaded.",
             ],
         ),
+        RecoveryEvent::Transfer => (
+            "A computer started setting up with your account",
+            vec![
+                "Someone signed in to your account started setting up a computer with a one-time code.",
+                "It can't be opened without the code. If this wasn't you: secure your email account and disconnect devices you don't know.",
+            ],
+        ),
     };
     Mail {
         subject: format!("OTPilot: {}", title.to_lowercase()),
@@ -960,10 +969,11 @@ fn recovery(event: RecoveryEvent, device: Option<&str>) -> Mail {
             .map(|d| vec![("Browser", d.to_string())])
             .unwrap_or_default(),
         cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
-        footnote: Some(
+        // The transfer notice already says it in full.
+        footnote: (event != RecoveryEvent::Transfer).then(|| {
             "If this wasn't you, secure your email account and disconnect devices you don't know."
-                .into(),
-        ),
+                .into()
+        }),
         ..Default::default()
     }
 }
@@ -1003,9 +1013,10 @@ fn new_device(device_name: &str, plan: &str) -> Mail {
             eyebrow: "Security notice",
             title: "A new device connected to your account".into(),
             paras: vec![
-                "If your saved logins don't show up in that browser, there is one step left. On a device where OTPilot already works, open OTPilot → Sync → Show recovery key. In the new browser, open Sync, paste the key, enter that browser's master password and choose Restore accounts.".into(),
+                "If your saved logins don't show up in that browser, there is one step left. On a computer where OTPilot already works, open OTPilot → Sync → Set up another computer. In the new browser, open Sync, type the code it shows, enter that browser's master password and choose Set up. Only type a code you're reading on your own computer.".into(),
+                "Don't see that button? Update OTPilot there, or open Sync → Show recovery key, then paste the key in the new browser and choose Restore accounts.".into(),
                 "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that.".into(),
-                "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it by email.".into(),
+                "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it or for a setup code.".into(),
             ],
             details: vec![("Device", device_name.to_string())],
             cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
@@ -1043,18 +1054,21 @@ mod tests {
             for body in [mail.text(), mail.html()] {
                 assert!(!body.contains("synced your"), "{body}");
                 for said in [
+                    "Sync → Set up another computer",
                     "Sync → Show recovery key",
                     "Restore accounts",
                     "master password",
                     "Emergency Kit",
                     "have your recovery key",
-                    "never ask you for it by email",
+                    "never ask you for it or for a setup code",
                     "wasn",
                 ] {
                     assert!(body.contains(said), "{said}: {body}");
                 }
             }
             assert!(mail.html().contains("Chrome on &lt;Mac&gt;"));
+            let text = mail.text();
+            assert!(text.find("Set up another computer") < text.find("Show recovery key"));
         }
     }
 
@@ -1311,7 +1325,7 @@ mod tests {
     #[test]
     fn recovery_notices_promise_nothing_and_carry_the_advice() {
         use RecoveryEvent::*;
-        for event in [On, Replaced, Off, Downloaded] {
+        for event in [On, Replaced, Off, Downloaded, Transfer] {
             let mail = recovery(event, Some("Chrome on <Mac>"));
             for body in [mail.text(), mail.html()] {
                 assert!(!body.contains("Start fresh"), "{body}");

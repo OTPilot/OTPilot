@@ -8,6 +8,8 @@
 //!   command): 12 months, every plan.
 //! - Agent diagnostics (`agent_events`: sessions, scrubbed errors; for
 //!   support, not shown to users): 30 days.
+//! - Expired "set up another computer" transfers (`key_transfers`; also
+//!   deleted when read): 10 minutes, or until the next run.
 //!
 //! Runs once a day. The count caps (KEEP_USES, KEEP_EVENTS) still bound an
 //! agent reporting in a loop in between. Plan days live here and in
@@ -65,6 +67,10 @@ pub async fn run(db: &sqlx::PgPool) -> anyhow::Result<u64> {
     .execute(db)
     .await?
     .rows_affected();
+    n += sqlx::query("DELETE FROM key_transfers WHERE expires_at <= NOW()")
+        .execute(db)
+        .await?
+        .rows_affected();
     Ok(n)
 }
 

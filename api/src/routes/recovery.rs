@@ -55,7 +55,7 @@ pub fn router() -> Router<AppState> {
 
 #[derive(Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-struct Wrapped {
+pub(crate) struct Wrapped {
     v: u32,
     kdf: String,
     iterations: u32,
@@ -65,7 +65,7 @@ struct Wrapped {
 }
 
 impl Wrapped {
-    fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         let bytes = |s: &str, n: usize| STANDARD.decode(s).is_ok_and(|b| b.len() == n);
         self.v == 1
             && self.kdf == "PBKDF2-SHA256"
@@ -105,7 +105,7 @@ fn select() -> String {
     format!("SELECT {COLUMNS} FROM key_recovery WHERE user_id = $1")
 }
 
-fn device_name(name: &str) -> Result<&str> {
+pub(crate) fn device_name(name: &str) -> Result<&str> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
         return Err(ApiError::BadRequest("invalid device name".into()));

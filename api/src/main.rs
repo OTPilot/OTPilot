@@ -214,6 +214,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(routes::feedback::router())
         .merge(routes::agents::router())
         .merge(routes::recovery::router())
+        .merge(routes::transfer::router())
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state);

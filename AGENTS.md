@@ -94,6 +94,7 @@ Migrations live in `api/migrations/` and run automatically at startup via `sqlx:
 | `devices` | `user_id`, `device_id`, `name`, `os`, `browser`, `pending_action` | Registered extension installs |
 | `sync_logs` | `user_id`, `device_id`, `action`, `accounts_count`, `created_at` | Trimmed automatically by trigger (keep last 10 per device) |
 | `key_recovery` (+ `key_recovery_downloads`) | `user_id`, `revision`, `copy_id`, `wrapped`, `device_name`, `set_at` | Opt-in recovery with the master password: the vault key wrapped with it (the extension's `vaultKeyWrapped`), never a password, key, hash or verifier. `revision` goes up with each publication and each removal request (CAS: a late, retried or cancelled upload is refused, no list of ids is kept), the current id never takes another content, downloads are limited 5 per sign-in (`session_id` of the verified JWT) and 20 per account in 24 h |
+| `key_transfers` | `user_id`, `id`, `wrapped`, `session_id`, `device_name`, `expires_at`, `downloaded_at`, `done_at`, `finished_by` | "Set up another computer": the vault key wrapped with a key derived from a one-time code the server never sees; one per account, 10 min (set by the server); `wrapped` NULL once done |
 | `vault_items` | `id` (client uuid), `owner_id`, `collection_id`, `encrypted_item`, `counts_for_limit`, `revision`, `deleted_at` | 2.0 vault, one row per encrypted item; `revision` from a global sequence for incremental pull; deletes are tombstones (empty `encrypted_item`) |
 | `collections` | `id` (client uuid), `team_id`, `encrypted_name`, `created_by` | 2.0 team collections ("share everything", E2E); name encrypted under the collection key |
 | `collection_members` | `collection_id`, `user_id`, `role`, `wrapped_key` | `role` = manage/edit/view; `wrapped_key` = collection key wrapped to the member's ECDH public key |
@@ -243,6 +244,10 @@ Deleted accounts are tracked client-side as tombstones `{ [accountName]: ISO }` 
 | POST | `/devices/:id/leave` | Device unregisters itself |
 | GET / PUT / DELETE | `/recovery-copy` | Recovery copy (`routes/recovery.rs`). GET: `{ exists, copy_id, revision, device_name, set_at }`, never the copy. PUT (plan with sync): `{ copy_id, base_revision, wrapped, device_name }`, 409 when anything changed since. DELETE `?copy_id=`: deletes the copy only if it's that one, and moves the revision on either way |
 | POST | `/recovery-copy/download` | The copy, for a restore (plan with sync); 429 + `Retry-After` past the limits; emailed |
+| PUT | `/key-transfers/:id` | "Set up another computer" (`routes/transfer.rs`; plan with sync, as GET and download). `{ wrapped, device_name }` replaces the account's transfer, expires in 10 min; the same id + content again gets no more time, another content (or a done one) is 409. 5/h per sign-in, 20/h per account |
+| GET | `/key-transfers/:id` | `{ state: waiting\|downloaded\|done, expires_at, finished_by }`, never `wrapped`; 404 once expired or replaced, and for any sign-in but the one that made it |
+| POST | `/key-transfers/download` | `{ device_name }` → `{ id, wrapped }`, repeatable until expired or done; 10/h per sign-in, 30/h per account; emailed |
+| DELETE | `/key-transfers/:id` | Cancel (any plan, unlimited); `?reason=done` (after a download) drops `wrapped` and keeps the mark until it expires |
 | GET | `/vault/items?since=N` | 2.0 vault: items (incl. tombstones) with `revision > N`, 1000 per page + `more` |
 | PUT | `/vault/items/:id` | Create, or update with `base_revision`; `409` + current item when the server moved on |
 | DELETE | `/vault/items/:id?base_revision=N` | Soft delete (tombstone, new revision) |
