@@ -177,3 +177,27 @@ export async function useRecoveryKey(page) {
   const link = page.locator('#btn-restore-use-key');
   if (await link.isVisible()) await link.click();
 }
+
+// Hovers the account's Home row and clicks its launch button; resolves to the
+// tab it opened.
+export async function launchFromRow(context, popup, name) {
+  const item = popup.locator('#home-list .lc-item', { hasText: name });
+  let tabs = 0;
+  const count = () => tabs++;
+  context.on('page', count);
+  const opened = context.waitForEvent('page');
+  // Shown on hover or focus: focus is steadier than a hover in CI. Home can
+  // draw the row again in between, which drops the focus and hides the button:
+  // focused again until one click lands. Never two: it stops once the tab is
+  // there or the popup has closed (which it does after launching).
+  await pwExpect(async () => {
+    if (tabs || popup.isClosed()) return;
+    await item.locator('.lc-row').focus();
+    await item.locator('.lc-launch').click({ timeout: 1000 })
+      .catch(e => { if (!tabs && !popup.isClosed()) throw e; });
+  }).toPass({ timeout: 15_000 });
+  const site = await opened;
+  pwExpect(tabs).toBe(1);
+  context.off('page', count);
+  return site;
+}

@@ -34,8 +34,13 @@ async function working(context, extensionId, server = newServer()) {
   await page.evaluate(async () => {
     await VaultStore.save([{ ...Vault.newItem('note'), title: 'Alpha' }], await VaultKeys.getKey());
   });
-  await page.evaluate(() => doSync());
-  await idle(page);
+  // Asked until the note is up: a doSync while the popup's own is running does
+  // nothing, and that one may be past the upload of items already.
+  await expect.poll(async () => {
+    await page.evaluate(() => doSync());
+    await idle(page);
+    return server.items.length;
+  }).toBeGreaterThan(0);
   expect(server.blob).toBeTruthy();
   await page.locator('#nav-sync').click();
   await expect(page.locator('#sv-active')).toBeVisible();
@@ -433,17 +438,25 @@ test("the new computer says when the server doesn't have this yet", async ({ con
 });
 
 // Signing out never waits for the network to take the code away.
-for (const [how, mode] of [['Stop syncing', 'active'], ['signing out on Free', 'free']]) {
+for (const [how, mode] of [
+  ['Stop syncing', 'active'],
+  ['signing out on Free', 'free'],
+  ['signing out on Free with a Start fresh pending', 'free-pending'],
+]) {
   test(`${how} with the DELETE stuck: the code is gone and sync off before it answers, popup closed or not`, async ({ context, extensionId }) => {
     const { page, server } = await working(context, extensionId);
     await showCode(page);
     await page.locator('#btn-transfer-back').click();
     server.holdTransfer = method => (method === 'DELETE' ? new Promise(() => {}) : undefined);
-    if (mode === 'free') {
+    if (mode !== 'active') {
       server.plan = 'free';
       await page.reload();
       await waitForVault(page);
       await page.locator('#nav-sync').click();
+      await expect(page.locator('#sv-free')).toBeVisible();
+      if (mode === 'free-pending') {
+        await page.evaluate(() => chrome.storage.local.set({ pendingStartFresh: { id: 'sf', user: 'u1', stage: 'replace', confirmedAt: Date.now() } }));
+      }
       await page.locator('#btn-free-signout').click();
     } else {
       await page.locator('#btn-cloud-signout').click();
@@ -455,8 +468,9 @@ for (const [how, mode] of [['Stop syncing', 'active'], ['signing out on Free', '
     await other.goto(`chrome-extension://${extensionId}/popup.html`);
     await page.close();
     expect(await transferState(other)).toBeNull();
-    if (mode === 'active') {
-      expect(await other.evaluate(async () => !!(await chrome.storage.local.get('syncEnabled')).syncEnabled)).toBe(false);
+    // On Free with nothing pending, sync goes off only with its account back.
+    if (mode !== 'free') {
+      expect(await other.evaluate(() => chrome.storage.local.get(['syncEnabled', 'pendingStartFresh']))).toEqual({});
     }
   });
 }
@@ -472,19 +486,49 @@ test('a stuck DELETE holds the sign out only briefly', async ({ context, extensi
   expect(server.transferCalls.filter(c => c.startsWith('DELETE'))).not.toContain('DELETE at2');
 });
 
-test('with the popup closed, the alarm drops a code past its time', async ({ context, extensionId }) => {
+// The background's alarm, fired now.
+const ring = worker => worker.evaluate(() => chrome.alarms.create(AUTOLOCK_ALARM, { when: Date.now() }));
+const workerState = worker => worker.evaluate(async () => (await chrome.storage.session.get('keyTransfer')).keyTransfer ?? null);
+
+test('with the popup closed, the alarm drops a code past its time and leaves a newer one', async ({ context, extensionId }) => {
   const { page, server } = await working(context, extensionId);
   await showCode(page);
-  await page.evaluate(async () => {
+  const worker = context.serviceWorkers()[0];
+  // Closed first: nothing but the alarm can see it end.
+  await page.close();
+  const expire = () => worker.evaluate(async () => {
     const { keyTransfer } = await chrome.storage.session.get('keyTransfer');
     await chrome.storage.session.set({ keyTransfer: { ...keyTransfer, expiresAt: Date.now() - 1 } });
   });
-  // Closed before its own tick can see it.
-  const worker = context.serviceWorkers()[0];
-  await page.close();
-  await worker.evaluate(() => chrome.alarms.create(AUTOLOCK_ALARM, { when: Date.now() }));
-  await expect.poll(() => worker.evaluate(async () => (await chrome.storage.session.get('keyTransfer')).keyTransfer ?? null), { timeout: 15_000 }).toBeNull();
+  await expire();
+  await ring(worker);
+  await expect.poll(() => workerState(worker), { timeout: 15_000 }).toBeNull();
   await expect.poll(() => server.transfer).toBeNull();
+
+  // Again, but a new code takes its place before the alarm rings.
+  const again = await context.newPage();
+  await again.goto(`chrome-extension://${extensionId}/popup.html`);
+  await waitForVault(again);
+  await again.locator('#nav-sync').click();
+  await showCode(again);
+  await again.close();
+  await expire();
+  const next = await context.newPage();
+  await next.goto(`chrome-extension://${extensionId}/popup.html`);
+  await waitForVault(next);
+  await next.locator('#nav-sync').click();
+  await next.locator('#btn-setup-other').click();
+  await makeCode(next);
+  const newer = await workerState(worker);
+  const uploaded = server.transfer.id;
+  expect(uploaded).toBe(newer.id);
+  await next.close();
+  await ring(worker);
+  // The alarm has run: its handler is done once the lock it takes is free again.
+  await expect.poll(() => worker.evaluate(async () => !(await chrome.alarms.get(AUTOLOCK_ALARM)))).toBe(true);
+  await worker.evaluate(() => KeyTransfer.expire());
+  expect(await workerState(worker)).toEqual(newer);
+  expect(server.transfer?.id).toBe(uploaded);
 });
 
 test('what was half typed leaves the page with the view and with the sign-in', async ({ context, extensionId }) => {

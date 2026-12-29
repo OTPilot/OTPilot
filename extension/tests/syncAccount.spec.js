@@ -295,7 +295,17 @@ async function brunosData(page, B) {
   return made.key;
 }
 
+// The popup's own start redraws this view (its first sync finds the vault isn't
+// this account's), which closes the confirmation: let it finish first.
+async function ownStartDone(page) {
+  // Until the popup assigns it, _homeReady resolves to nothing.
+  await page.waitForFunction(() => _homeReady.then(Array.isArray));
+  await expect(page.locator('#sv-other')).toBeVisible();
+  await page.evaluate(() => renderSyncPanel()); // and the jump to Sync behind it
+}
+
 async function confirmTakeOver(page) {
+  await ownStartDone(page);
   await page.click('#btn-other-take');
   await page.fill('#other-password', TEST_PASSWORD);
   await page.click('#btn-other-confirm');
@@ -782,6 +792,7 @@ for (const verdict of ['doubt', 'unreadable']) {
     await page.evaluate(v => chrome.storage.local.set({ ownerCheck: { u2: v }, ownerCheckAt: { u2: Date.now() } }), verdict);
     await signIn(page, sB());
     await page.reload();
+    await ownStartDone(page);
     await page.click('#btn-other-take');
     await page.fill('#other-password', TEST_PASSWORD);
     await page.click('#btn-other-confirm');
