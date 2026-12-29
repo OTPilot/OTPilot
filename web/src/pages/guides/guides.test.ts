@@ -1,12 +1,17 @@
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import vercel from '../../../vercel.json?raw'
 import llms from '../../../public/llms.txt?raw'
+import automation from '../AgentAutomation.tsx?raw'
 import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 import { PUBLIC_PAGES } from '../../publicPages'
 import { CodeBlock, Inline, GuideVideoPlayer, YouTubeFrame } from './blocks'
+import GuidePage from './GuidePage'
 import { GUIDES, plain, videoObject } from './guides'
+
+// The page's <head> needs the site's provider: the tests read the body.
+vi.mock('vite-react-ssg', () => ({ Head: () => null }))
 
 const PATH = '/guides/claude-sign-in-2fa'
 const guide = () => GUIDES.find(g => g.path === PATH)!
@@ -78,5 +83,39 @@ describe('the Claude and 2FA guide', () => {
   it('reads **bold** and `code`, and leaves them out of structured data', () => {
     expect(html(createElement(Inline, { text: 'a **b** and `c`' }))).toMatch(/^a <b[^>]*>b<\/b> and <code[^>]*>c<\/code>$/)
     expect(plain('a **b** and `c`')).toBe('a b and c')
+  })
+})
+
+describe('the "why AI agents fail to log in" guide', () => {
+  const FAIL = '/guides/why-ai-agents-fail-to-log-in'
+  const fail = () => GUIDES.find(g => g.path === FAIL)!
+
+  it('is a public guide, listed in llms.txt', () => {
+    expect(fail().h1).toBe('Why AI agents fail to log in, and how to fix it')
+    expect(PUBLIC_PAGES.map(p => p.path)).toContain(FAIL)
+    expect(llms).toContain(FAIL)
+  })
+
+  it('links every reason in its first table to that reason\'s section', () => {
+    const [index, ...rest] = fail().sections
+    const ids = rest.flatMap(s => (s.id ? [s.id] : []))
+    expect(ids).toEqual(['bot-check', 'wrong-2fa', 'never-signed-in', 'session-not-carried', 'sign-in-with-google', 'retrying', 'the-account'])
+    const cells = index.table!.rows.map(r => r[1]).join(' ')
+    expect([...cells.matchAll(/\]\(#([^)]+)\)/g)].map(m => m[1])).toEqual(ids)
+    const out = html(createElement(GuidePage, { guide: fail() }))
+    for (const id of ids) {
+      expect(out, id).toContain(`id="${id}"`)
+      expect(out, id).toContain(`href="#${id}"`)
+    }
+  })
+
+  it('reads links in text, and leaves them out of structured data', () => {
+    expect(html(createElement(Inline, { text: 'see [the **guide**](/guides/x) now' }))).toMatch(/^see <a href="\/guides\/x"[^>]*>the <b[^>]*>guide<\/b><\/a> now$/)
+    expect(plain('see [the **guide**](/guides/x) now')).toBe('see the guide now')
+  })
+
+  it('is linked from the Claude guide and the Playwright one', () => {
+    for (const path of [PATH, '/guides/playwright-2fa-login']) expect(JSON.stringify(GUIDES.find(g => g.path === path)!.sections), path).toContain(`](${FAIL})`)
+    expect(automation).toContain(`href="${FAIL}"`)
   })
 })

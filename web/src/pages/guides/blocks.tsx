@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { embedUrl, youtubeId, type GuideVideo } from './guides'
 
-/** A guide's text, with its `code` and **bold** marks. */
-export function Inline({ text }: { text: string }) {
-  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((part, i) => {
+/** A guide's text, with its `code`, **bold** and [link](href) marks. */
+export function Inline({ text }: { text: string }): ReactNode {
+  return text.split(/(\[[^\]]+\]\([^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/).map((part, i) => {
+    const link = part.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
+    if (link) return <a key={i} href={link[2]} className="text-teal-400 underline underline-offset-2 hover:text-teal-300"><Inline text={link[1]} /></a>
     if (part.startsWith('**')) return <b key={i} className="text-white font-medium">{part.slice(2, -2)}</b>
     if (part.startsWith('`')) return <code key={i} className="font-mono text-[0.9em] text-teal-300">{part.slice(1, -1)}</code>
     return part

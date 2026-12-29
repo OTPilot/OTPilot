@@ -43,8 +43,8 @@ export function videoObject(v: GuideVideo) {
   } : null
 }
 
-/** A guide's text without its `code` and **bold** marks (structured data). */
-export const plain = (text: string) => text.replace(/\*\*|`/g, '')
+/** A guide's text without its `code`, **bold** and [link](href) marks (structured data). */
+export const plain = (text: string) => text.replace(/\[([^\]]+)\]\([^)\s]+\)/g, '$1').replace(/\*\*|`/g, '')
 
 export type Guide = {
   path: string
@@ -64,6 +64,8 @@ export type Guide = {
   closing?: { title: string; text: string; link: { href: string; label: string } }
   sections: {
     h2: string
+    /** Anchor for links to this section. */
+    id?: string
     /** An example request to an agent, quoted before the paragraphs. */
     quote?: string
     paragraphs?: string[]
@@ -83,6 +85,13 @@ export type Guide = {
 const FILL_SHOT = {
   src: '/screens/2-fill-2fa.webp',
   alt: 'A two-factor authentication page with the code already filled in by OTPilot',
+}
+
+/** The closing card of the pages about AI agents. */
+const AGENT_CLOSING = {
+  title: 'Let your agent finish the job',
+  text: 'Sign-ins, 2FA and secrets, handled by OTPilot. Free to start.',
+  link: { href: '/ai-agents', label: 'OTPilot for AI agents' },
 }
 
 export const GUIDES: Guide[] = [
@@ -653,7 +662,7 @@ export const GUIDES: Guide[] = [
           'Ask the agent to sign in to the account with OTPilot\'s browser_login tool. OTPilot fills the username, password and 2FA code on the account\'s own site and returns the path of a Playwright storageState file.',
           'Load that file in Playwright: browser.newContext({ storageState: \'<the path>\' }), or storageState in playwright.config.ts. Every test starts signed in.',
         ],
-        after: ['The file is a live session: OTPilot saves it in a private folder under your home directory (not the project); delete it when you\'re done.'],
+        after: ['The file is a live session: OTPilot saves it in a private folder under your home directory (not the project); delete it when you\'re done.', 'If the sign-in doesn\'t go through, see [why AI agents fail to log in](/guides/why-ai-agents-fail-to-log-in).'],
       },
       {
         h2: 'Option 2: a fresh code when the test signs in itself',
@@ -782,7 +791,7 @@ export const GUIDES: Guide[] = [
           { title: 'Captchas and bot checks', text: 'Some sites block automated browsers. You may be able to clear the check in a window; some never let it through.' },
           { title: 'Services with an API', text: 'For GitHub, AWS or Cloudflare, an API token is usually the better way. Claude Code can use one from OTPilot without seeing it.' },
         ],
-        after: ['When it can\'t finish, OTPilot stops and tells Claude Code why.'],
+        after: ['When it can\'t finish, OTPilot stops and tells Claude Code why.', 'More on this: [why AI agents fail to log in](/guides/why-ai-agents-fail-to-log-in).'],
       },
     ],
     faq: [
@@ -791,10 +800,124 @@ export const GUIDES: Guide[] = [
       { q: 'Does it work with Codex or Cursor?', a: 'Yes, with any agent that supports MCP. The steps are the same, but use your app\'s own name at step 2 (`--name Codex`), so each agent is connected and approved on its own. For step 5, `connect` prints the setup for your app.' },
       { q: 'What does it cost?', a: `Free includes ${FREE_AGENTS} agent and ${FREE_AGENT_USES} uses a month (a sign-in, or a command run with a secret, is one). Personal is $${PERSONAL_PRICE.monthly} a month or $${PERSONAL_PRICE.yearly} a year, with no limit.` },
     ],
-    closing: {
-      title: 'Let your agent finish the job',
-      text: 'Sign-ins, 2FA and secrets, handled by OTPilot. Free to start.',
-      link: { href: '/ai-agents', label: 'OTPilot for AI agents' },
-    },
+    closing: AGENT_CLOSING,
+  },
+  {
+    path: '/guides/why-ai-agents-fail-to-log-in',
+    kind: 'guide',
+    nav: 'Why AI agents fail to log in',
+    title: 'Why AI agents fail to log in to websites, and how to fix it | OTPilot',
+    description: 'Captchas, 2FA codes, passkeys, sessions that don\'t stick: the 7 reasons an AI agent can\'t log in to a website, how to tell which one you have, and what to do.',
+    h1: 'Why AI agents fail to log in, and how to fix it',
+    intro: 'Your agent can write a whole feature, and then a login page stops it. "It didn\'t work" doesn\'t help much, because the reasons are very different: some you can fix in a minute, and some are the site saying no.',
+    introMore: ['We build a tool that signs agents in to websites, so we see these failures all the time. Here are the seven most common, how to recognize each one, and what to do.'],
+    sections: [
+      {
+        h2: 'Which one do you have?',
+        table: {
+          head: ['What you see', 'Likely reason'],
+          rows: [
+            ['The button spins, or nothing happens after submitting', '[1. A bot check](#bot-check)'],
+            ['"Enter the code we sent you"', '[2. The wrong kind of 2FA](#wrong-2fa)'],
+            ['The agent says it\'s in, but the next page asks to log in', '[3. It never got in](#never-signed-in), or [4. The session didn\'t travel](#session-not-carried)'],
+            ['"This browser may not be secure"', '[5. Google blocks automated browsers](#sign-in-with-google)'],
+            ['"Too many attempts"', '[6. It kept retrying](#retrying)'],
+            ['It works for you, but not for the agent', '[7. The account itself](#the-account)'],
+          ],
+        },
+      },
+      {
+        h2: '1. A bot check you can\'t see',
+        id: 'bot-check',
+        paragraphs: [
+          'Many sites run a check that decides if the visitor is a person. When it isn\'t sure, it may show a puzzle, or it may show nothing: the button stays disabled, or the page waits forever.',
+          '**What to do:** open a visible browser and let a person clear it. On your own staging site, turn the check off for test accounts, or use the provider\'s test keys. If it\'s someone else\'s site and it keeps blocking you, use their API. Don\'t look for ways around the check: it\'s the site\'s decision, and trying can get the account locked.',
+        ],
+      },
+      {
+        h2: '2. The wrong kind of 2FA',
+        id: 'wrong-2fa',
+        table: {
+          head: ['Method', 'Can an agent do it alone?'],
+          rows: [
+            ['Authenticator app (6-digit code)', 'Yes, if a tool can generate the code'],
+            ['Code by email or SMS', 'Not without access to the inbox or the phone'],
+            ['Approve on your phone', 'No, a person has to'],
+            ['Passkey or security key', 'Usually no'],
+          ],
+        },
+        after: ['**What to do:** in the account\'s security settings, add an authenticator app. Many sites keep offering the passkey or the phone first, and the app is under "Try another way".'],
+      },
+      {
+        h2: '3. It says it\'s in, but it isn\'t',
+        id: 'never-signed-in',
+        paragraphs: [
+          'This is the worst one, because nobody notices. The form disappears, the agent takes that as success, and carries on without a session.',
+          'We got this wrong ourselves: a site hid the form, never answered, and our tool reported "Signed in". Now it needs a sign that it worked.',
+          '**What to do:** don\'t check that the form is gone. Check for something only a signed-in user sees: a sign-out button, the account\'s name, or a page that otherwise sends you to the login.',
+        ],
+      },
+      {
+        h2: '4. The session didn\'t travel',
+        id: 'session-not-carried',
+        paragraphs: ['The agent signs in with one browser and works in another. With Playwright, the session travels in a `storageState` file, with the cookies and the local storage. It doesn\'t include `sessionStorage`, and some sites keep the session there. Others tie it to the IP address or the browser.'],
+        subsections: [
+          {
+            paragraphs: ['**What to do:** load the file when you create the context, not afterwards:'],
+            command: 'const context = await browser.newContext({ storageState: \'session.json\' })',
+            after: ['Then open a page that needs the login. If it sends you back to sign in, do the sign-in and the work in the same browser. And treat that file like a password: whoever has it is signed in as you.'],
+          },
+        ],
+      },
+      {
+        h2: '5. "Sign in with Google"',
+        id: 'sign-in-with-google',
+        paragraphs: [
+          'The site sends you to Google, and Google often turns automated browsers away: "This browser or app may not be secure".',
+          '**What to do:** if the site also lets you use an email and a password, create a login like that for the agent. It avoids the extra step, and you can give it fewer permissions than your own account.',
+        ],
+      },
+      {
+        h2: '6. It kept retrying',
+        id: 'retrying',
+        paragraphs: ['An agent that fails tends to try again. After a few attempts the site limits you or locks the account, and now you have two problems.'],
+        subsections: [
+          {
+            paragraphs: ['**What to do:** one attempt, then read what the page says. You can put it in your `AGENTS.md` or `CLAUDE.md`:'],
+            command: 'When a login fails, don\'t retry it. Tell me the exact message on the page\nand the URL you ended on. Never ask me to paste a password or a code.\nBefore you say you\'re signed in, open a page that requires it.',
+          },
+        ],
+      },
+      {
+        h2: '7. The account itself',
+        id: 'the-account',
+        paragraphs: [
+          'The password changed, the login is for another environment, or a new device needs approval by email. It works for you because your browser is already signed in.',
+          '**What to do:** try it yourself in a private window, with exactly the same details. If it asks you for something extra, it will ask the agent too.',
+        ],
+      },
+      {
+        h2: 'The short version',
+        list: [
+          '**Is there an API?** Use it. It\'s what it\'s for, and it doesn\'t break when the page changes.',
+          '**Your own site?** Give the agent a test account, with an authenticator app and no captcha.',
+          '**Someone else\'s?** Its own user, few permissions, an authenticator app, and a person nearby for the first sign-in.',
+        ],
+      },
+      {
+        h2: 'Where OTPilot helps',
+        paragraphs: [
+          'OTPilot signs the agent in: it fills the password and the authenticator code, and the agent gets the session, not your password. When a site needs a person, it stops, says why, and can open a window for you to finish. It checks for a sign that the sign-in worked, and doesn\'t resubmit it on its own.',
+          'It doesn\'t get past captchas, and an agent can\'t use your passkeys or the codes a site emails you.',
+          '[See how to set it up with Claude Code](/guides/claude-sign-in-2fa)',
+        ],
+      },
+    ],
+    faq: [
+      { q: 'Can an AI agent solve a captcha?', a: 'Some tools offer it. We don\'t recommend it: it usually breaks the site\'s terms, and it can cost you the account.' },
+      { q: 'Is it OK to give an agent my password?', a: 'Better not in the chat: it stays in the conversation. Use a tool that signs in for it, or an API token with few permissions.' },
+      { q: 'Why does it work on my computer but not on a server?', a: 'Sites trust your home connection and a browser they already know more than a new one in a data center. Expect more bot checks there.' },
+    ],
+    closing: AGENT_CLOSING,
   },
 ]
