@@ -119,3 +119,12 @@ describe('the "why AI agents fail to log in" guide', () => {
     expect(automation).toContain(`href="${FAIL}"`)
   })
 })
+
+describe('links inside the guides', () => {
+  it('every internal one goes to a public page', () => {
+    const pages = PUBLIC_PAGES.map(p => p.path)
+    const links = [...JSON.stringify(GUIDES).matchAll(/\]\((\/[^)#]*)(?:#[^)]*)?\)/g)].map(m => m[1])
+    expect(links.length).toBeGreaterThan(0)
+    for (const link of links) expect(pages).toContain(link)
+  })
+})

@@ -853,14 +853,14 @@ export const GUIDES: Guide[] = [
         id: 'never-signed-in',
         paragraphs: [
           'This is the worst one, because nobody notices. The form disappears, the agent takes that as success, and carries on without a session.',
-          'We got this wrong ourselves: a site hid the form, never answered, and our tool reported "Signed in". Now it needs a sign that it worked.',
+          'We got this wrong ourselves: a site hid the form, never answered, and our tool reported "Signed in". Now, if the page hasn\'t moved on, it needs a sign that it worked.',
           '**What to do:** don\'t check that the form is gone. Check for something only a signed-in user sees: a sign-out button, the account\'s name, or a page that otherwise sends you to the login.',
         ],
       },
       {
         h2: '4. The session didn\'t travel',
         id: 'session-not-carried',
-        paragraphs: ['The agent signs in with one browser and works in another. With Playwright, the session travels in a `storageState` file, with the cookies and the local storage. It doesn\'t include `sessionStorage`, and some sites keep the session there. Others tie it to the IP address or the browser.'],
+        paragraphs: ['The agent signs in with one browser and works in another. With Playwright, the session travels in a `storageState` file, with the cookies and the local storage. It doesn\'t include `sessionStorage`, or IndexedDB unless you ask for it, and some sites keep the session there. Others tie it to the IP address or the browser.'],
         subsections: [
           {
             paragraphs: ['**What to do:** load the file when you create the context, not afterwards:'],
@@ -874,7 +874,7 @@ export const GUIDES: Guide[] = [
         id: 'sign-in-with-google',
         paragraphs: [
           'The site sends you to Google, and Google often turns automated browsers away: "This browser or app may not be secure".',
-          '**What to do:** if the site also lets you use an email and a password, create a login like that for the agent. It avoids the extra step, and you can give it fewer permissions than your own account.',
+          '**What to do:** if the site also lets you use an email and a password, and allows a separate user, create a login like that for the agent. It avoids the extra step, and you can give it fewer permissions than your own account.',
         ],
       },
       {
@@ -884,7 +884,7 @@ export const GUIDES: Guide[] = [
         subsections: [
           {
             paragraphs: ['**What to do:** one attempt, then read what the page says. You can put it in your `AGENTS.md` or `CLAUDE.md`:'],
-            command: 'When a login fails, don\'t retry it. Tell me the exact message on the page\nand the URL you ended on. Never ask me to paste a password or a code.\nBefore you say you\'re signed in, open a page that requires it.',
+            command: 'When a login fails, don\'t retry it. Tell me the exact message on the page\nand the address you ended on, without anything after ? or #.\nNever ask me to paste a password or a code.\nBefore you say you\'re signed in, open a page that requires it.',
           },
         ],
       },
@@ -900,7 +900,7 @@ export const GUIDES: Guide[] = [
         h2: 'The short version',
         list: [
           '**Is there an API?** Use it. It\'s what it\'s for, and it doesn\'t break when the page changes.',
-          '**Your own site?** Give the agent a test account, with an authenticator app and no captcha.',
+          '**Your own site?** Give the agent a test account on staging, with an authenticator app and the captcha off.',
           '**Someone else\'s?** Its own user, few permissions, an authenticator app, and a person nearby for the first sign-in.',
         ],
       },
