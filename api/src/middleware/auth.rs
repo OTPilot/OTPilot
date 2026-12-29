@@ -87,3 +87,115 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     let value = headers.get("Authorization")?.to_str().ok()?;
     value.strip_prefix("Bearer ")
 }
+
+#[cfg(all(test, feature = "db-tests"))]
+mod tests {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock},
+    };
+
+    use aws_lc_rs::{
+        encoding::{AsDer, Pkcs8V1Der},
+        rsa::{KeyPair, KeySize},
+        signature::KeyPair as _,
+    };
+    use axum::{extract::FromRequestParts, http::Request};
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use jsonwebtoken::{encode, Algorithm, DecodingKey, EncodingKey, Header};
+    use serde_json::json;
+    use sqlx::postgres::PgPoolOptions;
+    use uuid::Uuid;
+
+    use super::AuthUser;
+    use crate::{test_support, AppState};
+
+    /// A throwaway RSA-2048 pair made for this run (no private key in the repo):
+    /// (private PEM, public PKCS#1 DER). ES256 goes through every DB test
+    /// (test_support).
+    static RSA: LazyLock<(String, Vec<u8>)> = LazyLock::new(|| {
+        let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        let der: Pkcs8V1Der = pair.as_der().unwrap();
+        let label = "PRIVATE KEY";
+        let pem = format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            STANDARD.encode(der.as_ref())
+        );
+        (pem, pair.public_key().as_ref().to_vec())
+    });
+
+    fn state() -> AppState {
+        // Never connects: the extractor doesn't query.
+        let db = PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/unused")
+            .unwrap();
+        let mut state = test_support::test_state(db);
+        let mut keys = HashMap::clone(&state.jwt_keys);
+        keys.insert("rsa".into(), DecodingKey::from_rsa_der(&RSA.1));
+        state.jwt_keys = Arc::new(keys);
+        state
+    }
+
+    async fn accepts(state: &AppState, token: &str) -> bool {
+        let (mut parts, ()) = Request::builder()
+            .header("authorization", format!("Bearer {token}"))
+            .body(())
+            .unwrap()
+            .into_parts();
+        AuthUser::from_request_parts(&mut parts, state)
+            .await
+            .is_ok()
+    }
+
+    fn rs(alg: Algorithm, iss: &str, aud: &str, exp_in: i64) -> String {
+        let mut header = Header::new(alg);
+        header.kid = Some("rsa".into());
+        let claims = json!({
+            "sub": Uuid::new_v4().to_string(),
+            "iss": iss,
+            "aud": aud,
+            "exp": chrono::Utc::now().timestamp() + exp_in,
+        });
+        let key = EncodingKey::from_rsa_pem(RSA.0.as_bytes()).unwrap();
+        encode(&header, &claims, &key).unwrap()
+    }
+
+    #[tokio::test]
+    async fn rs256_checks_signature_issuer_audience_and_expiry() {
+        let state = state();
+        let iss = format!("{}/auth/v1", state.supabase_url);
+        let ok = rs(Algorithm::RS256, &iss, "authenticated", 3600);
+        assert!(accepts(&state, &ok).await);
+        let (body, signature) = ok.rsplit_once('.').unwrap();
+        let other = if signature.starts_with('A') { "B" } else { "A" };
+        let forged = format!("{body}.{other}{}", &signature[1..]);
+        assert!(!accepts(&state, &forged).await);
+        for bad in [
+            rs(
+                Algorithm::RS256,
+                "https://other.example",
+                "authenticated",
+                3600,
+            ),
+            rs(Algorithm::RS256, &iss, "anon", 3600),
+            rs(Algorithm::RS256, &iss, "authenticated", -3600),
+            // Same key family, not an accepted algorithm.
+            rs(Algorithm::RS384, &iss, "authenticated", 3600),
+        ] {
+            assert!(!accepts(&state, &bad).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn es256_is_accepted_and_bound_to_its_key() {
+        let state = state();
+        let token = test_support::token_with_email(Uuid::new_v4(), None);
+        assert!(accepts(&state, &token).await);
+        // The same claims and signature under the RSA key's header are refused.
+        let rs256 = rs(Algorithm::RS256, "x", "authenticated", 3600);
+        let (rs_header, _) = rs256.split_once('.').unwrap();
+        let (_, rest) = token.split_once('.').unwrap();
+        let relabelled = format!("{rs_header}.{rest}");
+        assert!(!accepts(&state, &relabelled).await);
+    }
+}

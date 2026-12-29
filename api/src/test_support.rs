@@ -55,7 +55,9 @@ impl Drop for TestDb {
             rt.block_on(async {
                 if let Ok(pool) = PgPool::connect_with(admin).await {
                     let _ = pool
-                        .execute(format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)").as_str())
+                        .execute(sqlx::AssertSqlSafe(format!(
+                            "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+                        )))
                         .await;
                 }
             });
@@ -74,7 +76,7 @@ pub async fn test_db() -> TestDb {
         .await
         .expect("connect to test server");
     server
-        .execute(format!("CREATE DATABASE {name}").as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .await
         .expect("create test database");
     server.close().await;

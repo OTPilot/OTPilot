@@ -64,11 +64,11 @@ pub fn offer_open_sql(t: &str) -> String {
 
 /// When the caller's offer closes, while it's open.
 pub async fn offer_until(db: &PgPool, user: Uuid) -> Result<Option<DateTime<Utc>>> {
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT users.trial_offer_sent_at + make_interval(days => {OFFER_OPEN_DAYS})
          FROM users WHERE id = $1 AND {}",
         offer_open_sql("users")
-    ))
+    )))
     .bind(user)
     .fetch_optional(db)
     .await?)
@@ -137,15 +137,15 @@ struct Due {
 }
 
 /// Un-claims emails the queue dropped, so the next run sends them.
-async fn release(db: &PgPool, column: &str, ids: &[Uuid]) -> Result<()> {
+async fn release(db: &PgPool, column: &'static str, ids: &[Uuid]) -> Result<()> {
     if !ids.is_empty() {
         tracing::warn!(
             "[trial] {} {column} email(s) dropped, retrying next run",
             ids.len()
         );
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE users SET {column} = NULL WHERE id = ANY($1)"
-        ))
+        )))
         .bind(ids)
         .execute(db)
         .await?;
