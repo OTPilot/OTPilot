@@ -18,7 +18,7 @@ const ON_SERVER = [
   'AI agents: name, machine and client, and the text of their requests',
   "What each agent did (the sites it signed in to, the programs it ran), and each grant's scope, expiry and allowed commands",
   'If you turn on recovery with your master password: your vault key, encrypted with that password',
-  'While you set up another computer (10 minutes at most): your vault key, encrypted with a key from the one-time code',
+  'When you set up another computer: your vault key, encrypted with a key from the one-time code. Not handed out after 10 minutes, then deleted by a daily cleanup',
   'IP addresses, used for rate limiting',
   'The website domains we fetch icons for',
 ]
@@ -48,7 +48,7 @@ const ROWS: { what: string; kind: Kind; sees: string; never: string }[] = [
   {
     what: 'Master password and recovery key',
     kind: 'never-sent',
-    sees: 'Neither of them. Only an encrypted copy of your vault key: with your master password if you turn on recovery, or for 10 minutes with a one-time code when you set up another computer',
+    sees: 'Neither of them. Only an encrypted copy of your vault key: with your master password if you turn on recovery, or with a one-time code when you set up another computer (handed out for 10 minutes, deleted afterwards)',
     never: 'Your master password, or a vault key it can read without it',
   },
   {

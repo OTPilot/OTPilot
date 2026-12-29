@@ -14,6 +14,7 @@
 const KeyTransfer = (() => {
   const STATE = 'keyTransfer';
   const TTL_MS = 10 * 60_000; // the server's; it enforces it
+  const DROP_MS = 3000; // a sign out waits this long for the DELETE, at most
   const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'; // Crockford base32: no I L O U
   const DOMAIN = 'otpilot:key-transfer:v1';
   const session = chrome.storage.session;
@@ -69,10 +70,12 @@ const KeyTransfer = (() => {
 
   // ── The computer that works ──────────────────────────────────────────────
 
-  // Why a code can't be made now, or null.
-  async function blocked(key) {
+  // Why a code can't be made now, or null. `standing`: in the PUT's guard,
+  // which holds the vault lock, the one that never takes it (settledStanding
+  // may, to record an owner).
+  async function blocked(key, standing = () => CloudSync.settledStanding(key)) {
     if (!key) return 'The vault is locked.';
-    if ((await CloudSync.settledStanding(key)) !== 'mine') return "Sync isn't on for this account on this browser.";
+    if ((await standing()) !== 'mine') return "Sync isn't on for this account on this browser.";
     const { pendingStartFresh, restoreUnfinished } = await chrome.storage.local.get(['pendingStartFresh', 'restoreUnfinished']);
     if (pendingStartFresh) return "Start fresh isn't finished. Finish it first.";
     if (restoreUnfinished) return "This browser hasn't finished restoring. Press Sync now first.";
@@ -105,19 +108,20 @@ const KeyTransfer = (() => {
       }
       const code = newCode();
       const wrapped = await VaultCrypto.wrapVaultKey(key, await secretFor(code, account.user, id));
+      const expiresAt = Date.now() + TTL_MS;
       await locked(async () => {
         await ours();
-        await session.set({ [STATE]: { id, account, sent: true } });
+        // Dated here: a popup closed mid-upload leaves nothing that stays.
+        await session.set({ [STATE]: { id, account, sent: true, expiresAt } });
       });
       sent = true;
-      const expiresAt = Date.now() + TTL_MS;
       const res = await call(`/key-transfers/${id}`, {
         method: 'PUT',
         asUser: account,
         body: JSON.stringify({ wrapped, device_name: CloudSync.deviceName() }),
         guard: async () => {
           await ours();
-          if ((await VaultKeys.getKey()) !== key || (await blocked(key))) fail('Cancelled.');
+          if ((await VaultKeys.getKey()) !== key || (await blocked(key, CloudSync.standing))) fail('Cancelled.');
         },
       });
       if (!res.ok) fail(res.status === 404 ? NOT_YET : refusal(res.status));
@@ -140,8 +144,18 @@ const KeyTransfer = (() => {
     if ((await read())?.id === id) await session.remove(STATE);
   });
 
+  // Drops a code (or an upload) past its time. Also the background's alarm, for
+  // a popup that's closed.
+  const expire = () => locked(async () => {
+    const state = await read();
+    if (!state?.expiresAt || Date.now() < state.expiresAt) return false;
+    await session.remove(STATE);
+    return true;
+  });
+
   // The code to show, or null: this account's, with the vault unlocked.
   async function current() {
+    await expire();
     const state = await read();
     if (!state?.code || !same(state.account, await CloudSync.currentAccount()) || !(await VaultKeys.getKey())) return null;
     return state;
@@ -157,12 +171,24 @@ const KeyTransfer = (() => {
 
   const cancel = () => locked(() => session.remove(STATE));
 
-  // Before signing out: deleted while there's still a session to do it with.
-  async function drop() {
+  // The other computer is set up: the code goes from here, and the server's
+  // mark saying so stays until it expires (nothing to delete).
+  const finished = id => locked(async () => {
     const state = await read();
-    if (!state) return;
-    if (state.sent) await remove(state.id, state.account);
+    if (state?.id !== id) return;
+    await session.set({ [STATE]: { ...state, sent: false } });
+    await session.remove(STATE);
+  });
+
+  // Signing out: the code leaves this browser now, with no network. What it
+  // returns deletes the upload, as the account that made it and while there's
+  // still a session to do it with — never holding the sign out for long.
+  async function take() {
+    const state = await read();
     await cancel();
+    return async () => {
+      if (state?.sent) await Promise.race([remove(state.id, state.account), new Promise(r => setTimeout(r, DROP_MS))]);
+    };
   }
 
   // The background's: a state removed or replaced takes its upload with it.
@@ -197,5 +223,5 @@ const KeyTransfer = (() => {
   // Set up: the server forgets the wrapped key. Best effort: it expires anyway.
   const done = (id, account) => CloudSync.api(`/key-transfers/${id}?reason=done`, { method: 'DELETE', asUser: account }).catch(() => {});
 
-  return { STATE, normalize, format, secretFor, create, current, status, cancel, drop, removed, forget, download, done };
+  return { STATE, normalize, format, secretFor, create, current, expire, status, cancel, finished, take, removed, forget, download, done };
 })();

@@ -460,6 +460,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const c = changes.cloudSession;
   if (area === 'local' && c && (c.oldValue?.user?.id !== c.newValue?.user?.id || c.oldValue?.signInId !== c.newValue?.signInId)) {
     forgetRecoveryCopy();
+    forgetTransferView();
   }
 });
 

@@ -28,7 +28,7 @@ export default function Security() {
                   <li>Device metadata & last sync</li>
                   <li>Encrypted vault items it cannot read</li>
                   <li>Only if you turn it on: your vault key, encrypted with your master password</li>
-                  <li>For 10 minutes, when you set up another computer: your vault key, encrypted with a key from the one-time code</li>
+                  <li>When you set up another computer: your vault key, encrypted with a key from the one-time code (handed out for 10 minutes, then deleted)</li>
                   <li>Team collections: membership & roles</li>
                   <li>A shared 2FA code's account name and email</li>
                   <li>The team activity log (who viewed or copied a team code, invites, removals)</li>
@@ -57,7 +57,7 @@ export default function Security() {
 
           <section>
             <h2 className="text-white font-semibold text-lg mb-3">Setting up another computer</h2>
-            <p>A computer where OTPilot already works can show a one-time code of 16 characters. It uploads your vault key encrypted with a key derived from that code, your account and that one transfer; you type the code on the other computer. The code is never sent to us, and we delete the encrypted key once the other computer is set up, or after 10 minutes. We email you when a computer downloads it.</p>
+            <p>A computer where OTPilot already works can show a one-time code of 16 characters. It uploads your vault key encrypted with a key derived from that code, your account and that one transfer; you type the code on the other computer. The code is never sent to us, and we delete the encrypted key once the other computer is set up. Otherwise we stop handing it out after 10 minutes and delete it afterwards, in a daily cleanup at the latest. We email you when a computer downloads it.</p>
             <p className="mt-3"><strong className="text-zinc-300">The risk.</strong> Someone who has got into your account and also gets the code from you can open your vault. Type it only into a computer in front of you: anyone who asks you for it by phone, chat or email is trying to steal your vault. Disconnecting a computer afterwards doesn't take the key back from it.</p>
           </section>
 

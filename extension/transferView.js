@@ -10,6 +10,7 @@
 let _transferEnded = '';   // why the last code is over
 let _transferMaking = false;
 let _transferState = null; // the server's answer, for the code on screen
+let _transferUntil = 0;    // when the code on screen ends
 let _transferTimer = null;
 let _transferTicks = 0;
 let _transferDraw = 0;
@@ -22,6 +23,7 @@ function forgetTransferView() {
   _transferTimer = null;
   _transferState = null;
   _transferEnded = '';
+  _transferUntil = 0;
   rc('transfer-code-value').textContent = '';
   rc('transfer-password').value = '';
   rc('transfer-err').textContent = '';
@@ -30,7 +32,11 @@ function forgetTransferView() {
 async function renderTransfer() {
   const draw = ++_transferDraw;
   const state = await KeyTransfer.current();
-  if (draw !== _transferDraw) return;
+  // Never written into a view that isn't on screen.
+  if (draw !== _transferDraw || !transferOpen()) return;
+  // Its time ran out, whoever removed it first.
+  if (!state && _transferUntil && Date.now() >= _transferUntil) _transferEnded = 'That code no longer works.';
+  _transferUntil = state?.expiresAt ?? 0;
   const code = !_transferEnded && state;
   rcShow('transfer-form', !code && !_transferMaking && !_transferEnded);
   rcShow('transfer-wait', !code && _transferMaking);
@@ -45,7 +51,8 @@ async function renderTransfer() {
   const left = Math.max(0, Math.ceil((state.expiresAt - Date.now()) / 1000));
   rc('transfer-expires').textContent = `Expires in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   rc('transfer-state').textContent = _transferState?.state === 'downloaded'
-    ? `A computer is using it${_transferState.by ? `: ${_transferState.by}` : ''}` : '';
+    ? `A computer is using it${_transferState.by ? `: ${_transferState.by}` : ''}. If this isn't you, it can open your vault with the code: ` +
+      "change your important passwords now. Cancelling or disconnecting doesn't undo it." : '';
   rcShow('transfer-state', _transferState?.state === 'downloaded');
   if (!_transferTimer) {
     _transferTicks = 0;
@@ -63,6 +70,7 @@ async function endTransfer(why) {
 // The server is asked only while this is on screen.
 async function tickTransfer() {
   if (!transferOpen()) { clearInterval(_transferTimer); _transferTimer = null; return; }
+  if (await KeyTransfer.expire()) return endTransfer('That code no longer works.');
   const state = await KeyTransfer.current();
   if (!state) {
     // Cancelled or locked elsewhere.
@@ -70,12 +78,14 @@ async function tickTransfer() {
     _transferTimer = null;
     return renderTransfer();
   }
-  if (Date.now() >= state.expiresAt) return endTransfer('That code no longer works.');
   if (++_transferTicks % 3 === 0 && !document.hidden) {
     const answer = await KeyTransfer.status(state);
     // Another code meanwhile, or none: not this answer's.
     if ((await KeyTransfer.current())?.id !== state.id) return;
-    if (answer?.state === 'done') return endTransfer('Your other computer is set up.');
+    if (answer?.state === 'done') {
+      await KeyTransfer.finished(state.id);
+      return endTransfer('Your other computer is set up.');
+    }
     if (answer?.state === 'gone') return endTransfer('That code no longer works.');
     if (answer) _transferState = answer;
   }

@@ -2489,7 +2489,9 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === AUTOLOCK_ALARM) VaultLock.state().catch(() => {});
+  if (alarm.name !== AUTOLOCK_ALARM) return;
+  VaultLock.state().catch(() => {});
+  KeyTransfer.expire().catch(() => {}); // a code left behind by a closed popup
 });
 
 chrome.alarms.onAlarm.addListener(async alarm => {

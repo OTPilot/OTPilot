@@ -10,8 +10,11 @@ import { account, session, fakeServer, openPopup } from './fakeAccount.js';
 // "Set up another computer": the computer that works shows a one-time code
 // (keyTransfer.js, transferView.js), another profile types it.
 
-const signedIn = () => ({ cloudSession: session(), userPlan: 'personal' });
-const newServer = () => ({ blob: null, items: [], calls: [], tokens: { at: 'u1', bt: 'u2' } });
+const signedIn = () => ({ cloudSession: { ...session(), signInId: 'first' }, userPlan: 'personal' });
+// `at2`: the same account after signing out and in again.
+const newServer = () => ({ blob: null, items: [], calls: [], tokens: { at: 'u1', at2: 'u1', bt: 'u2' } });
+const signInAgain = page => page.evaluate(s => chrome.storage.local.set({ cloudSession: s }),
+  { ...session(), access_token: 'at2', refresh_token: 'rt2', signInId: 'second' });
 const other = () => ({ access_token: 'bt', refresh_token: 'rt2', expires_at: Date.now() + 3600e3, user: { id: 'u2', email: 'bo@acme.io' } });
 const sent = (server, start) => server.calls.filter(c => c.startsWith(start));
 const transferState = page => page.evaluate(async () => (await chrome.storage.session.get('keyTransfer')).keyTransfer ?? null);
@@ -123,6 +126,10 @@ test('a new computer is set up with the code; the code and the key go nowhere', 
     await expect.poll(() => server.transfer.state).toBe('done');
     await expect(a.locator('#transfer-ended')).toHaveText('Your other computer is set up.', { timeout: 15_000 });
     expect(await transferState(a)).toBeNull();
+    // Its mark stays on the server: seeing it deletes nothing.
+    await a.waitForTimeout(500);
+    expect(server.transfer?.state).toBe('done');
+    expect(server.transferCalls.filter(c => c.startsWith('DELETE'))).toHaveLength(1); // the new computer's
 
     for (const secret of [bare, code, bare.toLowerCase(), TEST_VAULT_KEY]) {
       expect(seen.filter(r => r.includes(secret))).toEqual([]);
@@ -167,6 +174,8 @@ test('a wrong code downloads once; a new one is fetched with a click', async ({ 
     expect(server.downloads).toBe(1);
     await untouched(b);
     await expect(a.locator('#transfer-state')).toContainText('A computer is using it: ', { timeout: 15_000 });
+    await expect(a.locator('#transfer-state')).toContainText("If this isn't you, it can open your vault");
+    await expect(a.locator('#transfer-state')).toContainText('change your important passwords now');
 
     await a.locator('#btn-transfer-new').click();
     const next = await makeCode(a);
@@ -338,6 +347,7 @@ test('a download that fails after the key is in is finished with Try again, then
     server.before = (method, at) => (at === '/vault/items' && ++listings > 1 ? 500 : undefined);
     await type(b, code);
     await expect(b.locator('#btn-restore-key')).toHaveText('Try again', { timeout: UNLOCK_MS });
+    await expect(b.locator('#sync-restore-err')).toHaveText('The code worked. Check your connection and try again.');
     await expect(b.locator('#restore-code')).toBeHidden();
     expect(server.transfer.state).toBe('downloaded');
     server.before = null;
@@ -420,4 +430,143 @@ test("the new computer says when the server doesn't have this yet", async ({ con
     await expect(b.locator('#restore-code-err')).toHaveText('Connect to the internet and try again.');
     await untouched(b);
   });
+});
+
+// Signing out never waits for the network to take the code away.
+for (const [how, mode] of [['Stop syncing', 'active'], ['signing out on Free', 'free']]) {
+  test(`${how} with the DELETE stuck: the code is gone and sync off before it answers, popup closed or not`, async ({ context, extensionId }) => {
+    const { page, server } = await working(context, extensionId);
+    await showCode(page);
+    await page.locator('#btn-transfer-back').click();
+    server.holdTransfer = method => (method === 'DELETE' ? new Promise(() => {}) : undefined);
+    if (mode === 'free') {
+      server.plan = 'free';
+      await page.reload();
+      await waitForVault(page);
+      await page.locator('#nav-sync').click();
+      await page.locator('#btn-free-signout').click();
+    } else {
+      await page.locator('#btn-cloud-signout').click();
+      await page.locator('#btn-confirm-stop-sync').click();
+    }
+    await expect.poll(() => sent(server, 'DELETE /key-transfers').length).toBeGreaterThan(0);
+    // The DELETE still has no answer: the popup is closed.
+    const other = await context.newPage();
+    await other.goto(`chrome-extension://${extensionId}/popup.html`);
+    await page.close();
+    expect(await transferState(other)).toBeNull();
+    if (mode === 'active') {
+      expect(await other.evaluate(async () => !!(await chrome.storage.local.get('syncEnabled')).syncEnabled)).toBe(false);
+    }
+  });
+}
+
+test('a stuck DELETE holds the sign out only briefly', async ({ context, extensionId }) => {
+  const { page, server } = await working(context, extensionId);
+  await showCode(page);
+  await page.locator('#btn-transfer-back').click();
+  server.holdTransfer = method => (method === 'DELETE' ? new Promise(() => {}) : undefined);
+  await page.locator('#btn-cloud-signout').click();
+  await page.locator('#btn-confirm-stop-sync').click();
+  await expect(page.locator('#sv-signin')).toBeVisible({ timeout: 10_000 });
+  expect(server.transferCalls.filter(c => c.startsWith('DELETE'))).not.toContain('DELETE at2');
+});
+
+test('with the popup closed, the alarm drops a code past its time', async ({ context, extensionId }) => {
+  const { page, server } = await working(context, extensionId);
+  await showCode(page);
+  await page.evaluate(async () => {
+    const { keyTransfer } = await chrome.storage.session.get('keyTransfer');
+    await chrome.storage.session.set({ keyTransfer: { ...keyTransfer, expiresAt: Date.now() - 1 } });
+  });
+  // Closed before its own tick can see it.
+  const worker = context.serviceWorkers()[0];
+  await page.close();
+  await worker.evaluate(() => chrome.alarms.create(AUTOLOCK_ALARM, { when: Date.now() }));
+  await expect.poll(() => worker.evaluate(async () => (await chrome.storage.session.get('keyTransfer')).keyTransfer ?? null), { timeout: 15_000 }).toBeNull();
+  await expect.poll(() => server.transfer).toBeNull();
+});
+
+test('what was half typed leaves the page with the view and with the sign-in', async ({ context, extensionId }) => {
+  await pair(context, extensionId, async ({ a, b }) => {
+    const values = (page, ids) => page.evaluate(list => list.map(id => document.getElementById(id).value), ids);
+    const restore = ['restore-code-input', 'restore-code-password'];
+    const fill = async () => {
+      await b.locator('#restore-code-input').fill('ABCD-12');
+      await b.locator('#restore-code-password').fill('half');
+      await a.locator('#btn-transfer-new').click();
+      await a.locator('#transfer-password').fill('half');
+    };
+    await fill();
+    await a.locator('#nav-config').click();
+    await b.locator('#nav-config').click();
+    expect(await values(b, restore)).toEqual(['', '']);
+    expect(await values(a, ['transfer-password'])).toEqual(['']);
+
+    for (const page of [a, b]) await page.locator('#nav-sync').click();
+    await expect(b.locator('#restore-code')).toBeVisible();
+    await a.locator('#btn-setup-other').click();
+    await b.locator('#restore-code-input').fill('ABCD-12');
+    await b.locator('#restore-code-password').fill('half');
+    await a.locator('#transfer-password').fill('half');
+    for (const page of [a, b]) await signInAgain(page);
+    await expect.poll(() => values(b, restore)).toEqual(['', '']);
+    await expect.poll(() => values(a, ['transfer-password'])).toEqual(['']);
+  });
+});
+
+test('a code is never written into a view that is not on screen', async ({ context, extensionId }) => {
+  const { page } = await working(context, extensionId);
+  const code = await showCode(page);
+  await page.locator('#nav-config').click();
+  await expect(page.locator('#transfer-code-value')).toHaveText('');
+  // A redraw still on its way (the Sync view asked for before leaving).
+  await page.evaluate(async () => { await showTransfer(); await renderTransfer(); });
+  await expect(page.locator('#transfer-code-value')).toHaveText('');
+  expect(await page.content()).not.toContain(code);
+});
+
+test('signed out and in again, same account, with the upload in flight: nothing is shown or asked as the new sign-in', async ({ context, extensionId }) => {
+  const { page, server } = await working(context, extensionId);
+  let release, held = false;
+  server.holdTransfer = method => (method === 'PUT' ? new Promise(r => { held = true; release = r; }) : undefined);
+  await ask(page);
+  await expect.poll(() => held, { timeout: UNLOCK_MS }).toBe(true);
+  await signInAgain(page);
+  await expect.poll(() => transferState(page)).toBeNull();
+  release();
+  await expect.poll(() => page.evaluate(() => _transferMaking)).toBe(false);
+  expect(await transferState(page)).toBeNull();
+  await expect(page.locator('#transfer-code-value')).toHaveText('');
+  // Its sign-in is over: left to expire, never touched with the new one's token.
+  expect(server.transferCalls.filter(c => c.endsWith(' at2'))).toEqual([]);
+});
+
+test('signed out and in again, same account, with the download in flight: nothing is adopted', async ({ context, extensionId }) => {
+  await pair(context, extensionId, async ({ b, code, server }) => {
+    let release, held = false;
+    server.holdTransfer = (method, at) => (at.endsWith('/download') ? new Promise(r => { held = true; release = r; }) : undefined);
+    await type(b, code);
+    await expect.poll(() => held).toBe(true);
+    await signInAgain(b);
+    release();
+    await expect.poll(() => b.evaluate(() => document.getElementById('btn-restore-code').disabled)).toBe(false);
+    await untouched(b);
+    expect(server.transferCalls.filter(c => c.endsWith(' at2'))).toEqual([]);
+  });
+});
+
+// The guard holds the vault lock: asking settledStanding there (it takes it to
+// record an owner) would never come back.
+test('ownership lost while the code is being made: refused, not stuck', async ({ context, extensionId }) => {
+  const { page, server } = await working(context, extensionId);
+  server.before = async (method, at) => {
+    if (at !== '/vault/items') return undefined;
+    server.before = null;
+    await page.evaluate(() => chrome.storage.local.remove('vaultOwner'));
+  };
+  await ask(page);
+  await expect.poll(() => page.evaluate(() => _transferMaking), { timeout: UNLOCK_MS }).toBe(false);
+  expect(sent(server, 'PUT /key-transfers')).toEqual([]);
+  expect(await transferState(page)).toBeNull();
 });

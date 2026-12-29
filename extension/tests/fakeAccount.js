@@ -98,7 +98,7 @@ export async function fakeServer(context, server) {
       return json({ ok: true });
     }
     if (path.startsWith('/recovery-copy')) return recovery(server, request, url, json);
-    if (path.startsWith('/key-transfers')) return keyTransfers(server, request, url, user, json, route);
+    if (path.startsWith('/key-transfers')) return keyTransfers(server, request, url, token, json, route);
     if (path === '/accounts') {
       if (request.method() === 'GET') {
         // A command is its account's and its device's (the first that asks, unless set).
@@ -214,10 +214,12 @@ function recovery(server, request, url, json) {
 // downloads, state, finishedBy } | null. `server.noTransfers`: an older API.
 // `server.holdTransfer(method)`: a promise the request waits on before it is
 // applied.
-async function keyTransfers(server, request, url, user, json, route) {
+// Requests are told apart by sign-in (their token), not only by account:
+// `server.transferCalls` = "METHOD token".
+async function keyTransfers(server, request, url, by, json, route) {
   if (server.noTransfers) return route.fulfill({ status: 404, body: '' });
   const method = request.method();
-  const by = user;
+  (server.transferCalls ||= []).push(`${method} ${by}`);
   await server.holdTransfer?.(method, url.pathname);
   let t = server.transfer;
   if (t && Date.now() >= t.expiresAt) t = server.transfer = null;

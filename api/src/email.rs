@@ -957,6 +957,7 @@ fn recovery(event: RecoveryEvent, device: Option<&str>) -> Mail {
             vec![
                 "Someone signed in to your account started setting up a computer with a one-time code.",
                 "It can't be opened without the code. If this wasn't you: secure your email account and disconnect devices you don't know.",
+                "If you gave the code to anyone, they can open your vault: change your important passwords now. Cancelling the code or disconnecting devices doesn't undo that.",
             ],
         ),
     };
@@ -1366,6 +1367,15 @@ mod tests {
                 assert!(body.contains("secure your email account"), "{body}");
             }
             assert!(mail.html().contains("Chrome on &lt;Mac&gt;"));
+        }
+        let transfer = recovery(Transfer, None).text();
+        for said in [
+            "If you gave the code to anyone",
+            "they can open your vault",
+            "change your important passwords now",
+            "doesn't undo that",
+        ] {
+            assert!(transfer.contains(said), "{said}: {transfer}");
         }
         let downloaded = recovery(Downloaded, None).text();
         for said in [

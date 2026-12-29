@@ -3880,7 +3880,7 @@ function keepFocus(view, had) {
 }
 
 function showView(view, opts = {}) {
-  if (view !== 'sync') forgetRecoveryCopy();
+  if (view !== 'sync') { forgetRecoveryCopy(); forgetTransferView(); }
   const had = document.activeElement;
   queueMicrotask(() => keepFocus(view, had));
   _loginSettingsReturn = view === 'settings' && (opts.fromLogin === true || _loginSettingsReturn);
@@ -5754,7 +5754,8 @@ async function signOutOfOtherAccount() {
   try {
     _takeOver = null;
     await CloudSync.dropStartFreshIntent();
-    await KeyTransfer.drop();
+    const dropUpload = await KeyTransfer.take();
+    await dropUpload();
     try { await CloudSync.leaveDevice(); } catch (e) { console.error('leaveDevice:', e); }
     await SupabaseAuth.signOut();
     await chrome.storage.local.remove(['userPlan', 'userTrial']);
@@ -6688,7 +6689,8 @@ async function finishRestore() {
   try {
     await CloudSync.onlyFor(account, downloadRestored);
   } catch {
-    errEl.textContent = 'Could not finish syncing. Your recovery key was accepted: check your connection and try again.';
+    errEl.textContent = transfer ? 'The code worked. Check your connection and try again.'
+      : 'Could not finish syncing. Your recovery key was accepted: check your connection and try again.';
     restoreButton('Try again');
     showRestoreMode();
     syncDone();
@@ -6770,7 +6772,8 @@ document.getElementById('btn-free-signout').addEventListener('click', async () =
     // Cancelled before any network: closing the popup meanwhile can't leave it on.
     if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
     const owns = await ownsSync();
-    await KeyTransfer.drop();
+    const dropUpload = await KeyTransfer.take();
+    await dropUpload();
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
     await chrome.storage.local.remove([...SIGNED_OUT_KEYS, ...(owns ? [...OWN_SIGNED_OUT_KEYS, RESTORE_UNFINISHED] : [])]);
@@ -6806,8 +6809,9 @@ document.getElementById('btn-confirm-stop-sync').addEventListener('click', async
     // Off (and any "Start fresh" cancelled) before any network. Not for a
     // vault nobody has shown is this account's: what says whose it is stays.
     const owns = await ownsSync();
-    await KeyTransfer.drop();
+    const dropUpload = await KeyTransfer.take();
     if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey({ keepTrace: !owns });
+    await dropUpload(); // only now: the network never holds up turning sync off
     if (!(await settleCopyOnStop())) return;
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
