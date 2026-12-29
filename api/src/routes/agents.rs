@@ -2359,10 +2359,25 @@ mod tests {
     // A real P-256 public key (raw point), from a fixed secret scalar.
     fn pubkey() -> String {
         use base64::Engine;
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        use p256::elliptic_curve::sec1::ToSec1Point;
         let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         base64::engine::general_purpose::STANDARD.encode(point.as_bytes())
+    }
+
+    #[test]
+    fn a_public_key_must_be_a_point_on_the_curve() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let good = STANDARD.decode(pubkey()).unwrap();
+        assert!(super::valid_public_key(&pubkey()));
+        let mut off_curve = good.clone();
+        off_curve[64] ^= 1;
+        let mut compressed = good[..33].to_vec();
+        compressed[0] = 2;
+        let zero = [vec![4], vec![0; 64]].concat();
+        for bad in [off_curve, compressed, zero, good[..64].to_vec()] {
+            assert!(!super::valid_public_key(&STANDARD.encode(bad)));
+        }
     }
 
     fn record() -> Value {
