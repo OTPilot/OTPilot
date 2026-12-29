@@ -1028,7 +1028,9 @@ mod db_tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+            // Sent before the account exists, by the database's clock too: a
+            // Postgres in a VM can be a few ms ahead of this process.
+            "INSERT INTO pending_invites (email, team_id, invited_by, token, created_at) VALUES ('eva@acme.example', $1, $2, 't1', NOW() - INTERVAL '1 minute')",
         )
         .bind(team)
         .bind(owner)
@@ -1147,7 +1149,9 @@ mod db_tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+            // Sent before the account exists, by the database's clock too: a
+            // Postgres in a VM can be a few ms ahead of this process.
+            "INSERT INTO pending_invites (email, team_id, invited_by, token, created_at) VALUES ('eva@acme.example', $1, $2, 't1', NOW() - INTERVAL '1 minute')",
         )
         .bind(team)
         .bind(owner)
