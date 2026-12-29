@@ -3,7 +3,10 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
-import { z } from 'zod'
+// Tool inputs stay on zod's v3 API (shipped inside zod 4): the v4 one changes
+// their JSON schemas (no additionalProperties: false) and what they accept (a
+// stricter uuid). The SDK takes either.
+import { z } from 'zod/v3'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
