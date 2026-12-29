@@ -29,6 +29,7 @@
 
 - **Sign-in forms with random field ids** (BBVA): now and then an id spelled something like "cvc" or "pwd", and the extra fields weren't offered or the username wasn't recognized.
 - **Agents**: an agent that only tried long ago is no longer shown as never set up when other agents have filled the latest activity.
+- **Adding OTPilot to Claude Code**: the command shown (extension, `connect`, README, skill) now uses `--scope user`, so it works in every project instead of only the folder it was run in.
 - **Trial ending**: the Home reminder also says AI agents go back to 10 uses a month on Free, not only that sync pauses.
 
 ### Web
