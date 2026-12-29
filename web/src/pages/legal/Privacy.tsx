@@ -62,6 +62,11 @@ export default function Privacy() {
                     <td className="py-2.5 text-zinc-500">Not without your master password, which we never receive</td>
                   </tr>
                   <tr>
+                    <td className="py-2.5 pr-4">While you set up another computer with a one-time code (10 minutes at most): your vault key encrypted with a key derived from that code, and both browsers' names</td>
+                    <td className="py-2.5 pr-4">Setting up the other computer</td>
+                    <td className="py-2.5 text-zinc-500">Not without the code, which we never receive</td>
+                  </tr>
+                  <tr>
                     <td className="py-2.5 pr-4">Per item: id, revision, last change</td>
                     <td className="py-2.5 pr-4">Sync, plan limits</td>
                     <td className="py-2.5 text-teal-400">Yes (no content)</td>

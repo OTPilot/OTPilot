@@ -5402,6 +5402,7 @@ async function lockPopup() {
   clearInterval(_sharedRefreshTimer);
   cancelRecoveryKit();
   forgetRecoveryCopy();
+  forgetTransferView();
   document.getElementById('rc-password').value = '';
   document.getElementById('kit-recovery-password').value = '';
   document.querySelector('#mp-prompt .mp-cancel')?.click();
@@ -5478,8 +5479,9 @@ function maskSyncKey() {
 function syncShowView(id) {
   // Leaving the restore view abandons a restore still on its way (the finished
   // one moves on to sv-active after it has committed).
-  if (id !== 'sv-restore') forgetRecoveryCopy();
-  ['sv-signin', 'sv-newkey', 'sv-restore', 'sv-other', 'sv-active', 'sv-free', 'sv-stop-confirm'].forEach(v => {
+  if (id !== 'sv-restore') { forgetRecoveryCopy(); _restoreMode = 'code'; }
+  if (id !== 'sv-transfer') forgetTransferView();
+  ['sv-signin', 'sv-newkey', 'sv-restore', 'sv-other', 'sv-active', 'sv-free', 'sv-stop-confirm', 'sv-transfer'].forEach(v => {
     const el = document.getElementById(v);
     if (el) el.classList.toggle('hidden', v !== id);
   });
@@ -5493,7 +5495,8 @@ function syncSetStatus(state, text) {
   span.textContent = text;
 }
 
-async function renderSyncPanel() {
+// `stay`: on the active view, even with a code waiting.
+async function renderSyncPanel({ stay = false } = {}) {
   // Leaving sv-newkey abandons "Start fresh" and "Show recovery key".
   _startFresh = false;
   document.getElementById('newkey-startfresh').hidden = true;
@@ -5581,7 +5584,7 @@ async function renderSyncPanel() {
     document.getElementById('newkey-disconnected-hint').hidden = !(syncDisconnectedRemotely && targetView === 'sv-newkey');
     if (syncDisconnectedRemotely) chrome.storage.local.remove('syncDisconnectedRemotely').catch(() => {});
     syncShowView(targetView);
-    if (targetView === 'sv-restore') renderRestoreCopy();
+    if (targetView === 'sv-restore') { showRestoreMode(); renderRestoreCopy(); }
     else renderNewKeyRecovery();
     return;
   }
@@ -5598,6 +5601,8 @@ async function renderSyncPanel() {
   } else {
     await syncSetDone('idle', readyText);
   }
+  // A code still waiting: the popup closed since, and it's asked for again.
+  if (!stay && (await KeyTransfer.current())) await showTransfer();
 }
 
 // ── Another account's vault ──
@@ -5749,6 +5754,7 @@ async function signOutOfOtherAccount() {
   try {
     _takeOver = null;
     await CloudSync.dropStartFreshIntent();
+    await KeyTransfer.drop();
     try { await CloudSync.leaveDevice(); } catch (e) { console.error('leaveDevice:', e); }
     await SupabaseAuth.signOut();
     await chrome.storage.local.remove(['userPlan', 'userTrial']);
@@ -6568,7 +6574,9 @@ document.getElementById('btn-restore-key').addEventListener('click', async () =>
 // down. `fromCopy`: it came out of the recovery copy, so it never reaches the
 // page: no field holds it and no screen shows it. `op`: the restore under way
 // (newRestoreOp): a lock, leaving the view or another sign-in abandons it.
-async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op }) {
+// `transfer`: the key came with a one-time code (transferView.js), from that
+// transfer; the server is told once everything is here.
+async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op, transfer }) {
   op ??= await newRestoreOp();
   // Validate the key against the server's data before adopting it: adopting
   // re-wraps the local vault to this key, so a typo must never get that far.
@@ -6587,8 +6595,9 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
   }
   // The key has to open something of the account's.
   if (found.blob !== true && found.items === found.unreadable) {
-    errEl.textContent = fromCopy ? "This saved copy doesn't open your synced data. Use your recovery key."
-      : 'Invalid key or decryption failed.';
+    errEl.textContent = transfer ? "That computer's key doesn't open your synced data. Use your recovery key."
+      : fromCopy ? "This saved copy doesn't open your synced data. Use your recovery key."
+        : 'Invalid key or decryption failed.';
     return;
   }
   // Only part of it: said before anything changes.
@@ -6656,7 +6665,7 @@ async function adoptRestoredKey(keyB64, password, { errEl, fromCopy = false, op 
     // Without the key on screen; Home asks in a few days.
     if (fromCopy) await VaultLock.postponeRecoveryKeyCheck(KEY_REMIND_DAYS);
   }
-  _pendingRestore = { keyReplaced, fromCopy, account: op.account };
+  _pendingRestore = { keyReplaced, fromCopy, account: op.account, transfer };
   await finishRestore();
 }
 
@@ -6670,7 +6679,7 @@ function restoreButton(label, disabled = false) {
 }
 
 async function finishRestore() {
-  const { keyReplaced, fromCopy, account } = _pendingRestore;
+  const { keyReplaced, fromCopy, account, transfer } = _pendingRestore;
   const errEl = document.getElementById('sync-restore-err');
   errEl.textContent = '';
   restoreButton('Restoring…', true);
@@ -6681,11 +6690,13 @@ async function finishRestore() {
   } catch {
     errEl.textContent = 'Could not finish syncing. Your recovery key was accepted: check your connection and try again.';
     restoreButton('Try again');
+    showRestoreMode();
     syncDone();
     return;
   }
   syncDone();
   _pendingRestore = null;
+  if (transfer) KeyTransfer.done(transfer, account);
   restoreButton('Restore accounts');
   syncShowView('sv-active');
   // What the download itself left out, not what the check saw.
@@ -6759,6 +6770,7 @@ document.getElementById('btn-free-signout').addEventListener('click', async () =
     // Cancelled before any network: closing the popup meanwhile can't leave it on.
     if (await CloudSync.startFreshPending()) await CloudSync.deleteSyncKey();
     const owns = await ownsSync();
+    await KeyTransfer.drop();
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }
     await SupabaseAuth.signOut();
     await chrome.storage.local.remove([...SIGNED_OUT_KEYS, ...(owns ? [...OWN_SIGNED_OUT_KEYS, RESTORE_UNFINISHED] : [])]);
@@ -6794,6 +6806,7 @@ document.getElementById('btn-confirm-stop-sync').addEventListener('click', async
     // Off (and any "Start fresh" cancelled) before any network. Not for a
     // vault nobody has shown is this account's: what says whose it is stays.
     const owns = await ownsSync();
+    await KeyTransfer.drop();
     if (_stopSyncMode === 'active') await CloudSync.deleteSyncKey({ keepTrace: !owns });
     if (!(await settleCopyOnStop())) return;
     try { await CloudSync.leaveDevice() } catch (e) { console.error('leaveDevice:', e) }

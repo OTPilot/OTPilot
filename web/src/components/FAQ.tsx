@@ -9,7 +9,7 @@ const faqs = [
   },
   {
     q: 'Can OTPilot read my passwords or 2FA secrets?',
-    a: 'No. Every item in your vault is encrypted on your device, each with its own key, protected by your master password. Synced items reach our servers only as ciphertext; the key to read them never leaves your devices, unless you turn on recovery with your master password (off by default), which keeps a copy of it encrypted with that password. Your master password is never sent anywhere.',
+    a: 'No. Every item in your vault is encrypted on your device, each with its own key, protected by your master password. Synced items reach our servers only as ciphertext, and the key to read them leaves your devices only encrypted: for up to 10 minutes, with a one-time code we never see, when you set up another computer; or with your master password if you turn on that recovery (off by default). Your master password is never sent anywhere.',
   },
   {
     q: 'What does the free plan include?',

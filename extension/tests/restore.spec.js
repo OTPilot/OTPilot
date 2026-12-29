@@ -1,4 +1,4 @@
-import { test, expect, readAccounts, waitForVault, TEST_PASSWORD, confirmRecoveryKit } from './fixtures.js';
+import { test, expect, readAccounts, waitForVault, TEST_PASSWORD, confirmRecoveryKit, useRecoveryKey } from './fixtures.js';
 import { account, session, fakeServer, openPopup, watchEmptyHome, emptyHomeSeen, failDownload } from './fakeAccount.js';
 
 // A signed-in account with saved data, on a browser without its recovery key.
@@ -6,6 +6,7 @@ import { account, session, fakeServer, openPopup, watchEmptyHome, emptyHomeSeen,
 const personal = { cloudSession: session(), userPlan: 'personal' };
 
 async function restore(page, key) {
+  await useRecoveryKey(page);
   await page.locator('#sync-restore-input').fill(key);
   await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
   await page.locator('#btn-restore-key').click();

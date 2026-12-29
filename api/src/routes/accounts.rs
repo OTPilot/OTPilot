@@ -195,6 +195,7 @@ async fn put_accounts(
                     email,
                     name,
                     &plan,
+                    state.setup_code_email,
                 )
                 .await;
             }

@@ -7,13 +7,19 @@ importScripts(
   // which content scripts can't read, so they ask this worker (vaultState /
   // vaultUnlock below).
   'vaultCrypto.js', 'vaultKeys.js', 'vaultStore.js', 'vault.js', 'vaultMigration.js',
-  'vaultAccounts.js', 'cloudSync.js', 'vaultLock.js', 'vaultSync.js', 'vaultShares.js',
+  'vaultAccounts.js', 'cloudSync.js', 'vaultLock.js', 'vaultSync.js', 'vaultShares.js', 'keyTransfer.js',
   // 2.1 AI agents: their copies follow what pages save (keys.js wraps them),
   // shared items too (vaultCollections.js re-reads a collection's).
   'keys.js', 'vaultCollections.js', 'agents.js', 'loginActivity.js',
   // The master password recovery copy: saved or deleted later, popup closed.
   'recoveryCopy.js',
 );
+
+// A code to set up another computer, removed (locked, cancelled, signed out…):
+// its upload is deleted too.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes[KeyTransfer.STATE]) KeyTransfer.removed(changes[KeyTransfer.STATE]);
+});
 
 // Per-item sync (/vault/items) from the worker: after a page saved or changed
 // an item, and on the poll alarm — so those changes reach the server (and

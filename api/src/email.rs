@@ -986,14 +986,22 @@ pub async fn send_new_device_email(
     to: &str,
     device_name: &str,
     plan: &str,
+    setup_code: bool,
 ) {
-    send(enabled, api_key, from, to, new_device(device_name, plan)).await;
+    send(
+        enabled,
+        api_key,
+        from,
+        to,
+        new_device(device_name, plan, setup_code),
+    )
+    .await;
 }
 
 /// It goes out when the browser registers, before anyone enters the recovery
 /// key there: it never says the vault synced. No key is ever in it (the server
 /// doesn't have one).
-fn new_device(device_name: &str, plan: &str) -> Mail {
+fn new_device(device_name: &str, plan: &str, setup_code: bool) -> Mail {
     if plan == "free" {
         Mail {
             subject: "A new device connected to your OTPilot account".into(),
@@ -1013,10 +1021,21 @@ fn new_device(device_name: &str, plan: &str) -> Mail {
             eyebrow: "Security notice",
             title: "A new device connected to your account".into(),
             paras: vec![
-                "If your saved logins don't show up in that browser, there is one step left. On a computer where OTPilot already works, open OTPilot → Sync → Set up another computer. In the new browser, open Sync, type the code it shows, enter that browser's master password and choose Set up. Only type a code you're reading on your own computer.".into(),
-                "Don't see that button? Update OTPilot there, or open Sync → Show recovery key, then paste the key in the new browser and choose Restore accounts.".into(),
-                "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that.".into(),
-                "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it or for a setup code.".into(),
+                if setup_code {
+                    "If your saved logins don't show up in that browser, there is one step left. On a computer where OTPilot already works, open OTPilot → Sync → Set up another computer. In the new browser, open Sync, type the code it shows, enter that browser's master password and choose Set up. Only type a code you're reading on your own computer.".into()
+                } else {
+                    "If your saved logins don't show up in that browser, there is one step left. On a device where OTPilot already works, open OTPilot → Sync → Show recovery key. In the new browser, open Sync, paste the key, enter that browser's master password and choose Restore accounts.".into()
+                },
+                if setup_code {
+                    "Don't see that button? Update OTPilot there, or open Sync → Show recovery key, then choose Use your recovery key in the new browser, paste it and choose Restore accounts.".into()
+                } else {
+                    "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that.".into()
+                },
+                if setup_code {
+                    "Don't have the other computer with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that. OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it or for a setup code.".into()
+                } else {
+                    "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it by email.".into()
+                },
             ],
             details: vec![("Device", device_name.to_string())],
             cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
@@ -1050,31 +1069,46 @@ mod tests {
     #[test]
     fn new_device_with_sync_explains_the_recovery_key_step() {
         for plan in ["personal", "team_lite", "team_pro"] {
-            let mail = new_device("Chrome on <Mac>", plan);
+            let mail = new_device("Chrome on <Mac>", plan, false);
             for body in [mail.text(), mail.html()] {
                 assert!(!body.contains("synced your"), "{body}");
+                // Off: nothing about a button the published extension lacks.
+                assert!(!body.contains("Set up another computer"), "{body}");
+                assert!(!body.contains("setup code"), "{body}");
                 for said in [
-                    "Sync → Set up another computer",
                     "Sync → Show recovery key",
                     "Restore accounts",
                     "master password",
                     "Emergency Kit",
                     "have your recovery key",
-                    "never ask you for it or for a setup code",
+                    "never ask you for it by email",
                     "wasn",
                 ] {
                     assert!(body.contains(said), "{said}: {body}");
                 }
             }
             assert!(mail.html().contains("Chrome on &lt;Mac&gt;"));
-            let text = mail.text();
-            assert!(text.find("Set up another computer") < text.find("Show recovery key"));
+        }
+    }
+
+    #[test]
+    fn new_device_with_the_setup_code_gives_those_steps_first() {
+        let text = new_device("Chrome on Mac", "personal", true).text();
+        let code = text.find("Sync → Set up another computer").unwrap();
+        assert!(code < text.find("Show recovery key").unwrap(), "{text}");
+        for said in [
+            "reading on your own computer",
+            "Use your recovery key",
+            "Emergency Kit",
+            "or for a setup code",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
         }
     }
 
     #[test]
     fn new_device_on_free_promises_no_sync_steps() {
-        let mail = new_device("Chrome on Mac", "free");
+        let mail = new_device("Chrome on Mac", "free", true);
         for body in [mail.text(), mail.html()] {
             assert!(body.contains("With the Personal plan"), "{body}");
             assert!(body.contains("review your devices"), "{body}");

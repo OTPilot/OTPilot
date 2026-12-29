@@ -6,6 +6,7 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Set up another computer with a code**: on a computer where OTPilot works, Sync → Set up another computer asks for your master password and shows a one-time code (10 minutes). Type it on the new computer, with that browser's master password, and your vault is there: no recovery key to copy. The code is never sent to us; you get an email when a computer downloads the encrypted key. On a new browser, Sync now offers the code first, with your recovery key and master password recovery one link away.
 - Fixed: **sync is tied to one account**. Signing in to another account on the same browser (or an expired session followed by another sign-in) no longer lets this vault, its sync progress, shares or team key reach that account: sync stays off for it, nothing is deleted, and the Sync view says whose vault it is and lets you switch back or, with your master password, use it with the new account.
 
 - **Recover with your master password** (optional, off by default): your account can keep a copy of your vault key encrypted with your master password, to recover your synced vault without the recovery key. Turn it on from the recovery-key screen or Settings → Master password; it asks for a strong password. Recover from Sync on a new browser with **Use your master password**. Turn off deletes our copy (not one already downloaded). The master password is never sent.

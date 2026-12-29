@@ -169,3 +169,11 @@ export async function confirmRecoveryKit(page) {
   await page.locator('#lock-kit-input').fill(key);
   await page.locator('#lock-kit-done').click();
 }
+
+// #sv-restore opens on the one-time code; the recovery key is one link away
+// (not when the vault was already switched to it, or there's nothing to pick).
+export async function useRecoveryKey(page) {
+  await pwExpect(page.locator('#sv-restore')).toBeVisible();
+  const link = page.locator('#btn-restore-use-key');
+  if (await link.isVisible()) await link.click();
+}

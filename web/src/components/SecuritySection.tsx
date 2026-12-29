@@ -2,7 +2,7 @@ const GITHUB_URL = 'https://github.com/OTPilot/OTPilot'
 
 const ON_DEVICE = [
   'Your master password. It is never sent.',
-  'Your vault key (also your recovery key), made on your device, unless you turn on recovery with your master password',
+  'Your vault key (also your recovery key), made on your device. It leaves only encrypted: with a one-time code to set up another computer, or with your master password if you turn on recovery',
   'Your passwords, notes, 2FA secrets, keys and files, decrypted',
   'With a team plan, your sharing private key (ECDH P-256), kept under your vault key',
 ]
@@ -18,6 +18,7 @@ const ON_SERVER = [
   'AI agents: name, machine and client, and the text of their requests',
   "What each agent did (the sites it signed in to, the programs it ran), and each grant's scope, expiry and allowed commands",
   'If you turn on recovery with your master password: your vault key, encrypted with that password',
+  'While you set up another computer (10 minutes at most): your vault key, encrypted with a key from the one-time code',
   'IP addresses, used for rate limiting',
   'The website domains we fetch icons for',
 ]
@@ -47,7 +48,7 @@ const ROWS: { what: string; kind: Kind; sees: string; never: string }[] = [
   {
     what: 'Master password and recovery key',
     kind: 'never-sent',
-    sees: 'Neither of them. Only if you turn on recovery with your master password: a copy of your vault key, encrypted with that password',
+    sees: 'Neither of them. Only an encrypted copy of your vault key: with your master password if you turn on recovery, or for 10 minutes with a one-time code when you set up another computer',
     never: 'Your master password, or a vault key it can read without it',
   },
   {

@@ -234,6 +234,7 @@ async fn sync_user_task(
                     email,
                     name,
                     &plan,
+                    state.setup_code_email,
                 )
                 .await;
             }

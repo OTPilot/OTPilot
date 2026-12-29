@@ -52,6 +52,10 @@ pub struct AppState {
     /// (`PERSONAL_TRIAL`, off by default). Trials already running end and
     /// get their emails either way.
     pub trial_enabled: bool,
+    /// The new-device email explains "Set up another computer"
+    /// (`NEW_DEVICE_EMAIL_SETUP_CODE`, off by default). Only once the
+    /// published extension has it.
+    pub setup_code_email: bool,
     pub supabase_url: String,
     pub supabase_service_key: String,
     /// S3/R2 store for domain favicons. None when not configured (feature disabled).
@@ -157,6 +161,9 @@ async fn main() -> anyhow::Result<()> {
     let trial_enabled = std::env::var("PERSONAL_TRIAL")
         .map(|v| v == "true" || v == "1")
         .unwrap_or(false);
+    let setup_code_email = std::env::var("NEW_DEVICE_EMAIL_SETUP_CODE")
+        .map(|v| v == "true" || v == "1")
+        .unwrap_or(false);
     let supabase_service_key =
         std::env::var("SUPABASE_SERVICE_ROLE_KEY").expect("SUPABASE_SERVICE_ROLE_KEY must be set");
 
@@ -188,6 +195,7 @@ async fn main() -> anyhow::Result<()> {
         #[cfg(all(test, feature = "db-tests"))]
         recovery_mailbox: None,
         trial_enabled,
+        setup_code_email,
         supabase_url,
         supabase_service_key,
         icons,

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { test, expect, readAccounts, waitForVault, closeWelcome, TEST_PASSWORD, TEST_VAULT_KEY, UNLOCK_MS } from './fixtures.js';
+import { test, expect, readAccounts, waitForVault, closeWelcome, TEST_PASSWORD, TEST_VAULT_KEY, UNLOCK_MS, useRecoveryKey } from './fixtures.js';
 import { account, session, fakeServer, openPopup } from './fakeAccount.js';
 
 // Recovery with the master password: an opt-in copy of the vault key, wrapped
@@ -151,6 +151,7 @@ test('a redraw of the Sync view keeps what is being typed to restore', async ({ 
   const browser = await otherBrowser(server);
   try {
     const page = await fresh(browser, STRONG);
+    await useCopy(page);
     await page.locator('#restore-copy-password').fill('half typed');
     // The server is slow to answer while it redraws.
     let release;
@@ -283,6 +284,9 @@ test('an unreachable server is "not checked"', async ({ context, extensionId }) 
   expect(server.recovery.copy).toBeTruthy();
 });
 
+// #sv-restore opens on the one-time code: the saved copy is one link away.
+const useCopy = page => page.locator('#btn-restore-use-copy').click();
+
 // Another computer: its own profile.
 async function otherBrowser(server) {
   const dir = mkdtempSync(path.join(tmpdir(), 'otpilot-other-'));
@@ -329,6 +333,7 @@ test('another computer restores with the saved copy; the key never reaches the p
     }, STRONGER);
     await page.reload();
     await page.locator('#nav-sync').click();
+    await useCopy(page);
     await expect(page.locator('#restore-copy-text')).toContainText('Use the master password you had on');
     // From here to the end: the key on the page or in a field, even for a moment.
     await page.evaluate(key => {
@@ -373,6 +378,7 @@ test('a copy of another key is refused and kept', async ({ context, extensionId 
   const browser = await otherBrowser(server);
   try {
     const page = await fresh(browser, STRONG);
+    await useCopy(page);
     await page.evaluate(k => chrome.storage.session.set({ vaultKeyUnlocked: k }), TEST_VAULT_KEY);
     await page.locator('#restore-copy-password').fill(STRONG);
     await page.locator('#btn-restore-copy').click();
@@ -571,6 +577,7 @@ async function newComputer(server, password = STRONG) {
   }, password);
   await page.reload();
   await page.locator('#nav-sync').click();
+  await useCopy(page);
   await expect(page.locator('#restore-copy')).toBeVisible();
   return { browser, page };
 }
@@ -666,6 +673,7 @@ async function damaged(context, extensionId, damage) {
   await waitForVault(page);
   await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
   await page.locator('#nav-sync').click();
+  await useRecoveryKey(page);
   await page.locator('#sync-restore-input').fill(acct.key);
   await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
   await page.locator('#btn-restore-key').click();
@@ -727,6 +735,7 @@ test('an unreadable write between the check and the download is said', async ({ 
   const page = await openPopup(context, extensionId, signedIn());
   await waitForVault(page);
   await page.locator('#nav-sync').click();
+  await useRecoveryKey(page);
   await page.locator('#sync-restore-input').fill(acct.key);
   await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
   await page.locator('#btn-restore-key').click();
@@ -900,6 +909,7 @@ async function partial(context, extensionId, { items, damage, local = [], delete
     }
   }, [acct.key, deleted.map(i => good[i].record)]);
   await page.locator('#nav-sync').click();
+  await useRecoveryKey(page);
   await page.locator('#sync-restore-input').fill(acct.key);
   await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
   await page.locator('#btn-restore-key').click();
@@ -1044,6 +1054,7 @@ test('from a 2.0 blob only what could not be read comes back', async ({ context,
   await waitForVault(page);
   await expect.poll(() => page.evaluate(() => _syncInProgress)).toBe(false);
   await page.locator('#nav-sync').click();
+  await useRecoveryKey(page);
   await page.locator('#sync-restore-input').fill(acct.key);
   await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
   await page.locator('#btn-restore-key').click();
@@ -1111,6 +1122,7 @@ for (const from of ['the typed key', 'the saved copy']) {
         await expect.poll(() => !!release).toBe(true);
       } else {
         await hold(page, 'CloudSync', 'checkKey');
+        await useRecoveryKey(page);
         await page.locator('#sync-restore-input').fill(TEST_VAULT_KEY);
         await page.locator('#sync-restore-password').fill(STRONG);
         await page.locator('#btn-restore-key').click();

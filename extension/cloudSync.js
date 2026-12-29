@@ -521,6 +521,8 @@ const CloudSync = (() => {
   // `keepTrace`: a vault nobody has shown is this account's keeps what says
   // whose it may be.
   async function deleteSyncKey({ keepTrace = false } = {}) {
+    // A code to set up another computer (keyTransfer.js) goes too.
+    await chrome.storage.session.remove('keyTransfer');
     // Also forget per-item sync progress, here rather than via VaultSync so it
     // happens in every context (the background worker runs remote
     // 'disconnect' commands and doesn't load vaultSync.js).
