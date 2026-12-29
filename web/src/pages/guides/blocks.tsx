@@ -30,11 +30,13 @@ export function GuideTable({ table }: { table: { head: string[]; rows: string[][
     <div className="overflow-x-auto mb-4" {...(wide && { role: 'region', 'aria-label': 'Comparison table', tabIndex: 0 })}>
       <table className="w-full text-sm text-left border-collapse">
         <thead>
-          <tr>{table.head.map((h, i) => <th key={h} className={`py-2 pr-4 align-bottom text-zinc-300 font-semibold border-b border-white/10 ${i === 0 ? pinned : column}`}>{h}</th>)}</tr>
+          <tr>{table.head.map((h, i) => <th key={h} scope="col" className={`py-2 pr-4 align-bottom text-zinc-300 font-semibold border-b border-white/10 ${i === 0 ? pinned : column}`}>{h}</th>)}</tr>
         </thead>
         <tbody>
           {table.rows.map((r) => (
-            <tr key={r[0]}>{r.map((c, i) => <td key={i} className={`py-2 pr-4 align-top border-b border-white/5 ${i === 0 ? `text-zinc-300 ${pinned}` : `text-zinc-400 ${column}`}`}><Inline text={c} /></td>)}</tr>
+            <tr key={r[0]}>{r.map((c, i) => (i === 0
+              ? <th key={i} scope="row" className={`py-2 pr-4 align-top font-normal border-b border-white/5 text-zinc-300 ${pinned}`}><Inline text={c} /></th>
+              : <td key={i} className={`py-2 pr-4 align-top border-b border-white/5 text-zinc-400 ${column}`}><Inline text={c} /></td>))}</tr>
           ))}
         </tbody>
       </table>

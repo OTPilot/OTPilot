@@ -378,7 +378,7 @@ export const GUIDES: Guide[] = [
         h2: 'Which one fits you',
         list: [
           '**A coding agent (Claude Code, Codex, Cursor) that has to sign in to websites, 2FA included:** OTPilot. It\'s what we built it for.',
-          '**ChatGPT, Claude\'s personal agent, Grok and similar, booking or shopping for you:** 1Password for Agents. It works inside those apps. OTPilot doesn\'t.',
+          '**A personal agent that runs in the cloud (ChatGPT Work, Claude Duet, Grok Bot), booking or shopping for you:** 1Password for Agents. It fills logins in their hosted browsers. OTPilot doesn\'t work there.',
           '**Only API keys for your code, no websites:** any of them, or your cloud\'s secret manager. If you already pay for one, start there.',
           '**You want your agent to read and edit your whole vault:** Bitwarden\'s MCP server does that. The agent sees the passwords, so think about it twice.',
         ],
@@ -389,8 +389,8 @@ export const GUIDES: Guide[] = [
         table: {
           head: ['', 'OTPilot', '1Password', 'Proton Pass', 'Bitwarden MCP server'],
           rows: [
-            ['Signs in to websites for Claude Code, Codex or Cursor', 'Yes, and hands over the session', 'No: its website sign-in is for supported personal agents', 'No: it gives the agent the credential', 'No: it gives the agent the credential'],
-            ['2FA codes', 'Filled in for the agent', 'Filled for personal agents', 'The agent can read the code', 'The agent can read the code (with Premium)'],
+            ['Signs in to websites for Claude Code, Codex or Cursor', 'Yes, and hands over the session', 'Documented for supported personal agents, not for these', 'Gives the agent the credential; a built-in sign-in isn\'t documented', 'Gives the agent the credential; a built-in sign-in isn\'t documented'],
+            ['2FA codes', 'Filled in for the agent', 'Filled for personal agents', 'The agent can read the code', 'The agent can read the code (with Premium, or in a paid shared vault)'],
             ['Can the agent read the password?', 'Not through its tools*', 'Not through its MCP server; it can from the `.env` file it mounts', 'Yes with `item view`; `run` hides it in the output', 'Yes'],
             ['What you approve', 'Each agent, and each account', 'Each project\'s secrets', 'The vaults or items each agent can open', 'The unlocked vault'],
             ['Secrets for commands', 'Yes, hidden in the output*', 'Yes, through a `.env` file, or `op run`, which hides them in the output', 'Yes, hidden in the output', 'No'],
@@ -428,7 +428,7 @@ export const GUIDES: Guide[] = [
       },
     ],
     faq: [
-      { q: 'Which agents does OTPilot work with?', a: 'Any agent that supports the Model Context Protocol (MCP): Claude Code, Codex, Cursor, Claude Desktop and others.' },
+      { q: 'Which agents does OTPilot work with?', a: 'Agents that can run a local MCP server on your computer: Claude Code, Codex, Cursor, Claude Desktop and others. A website sign-in comes back as a session file for Playwright, so the agent needs a browser tool that can load it.' },
       { q: 'Does the agent use the browser extension?', a: 'No. You manage agents and accounts in the extension; the agent only talks to the OTPilot MCP server on your computer.' },
       { q: 'I already use 1Password or Bitwarden. Do I have to move?', a: 'No. Keep your passwords where they are, and put in OTPilot only the accounts your agents need. You can import them from a CSV file.' },
       { q: 'Can it use passkeys, or get past a captcha?', a: 'No. If the site also accepts an authenticator app, OTPilot uses that. For the rest it stops and tells you: [why agents fail to log in](/guides/why-ai-agents-fail-to-log-in).' },

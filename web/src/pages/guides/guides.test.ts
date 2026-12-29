@@ -189,7 +189,7 @@ describe('the AI agent password manager comparison', () => {
   it('keeps a wide table inside the page: it scrolls, its first column fixed', () => {
     const text = out()
     expect(text).toMatch(/<div[^>]*role="region"[^>]*tabindex="0"[^>]*overflow-x-auto|<div[^>]*overflow-x-auto[^>]*role="region"[^>]*tabindex="0"/)
-    expect(text.match(/<td class="[^"]*sticky left-0/g)).toHaveLength(table().rows.length)
+    expect(text.match(/<th scope="row" class="[^"]*sticky left-0/g)).toHaveLength(table().rows.length)
   })
 
   it('ends its questions with the Claude Code setup link', () => {
