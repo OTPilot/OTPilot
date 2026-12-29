@@ -47,8 +47,9 @@ const Agents = (() => {
   }
 
   // ── API ────────────────────────────────────────────────────────────────
-  async function ok(path, opts) {
-    const res = await CloudSync.api(path, opts);
+  // `account`: the sign-in a pass started for; its requests are its own.
+  async function ok(path, opts, account) {
+    const res = await CloudSync.api(path, account ? { ...opts, asUser: account } : opts);
     const body = await res.json().catch(() => null);
     if (!res.ok) throw Object.assign(new Error(body?.error || `agents ${res.status}`), { status: res.status, body });
     return body;
@@ -292,11 +293,14 @@ const Agents = (() => {
   // (baseRevision: rewrite only the grant read at that revision — 404 once
   // the user removed or changed it meanwhile).
   async function grant(agent, item, opts) {
+    // The whole grant is this sign-in's: the copy is never written as another.
+    const account = opts.account ?? await CloudSync.currentAccount();
     // An item the agent's list holds twice: its grant is trusted for nothing.
     if (listedTwice(agent).has(item.id)) throw new Error(DUPLICATE);
     if (opts.scope !== undefined && !validScope(opts.scope)) throw new Error(BAD_SCOPE);
     const p = (await pins())[agent.id];
     if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
+    if (!(await CloudSync.agentsMayAct())) throw await CloudSync.notYours();
     // keepScope: an add_site rewrite, which the agent checks against the
     // grant as its sign-in opened it.
     const scope = opts.keepScope ? opts.scope : cleanScope(item, opts.scope || defaultScope(item));
@@ -320,7 +324,7 @@ const Agents = (() => {
       ...(opts.createOnly ? { create_only: true } : {}),
       ...(opts.moveFrom ? { move_from: opts.moveFrom } : {}),
     };
-    const written = await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
+    const written = await ok(`/agents/${agent.id}/grants/${item.id}`, { method: 'PUT', body: JSON.stringify(body) }, account);
     await noteApproved(`${agent.id}:${item.id}`, item._shared ? { ...scope, from: item._shared } : scope);
     await notePublished([[`${agent.id}:${item.id}`, { fp: await fingerprint(item, meta), revision: written.revision }]]);
     if (opts.moveFrom) {
@@ -330,9 +334,10 @@ const Agents = (() => {
     return written;
   }
 
-  async function ungrant(agentId, itemId) {
+  async function ungrant(agentId, itemId, account) {
+    account ??= await CloudSync.currentAccount();
     try {
-      await ok(`/agents/${agentId}/grants/${itemId}`, { method: 'DELETE' });
+      await ok(`/agents/${agentId}/grants/${itemId}`, { method: 'DELETE' }, account);
     } catch (e) { if (e.status !== 404) throw e; }
     await notePublished([[`${agentId}:${itemId}`, null]]);
     await noteApproved(`${agentId}:${itemId}`, null);
@@ -341,8 +346,9 @@ const Agents = (() => {
   // Answers a request: allow (writing the grant first when it's for a new
   // account) or deny.
   async function decide(request, decision, grantArgs) {
-    if (decision === 'allow' && grantArgs) await grant(grantArgs.agent, grantArgs.item, grantArgs.opts);
-    await answer(request, decision, grantArgs?.item?.id);
+    const account = await CloudSync.currentAccount();
+    if (decision === 'allow' && grantArgs) await grant(grantArgs.agent, grantArgs.item, { ...grantArgs.opts, account });
+    await answer(request, decision, grantArgs?.item?.id, account);
   }
 
   async function recoveryItem(request) {
@@ -369,10 +375,12 @@ const Agents = (() => {
   }
 
   async function approveRecovery(agent, request, fieldId) {
+    const account = await CloudSync.currentAccount();
     if (request.tool !== 'npm_recovery' || request.agent_id !== agent?.id) throw new Error('Invalid recovery request');
     const pin = (await pins())[agent.id];
     if (!pin || pin.key !== agent.public_key) throw new Error('Check this agent’s code on this device first');
     const { item, key, fields } = await recoveryItem(request);
+    if (!(await CloudSync.agentsMayAct(key))) throw await CloudSync.notYours();
     const value = fields.find(f => f.id === fieldId)?.value.trim();
     if (!value || value.length > 256 || /\s/.test(value)) throw new Error('Choose a field containing one recovery code');
     const code_tag = await recoveryTag(key, item.id, value);
@@ -380,15 +388,15 @@ const Agents = (() => {
     const record = await VaultCrypto.encryptItem({ id: request.id, item_id: item.id, origin: 'https://www.npmjs.com', fields: [{ id: 'recovery', kind: 'hidden', value }] }, VaultCrypto.b64e(sk));
     const wrapped_key = await TeamKeys.wrapUserShare(sk, pin.key);
     if (await VaultKeys.getKey() !== key || await VaultLock.state() !== 'unlocked') throw new Error('The vault was locked or changed');
-    await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', recovery: { code_tag, record, wrapped_key } }) });
+    await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', recovery: { code_tag, record, wrapped_key } }) }, account);
   }
 
   // Only the answer (the grant, when one is needed, is already written).
-  async function answer(request, decision, itemId) {
+  async function answer(request, decision, itemId, account) {
     await ok(`/agents/requests/${request.id}`, {
       method: 'POST',
       body: JSON.stringify({ decision, item_id: itemId ?? request.item_id ?? null }),
-    });
+    }, account ?? await CloudSync.currentAccount());
   }
 
 
@@ -454,7 +462,7 @@ const Agents = (() => {
       const data = await local.get(['sharesWithMe', `sr:${id}`]);
       const row = data.sharesWithMe?.shares?.find(s => s.id === id);
       if (!row?.whole || row.role !== 'edit') return null;
-      const key = (await chrome.storage.session.get('shareKeys')).shareKeys?.[id];
+      const key = (await CloudSync.sharedKeyMaps()).shareKeys[id];
       const current = key && data[`sr:${id}`] && await VaultCrypto.decryptItem(data[`sr:${id}`], key);
       return current && { kind: 'share', row, current };
     }
@@ -491,9 +499,12 @@ const Agents = (() => {
       if (!p || p.key !== agent.public_key) throw new Error('Check this agent\'s code on this device first');
       const key = await VaultKeys.getKey();
       if (!key || await VaultLock.state() !== 'unlocked') throw new Error('Unlock your vault first');
+      // Whose vault it is, before the login is changed.
+      const account = await CloudSync.currentAccount();
+      if (!(await CloudSync.agentsMayAct(key))) throw await CloudSync.notYours();
       const check = await siteCheck(request, key);
       if (!check.ok) throw new Error(check.why);
-      const live = await ok('/agents');
+      const live = await ok('/agents', undefined, account);
       const waiting = live.requests?.find(r => r.id === request.id && r.agent_id === agent.id && r.tool === 'add_site' && r.query === request.query && r.item_id === request.item_id);
       if (!waiting) throw new Error('This request is no longer waiting.');
       // Nothing is written for a sign-in about to end (it would get no session).
@@ -515,13 +526,14 @@ const Agents = (() => {
         && fpOf(receipt) === await fingerprint(it, meta));
       if (!await unchanged(check.item) || Vault.loginCoversHost(check.item.urls || [], check.host))
         throw new Error('The saved login or the published copy changed. Deny this request and sign in again.');
+      await CloudSync.assertAccount(account);
       const item = await addUrl(check.item, check.host, check.where, key);
       if (item?.urls?.at(-1) !== check.host || !await unchanged({ ...item, urls: item.urls.slice(0, -1) }))
         throw new Error('The login changed while the site was added. The session was not approved.');
       // From here the login has the site: a failure must say so.
       try {
-        const written = await grant(agent, item, { scope: g.scope, keepScope: true, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
-        await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) });
+        const written = await grant(agent, item, { account, scope: g.scope, keepScope: true, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+        await ok(`/agents/requests/${request.id}`, { method: 'POST', body: JSON.stringify({ decision: 'allow', revision: written.revision }) }, account);
       } catch (e) {
         throw Object.assign(new Error(`${check.host} was added to ${item.title || 'the login'}, but the agent's request ended before OTPilot could answer it (${e.message || 'no answer'}), so the agent got no session. It can sign in again; remove the site from the login if you don't want it.`), { siteAdded: true, shared: !!item._shared });
       }
@@ -610,6 +622,15 @@ const Agents = (() => {
 
   async function syncCopiesNow(key) {
     if (!(await SupabaseAuth.getSession().catch(() => null))) return 0;
+    // The whole pass is this sign-in's: sent as another, a removal would answer
+    // 404 and forget an approval that isn't that account's.
+    const account = await CloudSync.currentAccount();
+    // Nothing from another account's vault, not even removals: what was
+    // deleted in it says nothing about this one.
+    if ((await CloudSync.standing()) === 'other') return 0;
+    // Writing needs a vault shown to be this account's; removing the copies of
+    // what was deleted here doesn't.
+    const may = await CloudSync.agentsMayAct(key);
     const p = await pins();
     if (!Object.keys(p).length) return 0;
     const ok_ = await approved();
@@ -617,8 +638,8 @@ const Agents = (() => {
     // (the background may run long after the popup last did), so a revoked
     // share or a changed password is seen here. A failed refresh changes no
     // list, so it never reads as lost access.
-    if (Object.values(ok_).some(s => s?.from)) await refreshShared();
-    const { agents, requests = [] } = await ok('/agents');
+    if (may && Object.values(ok_).some(s => s?.from)) await refreshShared();
+    const { agents, requests = [] } = await ok('/agents', undefined, account);
     // A sign-in waiting for a site to be added needs the copy it opened:
     // addSite rewrites it, or the request ends.
     const waitingSite = new Set(requests.filter(r => r.tool === 'add_site').map(r => `${r.agent_id}:${r.item_id}`));
@@ -642,11 +663,11 @@ const Agents = (() => {
         if (!mine || !sameScope(mine, g.scope)) continue;
         const item = byId.get(g.item_id);
         const now = !item && moved[g.item_id] && byId.get(finalId(g.item_id));
-        if (now) {
-          if (agent.grants.some(x => x.item_id === now.id)) { await ungrant(agent.id, g.item_id).catch(() => {}); continue; }
+        if (now && may) {
+          if (agent.grants.some(x => x.item_id === now.id)) { await ungrant(agent.id, g.item_id, account).catch(() => {}); continue; }
           // One step on the server: only the grant as read, and no new slot.
           try {
-            await grant(agent, now, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision, moveFrom: g.item_id });
+            await grant(agent, now, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision, account, moveFrom: g.item_id });
             written++;
           } catch (e) { if (e.status !== 404) throw e; }
           continue;
@@ -655,17 +676,17 @@ const Agents = (() => {
           // Only a deletion this device knows of (an unreadable record, or an
           // item this device never had, isn't one), or a shared item the
           // user can no longer open.
-          if (deleted.has(g.item_id) || (mine.from && await sharedGone(mine.from, g.item_id))) {
-            await ungrant(agent.id, g.item_id).catch(() => {});
+          if (deleted.has(g.item_id) || (may && mine.from && await sharedGone(mine.from, g.item_id))) {
+            await ungrant(agent.id, g.item_id, account).catch(() => {});
           }
           continue;
         }
-        if (waitingSite.has(`${agent.id}:${item.id}`)) continue;
+        if (!may || waitingSite.has(`${agent.id}:${item.id}`)) continue;
         const meta = { scope: cleanScope(item, g.scope), expires_at: g.expires_at, ask_every_time: g.ask_every_time, commands: g.commands };
         if (fpOf(pub[`${agent.id}:${item.id}`]) === await fingerprint(item, meta)) continue;
         // Only the grant as read: one removed or narrowed meanwhile stays so.
         try {
-          await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision });
+          await grant(agent, item, { scope: g.scope, expiresAt: g.expires_at, askEveryTime: g.ask_every_time, commands: g.commands, baseRevision: g.revision, account });
         } catch (e) { if (e.status === 404) continue; throw e; }
         written++;
       }
@@ -742,7 +763,7 @@ const Agents = (() => {
   // { collection } — where it comes from — and `_sharedBy` for the UI.
   async function sharedItems() {
     if (!(await SupabaseAuth.getSession().catch(() => null))) return [];
-    const { collectionKeys = {}, shareKeys = {} } = await chrome.storage.session.get(['collectionKeys', 'shareKeys']);
+    const { collectionKeys, shareKeys } = await CloudSync.sharedKeyMaps();
     if (!Object.keys(collectionKeys).length && !Object.keys(shareKeys).length) return [];
     const all = await local.get(null);
     const owners = new Map((all.sharesWithMe?.shares || []).map(s => [s.id, s.owner?.email]));

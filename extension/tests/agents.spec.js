@@ -885,7 +885,7 @@ async function seedShared(page) {
     const sk = VaultCrypto.b64e(VaultCrypto.generateKey());
     const ck = VaultCrypto.b64e(VaultCrypto.generateKey());
     const login = (id, title, password, urls) => ({ id, type: 'login', title, urls, tags: [], fields: [{ id: 'username', label: 'Username', kind: 'text', value: 'team@acme.io' }, { id: 'password', label: 'Password', kind: 'password', value: password }], totp: null, notes: '', updatedAt: new Date().toISOString() });
-    await chrome.storage.session.set({ shareKeys: { [share]: sk }, collectionKeys: { [cid]: ck } });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', shareKeys: { [share]: sk }, collectionKeys: { [cid]: ck } });
     await chrome.storage.local.set({
       [`sr:${share}`]: await VaultCrypto.encryptItem(login(share, 'Acme admin', 'acme-pass', ['acme.io']), sk),
       sharesWithMe: { userId: 'user-me', shares: [{ id: share, owner: { email: 'ana@acme.io' }, role: 'view', whole: true, revision: 1, via: [] }] },

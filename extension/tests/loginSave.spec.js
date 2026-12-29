@@ -293,7 +293,7 @@ test('signing in with a login a team collection already has offers no personal c
     Vault.getField(item, 'username').value = 'ops@team.test';
     Vault.getField(item, 'password').value = 'team-pass';
     await chrome.storage.local.set({ [`cr:${cid}:${item.id}`]: await VaultCrypto.encryptItem(item, ck) });
-    await chrome.storage.session.set({ collectionKeys: { [cid]: ck } });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck } });
     await chrome.storage.local.set({ cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } }); // shared items are an account's
   });
   const site = await context.newPage();
@@ -318,7 +318,7 @@ test('an ambiguous shared match (two usernames differing only by case) still off
       sets[`cr:${cid}:${item.id}`] = await VaultCrypto.encryptItem(item, ck);
     }
     await chrome.storage.local.set(sets);
-    await chrome.storage.session.set({ collectionKeys: { [cid]: ck } });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck } });
     await chrome.storage.local.set({ cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } }); // shared items are an account's
   });
   const site = await context.newPage();
@@ -503,7 +503,7 @@ test('a change-password form (no username) still offers the personal login when 
     const item = Vault.newItem('login', { title: 'Shared', urls: ['localhost'] });
     Vault.getField(item, 'password').value = 'team-pass';
     await chrome.storage.local.set({ [`cr:${cid}:${item.id}`]: await VaultCrypto.encryptItem(item, ck) });
-    await chrome.storage.session.set({ collectionKeys: { [cid]: ck } });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', collectionKeys: { [cid]: ck } });
     await chrome.storage.local.set({ cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } }); // shared items are an account's
   });
   const site = await context.newPage();
@@ -732,7 +732,7 @@ test('signing in with a shared login\'s exact username and password offers no pe
     Vault.getField(item, 'username').value = 'ops@team.test';
     Vault.getField(item, 'password').value = 'team-pass';
     await chrome.storage.local.set({ [`sr:${sid}`]: await VaultCrypto.encryptItem(item, sk) });
-    await chrome.storage.session.set({ shareKeys: { [sid]: sk } });
+    await chrome.storage.session.set({ sharedKeysOf: 'user-me', shareKeys: { [sid]: sk } });
     await chrome.storage.local.set({ cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
   });
   const site = await context.newPage();

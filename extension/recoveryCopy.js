@@ -134,7 +134,7 @@ const RecoveryCopy = (() => {
       if (now && !now.exists) revision = now.revision;
     }
     const key = await VaultKeys.getKey();
-    const syncing = s && key && (await CloudSync.isSyncEnabled());
+    const syncing = s && key && (await CloudSync.isSyncEnabled()) && (await CloudSync.settledStanding(key)) === 'mine';
     const binding = syncing ? { ...(await bound(s, key)), baseRevision: revision } : { user: null };
     const stillWanted = await locked(async () => {
       const now = await session();
@@ -317,7 +317,7 @@ const RecoveryCopy = (() => {
     const waiting = await read(PENDING);
     if (!waiting) return off;
     if (!waiting.user) return 'waiting';
-    if (!PLANS.includes(await read('userPlan')) || !(await CloudSync.isSyncEnabled())) return 'waiting';
+    if (!PLANS.includes(await read('userPlan')) || !(await CloudSync.isSyncEnabled()) || (await CloudSync.settledStanding()) !== 'mine') return 'waiting';
     if (await CloudSync.startFreshPending()) return 'waiting';
     const update = waiting.op === 'update';
     const result = await VaultSync.normally(() => one(save));
@@ -399,7 +399,7 @@ const RecoveryCopy = (() => {
       let check = 'unchecked';
       try {
         const key = await VaultKeys.getKey();
-        if (key && (await CloudSync.isSyncEnabled()) && !(await CloudSync.startFreshPending()) && (await read(VaultSync.STATE))?.pulled) {
+        if (key && (await CloudSync.isSyncEnabled()) && (await CloudSync.settledStanding(key)) === 'mine' && !(await CloudSync.startFreshPending()) && (await read(VaultSync.STATE))?.pulled) {
           check = (await hashKey(key)) === owned.keyHash ? CloudSync.keyVerdict(await CloudSync.checkKey(key)) : 'inconsistent';
         }
       } catch { /* offline, refused or unreadable: not checked */ }

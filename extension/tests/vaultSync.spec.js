@@ -820,6 +820,7 @@ async function syncPageWithSession(context, extensionId) {
     chrome.storage.local.set({
       cloudSession: { access_token: 'tok', refresh_token: 'ref', expires_at: Date.now() + 3600_000, user: { id: 'u1', email: 'test@example.com' } },
       syncEnabled: true,
+      vaultOwner: { user: 'u1', email: 'test@example.com' },
     })
   );
   return page;

@@ -78,11 +78,13 @@ export async function fakeServer(context, server) {
     const json = async (body, status = 200) => ((await server.lose?.(request.method(), path))
       ? route.abort()
       : route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }));
+    const token = request.headers().authorization?.replace('Bearer ', '');
+    // Several accounts: each server answers its own tokens and passes the rest on.
+    if (server.only && !server.only.includes(token)) return route.fallback();
     (server.calls ||= []).push(`${request.method()} ${path}`);
     const failed = server.fail?.[path] || server.fail?.[`${request.method()} ${path}`];
     if (failed) return json({}, failed);
     // Checked on arrival, as the API does.
-    const token = request.headers().authorization?.replace('Bearer ', '');
     const user = (server.tokens ?? { at: 'u1' })[token];
     const instead = await server.before?.(request.method(), path);
     if (instead) return json({}, instead);

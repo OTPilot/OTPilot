@@ -21,6 +21,23 @@ const CloudSync = (() => {
   // chosen before the cancellation can't be registered after it either.
   const INTENT         = 'startFreshIntent';
   const GENERATION     = 'startFreshGeneration';
+  // Whose vault this is: { user, email }, the account it syncs or last synced
+  // with. Written in the same write that turns sync on; it outlives signing out
+  // and turning sync off (only a device reset removes it).
+  const OWNER          = 'vaultOwner';
+  // What the check of a browser without an owner found, by user:
+  // 'other' | 'doubt' | 'unreadable' (see verifyOwner).
+  const CHECKED        = 'ownerCheck';
+  const CHECKED_AT     = 'ownerCheckAt'; // { [user]: when it was last found 'unreadable' }
+  // An 'unreadable' one isn't final: asked again after this, or on a click.
+  const RECHECK_AFTER  = 10 * 60_000;
+  // What one account's sync left here, forgotten when another account takes
+  // the vault over (never `vaultRehome`, a move of local ids under way).
+  const OWNERS_STATE = [SYNC_STATE, 'v1Export', 'lastSyncedAt', 'tombstones', 'localChangedAt',
+    'restoreUnfinished', 'restoreUnreadable', 'sharesPublished', 'sharesWithMe', 'collectionsList',
+    'teamPrivWrapped', 'teamPubB64', 'teamPrivJwk',
+    // So nothing deleted while the vault was another's is taken from their agents.
+    'agentsApproved', 'agentsPublished'];
   // Every change to it and its removal, so a cancellation is never undone.
   const markLock = fn => navigator.locks.request('otpilot-start-fresh', fn);
 
@@ -54,6 +71,277 @@ const CloudSync = (() => {
     const device_id = await getDeviceId();
     const { name, os, browser } = parseDeviceInfo();
     return { device_id, name, os, browser };
+  }
+
+  // ── Whose vault ────────────────────────────────────────────────────────────
+
+  // The signed-in account and sign-in, which an operation captures when it
+  // starts and every one of its requests and writes is held to. Null signed out.
+  async function currentAccount() {
+    const { cloudSession } = await chrome.storage.local.get('cloudSession');
+    const user = cloudSession?.user?.id;
+    return user ? { user, signInId: cloudSession.signInId } : null;
+  }
+
+  const isAccount = (session, account) => !!account && session?.user?.id === account.user &&
+    session.signInId === account.signInId;
+
+  // `account` null: captured signed out, and it must still be.
+  async function assertAccount(account) {
+    const { cloudSession } = await chrome.storage.local.get('cloudSession');
+    if (account ? !isAccount(cloudSession, account) : !!cloudSession) throw new Error('the account changed during sync');
+  }
+
+  const ownership = message => Object.assign(new Error(message), { ownership: true });
+  const NOT_YOURS = "this browser's vault was last synced with another account";
+  const WHY_NOT = {
+    doubt: "OTPilot isn't sure this browser's vault is this account's. See Sync.",
+    unreadable: "OTPilot couldn't check that this browser's vault is this account's. See Sync.",
+  };
+  // The refusal as this account would have it explained. Not checked at all
+  // (no connection, a server error) says nothing about whose the vault is, and
+  // isn't the Sync view's to ask about.
+  async function notYours() {
+    const { [CHECKED]: checked, cloudSession } = await chrome.storage.local.get([CHECKED, 'cloudSession']);
+    const found = WHY_NOT[checked?.[cloudSession?.user?.id]];
+    if (found) return ownership(found);
+    return (await standing()) === 'other' ? ownership(NOT_YOURS)
+      : new Error("OTPilot couldn't check whose this browser's vault is. Check your connection and try again.");
+  }
+
+  // What the signed-in account is to this browser's vault:
+  //   'mine'       — sync is on and it's the vault's owner
+  //   'other'      — the vault belongs to another account
+  //   'unverified' — sync is on and nobody has shown it's theirs yet
+  //   'off'        — sync isn't on (the owner, or a vault without one)
+  // Only 'mine' syncs. What acts with sync off (Free: agents, team key) acts
+  // on 'mine' and 'off'.
+  async function standing() {
+    const d = await chrome.storage.local.get([OWNER, CHECKED, ENABLED, LEGACY_KEY, 'cloudSession', ...TRACES]);
+    const user = d.cloudSession?.user?.id;
+    const enabled = !!(d[ENABLED] || d[LEGACY_KEY]);
+    if (!user) return 'off';
+    if (d[OWNER]) return d[OWNER].user !== user ? 'other' : enabled ? 'mine' : 'off';
+    if (d[CHECKED]?.[user] === 'other') return 'other';
+    // Off without an owner but with a sync's traces (turned off before anyone
+    // was shown to own it): still nobody's to use.
+    return enabled || traced(d) ? 'unverified' : 'off';
+  }
+
+  // What an earlier sync leaves behind.
+  const TRACES = [SYNC_STATE, 'lastSyncedAt', 'v1Export'];
+  const traced = d => TRACES.some(k => !!d[k]);
+
+  // `standing`, after checking an unverified one. Offline or locked it stays so.
+  async function settledStanding(key) {
+    const now = await standing();
+    if (now !== 'unverified') return now;
+    try { await verifyOwner(key ?? await VaultKeys.getKey(), await currentAccount()); }
+    catch { return now; }
+    return standing();
+  }
+
+  // Whether this account may write to the server or be handed keys for this
+  // vault, sync on or off.
+  const mayAct = async key => ['mine', 'off'].includes(await settledStanding(key));
+
+  // The same for AI agents' copies, which also work on a plan without sync:
+  // there the server refuses (403) the listing that would settle whose an
+  // unchecked vault is, so agents go on as before. Only that refusal: not a
+  // saved plan, a server error or no connection, nor once a check found
+  // something. It records nothing and allows nothing else.
+  async function agentsMayAct(key) {
+    const now = await standing();
+    if (now !== 'unverified') return ['mine', 'off'].includes(now);
+    const account = await currentAccount();
+    const { [OWNER]: owner, [CHECKED]: checked } = await chrome.storage.local.get([OWNER, CHECKED]);
+    try {
+      return (await verifyOwner(key ?? await VaultKeys.getKey(), account)) === 'mine';
+    } catch (e) {
+      if (e.status !== 403 || owner || checked?.[account.user]) return false;
+      try { await assertAccount(account); } catch { return false; }
+      return true;
+    }
+  }
+
+  const ownerOf = session => ({ user: session.user.id, email: session.user.email ?? '' });
+
+  // Under 'otpilot-vault': writes `patch` only while `account` is signed in.
+  function writeAs(account, patch) {
+    return navigator.locks.request('otpilot-vault', async () => {
+      await assertAccount(account);
+      await chrome.storage.local.set(await patch());
+    });
+  }
+
+  // Who a vault without a recorded owner (set up by an earlier version) belongs
+  // to, asked before anything is written. Records the owner when `account` is
+  // shown to be it ('mine'), else what was found. Throws when the server can't
+  // be asked: nothing is adopted or turned off.
+  // Callers at the same time share one check. `force`: the user asked, so an
+  // 'unreadable' answer just given is asked again (and never shares a check
+  // that may answer from what was found before).
+  const _checking = new Map();
+  function verifyOwner(key, account, { force = false } = {}) {
+    if (!account) return Promise.reject(new Error('Not signed in'));
+    const id = `${account.user} ${account.signInId} ${!!key} ${force}`;
+    let run = _checking.get(id);
+    if (!run) {
+      run = checkOwner(key, account, force).finally(() => _checking.delete(id));
+      _checking.set(id, run);
+    }
+    return run;
+  }
+
+  async function checkOwner(key, account, force) {
+    const d = await chrome.storage.local.get([OWNER, CHECKED, CHECKED_AT, START_FRESH, 'restoreUnfinished',
+      SYNC_STATE, 'lastSyncedAt', 'v1Export', 'cloudSession']);
+    if (d[OWNER]) return d[OWNER].user === account.user ? 'mine' : 'other';
+    // An unfinished "Start fresh" or restore says whose it was.
+    const begun = d[START_FRESH]?.user ?? d.restoreUnfinished?.user;
+    if (begun) {
+      const email = d.cloudSession?.user?.id === begun ? d.cloudSession.user.email ?? '' : '';
+      await navigator.locks.request('otpilot-vault', () => chrome.storage.local.set({ [OWNER]: { user: begun, email } }));
+      return begun === account.user ? 'mine' : 'other';
+    }
+    const known = d[CHECKED]?.[account.user];
+    if (known === 'other' || known === 'doubt') return known;
+    const age = Date.now() - d[CHECKED_AT]?.[account.user];
+    if (known === 'unreadable' && !force && age >= 0 && age < RECHECK_AFTER) return known;
+    const state = d[SYNC_STATE];
+    const synced = Object.entries(state?.synced ?? {});
+    let verdict;
+    if (synced.length) {
+      // Ids are one account's only, and a deleted item keeps its own.
+      const found = await serverIds(account, Math.max(0, Math.min(...synced.map(([, s]) => s.rev || 0)) - 1));
+      const here = synced.filter(([id]) => found.has(id)).length;
+      verdict = here === synced.length ? 'mine' : here ? 'doubt' : 'other';
+    } else {
+      if (!key) return 'unverified';
+      const found = await checkKey(key);
+      if (found.blob === true || found.items > found.unreadable) verdict = 'mine';
+      else if (found.blob !== null || found.items) verdict = 'unreadable';
+      else verdict = d.lastSyncedAt || d.v1Export || state?.pulled || state?.cursor > 0 ? 'doubt' : 'mine';
+    }
+    await writeAs(account, async () => {
+      const { cloudSession, [CHECKED]: checked } = await chrome.storage.local.get(['cloudSession', CHECKED]);
+      return verdict === 'mine'
+        ? { [OWNER]: ownerOf(cloudSession), [CHECKED]: null }
+        : {
+          [CHECKED]: { ...checked, [account.user]: verdict },
+          [CHECKED_AT]: { ...(await chrome.storage.local.get(CHECKED_AT))[CHECKED_AT], [account.user]: Date.now() },
+        };
+    });
+    return verdict;
+  }
+
+  // The ids (deleted ones too) the account holds after revision `since`.
+  async function serverIds(account, since) {
+    const ids = new Set();
+    for (let more = true; more;) {
+      const res = await apiFetch(`/vault/items?since=${since}`, { asUser: account });
+      if (!res.ok) throw Object.assign(new Error(`vault list ${res.status}`), { status: res.status });
+      const body = await res.json();
+      for (const item of body.items || []) ids.add(item.id);
+      since = body.revision ?? since;
+      more = !!body.more;
+    }
+    return ids;
+  }
+
+  // Before this vault is uploaded as `account` (a sync, the v1 blob): it must
+  // be its owner. With sync off (sharing), a vault without one becomes its.
+  async function claimForWrite(key, account) {
+    await assertAccount(account);
+    // Signed out: no request can go out anyway.
+    if (!account) return;
+    if ((await standing()) === 'other') throw await notYours();
+    const d = await chrome.storage.local.get([OWNER, ENABLED, ...TRACES]);
+    if (d[OWNER]) return;
+    if (d[ENABLED] || traced(d)) {
+      if ((await verifyOwner(key, account)) !== 'mine') throw await notYours();
+      return;
+    }
+    await writeAs(account, async () => ({ [OWNER]: ownerOf((await chrome.storage.local.get('cloudSession')).cloudSession) }));
+  }
+
+  // "This is my account, keep syncing": only when this vault's key opens
+  // something of it. The progress kept is that of the items it holds; the rest
+  // go up as new.
+  async function claimVault(key, account) {
+    const found = await checkKey(key);
+    if (!(found.blob === true || found.items > found.unreadable)) throw new Error("this vault's key opens nothing in this account");
+    const ids = await serverIds(account, 0);
+    await writeAs(account, async () => {
+      const { cloudSession, [SYNC_STATE]: state } = await chrome.storage.local.get(['cloudSession', SYNC_STATE]);
+      const synced = Object.fromEntries(Object.entries(state?.synced ?? {}).filter(([id]) => ids.has(id)));
+      return {
+        [OWNER]: ownerOf(cloudSession), [CHECKED]: null,
+        ...(state ? { [SYNC_STATE]: { ...state, synced, cursor: 0 } } : {}),
+      };
+    });
+  }
+
+  // What the Sync view has to ask about, or null: { variant: 'other' | 'doubt'
+  // | 'unreadable', user, email, owner: { user, email } | null }.
+  async function ownerQuestion() {
+    const d = await chrome.storage.local.get([OWNER, CHECKED, ENABLED, 'cloudSession']);
+    const user = d.cloudSession?.user?.id;
+    if (!user) return null;
+    const now = await standing();
+    const variant = now === 'other' ? 'other' : now === 'unverified' ? d[CHECKED]?.[user] : null;
+    return variant ? { variant, user, email: d.cloudSession.user.email ?? '', owner: d[OWNER] ?? null } : null;
+  }
+
+  // Under 'otpilot-vault', as sync is turned on: what the write must carry.
+  // Another account's vault is only turned on with `takeOver` (the account
+  // the user confirmed it for), which also forgets what was the other's.
+  async function turningOn(takeOver) {
+    const d = await chrome.storage.local.get([OWNER, CHECKED, ENABLED, 'cloudSession', ...TRACES]);
+    const { [OWNER]: owner, [CHECKED]: checked, [ENABLED]: enabled, cloudSession } = d;
+    const user = cloudSession?.user?.id;
+    if (!user) return {};
+    const foreign = owner ? owner.user !== user : !!checked?.[user];
+    if (foreign) {
+      if (!isAccount(cloudSession, takeOver)) throw await notYours();
+      const all = await chrome.storage.local.get(null);
+      await chrome.storage.local.remove(Object.keys(all).filter(k => /^(sr|cr|cs):/.test(k)));
+      await chrome.storage.session.remove(['shareKeys', 'collectionKeys', 'sharedKeysReady']);
+      return { ...Object.fromEntries(OWNERS_STATE.map(k => [k, null])), [OWNER]: ownerOf(cloudSession), [CHECKED]: null };
+    }
+    // Without an owner, on or once on: that's verifyOwner's to settle.
+    if (!owner && (enabled || traced(d))) {
+      if (!enabled) throw ownership("couldn't check whose this browser's vault is. Check your connection and try again");
+      return {};
+    }
+    return { [OWNER]: ownerOf(cloudSession), [CHECKED]: null };
+  }
+
+  // ── Shared keys (collections, shares) ─────────────────────────────────────
+  // What's shared belongs to an account, not to the device: the session's keys
+  // say whose they are, are written only while that account is signed in (under
+  // the vault lock, which signing out's cleanup takes too: supabase.js), and
+  // are read only by it.
+  const KEYS_OF = 'sharedKeysOf';
+  const KEY_MAPS = ['collectionKeys', 'shareKeys'];
+
+  function cacheSharedKeys(account, name, add) {
+    return navigator.locks.request('otpilot-vault', async () => {
+      if (!(await VaultKeys.getKey())) throw new Error('vault is locked');
+      await assertAccount(account);
+      const user = account?.user ?? null;
+      const d = await chrome.storage.session.get([name, KEYS_OF]);
+      const theirs = (d[KEYS_OF] ?? null) !== user;
+      if (theirs) await chrome.storage.session.remove([...KEY_MAPS, 'sharedKeysReady']);
+      await chrome.storage.session.set({ [name]: { ...(theirs ? {} : d[name]), ...add }, [KEYS_OF]: user });
+    });
+  }
+
+  async function sharedKeyMaps() {
+    const d = await chrome.storage.session.get([...KEY_MAPS, KEYS_OF]);
+    const { cloudSession } = await chrome.storage.local.get('cloudSession');
+    const mine = (d[KEYS_OF] ?? null) === (cloudSession?.user?.id ?? null);
+    return { collectionKeys: (mine && d.collectionKeys) || {}, shareKeys: (mine && d.shareKeys) || {} };
   }
 
   // ── Encoding helpers ───────────────────────────────────────────────────────
@@ -137,11 +425,11 @@ const CloudSync = (() => {
 
   // Turns sync on and records the operation, unless the attempt was cancelled:
   // checked and written under the lock every cancellation takes.
-  function commitStartFresh(intentId, mark) {
+  function commitStartFresh(intentId, mark, takeOver) {
     return navigator.locks.request('otpilot-vault', () => markLock(async () => {
       const { [INTENT]: intent } = await chrome.storage.local.get(INTENT);
       if (!intentId || intent?.id !== intentId || intent.user !== mark.user || !(await stillChosen(intent))) return false;
-      await chrome.storage.local.set({ [ENABLED]: true, [START_FRESH]: mark });
+      await chrome.storage.local.set({ ...(await turningOn(takeOver)), [ENABLED]: true, [START_FRESH]: mark });
       await chrome.storage.local.remove(INTENT);
       return true;
     }));
@@ -161,10 +449,11 @@ const CloudSync = (() => {
     if (area === 'local' && changes.cloudSession) sessionChanged(changes.cloudSession).catch(() => {});
   });
 
+  // Sync is set up for the account looking (not another account's vault).
   async function isSyncEnabled() {
     await convertLegacyKey();
     await startFreshPending(); // may turn sync off
-    return !!(await chrome.storage.local.get(ENABLED))[ENABLED];
+    return !!(await chrome.storage.local.get(ENABLED))[ENABLED] && (await standing()) !== 'other';
   }
 
   // The recovery key (= the vault key) when sync is set up and the vault is
@@ -176,13 +465,17 @@ const CloudSync = (() => {
 
   // Turns sync on with this device's vault key (creating it if needed) — the
   // local vault is already encrypted with it, so it becomes the recovery key.
-  async function generateSyncKey() {
+  async function generateSyncKey({ takeOver } = {}) {
     await convertLegacyKey();
     const key = await VaultKeys.init();
     if (!key) throw new Error('vault is locked');
-    // Turning it on: progress a request still in flight left behind is stale.
-    if (!(await chrome.storage.local.get(ENABLED))[ENABLED]) await chrome.storage.local.remove(SYNC_STATE);
-    await chrome.storage.local.set({ [ENABLED]: true });
+    await navigator.locks.request('otpilot-vault', async () => {
+      const off = !(await chrome.storage.local.get(ENABLED))[ENABLED];
+      const owned = await turningOn(takeOver);
+      // Turning it on: progress a request still in flight left behind is stale.
+      if (off) await chrome.storage.local.remove(SYNC_STATE);
+      await chrome.storage.local.set({ ...owned, [ENABLED]: true });
+    });
     return key;
   }
 
@@ -191,10 +484,20 @@ const CloudSync = (() => {
   // are re-wrapped to it.
   // `guard`, `also`: see VaultKeys.adoptKey — sync goes on, items are
   // re-paired from scratch and `also` is written together with the key.
-  async function saveSyncKey(keyB64, password, { guard, also = {} } = {}) {
+  async function saveSyncKey(keyB64, password, { guard, also = {}, takeOver } = {}) {
     await convertLegacyKey();
     await dropStartFreshIntent();
-    await VaultKeys.adoptKey(keyB64, password, { guard, also: { [ENABLED]: true, [SYNC_STATE]: null, ...also } });
+    // Filled under the vault lock, before adoptKey writes it.
+    const write = {};
+    await VaultKeys.adoptKey(keyB64, password, {
+      guard: async () => {
+        await guard?.();
+        Object.assign(write, await turningOn(takeOver), { [ENABLED]: true, [SYNC_STATE]: null }, also);
+        // Again, as late as it can be: cancelled while that was read.
+        await guard?.();
+      },
+      also: write,
+    });
     // Restoring a key replaces the choice to start fresh.
     await markLock(() => chrome.storage.local.remove(START_FRESH));
   }
@@ -215,7 +518,9 @@ const CloudSync = (() => {
   }
 
   // Turns sync off. The key stays: it also encrypts the local vault.
-  async function deleteSyncKey() {
+  // `keepTrace`: a vault nobody has shown is this account's keeps what says
+  // whose it may be.
+  async function deleteSyncKey({ keepTrace = false } = {}) {
     // Also forget per-item sync progress, here rather than via VaultSync so it
     // happens in every context (the background worker runs remote
     // 'disconnect' commands and doesn't load vaultSync.js).
@@ -223,7 +528,20 @@ const CloudSync = (() => {
     // "Start fresh", whose server data stays as far as it got).
     // So does a recovery copy waiting to be saved (recoveryCopy.js); turning
     // it off (`recoveryCopyOff`) stays.
-    await markLock(() => noteSentCopies().then(() => cancelIntent([ENABLED, LEGACY_KEY, SYNC_STATE, START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending', 'recoveryCopyAttempt'])));
+    // A "Start fresh" or restore dropped here still says whose vault this is.
+    // ('otpilot-vault' before the cancellation lock, as everywhere.)
+    const unowned = d => (d[OWNER] ? null : d[START_FRESH]?.user ?? d.restoreUnfinished?.user);
+    const read = () => chrome.storage.local.get([OWNER, START_FRESH, 'restoreUnfinished', 'cloudSession']);
+    if (unowned(await read())) {
+      await navigator.locks.request('otpilot-vault', async () => {
+        const d = await read();
+        const begun = unowned(d);
+        if (!begun) return;
+        const email = d.cloudSession?.user?.id === begun ? d.cloudSession.user.email ?? '' : '';
+        await chrome.storage.local.set({ [OWNER]: { user: begun, email } });
+      });
+    }
+    await markLock(() => noteSentCopies().then(() => cancelIntent([ENABLED, LEGACY_KEY, ...(keepTrace ? [] : [SYNC_STATE]), START_FRESH, 'restoreUnfinished', 'restoreUnreadable', 'recoveryCopyPending', 'recoveryCopyAttempt'])));
   }
 
   // ── Encrypt / decrypt ──────────────────────────────────────────────────────
@@ -258,10 +576,12 @@ const CloudSync = (() => {
   // user shares one keypair (and can unwrap shares wrapped to its public key).
   // If the key changed, re-upload the matching public key so the server's record
   // matches what this device can actually unwrap.
-  async function adoptTeamKey(teamKey) {
+  async function adoptTeamKey(teamKey, account) {
+    if (account && !isAccount((await chrome.storage.local.get('cloudSession')).cloudSession, account)) return;
     if (teamKey && typeof TeamKeys !== 'undefined') {
       try {
-        const changed = await TeamKeys.adoptPrivJwk(teamKey);
+        // Asked again under the lock it's written with.
+        const changed = await TeamKeys.adoptPrivJwk(teamKey, account && (() => assertAccount(account)));
         if (changed) await syncUser();
       } catch { /* ignore */ }
     }
@@ -270,7 +590,8 @@ const CloudSync = (() => {
   // ── API helpers ────────────────────────────────────────────────────────────
 
   // `asUser`: send only if the token is that account's (another window may have
-  // switched accounts since the operation started).
+  // switched accounts since the operation started): a user id, or the account
+  // { user, signInId }, which a new sign-in ends too.
   // `guard`: throws when the request mustn't go out any more. Asked at the last
   // point before fetch — getting the token can take long — under the locks every
   // cancellation takes, which are let go once it's sent (not held for the
@@ -292,7 +613,9 @@ const CloudSync = (() => {
     // refresh (same account) or an account switch.
     const storedToken = async () => {
       const { cloudSession } = await chrome.storage.local.get('cloudSession');
-      if (cloudSession?.user?.id !== asUser || (only && cloudSession.signInId !== only.signInId)) {
+      const want = typeof asUser === 'string' ? { user: asUser } : asUser;
+      if (cloudSession?.user?.id !== want.user || ('signInId' in want && cloudSession.signInId !== want.signInId) ||
+          (only && cloudSession.signInId !== only.signInId)) {
         throw new Error('the account changed during sync');
       }
       return cloudSession.access_token;
@@ -325,17 +648,22 @@ const CloudSync = (() => {
   // Creates the users row in the API DB on first sign-in.
   async function syncUser() {
     const devicePayload = await getDevicePayload();
-    // Upload the team public key so other members can wrap shared-code keys to it.
-    if (typeof TeamKeys !== 'undefined') {
+    const account = await currentAccount();
+    // Upload the team public key so other members can wrap shared-code keys to
+    // it — never one of another account's vault.
+    if (typeof TeamKeys !== 'undefined' && ['mine', 'off'].includes(await standing())) {
       try { devicePayload.public_key = await TeamKeys.getPublicKeyB64(); } catch { /* ignore */ }
     }
     const res = await apiFetch('/auth/sync-user', {
+      asUser: account ?? undefined,
       method: 'POST',
       body: JSON.stringify(devicePayload),
     });
     if (!res.ok) throw new Error(`sync-user ${res.status}`);
     const data = await res.json();
     const trial = trialOf(data);
+    // Another account signed in meanwhile: its plan isn't this answer's.
+    if (account) await assertAccount(account);
     await new Promise(r => chrome.storage.local.set({
       userPlan: data.plan ?? 'free', userTrial: trial,
       // Kept after sign-out: this browser's accounts already had a trial, so
@@ -356,7 +684,7 @@ const CloudSync = (() => {
 
   // Starts the 30-day Personal trial, then refreshes plan + trial.
   async function startTrial() {
-    const res = await apiFetch('/billing/trial', { method: 'POST' });
+    const res = await apiFetch('/billing/trial', { method: 'POST', asUser: (await currentAccount()) ?? undefined });
     if (!res.ok) throw new Error(res.status === 400 ? 'This account already had its trial' : `trial ${res.status}`);
     return syncUser();
   }
@@ -376,10 +704,11 @@ const CloudSync = (() => {
 
   // The item of the per-item vault with the highest revision (deletions don't
   // count), or null.
-  async function newestServerItem() {
+  async function newestServerItem(account) {
+    account ??= (await currentAccount()) ?? undefined;
     let newest = null;
     for (let since = 0;;) {
-      const res = await apiFetch(`/vault/items?since=${since}`);
+      const res = await apiFetch(`/vault/items?since=${since}`, { asUser: account });
       if (!res.ok) throw new Error(`vault list ${res.status}`);
       const body = await res.json();
       for (const item of body.items || []) {
@@ -394,10 +723,11 @@ const CloudSync = (() => {
   // never have written one, an item of the per-item vault. Throws when the
   // server doesn't say (500, 429…): that is never "no data".
   async function serverHasData() {
-    const res = await apiFetch('/accounts');
+    const account = (await currentAccount()) ?? undefined;
+    const res = await apiFetch('/accounts', { asUser: account });
     if (!res.ok) throw new Error(`accounts ${res.status}`);
     if ((await res.json()) !== null) return true;
-    return !!(await newestServerItem());
+    return !!(await newestServerItem(account));
   }
 
   // What `keyB64` opens of everything the account holds: the v1 blob and every
@@ -413,7 +743,7 @@ const CloudSync = (() => {
     if (!user) throw new Error('Not signed in');
     const get = async path => {
       const res = await apiFetch(path, { asUser: user });
-      if (!res.ok) throw new Error(`${path.split('?')[0]} ${res.status}`);
+      if (!res.ok) throw Object.assign(new Error(`${path.split('?')[0]} ${res.status}`), { status: res.status });
       return res.json();
     };
     const opens = fn => fn().then(() => true, () => false);
@@ -446,22 +776,24 @@ const CloudSync = (() => {
   async function pull(keyB64 = null) {
     keyB64 = keyB64 || await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
+    const account = (await currentAccount()) ?? undefined;
     const res  = await apiFetch('/accounts');
     if (!res.ok) throw new Error(`pull ${res.status}`);
     const body = await res.json();
     if (!body) return null;
     const out = await decrypt(body.encrypted_blob, keyB64);
-    await adoptTeamKey(out.teamKey);
+    await adoptTeamKey(out.teamKey, account);
     return out;
   }
 
   // Fetch server state. Returns { accounts, tombstones, updatedAt, command } or null.
-  async function getServerMeta() {
+  async function getServerMeta(account) {
     const keyB64   = await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
     const device_id = await getDeviceId();
-    const user = (await chrome.storage.local.get('cloudSession')).cloudSession?.user?.id;
-    const res = await apiFetch(`/accounts?device_id=${encodeURIComponent(device_id)}`, { asUser: user });
+    account ??= await currentAccount();
+    const user = account?.user;
+    const res = await apiFetch(`/accounts?device_id=${encodeURIComponent(device_id)}`, { asUser: account ?? undefined });
     if (!res.ok) throw new Error(`getServerMeta ${res.status}`);
     const body = await res.json();
 
@@ -481,7 +813,7 @@ const CloudSync = (() => {
       return { accounts: [], tombstones: {}, updatedAt: body.updated_at, command, unreadable: true };
     }
     const { accounts, tombstones, teamKey, writer } = opened;
-    await adoptTeamKey(teamKey);
+    await adoptTeamKey(teamKey, account);
     return { accounts, tombstones, writer, updatedAt: body.updated_at, command };
   }
 
@@ -538,6 +870,10 @@ const CloudSync = (() => {
   async function push(accounts, tombstones, updatedAt, writer = null, asUser, guard) {
     const keyB64        = await getSyncKey();
     if (!keyB64) throw new Error('No sync key');
+    const account = typeof asUser === 'object' && asUser ? asUser : await currentAccount();
+    if (account && typeof asUser === 'string' && account.user !== asUser) throw new Error('the account changed during sync');
+    await claimForWrite(keyB64, account);
+    asUser = account ?? asUser;
     let teamKey = null;
     if (typeof TeamKeys !== 'undefined') {
       try { teamKey = await TeamKeys.exportPrivJwk(); } catch { /* ignore */ }
@@ -639,11 +975,12 @@ const CloudSync = (() => {
 
   async function leaveDevice() {
     const device_id = await getDeviceId();
-    const res = await apiFetch(`/devices/${encodeURIComponent(device_id)}/leave`, { method: 'POST' });
+    const res = await apiFetch(`/devices/${encodeURIComponent(device_id)}/leave`, { method: 'POST', asUser: (await currentAccount()) ?? undefined });
     if (!res.ok) throw new Error(`leaveDevice ${res.status}`);
   }
 
   return {
+    cacheSharedKeys, sharedKeyMaps, currentAccount, assertAccount, standing, settledStanding, mayAct, agentsMayAct, notYours, verifyOwner, claimForWrite, claimVault, ownerQuestion,
     getSyncKey, generateSyncKey, saveSyncKey, deleteSyncKey, isSyncEnabled, startFreshPending, updateStartFresh, chooseStartFresh, newStartFreshIntent, dropStartFreshIntent, commitStartFresh, sessionChanged, pendingCommand, convertLegacyKey,
     serverHasData, newestServerItem, syncUser, startTrial, trialOffered, pull, push, mergeWithTombstones,
     getServerMeta, executeCommand, leaveDevice,
