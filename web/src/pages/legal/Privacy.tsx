@@ -139,6 +139,7 @@ export default function Privacy() {
               <li><strong className="text-zinc-300">Vercel</strong> — web frontend hosting and anonymous traffic analytics.</li>
               <li><strong className="text-zinc-300">Google Analytics 4</strong> — web analytics (see above).</li>
               <li><strong className="text-zinc-300">Sentry</strong> — error monitoring and crash reporting.</li>
+              <li><strong className="text-zinc-300">YouTube (Google)</strong> — guide videos. Nothing is requested from YouTube until you press play; then Google receives your IP address and browser details, and may store data on your device, under its own privacy policy.</li>
             </ul>
           </section>
 

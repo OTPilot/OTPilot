@@ -32,9 +32,12 @@ describe('the Claude and 2FA guide', () => {
     for (const part of ['--profile', 'claude-desktop', '/plugin install otpilot --marketplace OTPilot/OTPilot', 'read the MCP server\'s stored key', 'activity', 'revoke', 'the site\'s address, username and password', 'Codes match · Continue', 'Codes match · Connect']) expect(text).toContain(part)
   })
 
-  it('has no video until it is on YouTube: no player, poster, note or VideoObject', () => {
-    const video = guide().video!
-    expect(video.youtubeId).toBeNull()
+  it('has its video on YouTube', () => {
+    expect(videoObject(guide().video!)?.embedUrl).toBe('https://www.youtube-nocookie.com/embed/9keXwOV33oc')
+  })
+
+  it('a video not on YouTube yet: no player, poster, note or VideoObject', () => {
+    const video = { ...guide().video!, youtubeId: null }
     expect(html(createElement(GuideVideoPlayer, { video }))).toBe('')
     expect(videoObject(video)).toBeNull()
   })

@@ -686,7 +686,7 @@ export const GUIDES: Guide[] = [
     intro: 'You ask Claude Code to check something on your staging site. It reaches the login page and stops: it needs a password, and then a 6-digit code from your phone.',
     introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own and never sees either.'],
     video: {
-      youtubeId: null,
+      youtubeId: '9keXwOV33oc',
       poster: '/screens/claude-code-2fa.webp',
       name: 'Claude Code signs in to a site with 2FA',
       description: 'Connect Claude Code to OTPilot once, allow an account, and it signs in by itself, 2FA included.',
