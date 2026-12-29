@@ -132,7 +132,7 @@ async fn notify(
 }
 
 async fn status(State(state): State<AppState>, auth: AuthUser) -> Result<Json<Value>> {
-    let row = sqlx::query_as::<_, Row>(&select())
+    let row = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(select()))
         .bind(auth.id)
         .fetch_optional(&state.db)
         .await?
@@ -169,7 +169,7 @@ async fn save(
         .bind(auth.id)
         .execute(&mut *tx)
         .await?;
-    let row = sqlx::query_as::<_, Row>(&format!("{} FOR UPDATE", select()))
+    let row = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!("{} FOR UPDATE", select())))
         .bind(auth.id)
         .fetch_one(&mut *tx)
         .await?;
@@ -192,12 +192,12 @@ async fn save(
     {
         return Err(ApiError::TooManyRequests);
     }
-    let saved = sqlx::query_as::<_, Row>(&format!(
+    let saved = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "UPDATE key_recovery
          SET revision = revision + 1, copy_id = $2, wrapped = $3, device_name = $4, set_at = NOW()
          WHERE user_id = $1
          RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(auth.id)
     .bind(body.copy_id)
     .bind(&wrapped)
@@ -236,15 +236,16 @@ async fn remove(
     .bind(auth.id)
     .execute(&mut *tx)
     .await?;
-    let Some(row) = sqlx::query_as::<_, Row>(&format!("{} FOR UPDATE", select()))
-        .bind(auth.id)
-        .fetch_optional(&mut *tx)
-        .await?
+    let Some(row) =
+        sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!("{} FOR UPDATE", select())))
+            .bind(auth.id)
+            .fetch_optional(&mut *tx)
+            .await?
     else {
         return Ok(Json(Row::default().status()));
     };
     let current = row.copy_id == Some(query.copy_id);
-    let after = sqlx::query_as::<_, Row>(&format!(
+    let after = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "UPDATE key_recovery
          SET revision = revision + 1,
              copy_id = CASE WHEN $2 THEN NULL ELSE copy_id END,
@@ -253,7 +254,7 @@ async fn remove(
              set_at = CASE WHEN $2 THEN NULL ELSE set_at END
          WHERE user_id = $1
          RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(auth.id)
     .bind(current)
     .fetch_one(&mut *tx)
@@ -291,7 +292,7 @@ async fn download(
 
     let mut tx = state.db.begin().await?;
     // The row lock makes one account's downloads count one at a time.
-    let row = sqlx::query_as::<_, Row>(&format!("{} FOR UPDATE", select()))
+    let row = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!("{} FOR UPDATE", select())))
         .bind(auth.id)
         .fetch_optional(&mut *tx)
         .await?

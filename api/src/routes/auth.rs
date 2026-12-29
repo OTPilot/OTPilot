@@ -241,7 +241,7 @@ async fn sync_user_task(
         }
     }
 
-    let user = sqlx::query_as::<_, SyncUserResponse>(&format!(
+    let user = sqlx::query_as::<_, SyncUserResponse>(sqlx::AssertSqlSafe(format!(
         r#"
         SELECT
             u.id, u.plan, (u.personal_subscription_id IS NOT NULL) AS personal_subscription, u.created_at,
@@ -271,7 +271,7 @@ async fn sync_user_task(
         "#,
         offer = crate::trial::offer_open_sql("u"),
         days = crate::trial::OFFER_OPEN_DAYS,
-    ))
+    )))
     .bind(auth.id)
     .bind(state.trial_enabled)
     .bind(!state.stripe_trial_offer_coupon_id.is_empty() && !state.stripe_personal_annual_price_id.is_empty())
@@ -557,7 +557,7 @@ mod db_tests {
     }
 
     async fn exists(db: &sqlx::PgPool, sql: &str, id: Uuid) -> bool {
-        sqlx::query_scalar::<_, bool>(&format!("SELECT EXISTS({sql})"))
+        sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!("SELECT EXISTS({sql})")))
             .bind(id)
             .fetch_one(db)
             .await
@@ -1029,7 +1029,9 @@ mod db_tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+            // Sent before the account exists, by the database's clock too: a
+            // Postgres in a VM can be a few ms ahead of this process.
+            "INSERT INTO pending_invites (email, team_id, invited_by, token, created_at) VALUES ('eva@acme.example', $1, $2, 't1', NOW() - INTERVAL '1 minute')",
         )
         .bind(team)
         .bind(owner)
@@ -1148,7 +1150,9 @@ mod db_tests {
         .await
         .unwrap();
         sqlx::query(
-            "INSERT INTO pending_invites (email, team_id, invited_by, token) VALUES ('eva@acme.example', $1, $2, 't1')",
+            // Sent before the account exists, by the database's clock too: a
+            // Postgres in a VM can be a few ms ahead of this process.
+            "INSERT INTO pending_invites (email, team_id, invited_by, token, created_at) VALUES ('eva@acme.example', $1, $2, 't1', NOW() - INTERVAL '1 minute')",
         )
         .bind(team)
         .bind(owner)

@@ -194,12 +194,12 @@ async fn insert_grant(
     } else {
         "ON CONFLICT (share_id, collection_id) WHERE collection_id IS NOT NULL"
     };
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "INSERT INTO share_grants (share_id, user_id, collection_id, role, wrapped_key, granted_by)
          VALUES ($1, $2, $3, $4, $5, $6)
          {conflict} DO UPDATE SET role = EXCLUDED.role, wrapped_key = EXCLUDED.wrapped_key,
            granted_by = EXCLUDED.granted_by"
-    ))
+    )))
     .bind(share_id)
     .bind(g.user_id)
     .bind(g.collection_id)

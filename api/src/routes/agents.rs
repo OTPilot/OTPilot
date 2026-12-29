@@ -326,17 +326,17 @@ async fn agent_user(db: &sqlx::PgPool, agent: Uuid) -> Result<Uuid> {
 /// Forgets pairings nobody claimed or approved in time, and requests nobody
 /// answered (they read as denied to the agent).
 async fn expire(db: &sqlx::PgPool) -> Result<()> {
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DELETE FROM agents WHERE status IN ('pairing', 'pending')
            AND created_at < NOW() - INTERVAL '{PAIRING_MINUTES} minutes'"
-    ))
+    )))
     .execute(db)
     .await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE agent_requests SET status = 'denied', decided_at = NOW()
          WHERE status = 'pending' AND (site_expires_at <= NOW() OR created_at < NOW() - INTERVAL '{REQUEST_MINUTES} minutes'
             OR (tool = '{RECOVERY_TOOL}' AND created_at < NOW() - INTERVAL '90 seconds'))"
-    ))
+    )))
     .execute(db)
     .await?;
     // Answered requests are kept a day, then forgotten (the activity log is
@@ -1107,10 +1107,10 @@ async fn decide_request(
                         .into(),
                 ));
             }
-            let approved = sqlx::query(&format!(
+            let approved = sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE agent_requests r SET status = 'allowed', decided_at = NOW(), recovery_payload = $2
                  WHERE id = $1 AND {RECOVERY_GRANT}"
-            )).bind(id).bind(json!({ "record": recovery.record, "wrapped_key": recovery.wrapped_key }))
+            ))).bind(id).bind(json!({ "record": recovery.record, "wrapped_key": recovery.wrapped_key }))
                 .execute(&mut *tx).await?;
             if approved.rows_affected() != 1 {
                 return Err(ApiError::NotFound);
@@ -1174,11 +1174,11 @@ async fn decide_request(
             let Some(release) = ask_every_time else {
                 return Err(ApiError::BadRequest("write the grant first".into()));
             };
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE agent_requests SET status = 'allowed', decided_at = NOW(), item_id = $2,
                    released_until = CASE WHEN $3 THEN NOW() + INTERVAL '{RELEASE_SECONDS} seconds' END
                  WHERE id = $1"
-            ))
+            )))
             .bind(id)
             .bind(item)
             .bind(release)
@@ -1274,7 +1274,7 @@ async fn agent_grants(
     let usage = free_usage(&state.db, user).await?;
     // TODO: once MCPs ≤ 0.2.0 are gone, never hand out copies here.
     let legacy = usage.is_none() && !from_new_mcp(&headers);
-    let rows = sqlx::query_as::<_, AgentGrantRow>(&grant_rows_sql(LIVE))
+    let rows = sqlx::query_as::<_, AgentGrantRow>(sqlx::AssertSqlSafe(grant_rows_sql(LIVE)))
         .bind(agent.agent_id)
         .fetch_all(&state.db)
         .await?;
@@ -1329,11 +1329,13 @@ async fn open_grants(
     let user = agent_user(&state.db, agent.agent_id).await?;
     crate::trial::expire(&state.db, Some(user)).await?;
     let mut tx = state.db.begin().await?;
-    let rows = sqlx::query_as::<_, AgentGrantRow>(&grant_rows_sql("g.item_id = ANY($2)"))
-        .bind(agent.agent_id)
-        .bind(&ids)
-        .fetch_all(&mut *tx)
-        .await?;
+    let rows = sqlx::query_as::<_, AgentGrantRow>(sqlx::AssertSqlSafe(grant_rows_sql(
+        "g.item_id = ANY($2)",
+    )))
+    .bind(agent.agent_id)
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await?;
     let missing: Vec<Uuid> = ids
         .iter()
         .filter(|id| !rows.iter().any(|g| g.item_id == **id && g.live))
@@ -1374,11 +1376,11 @@ async fn open_grants(
         .await?;
         if new.is_none() {
             // A retry of the same call, or an id used for something else.
-            let replay: bool = sqlx::query_scalar(&format!(
+            let replay: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 "SELECT EXISTS(SELECT 1 FROM agent_use_tokens
                    WHERE id = $1 AND agent_id = $2 AND tool = $3 AND item_ids = $4
                      AND created_at > NOW() - INTERVAL '{REPLAY_MINUTES} minutes')"
-            ))
+            )))
             .bind(body.use_id)
             .bind(agent.agent_id)
             .bind(&body.tool)
@@ -1757,10 +1759,10 @@ async fn site_request(
     if deadline <= Utc::now() {
         return Err(ApiError::BadRequest("This sign-in expired".into()));
     }
-    let waiting: Option<Uuid> = sqlx::query_scalar(&format!(
+    let waiting: Option<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM agent_requests WHERE agent_id = $1 AND item_id = $2 AND tool = '{ADD_SITE_TOOL}'
            AND query = $3 AND site_from = $4 AND reason = $5 AND site_base_revision = $6 AND status = 'pending' ORDER BY created_at DESC LIMIT 1"
-    ))
+    )))
     .bind(agent.agent_id)
     .bind(body.item_id)
     .bind(&host)
@@ -1810,12 +1812,12 @@ async fn take_recovery(
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
     let mut tx = state.db.begin().await?;
-    let payload: Value = sqlx::query_scalar(&format!(
+    let payload: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT recovery_payload FROM agent_requests r
          WHERE id = $1 AND agent_id = $2 AND tool = $3 AND status = 'allowed'
            AND recovery_payload IS NOT NULL AND decided_at > NOW() - INTERVAL '{RELEASE_SECONDS} seconds'
            AND {RECOVERY_GRANT} FOR UPDATE OF r"
-    )).bind(id).bind(agent.agent_id).bind(RECOVERY_TOOL).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
+    ))).bind(id).bind(agent.agent_id).bind(RECOVERY_TOOL).fetch_optional(&mut *tx).await?.ok_or(ApiError::NotFound)?;
     sqlx::query("UPDATE agent_requests SET recovery_payload = NULL WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -1832,10 +1834,10 @@ async fn withdraw_site_request(
     agent: AgentAuth,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>> {
-    let done = sqlx::query(&format!(
+    let done = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE agent_requests SET status = 'denied', decided_at = NOW()
          WHERE id = $1 AND agent_id = $2 AND tool = '{ADD_SITE_TOOL}' AND status = 'pending'"
-    ))
+    )))
     .bind(id)
     .bind(agent.agent_id)
     .execute(&state.db)
@@ -2205,14 +2207,14 @@ async fn shared_item_teams(
     user: Uuid,
     item: Uuid,
 ) -> Result<Vec<Uuid>> {
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT t FROM (SELECT team_id FROM shares WHERE id = $1
                         UNION SELECT c.team_id FROM vault_items v
                               JOIN collections c ON c.id = v.collection_id WHERE v.id = $1) x(t)
          WHERE NOT EXISTS (SELECT 1 FROM (SELECT $1::uuid AS item_id) g, (SELECT $2::uuid AS user_id) a
                            WHERE {OWN})
          ORDER BY t"
-    ))
+    )))
     .bind(item)
     .bind(user)
     .fetch_all(&mut **tx)
@@ -2235,9 +2237,9 @@ async fn still_reaches(
         .bind(item)
         .fetch_all(&mut **tx)
         .await?;
-    Ok(sqlx::query_scalar(&format!(
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT {REACH} FROM (SELECT $1::uuid AS item_id) g, (SELECT $2::uuid AS user_id) a"
-    ))
+    )))
     .bind(item)
     .bind(user)
     .fetch_one(&mut **tx)
@@ -2286,7 +2288,7 @@ pub(crate) async fn agent_copies_at_risk(
          SELECT g.agent_id, g.item_id FROM agent_grants g JOIN agents a ON a.id = g.agent_id
          WHERE g.item_id IN (SELECT id FROM c) AND {REACH} AND NOT {OWN}"
     );
-    let query = sqlx::query_as::<_, (Uuid, Uuid)>(&sql);
+    let query = sqlx::query_as::<_, (Uuid, Uuid)>(sqlx::AssertSqlSafe(sql));
     let query = match scope {
         SharedScope::Ids(ids) => query.bind(ids),
         SharedScope::SharesOfItem { owner, item } => query.bind(owner).bind(item),
@@ -2318,13 +2320,13 @@ pub(crate) async fn revoke_lost_agent_copies(
     .bind(&items)
     .fetch_all(&mut **tx)
     .await?;
-    let gone: Vec<(Uuid, Uuid)> = sqlx::query_as(&format!(
+    let gone: Vec<(Uuid, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "DELETE FROM agent_grants g
          USING agents a, UNNEST($1::uuid[], $2::uuid[]) AS r(agent_id, item_id)
          WHERE g.agent_id = r.agent_id AND g.item_id = r.item_id AND a.id = g.agent_id
            AND NOT {REACH} AND NOT {OWN}
          RETURNING g.agent_id, g.item_id"
-    ))
+    )))
     .bind(&agents)
     .bind(&items)
     .fetch_all(&mut **tx)
@@ -2357,10 +2359,25 @@ mod tests {
     // A real P-256 public key (raw point), from a fixed secret scalar.
     fn pubkey() -> String {
         use base64::Engine;
-        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        use p256::elliptic_curve::sec1::ToSec1Point;
         let secret = p256::SecretKey::from_slice(&[7u8; 32]).unwrap();
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         base64::engine::general_purpose::STANDARD.encode(point.as_bytes())
+    }
+
+    #[test]
+    fn a_public_key_must_be_a_point_on_the_curve() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let good = STANDARD.decode(pubkey()).unwrap();
+        assert!(super::valid_public_key(&pubkey()));
+        let mut off_curve = good.clone();
+        off_curve[64] ^= 1;
+        let mut compressed = good[..33].to_vec();
+        compressed[0] = 2;
+        let zero = [vec![4], vec![0; 64]].concat();
+        for bad in [off_curve, compressed, zero, good[..64].to_vec()] {
+            assert!(!super::valid_public_key(&STANDARD.encode(bad)));
+        }
     }
 
     fn record() -> Value {
@@ -3517,10 +3534,10 @@ mod tests {
     }
 
     async fn set_uses(db: &sqlx::PgPool, user: Uuid, month: &str, n: i32) {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "INSERT INTO agent_usage (user_id, month, uses) VALUES ($1, {month}, $2)
              ON CONFLICT (user_id, month) DO UPDATE SET uses = EXCLUDED.uses"
-        ))
+        )))
         .bind(user)
         .bind(n)
         .execute(db)

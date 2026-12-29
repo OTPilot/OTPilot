@@ -83,9 +83,9 @@ async fn current(state: &AppState, user: Uuid) -> Result<Option<Row>> {
         .bind(user)
         .execute(&state.db)
         .await?;
-    Ok(sqlx::query_as::<_, Row>(&format!(
+    Ok(sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM key_transfers WHERE user_id = $1 AND expires_at > NOW()"
-    ))
+    )))
     .bind(user)
     .fetch_optional(&state.db)
     .await?)
@@ -141,7 +141,7 @@ async fn save(
         return Ok(again(row));
     }
     limit(&state, &auth, "put", PUTS_PER_SESSION, PUTS_PER_ACCOUNT)?;
-    let saved = sqlx::query_as::<_, Row>(&format!(
+    let saved = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "INSERT INTO key_transfers (user_id, id, wrapped, session_id, device_name, expires_at)
          VALUES ($1, $2, $3, $4, $5, NOW() + make_interval(mins => $6))
          ON CONFLICT (user_id) DO UPDATE
@@ -150,7 +150,7 @@ async fn save(
              downloaded_at = NULL, done_at = NULL, finished_by = NULL
          WHERE key_transfers.id <> EXCLUDED.id OR key_transfers.expires_at <= NOW()
          RETURNING {COLUMNS}"
-    ))
+    )))
     .bind(auth.id)
     .bind(id)
     .bind(&wrapped)
