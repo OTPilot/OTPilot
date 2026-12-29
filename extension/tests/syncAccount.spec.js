@@ -1116,3 +1116,103 @@ test('Cancel while the takeover password is being checked takes nothing over', a
   await expect(page.locator('#btn-other-take')).toBeVisible();
   await expect(page.locator('#sv-newkey')).toBeHidden();
 });
+
+test("a collection key left by another account opens no share of theirs through it", async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  const made = await page.evaluate(async () => {
+    const cid = crypto.randomUUID(), id = crypto.randomUUID();
+    const ck = VaultCrypto.b64e(VaultCrypto.generateKey()), sk = VaultCrypto.b64e(VaultCrypto.generateKey());
+    const record = await VaultCrypto.encryptItem({ ...Vault.newItem('login'), id, title: 'Through a collection' }, sk);
+    await chrome.storage.session.set({ collectionKeys: { [cid]: ck }, sharedKeysOf: 'u1' });
+    return { id, record, role: 'view', whole: true, revision: 1, owner: { email: 'owner@acme.io' }, via: [{ collection_id: cid, wrapped_key: await VaultCrypto.encryptName(sk, ck, id) }] };
+  });
+  await context.route('http://localhost:9999/shares/with-me', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ shares: [made] }) }));
+  await signIn(page, sB());
+  expect(await page.evaluate(async () => (await VaultShares.refresh()).map(s => s.item))).toEqual([null]);
+  expect((await sessionKeys(page)).shareKeys).toBeUndefined();
+  expect(await get(page, `sr:${made.id}`)).toBeUndefined();
+});
+
+// ── Session keys from before they said whose they are ──
+
+// A collection with a login, a login shared with Ana directly and one through
+// the collection, and the session as the previous version left it (no
+// `sharedKeysOf`). `down`: the API answers 500 while true.
+async function beforeTags(context, page) {
+  const api = { down: false };
+  const made = await page.evaluate(async () => {
+    const login = (title, id) => {
+      const item = { ...Vault.newItem('login'), title, urls: ['acme.io'], ...(id ? { id } : {}) };
+      Vault.getField(item, 'password').value = 'hunter2';
+      return item;
+    };
+    const raw = () => VaultCrypto.generateKey(), b64 = VaultCrypto.b64e;
+    const pub = await TeamKeys.getPublicKeyB64();
+    const cid = crypto.randomUUID(), ckRaw = raw(), ck = b64(ckRaw);
+    const inside = login('In a collection');
+    const share = async (title, via) => {
+      const id = crypto.randomUUID(), skRaw = raw(), sk = b64(skRaw);
+      return { id, record: await VaultCrypto.encryptItem(login(title, id), sk), role: 'view', whole: true, revision: 1, owner: { email: 'owner@acme.io' }, via: [await via(id, skRaw, sk)] };
+    };
+    const shares = [
+      await share('Shared directly', async (id, skRaw) => ({ user_id: 'u1', wrapped_key: await TeamKeys.wrapUserShare(skRaw, pub) })),
+      await share('Shared through it', async (id, skRaw, sk) => ({ collection_id: cid, wrapped_key: await VaultCrypto.encryptName(sk, ck, id) })),
+    ];
+    await chrome.storage.session.set({ collectionKeys: { [cid]: ck }, shareKeys: { [shares[0].id]: 'old' }, sharedKeysReady: true });
+    await chrome.storage.local.set({ userPlan: 'team_lite' });
+    return {
+      cid, shares, item: { id: inside.id, record: await VaultCrypto.encryptItem(inside, ck), revision: 1, deleted: false },
+      row: { id: cid, team_id: 't1', role: 'view', members: 2, encrypted_name: await VaultCrypto.encryptName('Infra', ck, cid), wrapped_key: await TeamKeys.wrapUserShare(ckRaw, pub) },
+    };
+  });
+  const serve = body => route => route.fulfill(api.down ? { status: 500, body: '{}' } : { contentType: 'application/json', body: JSON.stringify(body) });
+  await context.route('http://localhost:9999/collections', serve({ collections: [made.row] }));
+  await context.route('http://localhost:9999/collections/**', serve({ items: [made.item], revision: 1, more: false }));
+  await context.route('http://localhost:9999/shares/with-me', serve({ shares: made.shares }));
+  return api;
+}
+const EVERY_SHARED = ['In a collection', 'Shared directly', 'Shared through it'];
+
+for (const failing of [false, true]) {
+  test(`session keys from before the update open again${failing ? ' after a passing failure' : ''}`, async ({ context, extensionId }) => {
+    const { page } = await ana(context, extensionId);
+    const api = await beforeTags(context, page);
+    const sw = await worker(context);
+    const logins = () => sw.evaluate(async () => (await sharedLogins()).map(i => i.title).sort());
+    if (failing) {
+      api.down = true;
+      expect(await logins()).toEqual([]);
+      api.down = false;
+      await sw.evaluate(() => { _sharedKeysAt = 0; }); // the minute between tries
+    }
+    expect(await logins()).toEqual(EVERY_SHARED);
+    expect((await page.evaluate(() => chrome.storage.session.get('sharedKeysOf'))).sharedKeysOf).toBe('u1');
+  });
+}
+
+test('live codes are listed and asked for with sync off', async ({ context, extensionId }) => {
+  const { page } = await ana(context, extensionId);
+  await page.evaluate(() => chrome.storage.local.remove('syncEnabled'));
+  const cid = crypto.randomUUID();
+  const made = await page.evaluate(async id => {
+    const key = VaultCrypto.b64e(VaultCrypto.generateKey());
+    return { key, share: await VaultCrypto.encryptName(VaultCrypto.b64e(VaultCrypto.generateKey()), key, `code-share:${id}`) };
+  }, cid);
+  const asked = [];
+  await context.route('http://localhost:9999/teams/**', route => {
+    const request = route.request();
+    asked.push(`${request.method()} ${request.headers().authorization?.slice(7)}`);
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify(request.method() === 'GET'
+        ? [{ id: 'code-1', account_name: 'GitHub', owner_email: 'owner@acme.io', collection_id: cid, encrypted_collection_share: made.share }]
+        : { code: '123456' }),
+    });
+  });
+  const code = await page.evaluate(async key => {
+    const [c] = await Sharing.getSharedCodes('t1', () => key);
+    return Sharing.requestTotp('t1', c.id, c.k1, 'copy', c.collection_id, c.account);
+  }, made.key);
+  expect(code).toBe('123456');
+  expect(asked).toEqual(['GET atA', 'POST atA']);
+});

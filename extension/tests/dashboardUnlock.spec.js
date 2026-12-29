@@ -139,3 +139,37 @@ test('sync turned off while the window is open: refused', async ({ context, exte
   await clickClosing(win, '#allow');
   expect(await answer).toEqual({ ok: false, error: 'no-sync' });
 });
+
+// ── Whose keys: looked at again right before they're handed out ──
+
+const OTHER = { user: { id: 'user-other', email: 'bruno@acme.io' }, access_token: 't2', refresh_token: 'r2', expires_at: 4102444800000 };
+// Runs `change` (in the worker) before or after its `object.name` answers.
+const during = (context, object, name, when, change) => context.serviceWorkers()[0].evaluate(([object, name, when, change]) => {
+  const target = { CloudSync, TeamKeys }[object];
+  const real = target[name];
+  const apply = () => chrome.storage.local.set(change);
+  target[name] = async (...args) => {
+    if (when === 'before') await apply();
+    const out = await real(...args);
+    if (when === 'after') await apply();
+    return out;
+  };
+}, [object, name, when, change]);
+
+for (const [what, object, name, when, change, error] of [
+  ['another account before sync is checked', 'CloudSync', 'settledStanding', 'before', { cloudSession: OTHER }, 'no-sync'],
+  ['another account after sync is checked', 'CloudSync', 'settledStanding', 'after', { cloudSession: OTHER }, 'other'],
+  ['another account after the keys are read', 'TeamKeys', 'exportPrivJwk', 'after', { cloudSession: OTHER }, 'other'],
+  ['a new sign-in after the keys are read', 'TeamKeys', 'exportPrivJwk', 'after', { cloudSession: { ...SESSION, signInId: 'again' } }, 'denied'],
+  ['another owner after the keys are read', 'TeamKeys', 'exportPrivJwk', 'after', { vaultOwner: { user: 'user-other', email: '' } }, 'no-sync'],
+]) {
+  test(`${what}: the dashboard gets nothing`, async ({ context, extensionId }) => {
+    await setup(context, extensionId);
+    const page = await dashboard(context);
+    const [win, answer] = await requestUnlock(context, page, extensionId);
+    // Only the answer's own checks: the request is already open.
+    await during(context, object, name, when, change);
+    await clickClosing(win, '#allow');
+    expect(await answer).toEqual({ ok: false, error });
+  });
+}

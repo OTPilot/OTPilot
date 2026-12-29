@@ -2282,7 +2282,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // time; a new one replaces it.
 const DASHBOARD_ORIGIN = (() => { try { return new URL(CONFIG.DASHBOARD_URL).origin; } catch { return null; } })();
 const DASHBOARD_UNLOCK_TTL = 2 * 60 * 1000;
-let _dashboardUnlock = null; // { id, userId, email, windowId, resolve, timer }
+let _dashboardUnlock = null; // { id, userId, signInId, email, windowId, resolve, timer }
 
 // Ends `req` with `answer` — only while it's still the open request, so an
 // answer can never reach a request that replaced it.
@@ -2316,7 +2316,7 @@ async function requestDashboardUnlock(userId) {
   if (account !== 'same') return { ok: false, error: account };
   if (!(await syncOn(false))) return { ok: false, error: 'no-sync' };
   endDashboardUnlock(_dashboardUnlock, { ok: false, error: 'superseded' });
-  const req = { id: crypto.randomUUID(), userId, email: session.user.email || '', windowId: null };
+  const req = { id: crypto.randomUUID(), userId, signInId: session.signInId, email: session.user.email || '', windowId: null };
   const answer = new Promise(resolve => { req.resolve = resolve; });
   req.timer = setTimeout(() => endDashboardUnlock(req, { ok: false, error: 'expired' }), DASHBOARD_UNLOCK_TTL);
   _dashboardUnlock = req;
@@ -2356,9 +2356,23 @@ async function answerDashboardUnlock(id, allow) {
   if (!vaultKey) return { ok: false, error: 'locked' };
   const teamKey = await TeamKeys.exportPrivJwk().catch(() => null);
   const answer = teamKey ? { ok: true, vaultKey, teamKey } : { ok: false, error: 'no-team-key' };
-  // The keys go to this request only; one that replaced it meanwhile gets nothing.
-  if (!endDashboardUnlock(req, answer)) return { ok: false, error: 'gone' };
-  if (teamKey) await VaultLock.touch();
+  // Getting the keys took a while: the last word, on the sign-in that asked,
+  // the vault's owner and the key itself, under the lock that changes them (not
+  // held above: exportPrivJwk takes it).
+  const ended = await navigator.locks.request('otpilot-vault', async () => {
+    const d = await chrome.storage.local.get(['cloudSession', 'vaultOwner', 'syncEnabled', 'syncKey']);
+    const current = await VaultKeys.getKey();
+    const user = d.cloudSession?.user?.id;
+    const refused = !user ? 'signed-out'
+      : user !== req.userId ? 'other'
+      : d.cloudSession.signInId !== req.signInId ? 'denied'
+      : d.vaultOwner?.user !== req.userId || !(d.syncEnabled || d.syncKey) ? 'no-sync'
+      : current !== vaultKey ? 'locked' : null;
+    // The keys go to this request only; one that replaced it meanwhile gets nothing.
+    return endDashboardUnlock(req, refused ? { ok: false, error: refused } : answer) && { keys: !refused && !!teamKey };
+  });
+  if (!ended) return { ok: false, error: 'gone' };
+  if (ended.keys) await VaultLock.touch();
   return { ok: true };
 }
 

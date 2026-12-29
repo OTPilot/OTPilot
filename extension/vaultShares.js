@@ -360,7 +360,7 @@ const VaultShares = (() => {
       // The cached list (no connection): `offline` says the keys weren't opened.
       return Object.assign(await readable(cachedList.shares), { offline: true });
     }
-    const collectionKeys = (await session.get('collectionKeys')).collectionKeys || {};
+    const { collectionKeys } = await CloudSync.sharedKeyMaps();
     const keys = await cachedKeys();
     const opened = {};
     const sets = {};
