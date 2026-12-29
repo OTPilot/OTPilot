@@ -5,26 +5,21 @@
 // reconstructs K) and the owner side (share one of my own accounts, see/revoke
 // what I'm already sharing).
 const Sharing = (() => {
-  const API_URL = CONFIG.API_URL;
   const b64e = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
 
-  async function api(path, opts = {}) {
-    const token = await SupabaseAuth.getAccessToken();
-    if (!token) throw new Error('Not signed in');
-    return fetch(`${API_URL}${path}`, {
-      ...opts,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-        ...(opts.headers ?? {}),
-      },
-    });
+  // `account`: the sign-in an operation started for ({ user, signInId }); every
+  // request of it is its own, or isn't sent.
+  // (null: captured signed out, and it must still be.)
+  async function api(path, opts = {}, account) {
+    if (account === null) await CloudSync.assertAccount(null);
+    return CloudSync.api(path, account ? { ...opts, asUser: account } : opts);
   }
+  const signedIn = async account => (account !== undefined ? account : CloudSync.currentAccount());
 
   // Returns the user's single team (or null).
-  async function getMyTeam() {
+  async function getMyTeam(account) {
     try {
-      const res = await api('/teams');
+      const res = await api('/teams', {}, await signedIn(account));
       if (!res.ok) return null;
       return await res.json();
     } catch { return null; }
@@ -36,7 +31,9 @@ const Sharing = (() => {
   // `collectionKey(id)` → its key, or null when not on this device). A code
   // reaching the user both ways is listed once, directly first.
   async function getSharedCodes(teamId, collectionKey = () => null) {
-    const res = await api(`/teams/${teamId}/codes`);
+    // Each code keeps whose it is: its live code is asked as that account.
+    const account = await signedIn();
+    const res = await api(`/teams/${teamId}/codes`, {}, account);
     if (!res.ok) return [];
     const rows = await res.json();
     const out = [];
@@ -51,7 +48,7 @@ const Sharing = (() => {
         } else {
           k1 = await TeamKeys.unwrapUserShare(r.encrypted_user_share);
         }
-        out.push({ id: r.id, account_name: r.account_name, account_email: r.account_email, owner_email: r.owner_email, k1, ...(r.collection_id ? { collection_id: r.collection_id } : {}) });
+        out.push({ id: r.id, account_name: r.account_name, account_email: r.account_email, owner_email: r.owner_email, k1, account, ...(r.collection_id ? { collection_id: r.collection_id } : {}) });
       } catch { /* can't open (e.g. key from another device) → skip */ }
     }
     return out;
@@ -64,11 +61,11 @@ const Sharing = (() => {
   // Sends K1 to the server, which reconstructs K = K1 XOR K2 and returns the code.
   // `reason` (copy/autofill/refresh) is audited server-side; omit it for passive
   // display / auto-refresh so the activity log isn't spammed.
-  async function requestTotp(teamId, codeId, k1, reason, collectionId) {
+  async function requestTotp(teamId, codeId, k1, reason, collectionId, account) {
     const res = await api(`/teams/${teamId}/codes/${codeId}/totp`, {
       method: 'POST',
       body: JSON.stringify({ user_share: b64e(k1), reason: reason || undefined, collection_id: collectionId || undefined }),
-    });
+    }, await signedIn(account));
     if (!res.ok) return null;
     const { code } = await res.json();
     return code ?? null;
@@ -85,34 +82,34 @@ const Sharing = (() => {
   // share picker offers to create a new share), so silently equating a
   // failed request with "nothing shared" would risk a duplicate share on
   // top of one the caller just couldn't see.
-  async function getMyCodes(teamId) {
-    const res = await api(`/teams/${teamId}/codes/mine`);
+  async function getMyCodes(teamId, account) {
+    const res = await api(`/teams/${teamId}/codes/mine`, {}, await signedIn(account));
     if (!res.ok) throw new Error(`getMyCodes failed: ${res.status}`);
     return await res.json();
   }
 
   // Revokes an entire shared code (all recipients lose access at once) — the
   // same action as the web dashboard's "Revoke" button on "Codes I'm sharing".
-  async function revokeCode(teamId, codeId) {
-    const res = await api(`/teams/${teamId}/codes/${codeId}`, { method: 'DELETE' });
+  async function revokeCode(teamId, codeId, account) {
+    const res = await api(`/teams/${teamId}/codes/${codeId}`, { method: 'DELETE' }, await signedIn(account));
     return res.ok;
   }
 
   // Stops sharing a code with a collection (its other recipients keep it).
-  async function revokeCollection(teamId, codeId, collectionId) {
-    const res = await api(`/teams/${teamId}/codes/${codeId}/collections/${collectionId}`, { method: 'DELETE' });
+  async function revokeCollection(teamId, codeId, collectionId, account) {
+    const res = await api(`/teams/${teamId}/codes/${codeId}/collections/${collectionId}`, { method: 'DELETE' }, await signedIn(account));
     return res.ok;
   }
 
   // Takes one recipient's access to a shared code away (the others keep it).
-  async function revokeAccess(teamId, codeId, userId) {
-    const res = await api(`/teams/${teamId}/codes/${codeId}/access/${userId}`, { method: 'DELETE' });
+  async function revokeAccess(teamId, codeId, userId, account) {
+    const res = await api(`/teams/${teamId}/codes/${codeId}/access/${userId}`, { method: 'DELETE' }, await signedIn(account));
     return res.ok;
   }
 
   // Team members (for picking share recipients). Returns [{ user_id, email, public_key, role }].
-  async function getMembers(teamId) {
-    const res = await api(`/teams/${teamId}`);
+  async function getMembers(teamId, account) {
+    const res = await api(`/teams/${teamId}`, {}, await signedIn(account));
     if (!res.ok) return [];
     const body = await res.json();
     return body.members ?? [];
@@ -120,8 +117,8 @@ const Sharing = (() => {
 
   // The team with its members, seats and — for its owner — the invitations
   // still waiting: { team, members, used_seats, invites? }.
-  async function getTeam(teamId) {
-    const res = await api(`/teams/${teamId}`);
+  async function getTeam(teamId, account) {
+    const res = await api(`/teams/${teamId}`, {}, await signedIn(account));
     if (!res.ok) throw new Error(`getTeam failed: ${res.status}`);
     return res.json();
   }
@@ -130,7 +127,7 @@ const Sharing = (() => {
   // anyone: leave). Each resolves to { ok, error } (the API's error code).
   async function teamCall(path, method, body) {
     try {
-      const res = await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+      const res = await api(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) }, await signedIn());
       if (res.ok) return { ok: true };
       const j = await res.json().catch(() => ({}));
       return { ok: false, status: res.status, error: j.error || `http_${res.status}` };
@@ -148,7 +145,11 @@ const Sharing = (() => {
   // (2-of-2). Generates K/K1/K2 locally; the server only ever receives K2 +
   // K1 wrapped to each recipient, or encrypted under each collection's key
   // (`collections`: [{ id, key }]) so its members — now and later — open it.
-  async function shareCode(teamId, accountName, accountEmail, secret, recipients, collections = []) {
+  async function shareCode(teamId, accountName, accountEmail, secret, recipients, collections = [], account) {
+    account = await signedIn(account);
+    // The secret leaves this vault: only as its owner (checked, not merely not
+    // known to be another's).
+    await CloudSync.claimForWrite(await VaultKeys.getKey(), account);
     const k  = crypto.getRandomValues(new Uint8Array(32));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const aesKey = await crypto.subtle.importKey('raw', k, 'AES-GCM', false, ['encrypt']);
@@ -188,7 +189,7 @@ const Sharing = (() => {
         recipients: recips,
         collections: colls,
       }),
-    });
+    }, account);
     return res.ok;
   }
 

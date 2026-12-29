@@ -23,11 +23,24 @@ async function popupWith(context, extensionId, accounts) {
 // tab it opened.
 async function launchFromRow(context, popup, name) {
   const item = popup.locator('#home-list .lc-item', { hasText: name });
-  // Shown on hover or focus: focus is steadier than a hover in CI.
-  await item.locator('.lc-row').focus();
+  let tabs = 0;
+  const count = () => tabs++;
+  context.on('page', count);
   const opened = context.waitForEvent('page');
-  await item.locator('.lc-launch').click();
-  return opened;
+  // Shown on hover or focus: focus is steadier than a hover in CI. Home can
+  // draw the row again in between, which drops the focus and hides the button:
+  // focused again until one click lands. Never two: it stops once the tab is
+  // there or the popup has closed (which it does after launching).
+  await expect(async () => {
+    if (tabs || popup.isClosed()) return;
+    await item.locator('.lc-row').focus();
+    await item.locator('.lc-launch').click({ timeout: 1000 })
+      .catch(e => { if (!tabs && !popup.isClosed()) throw e; });
+  }).toPass({ timeout: 15_000 });
+  const site = await opened;
+  expect(tabs).toBe(1);
+  context.off('page', count);
+  return site;
 }
 
 test('the row button opens the site and signs in', async ({ context, extensionId }) => {

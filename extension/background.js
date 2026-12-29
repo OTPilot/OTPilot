@@ -23,8 +23,9 @@ importScripts(
 let _vaultSyncRun = null, _vaultSyncAgain = false;
 async function vaultSyncReady() {
   if (!(await SupabaseAuth.getSession())) return false;
-  const { syncEnabled, userPlan } = await chrome.storage.local.get(['syncEnabled', 'userPlan']);
-  if (!syncEnabled || !['personal', 'team_lite', 'team_pro'].includes(userPlan)) return false;
+  const { userPlan } = await chrome.storage.local.get('userPlan');
+  // (Off for another account's vault; an unverified one is checked by the sync.)
+  if (!(await CloudSync.isSyncEnabled()) || !['personal', 'team_lite', 'team_pro'].includes(userPlan)) return false;
   return (await VaultLock.state()) === 'unlocked';
 }
 function queueVaultSync() {
@@ -248,6 +249,7 @@ function loadSharedKeys() {
   _sharedKeysLoad = (async () => {
     const { userPlan } = await chrome.storage.local.get('userPlan');
     if (!['team_lite', 'team_pro'].includes(userPlan) || (await VaultLock.state()) !== 'unlocked') return;
+    const account = await CloudSync.currentAccount();
     let ok = true;
     try {
       const list = await VaultCollections.list();
@@ -257,20 +259,26 @@ function loadSharedKeys() {
     const shares = await VaultShares.refresh().catch(() => null);
     if (!shares || shares.offline) ok = false;
     // Both loaded from the server, for this unlocked session: not again until
-    // the keys go. A part that failed — or only came from the offline cache,
-    // which opens no key — is retried after the minute.
-    if (ok && (await VaultLock.state()) === 'unlocked') await chrome.storage.session.set({ [SHARED_KEYS_READY]: true });
+    // the keys go (or another account signs in). A part that failed — or only
+    // came from the offline cache, which opens no key — is retried after the
+    // minute.
+    if (ok && account && (await VaultLock.state()) === 'unlocked') {
+      await navigator.locks.request('otpilot-vault', async () => {
+        await CloudSync.assertAccount(account);
+        await chrome.storage.session.set({ [SHARED_KEYS_READY]: account.user });
+      });
+    }
   })().catch(() => {}).finally(() => { _sharedKeysLoad = null; });
   return _sharedKeysLoad;
 }
-// This session's keys, loaded first unless they were this session (≤ 5 s).
+// The signed-in account's keys of this session, loaded first unless they were
+// (≤ 5 s).
 async function sharedKeys() {
-  const get = () => chrome.storage.session.get(['collectionKeys', 'shareKeys', SHARED_KEYS_READY]);
-  let { collectionKeys = {}, shareKeys = {}, [SHARED_KEYS_READY]: ready } = await get();
-  if (!ready) {
+  const { [SHARED_KEYS_READY]: ready } = await chrome.storage.session.get(SHARED_KEYS_READY);
+  if (ready !== (await CloudSync.currentAccount())?.user) {
     await Promise.race([loadSharedKeys(), new Promise(res => setTimeout(res, 5000))]);
-    ({ collectionKeys = {}, shareKeys = {} } = await get());
   }
+  const { collectionKeys, shareKeys } = await CloudSync.sharedKeyMaps();
   return { keys: collectionKeys, shareKeys };
 }
 
@@ -2274,7 +2282,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // time; a new one replaces it.
 const DASHBOARD_ORIGIN = (() => { try { return new URL(CONFIG.DASHBOARD_URL).origin; } catch { return null; } })();
 const DASHBOARD_UNLOCK_TTL = 2 * 60 * 1000;
-let _dashboardUnlock = null; // { id, userId, email, windowId, resolve, timer }
+let _dashboardUnlock = null; // { id, userId, signInId, email, windowId, resolve, timer }
 
 // Ends `req` with `answer` — only while it's still the open request, so an
 // answer can never reach a request that replaced it.
@@ -2287,9 +2295,11 @@ function endDashboardUnlock(req, answer) {
   return true;
 }
 
-async function syncOn() {
-  const { syncEnabled, syncKey } = await chrome.storage.local.get(['syncEnabled', 'syncKey']);
-  return !!(syncEnabled || syncKey);
+// Sync on, for the vault's owner: the only one handed its keys. `verified`
+// false lets one not checked yet through to the window, where it can unlock.
+async function syncOn(verified = true) {
+  const standing = await CloudSync.settledStanding();
+  return standing === 'mine' || (!verified && standing === 'unverified');
 }
 
 // 'same' | 'other' | 'signed-out': the account the dashboard shows vs this one's.
@@ -2304,9 +2314,9 @@ async function dashboardAccount(userId) {
 async function requestDashboardUnlock(userId) {
   const { account, session } = await dashboardAccount(userId);
   if (account !== 'same') return { ok: false, error: account };
-  if (!(await syncOn())) return { ok: false, error: 'no-sync' };
+  if (!(await syncOn(false))) return { ok: false, error: 'no-sync' };
   endDashboardUnlock(_dashboardUnlock, { ok: false, error: 'superseded' });
-  const req = { id: crypto.randomUUID(), userId, email: session.user.email || '', windowId: null };
+  const req = { id: crypto.randomUUID(), userId, signInId: session.signInId, email: session.user.email || '', windowId: null };
   const answer = new Promise(resolve => { req.resolve = resolve; });
   req.timer = setTimeout(() => endDashboardUnlock(req, { ok: false, error: 'expired' }), DASHBOARD_UNLOCK_TTL);
   _dashboardUnlock = req;
@@ -2346,9 +2356,23 @@ async function answerDashboardUnlock(id, allow) {
   if (!vaultKey) return { ok: false, error: 'locked' };
   const teamKey = await TeamKeys.exportPrivJwk().catch(() => null);
   const answer = teamKey ? { ok: true, vaultKey, teamKey } : { ok: false, error: 'no-team-key' };
-  // The keys go to this request only; one that replaced it meanwhile gets nothing.
-  if (!endDashboardUnlock(req, answer)) return { ok: false, error: 'gone' };
-  if (teamKey) await VaultLock.touch();
+  // Getting the keys took a while: the last word, on the sign-in that asked,
+  // the vault's owner and the key itself, under the lock that changes them (not
+  // held above: exportPrivJwk takes it).
+  const ended = await navigator.locks.request('otpilot-vault', async () => {
+    const d = await chrome.storage.local.get(['cloudSession', 'vaultOwner', 'syncEnabled', 'syncKey']);
+    const current = await VaultKeys.getKey();
+    const user = d.cloudSession?.user?.id;
+    const refused = !user ? 'signed-out'
+      : user !== req.userId ? 'other'
+      : d.cloudSession.signInId !== req.signInId ? 'denied'
+      : d.vaultOwner?.user !== req.userId || !(d.syncEnabled || d.syncKey) ? 'no-sync'
+      : current !== vaultKey ? 'locked' : null;
+    // The keys go to this request only; one that replaced it meanwhile gets nothing.
+    return endDashboardUnlock(req, refused ? { ok: false, error: refused } : answer) && { keys: !refused && !!teamKey };
+  });
+  if (!ended) return { ok: false, error: 'gone' };
+  if (ended.keys) await VaultLock.touch();
   return { ok: true };
 }
 
@@ -2477,6 +2501,7 @@ chrome.alarms.onAlarm.addListener(async alarm => {
     chrome.storage.local.get(['syncEnabled', 'syncKey', 'lastSyncedAt'], r)
   );
   if (!stored.syncEnabled && !stored.syncKey) return;
+  if ((await CloudSync.standing()) === 'other') return;
   queueVaultSync(); // items: pushed and pulled here (unlocked vault only)
 
   try {
