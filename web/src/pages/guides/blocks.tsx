@@ -1,15 +1,45 @@
 import { useState, type ReactNode } from 'react'
 import { embedUrl, youtubeId, type GuideVideo } from './guides'
 
-/** A guide's text, with its `code`, **bold** and [link](href) marks. */
+/** A guide's text, with its `code`, **bold** and [link](href) marks. A link is
+ * to this site or an https page elsewhere (a new tab); any other is text only. */
 export function Inline({ text }: { text: string }): ReactNode {
   return text.split(/(\[[^\]]+\]\([^)\s]+\)|\*\*[^*]+\*\*|`[^`]+`)/).map((part, i) => {
     const link = part.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/)
-    if (link) return <a key={i} href={link[2]} className="text-teal-400 underline underline-offset-2 hover:text-teal-300"><Inline text={link[1]} /></a>
+    if (link) {
+      const [, label, href] = link
+      const external = href.startsWith('https://')
+      // Not `//host`, nor `/\host`, which browsers read the same way.
+      const internal = href.startsWith('#') || /^\/(?![/\\])/.test(href)
+      if (!external && !internal) return <Inline key={i} text={label} />
+      return <a key={i} href={href} {...(external && { target: '_blank', rel: 'noopener' })} className="text-teal-400 underline underline-offset-2 hover:text-teal-300"><Inline text={label} /></a>
+    }
     if (part.startsWith('**')) return <b key={i} className="text-white font-medium">{part.slice(2, -2)}</b>
     if (part.startsWith('`')) return <code key={i} className="font-mono text-[0.9em] text-teal-300">{part.slice(1, -1)}</code>
     return part
   })
+}
+
+/** A guide's table. More than three columns don't fit a phone: they scroll
+ * sideways, the first one staying in view. */
+export function GuideTable({ table }: { table: { head: string[]; rows: string[][] } }) {
+  const wide = table.head.length > 3
+  const pinned = wide ? 'sticky left-0 z-10 bg-[#0a0a0f] w-32 min-w-32' : ''
+  const column = wide ? 'min-w-36' : ''
+  return (
+    <div className="overflow-x-auto mb-4" {...(wide && { role: 'region', 'aria-label': 'Comparison table', tabIndex: 0 })}>
+      <table className="w-full text-sm text-left border-collapse">
+        <thead>
+          <tr>{table.head.map((h, i) => <th key={h} className={`py-2 pr-4 align-bottom text-zinc-300 font-semibold border-b border-white/10 ${i === 0 ? pinned : column}`}>{h}</th>)}</tr>
+        </thead>
+        <tbody>
+          {table.rows.map((r) => (
+            <tr key={r[0]}>{r.map((c, i) => <td key={i} className={`py-2 pr-4 align-top border-b border-white/5 ${i === 0 ? `text-zinc-300 ${pinned}` : `text-zinc-400 ${column}`}`}><Inline text={c} /></td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
 }
 
 /** A terminal command with a Copy button. */

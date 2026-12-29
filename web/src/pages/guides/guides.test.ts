@@ -128,3 +128,72 @@ describe('links inside the guides', () => {
     for (const link of links) expect(pages).toContain(link)
   })
 })
+
+describe('external links in guide text', () => {
+  const link = (href: string) => html(createElement(Inline, { text: `see [the docs](${href}) now` }))
+
+  it('opens an https one in a new tab, without the opener', () => {
+    expect(link('https://docs.example.com/a?b=1')).toMatch(/^see <a href="https:\/\/docs\.example\.com\/a\?b=1" target="_blank" rel="noopener"[^>]*>the docs<\/a> now$/)
+  })
+
+  it('keeps internal ones in the same tab', () => {
+    for (const href of ['/guides/x', '#honest-limit']) expect(link(href)).not.toMatch(/target=|rel=/)
+  })
+
+  it('shows only the text of any other scheme', () => {
+    for (const href of ['http://docs.example.com', 'javascript:alert`1`', 'data:text/html,x', 'mailto:a@acme.example', '//evil.example', '/\\evil.example', 'docs.example.com']) {
+      expect(link(href), href).toBe('see the docs now')
+    }
+  })
+
+  it('every link in a guide is internal or https', () => {
+    for (const [, href] of JSON.stringify(GUIDES).matchAll(/\]\(([^)]+)\)/g)) expect(href).toMatch(/^(https:\/\/|\/|#)/)
+  })
+})
+
+describe('the AI agent password manager comparison', () => {
+  const COMPARE = '/ai-agent-password-manager'
+  const page = () => GUIDES.find(g => g.path === COMPARE)!
+  const table = () => page().sections.find(s => s.table)!.table!
+  const out = () => html(createElement(GuidePage, { guide: page() }))
+
+  it('compares the four products, each with a cell per question', () => {
+    expect(table().head).toEqual(['', 'OTPilot', '1Password', 'Proton Pass', 'Bitwarden MCP server'])
+    for (const row of table().rows) expect(row, row[0]).toHaveLength(5)
+    expect(table().rows.at(-1)![1]).toBe(`Yes: ${FREE_AGENTS} agent, ${FREE_AGENT_USES} uses a month`)
+    expect(page().faq.at(-1)!.a).toContain(`$${PERSONAL_PRICE.monthly}/month`)
+  })
+
+  it('has its own date and leaves the other comparisons\' date alone', () => {
+    expect(page().title).toContain('(December 2026)')
+    expect(JSON.stringify(page())).not.toContain('October 2026')
+    for (const path of ['/1password-alternative']) expect(JSON.stringify(GUIDES.find(g => g.path === path))).toContain('October 2026')
+  })
+
+  it('links its sources in a new tab', () => {
+    for (const href of ['https://www.1password.dev/security-for-ai', 'https://proton.me/support/pass-access-tokens', 'https://github.com/bitwarden/mcp-server', 'https://github.com/bitwarden/agent-access']) {
+      expect(out()).toContain(`href="${href}" target="_blank" rel="noopener"`)
+    }
+  })
+
+  it('shows the Claude guide\'s video, after "Which one fits you"', () => {
+    expect(page().video).toBe(guide().video)
+    expect(videoObject(page().video!)).not.toBeNull()
+    const text = out()
+    const at = text.indexOf('aria-label="Play video: ')
+    expect(at).toBeGreaterThan(text.indexOf('Which one fits you'))
+    expect(at).toBeLessThan(text.indexOf('Side by side'))
+    expect(text.split('aria-label="Play video: ')).toHaveLength(2)
+  })
+
+  it('keeps a wide table inside the page: it scrolls, its first column fixed', () => {
+    const text = out()
+    expect(text).toMatch(/<div[^>]*role="region"[^>]*tabindex="0"[^>]*overflow-x-auto|<div[^>]*overflow-x-auto[^>]*role="region"[^>]*tabindex="0"/)
+    expect(text.match(/<td class="[^"]*sticky left-0/g)).toHaveLength(table().rows.length)
+  })
+
+  it('ends its questions with the Claude Code setup link', () => {
+    const text = out()
+    expect(text.indexOf('>Set it up with Claude Code</a>')).toBeGreaterThan(text.indexOf('How much does it cost?'))
+  })
+})
