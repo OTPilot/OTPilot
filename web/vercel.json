@@ -1,4 +1,5 @@
 {
+  "redirects": [{ "source": "/claude-code-2fa", "destination": "/guides/claude-sign-in-2fa", "permanent": true }],
   "rewrites": [{ "source": "/(.*)", "destination": "/app-shell.html" }],
   "headers": [
     {

@@ -1,0 +1,82 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import vercel from '../../../vercel.json?raw'
+import llms from '../../../public/llms.txt?raw'
+import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
+import { PUBLIC_PAGES } from '../../publicPages'
+import { CodeBlock, Inline, GuideVideoPlayer, YouTubeFrame } from './blocks'
+import { GUIDES, plain, videoObject } from './guides'
+
+const PATH = '/guides/claude-sign-in-2fa'
+const guide = () => GUIDES.find(g => g.path === PATH)!
+const html = (el: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(el)
+const screens = Object.keys(import.meta.glob('/public/screens/*'))
+const ID = 'demo-vid_01'
+
+describe('the Claude and 2FA guide', () => {
+  it('is one public guide, with its limits and prices from lib/agents', () => {
+    expect(guide().h1).toBe('How to let Claude Code sign in to sites with 2FA')
+    expect(guide().faq.at(-1)!.a).toBe(`Free includes ${FREE_AGENTS} agent and ${FREE_AGENT_USES} uses a month (a sign-in, or a command run with a secret, is one). Personal is $${PERSONAL_PRICE.monthly} a month or $${PERSONAL_PRICE.yearly} a year, with no limit.`)
+  })
+
+  it('keeps /claude-code-2fa (the address in the video) only as a permanent redirect', () => {
+    expect(JSON.parse(vercel).redirects).toContainEqual({ source: '/claude-code-2fa', destination: PATH, permanent: true })
+    expect([...GUIDES, ...PUBLIC_PAGES].map(p => p.path)).not.toContain('/claude-code-2fa')
+    expect(llms).not.toContain('/claude-code-2fa')
+    expect(llms).toContain(PATH)
+  })
+
+  it('covers Claude Desktop, the plugin, the honest warning, activity and revoking', () => {
+    const text = plain(JSON.stringify(guide().sections))
+    for (const part of ['--profile', 'claude-desktop', '/plugin install otpilot --marketplace OTPilot/OTPilot', 'read the MCP server\'s stored key', 'activity', 'revoke', 'the site\'s address, username and password', 'Codes match · Continue', 'Codes match · Connect']) expect(text).toContain(part)
+  })
+
+  it('has its video on YouTube', () => {
+    expect(videoObject(guide().video!)?.embedUrl).toBe('https://www.youtube-nocookie.com/embed/9keXwOV33oc')
+  })
+
+  it('a video not on YouTube yet: no player, poster, note or VideoObject', () => {
+    const video = { ...guide().video!, youtubeId: null }
+    expect(html(createElement(GuideVideoPlayer, { video }))).toBe('')
+    expect(videoObject(video)).toBeNull()
+  })
+
+  it('with an id: its own poster behind a named button, a YouTube link, and nothing from YouTube yet', () => {
+    const video = { ...guide().video!, youtubeId: ID }
+    expect(screens).toContain(`/public${video.poster}`)
+    const out = html(createElement(GuideVideoPlayer, { video }))
+    for (const part of ['<button type="button" aria-label="Play video: ', 'src="/screens/claude-code-2fa.webp"', 'width="1920"', 'height="1080"', 'aspect-video', 'The terminal is a recreation', `href="https://www.youtube.com/watch?v=${ID}"`, '>Watch on YouTube</a>']) expect(out).toContain(part)
+    expect(out).not.toMatch(/<iframe|youtube-nocookie|ytimg/)
+  })
+
+  it('on play: the no-cookie embed, titled, able to go full screen', () => {
+    const out = html(createElement(YouTubeFrame, { id: ID, title: 'A title' }))
+    for (const part of [`src="https://www.youtube-nocookie.com/embed/${ID}?autoplay=1"`, 'title="A title"', 'allow="autoplay; ', 'allowFullScreen=""']) expect(out).toContain(part)
+  })
+
+  it('describes it with embedUrl and our own thumbnail', () => {
+    const data = videoObject({ ...guide().video!, youtubeId: ID })!
+    expect(data).toMatchObject({ '@type': 'VideoObject', duration: 'PT39S', uploadDate: '2026-12-28T00:00:00Z', embedUrl: `https://www.youtube-nocookie.com/embed/${ID}`, thumbnailUrl: 'https://otpilot.app/screens/claude-code-2fa.webp' })
+    expect(data).not.toHaveProperty('contentUrl')
+  })
+
+  it('takes only an id of YouTube\'s form (not a URL or anything else)', () => {
+    for (const youtubeId of ['', 'short', 'https://youtu.be/abc', 'abc"onload=1', `${ID}x`]) {
+      const video = { ...guide().video!, youtubeId }
+      expect(html(createElement(GuideVideoPlayer, { video })), youtubeId).toBe('')
+      expect(videoObject(video), youtubeId).toBeNull()
+    }
+  })
+
+  it('shows commands with a Copy button', () => {
+    const out = html(createElement(CodeBlock, { code: 'npx -y @otpilot/mcp@latest' }))
+    expect(out).toContain('<pre')
+    expect(out).toContain('>Copy</button>')
+  })
+
+  it('reads **bold** and `code`, and leaves them out of structured data', () => {
+    expect(html(createElement(Inline, { text: 'a **b** and `c`' }))).toMatch(/^a <b[^>]*>b<\/b> and <code[^>]*>c<\/code>$/)
+    expect(plain('a **b** and `c`')).toBe('a b and c')
+  })
+})

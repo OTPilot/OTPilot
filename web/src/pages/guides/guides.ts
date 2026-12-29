@@ -2,10 +2,49 @@
 // sitemap and the footer). Every claim here must match what the extension
 // does today: check before adding one. Claims about other products are dated
 // (AS_OF): re-check them before changing that date.
-import { FREE_AGENTS, FREE_AGENT_USES } from '../../lib/agents'
+import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 
 const AS_OF = 'October 2026'
 const COST = 'Free for unlimited passwords, 2FA codes and items on one browser. Sync across devices is $3/month or $30/year.'
+
+export type GuideVideo = {
+  /** The video on YouTube (the 11 characters after `v=`). Until it is there,
+   * null: no player and no VideoObject. */
+  youtubeId: string | null
+  /** Our own image, shown until the visitor presses play. */
+  poster: string
+  /** Shown under the player. */
+  note?: string
+  name: string
+  description: string
+  seconds: number
+  /** The day it went up on YouTube (YYYY-MM-DD): set it with the id. */
+  uploadDate: string
+}
+
+/** The video's id when it has the form of one, else null. */
+export const youtubeId = (v: GuideVideo) => (v.youtubeId && /^[A-Za-z0-9_-]{11}$/.test(v.youtubeId) ? v.youtubeId : null)
+
+/** YouTube's player without cookies until it plays. */
+export const embedUrl = (id: string) => `https://www.youtube-nocookie.com/embed/${id}`
+
+/** schema.org data for a video that is up, else null. */
+export function videoObject(v: GuideVideo) {
+  const id = youtubeId(v)
+  return id ? {
+    '@context': 'https://schema.org',
+    '@type': 'VideoObject',
+    name: v.name,
+    description: v.description,
+    thumbnailUrl: `https://otpilot.app${v.poster}`,
+    embedUrl: embedUrl(id),
+    uploadDate: `${v.uploadDate}T00:00:00Z`,
+    duration: `PT${v.seconds}S`,
+  } : null
+}
+
+/** A guide's text without its `code` and **bold** marks (structured data). */
+export const plain = (text: string) => text.replace(/\*\*|`/g, '')
 
 export type Guide = {
   path: string
@@ -17,14 +56,25 @@ export type Guide = {
   description: string
   h1: string
   intro: string
+  /** More paragraphs of the introduction. */
+  introMore?: string[]
   image?: { src: string; alt: string }
+  video?: GuideVideo
+  /** The closing card, when the password manager one doesn't fit the page. */
+  closing?: { title: string; text: string; link: { href: string; label: string } }
   sections: {
     h2: string
+    /** An example request to an agent, quoted before the paragraphs. */
+    quote?: string
     paragraphs?: string[]
     steps?: string[]
     /** Shown after the steps (a caveat about them). */
     after?: string[]
     bullets?: { title: string; text: string }[]
+    /** Bullets without a title. */
+    list?: string[]
+    /** Titled steps (h3), each with its text and a command to copy. */
+    subsections?: { h3?: string; paragraphs?: string[]; command?: string; after?: string[] }[]
     table?: { head: string[]; rows: string[][] }
   }[]
   faq: { q: string; a: string }[]
@@ -626,45 +676,125 @@ export const GUIDES: Guide[] = [
     ],
   },
   {
+    // /claude-code-2fa (the address shown in the video) redirects here: vercel.json.
     path: '/guides/claude-sign-in-2fa',
     kind: 'guide',
     nav: 'Let Claude sign in with 2FA',
-    title: 'How to let Claude sign in to websites with 2FA | OTPilot',
-    description: 'Let Claude Code or Claude Desktop sign in to a website that asks for a 2FA code, without pasting your password or the code into the chat: connect OTPilot, allow the account, and ask.',
-    h1: 'Let Claude sign in to websites with 2FA',
-    intro: 'Claude can work in a dashboard, test a login or pull a report, until the site asks for your password and a 2FA code. Pasting them into the chat leaves them in the transcript. With OTPilot, Claude asks OTPilot to sign in, OTPilot fills the password and the code on the site, and Claude gets the session back.',
+    title: 'Claude Code and 2FA: let Claude sign in without seeing your password | OTPilot',
+    description: 'Claude Code stops at the 2FA code, or you paste your password into the chat. Set it up once so it signs in by itself, without seeing the password or the code.',
+    h1: 'How to let Claude Code sign in to sites with 2FA',
+    intro: 'You ask Claude Code to check something on your staging site. It reaches the login page and stops: it needs a password, and then a 6-digit code from your phone.',
+    introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own and never sees either.'],
+    video: {
+      youtubeId: '9keXwOV33oc',
+      poster: '/screens/claude-code-2fa.webp',
+      name: 'Claude Code signs in to a site with 2FA',
+      description: 'Connect Claude Code to OTPilot once, allow an account, and it signs in by itself, 2FA included.',
+      note: 'The terminal is a recreation; the connection, the approval and the sign-in are real, on a made-up site.',
+      seconds: 39,
+      uploadDate: '2026-12-28',
+    },
     sections: [
       {
-        h2: 'Connect Claude to OTPilot',
-        steps: [
-          'Install the OTPilot extension and sign in to an OTPilot account (the free plan works).',
-          'Claude Code: install the plugin with /plugin install otpilot --marketplace OTPilot/OTPilot, then run npx -y @otpilot/mcp@latest connect --name "Claude Code".',
-          'Claude Desktop: run npx -y @otpilot/mcp@latest connect --name "Claude Desktop", then add the server to claude_desktop_config.json under mcpServers: "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }, and restart Claude Desktop.',
-          'The command shows a short code and opens a web page: sign in there, check that it shows the same code, and click Codes match · Continue. Then open OTPilot → Agents, check the code once more, and approve the agent. It starts with no accounts.',
+        h2: 'What you need',
+        list: [
+          'Claude Code, and Node.js 20 or newer.',
+          'Playwright, or another browser tool that can load a saved session, to use the site once signed in. Claude Code can install it for you.',
+          'Chrome, with the OTPilot extension signed in. A free account is enough to try it.',
+          'A site where your 2FA code comes from an authenticator app. (Codes sent by email or SMS are different: see below.)',
         ],
       },
       {
-        h2: 'Allow an account and ask',
-        steps: [
-          'In OTPilot → Agents → your Claude, click Add account and pick the login. Choose what it can use: the whole sign-in (what browser_login needs), or only the 2FA code (enough for a command that just needs a code); for how long; and whether OTPilot should ask you every time.',
-          'Ask Claude in plain words, for example: "Sign in to our staging dashboard and check today\'s orders." Claude calls OTPilot\'s browser_login, and works from the signed-in session it gets back.',
-          'If Claude needs an account you didn\'t allow, it asks for it: approve or deny the request in OTPilot.',
+        h2: 'Set it up',
+        subsections: [
+          {
+            h3: '1. Save the login in OTPilot, with its 2FA',
+            paragraphs: ['Add the site\'s address, username and password. For the 2FA, use the setup key or QR code the site shows when you turn on two-factor authentication. If you already use another authenticator app, you may need to turn 2FA off and on again on that site to see it.'],
+          },
+          {
+            h3: '2. Connect Claude Code',
+            paragraphs: ['In a terminal:'],
+            command: 'npx -y @otpilot/mcp@latest connect --name "Claude Code"',
+            after: ['It shows a short code and opens a page. Sign in, check that it shows the same code, and click **Codes match · Continue**.'],
+          },
+          {
+            h3: '3. Approve it in the extension',
+            paragraphs: ['Open OTPilot → **Agents**. If the code matches again, click **Codes match · Connect**. Claude Code is now connected, but it can\'t use any account yet.'],
+          },
+          {
+            h3: '4. Choose the accounts it can use',
+            paragraphs: ['**Add accounts** opens by itself once you connect it (later, use **+ Add account**). Pick the site and leave **Everything to sign in**. You can limit it to an hour, or have it ask you every time. Then click **Allow**.'],
+          },
+          {
+            h3: '5. Add the tools to Claude Code',
+            command: 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest --profile claude-code',
+            after: ['`--scope user` makes it available in all your projects. `--profile` is the agent you connected at step 2. Restart Claude Code, and that\'s it.'],
+          },
+          {
+            paragraphs: ['Or, instead of that command, install the plugin: the same server, plus a skill that teaches Claude Code when to use it. Type this inside Claude Code:'],
+            command: '/plugin install otpilot --marketplace OTPilot/OTPilot',
+            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`. Restart Claude Code afterwards, or run `/reload-plugins`.'],
+          },
         ],
-        after: ['Every use is listed in the agent\'s activity in OTPilot, and you can revoke an account or the whole agent at any time.'],
       },
       {
-        h2: 'What Claude can and can\'t see',
+        h2: 'Using Claude Desktop?',
+        subsections: [
+          {
+            paragraphs: ['Steps 1 to 4 are the same, with this command at step 2:'],
+            command: 'npx -y @otpilot/mcp@latest connect --name "Claude Desktop"',
+          },
+          {
+            paragraphs: ['Then, instead of step 5, add the server to `claude_desktop_config.json`, under `mcpServers`, and restart Claude Desktop:'],
+            command: '"otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }',
+            after: ['To work in the site once it\'s signed in, Claude Desktop also needs a browser tool, such as the Playwright MCP server.'],
+          },
+        ],
+      },
+      {
+        h2: 'Try it',
+        quote: 'Sign in to Acme staging and check that the billing page loads.',
+        paragraphs: [
+          'Claude Code asks OTPilot to sign in. OTPilot signs in with its own browser, in the background (ask Claude to show it if you want to watch): it fills the username, the password and the current 2FA code, and gives Claude Code a signed-in session it can use with Playwright. If you haven\'t allowed that account yet, you get a request in the extension.',
+          'Every use is listed in the agent\'s activity in OTPilot, and you can revoke an account or the whole agent at any time.',
+        ],
+      },
+      {
+        h2: 'What Claude Code sees, and what it doesn\'t',
+        table: {
+          head: ['It gets', 'It doesn\'t get'],
+          rows: [
+            ['The names and sites of the accounts you allowed', 'The password'],
+            ['A signed-in session for that site, in a file that expires in 1 hour', 'The 2FA code, or the key that makes them'],
+            ['Why a sign-in didn\'t work', 'Any other account in your vault'],
+          ],
+        },
+        after: [
+          '**The session matters too.** Whoever has it is signed in as you. OTPilot deletes the file after an hour (or the next time it starts, if Claude Code was closed by then), but that doesn\'t sign you out of the site. For anything sensitive, give Claude Code its own user with only the permissions it needs.',
+          '**So do the commands it runs.** A command Claude runs could print what it receives, and an agent with a shell on your machine could read the MCP server\'s stored key. Allow only what you would trust Claude with.',
+        ],
+      },
+      {
+        h2: 'When it won\'t work by itself',
         bullets: [
-          { title: 'Can', text: 'The names and sites of the accounts you allowed, and the results: "signed in", a session file, a command\'s output with known secrets scrubbed.' },
-          { title: 'Can\'t', text: 'The password or the 2FA code: no OTPilot tool returns them, and OTPilot fills them only on the site saved in the account.' },
-          { title: 'Keep in mind', text: 'A command Claude runs could print what it receives, and an agent with a shell on your machine could read the MCP server\'s stored key. Allow only what you would trust Claude with.' },
+          { title: 'Codes sent by email or SMS', text: 'OTPilot doesn\'t generate those, so you finish the sign-in yourself, in a visible window: ask Claude Code to sign in again showing the browser, and type the code there. It waits up to 3 minutes.' },
+          { title: 'Passkeys and security keys', text: 'If the site also accepts an authenticator app, OTPilot looks for that option. If not, it needs you.' },
+          { title: 'Captchas and bot checks', text: 'Some sites block automated browsers. You may be able to clear the check in a window; some never let it through.' },
+          { title: 'Services with an API', text: 'For GitHub, AWS or Cloudflare, an API token is usually the better way. Claude Code can use one from OTPilot without seeing it.' },
         ],
+        after: ['When it can\'t finish, OTPilot stops and tells Claude Code why.'],
       },
     ],
     faq: [
-      { q: 'Does Claude Desktop work too?', a: 'Yes: any app that can run a local MCP server works, Claude Desktop included. Claude Code also has a plugin with a skill that teaches it when to use OTPilot.' },
-      { q: 'What if the site shows a captcha or sends a code by email?', a: 'OTPilot stops and tells Claude what the page asked for. A captcha can be cleared in a window OTPilot opens; a code sent by email or SMS isn\'t supported.' },
-      { q: 'What does it cost?', a: `It's included in every plan. Free connects ${FREE_AGENTS} agent and allows ${FREE_AGENT_USES} uses a month; Personal and Team have no limit on uses.` },
+      { q: 'Can\'t I just put the password in a `.env` file?', a: 'You can, but Claude Code can read files in your project, so the password can end up in the conversation. And a `.env` doesn\'t solve the 2FA code.' },
+      { q: 'Is it safe to keep passwords and 2FA codes together?', a: 'It\'s a trade-off. Someone who gets into your vault has both, so use a strong master password. It still protects you when a password leaks from a site or is guessed.' },
+      { q: 'Does it work with Codex or Cursor?', a: 'Yes, with any agent that supports MCP. The steps are the same, but use your app\'s own name at step 2 (`--name Codex`), so each agent is connected and approved on its own. For step 5, `connect` prints the setup for your app.' },
+      { q: 'What does it cost?', a: `Free includes ${FREE_AGENTS} agent and ${FREE_AGENT_USES} uses a month (a sign-in, or a command run with a secret, is one). Personal is $${PERSONAL_PRICE.monthly} a month or $${PERSONAL_PRICE.yearly} a year, with no limit.` },
     ],
+    closing: {
+      title: 'Let your agent finish the job',
+      text: 'Sign-ins, 2FA and secrets, handled by OTPilot. Free to start.',
+      link: { href: '/ai-agents', label: 'OTPilot for AI agents' },
+    },
   },
 ]
