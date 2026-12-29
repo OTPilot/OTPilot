@@ -51,7 +51,7 @@ export default function GuidePage({ guide }: { guide: Guide }) {
           )}
 
           {guide.sections.map((s) => (
-            <section key={s.h2} className="mt-12">
+            <section key={s.h2} id={s.id} className="mt-12">
               <h2 className="text-2xl font-bold text-white mb-4 tracking-tight">{s.h2}</h2>
               {s.quote && (
                 <blockquote className="border-l-4 border-teal-400 bg-white/[0.03] rounded-r-xl px-5 py-3 text-zinc-200 leading-relaxed mb-4">{s.quote}</blockquote>
@@ -67,7 +67,7 @@ export default function GuidePage({ guide }: { guide: Guide }) {
               ))}
               {s.list && (
                 <ul className="list-disc pl-6 space-y-2 text-zinc-400 leading-relaxed mb-4">
-                  {s.list.map((li) => <li key={li}>{li}</li>)}
+                  {s.list.map((li) => <li key={li}><Inline text={li} /></li>)}
                 </ul>
               )}
               {s.steps && (
@@ -92,7 +92,7 @@ export default function GuidePage({ guide }: { guide: Guide }) {
                     </thead>
                     <tbody>
                       {s.table.rows.map((r) => (
-                        <tr key={r[0]}>{r.map((c, i) => <td key={i} className={`py-2 pr-4 border-b border-white/5 ${i === 0 ? 'text-zinc-300' : 'text-zinc-400'}`}>{c}</td>)}</tr>
+                        <tr key={r[0]}>{r.map((c, i) => <td key={i} className={`py-2 pr-4 border-b border-white/5 ${i === 0 ? 'text-zinc-300' : 'text-zinc-400'}`}><Inline text={c} /></td>)}</tr>
                       ))}
                     </tbody>
                   </table>
