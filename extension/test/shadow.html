@@ -64,9 +64,45 @@ define('x-hidden', `${css}<input type="email" name="email" autocomplete="usernam
 
 define('x-modal', '<dialog style="padding:24px"><xs6-login></xs6-login></dialog>', (el, r) => r.querySelector('dialog').showModal());
 
+// Components side by side that are not one sign-in.
+define('x-news', el => `${css}<input type="email" name="${el.getAttribute('name') || 'email'}" autocomplete="username"><button type="button">Subscribe</button>`,
+  (el, r) => { el.value = ''; });
+define('x-find', `${css}<input type="text" name="q" placeholder="Search"><button type="button">Search</button>`);
+define('x-button', el => `${css}<button type="button">${el.textContent}</button>`);
+// A whole sign-in of its own: its values are only its own.
+define('x-half', `${css}<div><input name="user" autocomplete="username"><input type="password" autocomplete="current-password"><button type="button">Sign in</button></div>`,
+  (el, r) => r.querySelector('button').addEventListener('click', () => window.__sent.push(values(r))));
+// A form around a modal dialog, in one root: OTPilot's UI goes into the dialog.
+const inDialog = inner => `${css}<form><dialog style="padding:24px">${inner}</dialog></form>`;
+const dialogOf = (el, r) => {
+  wire(r.querySelector('form'), () => values(r));
+  r.querySelector('dialog').showModal();
+};
+define('x-formdialog', inDialog(`<input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button>`), dialogOf);
+define('x-questiondialog', inDialog(`<label for="a">What was your first pet's name?</label><input id="a" name="answer"><button type="submit">Continue</button>`), dialogOf);
+
 const put = html => { host.innerHTML = html; };
 const split = `<x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input>`;
 if (v === 'xtb') put('<xs6-login></xs6-login>');
+const half = type => `<x-input name="${type}" type="${type}" ac="${type === 'email' ? 'username' : 'current-password'}"></x-input>`;
+if (v === 'x-button') {
+  put(`<div>${split}<x-button>Sign in</x-button></div>`);
+  host.querySelector('x-button').addEventListener('click', () => { window.__sent.push([...host.querySelectorAll('x-input')].map(x => x.value)); host.innerHTML = 'Welcome'; });
+}
+// A one-field component with a button of its own, then a password alone.
+if (v === 'neg-news') put(`<div><x-news></x-news>${half('password')}<button type="button">Sign in</button></div>`);
+if (v === 'neg-find') put(`<div><x-find></x-find>${half('password')}<button type="button">Sign in</button></div>`);
+if (v === 'neg-panels') put(`<section>${half('email')}</section><section>${half('password')}<button type="button">Sign in</button></section>`);
+if (v === 'two-halves') put('<x-half></x-half><x-half></x-half>');
+if (v === 'form-dialog') put('<x-formdialog></x-formdialog>');
+if (v === 'question-dialog') put('<x-questiondialog></x-questiondialog>');
+if (v === 'light-dialog') {
+  put(`<form><dialog style="padding:24px"><input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button></dialog></form>`);
+  wire(host.querySelector('form'), () => [...host.querySelectorAll('input')].map(i => i.value));
+  host.querySelector('dialog').showModal();
+}
+// Code boxes: nothing to add here (2fa). Many roots and elements, for the
+// discovery's budget: ?v=big is built by the test.
 if (v === 'split') {
   put(`<form>${split}<button type="submit">Sign in</button></form>`);
   const form = host.querySelector('form');

@@ -41,8 +41,9 @@
     else if (el.localName.includes('-') && candidates.size < MAX_CANDIDATES) candidates.add(el);
     return budget - 1;
   }
+  // One drain at a time, waiting turns included: a root found while draining
+  // only queues its content, so SLICE is what a turn looks at.
   function drain() {
-    draining = false;
     let budget = SLICE;
     while (queue.length && budget > 0) {
       const { list, from } = queue.shift();
@@ -50,14 +51,15 @@
       for (; i < list.length && budget > 0; i++) budget = look(list[i], budget);
       if (i < list.length) queue.unshift({ list, from: i });
     }
-    if (queue.length) { draining = true; setTimeout(drain, 0); }
+    if (queue.length) setTimeout(drain, 0);
+    else draining = false;
   }
   function scan(node) {
     if (node.nodeType === Node.ELEMENT_NODE) look(node, 1);
     const list = node.querySelectorAll?.('*');
     if (!list?.length) return;
     queue.push({ list, from: 0 });
-    if (!draining) drain();
+    if (!draining) { draining = true; drain(); }
   }
 
   function addRoot(root) {
@@ -190,23 +192,30 @@
   }
 
   // ── Querying ───────────────────────────────────────────────────────────
+  // OTPilot's own UI: never a field or a button of the page (it can sit in
+  // the page's dialog, inside its form).
+  const OURS = '[data-otpilot-ui]';
+  const ours = el => !!el.closest(OURS);
+  const theirs = el => !ours(el);
   // querySelectorAll through `scope` and the open roots inside it, in order.
   function all(selector, scope = document) {
     start();
-    const out = [...scope.querySelectorAll(selector)];
+    const out = [...scope.querySelectorAll(selector)].filter(theirs);
     if (!roots.size) return out;
     const whole = scope === document;
     let deep = false;
     for (const root of roots) {
       if (root === scope || !(whole ? root.host.isConnected : contains(scope, root.host))) continue;
-      const found = root.querySelectorAll(selector);
+      const found = [...root.querySelectorAll(selector)].filter(theirs);
       if (found.length) { out.push(...found); deep = true; }
     }
     return deep ? out.sort(compare) : out;
   }
   const one = (selector, scope = document) => {
     start();
-    return roots.size ? all(selector, scope)[0] || null : scope.querySelector(selector);
+    if (roots.size) return all(selector, scope)[0] || null;
+    const hit = scope.querySelector(selector);
+    return hit && ours(hit) ? all(selector, scope)[0] || null : hit;
   };
   // What a user reads in `scope`, its roots' too (only the roots that hold a
   // field: the rest of a component page is never asked for).
@@ -220,45 +229,110 @@
   }
 
   // ── Forms and fields ───────────────────────────────────────────────────
-  // The form a field or button belongs to: its own, else — inside a root,
-  // where the browser gives it none — the nearest one around its component.
-  function formOf(el) {
-    if (el.form) return el.form;
-    if (!('form' in el)) { const f = el.closest('form'); if (f) return f; }
-    for (let r = el.getRootNode(); isRoot(r); r = r.host.getRootNode()) {
-      const f = r.host.closest('form');
-      if (f) return f;
-    }
-    return null;
-  }
-  const FIELDS = 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]), select, textarea';
-  // A component wrapping at most one field (<x-input>).
-  const ownComponent = root => all(FIELDS, root.host).filter(f => f.getClientRects().length).length <= 1;
+  // Across components, when in doubt: nothing is filled, captured or sent.
+  // Fields and buttons of one tree are related as the browser relates them.
+  const FIELDS = 'input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), select, textarea';
+  const ACTIONS = 'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"], [type="submit"]';
+  const PANELS = 'form, section, article, aside, nav, header, footer, dialog, fieldset, [role="region"], [role="dialog"], [role="search"], [role="form"]';
+  const shown = el => el.getClientRects().length > 0;
   const rootsAbove = el => {
     const out = [];
     for (let r = el.getRootNode(); isRoot(r); r = r.host.getRootNode()) out.push(r);
     return out;
   };
-  // May `a` and `b` be fields of one sign-in: in the same tree, in the same
-  // form, or — neither in a form — with every component between them holding
-  // its one field. Two components with their own forms or panels are never
-  // mixed.
-  function pairable(a, b) {
-    if (a.getRootNode() === b.getRootNode()) return true;
-    const form = formOf(a);
-    if (form || formOf(b)) return form === formOf(b);
+  // The roots between two nodes: the ones holding one of them alone.
+  const between = (a, b) => {
     const x = rootsAbove(a);
     const y = rootsAbove(b);
-    return [...x.filter(r => !y.includes(r)), ...y.filter(r => !x.includes(r))].every(ownComponent);
+    return [x.filter(r => !y.includes(r)), y.filter(r => !x.includes(r))];
+  };
+  // A component that only wraps a field (<x-input>): at most one, and no
+  // button, submit or form of its own.
+  const fieldComponent = root => all(FIELDS, root.host).filter(shown).length <= 1
+    && !one('form', root.host) && !all(ACTIONS, root.host).some(shown);
+  const buttonComponent = root => !one(FIELDS, root.host) && !one('form', root.host);
+
+  // The form a field or button belongs to: its own, else — inside a root,
+  // where the browser gives it none — the one around its component. Never
+  // out of a component that is more than the wrapper of this one control.
+  function formOf(el) {
+    if (el.form) return el.form;
+    if (!('form' in el)) { const f = el.closest('form'); if (f) return f; }
+    const wraps = el.matches(FIELDS) ? fieldComponent : buttonComponent;
+    for (let r = el.getRootNode(); isRoot(r); r = r.host.getRootNode()) {
+      if (!wraps(r)) return null;
+      const f = r.host.closest('form');
+      if (f) return f;
+    }
+    return null;
+  }
+
+  // A form or panel around one of the two and not the other.
+  const separated = (a, b) => [[a, b], [b, a]].some(([from, to]) => {
+    for (let n = parent(from); n; n = parent(n)) if (n.matches(PANELS) && !contains(n, to)) return true;
+    return false;
+  });
+  // Every form and panel inside `scope` holds both.
+  const onePanel = (scope, a, b) => all(PANELS, scope).every(p => contains(p, a) && contains(p, b));
+  const isSearch = el => el.type === 'search' || el.getAttribute('role') === 'searchbox'
+    || /^(q|query|s|search)$|search/i.test(`${el.name || ''} ${el.id || ''}`.trim()) || !!closest(el, '[role="search"]');
+
+  const SIGNS_IN = /\b(sign\s*in|log\s*in|login|log\s*on|continue|next|submit|verify|iniciar|ingresar|acceder|entrar|continuar|siguiente|con[eé]ct(?:ate|ar|arse)|identif[ií]ca(?:te|rse)|connexion|se\s+connecter|anmelden|einloggen)\b/i;
+  const REGISTERS = /\b(sign\s*up|registr\w*|create\s+(?:an?\s+|your\s+|new\s+)?account|crear\s+cuenta|(?:change|reset|update|set)\s+(?:your\s+)?password|continue|next|submit|continuar|siguiente)\b/i;
+  const OTHER_USE = /subscri|suscri|newsletter|search|buscar/i;
+  const HARMLESS = /\b(show|hide|reveal|forgot|clear|cancel|back|close|mostrar|ocultar|olvid\w*|cancelar|volver|cerrar)\b/i;
+  const labelOf = b => {
+    const own = [b.textContent, b.value, b.getAttribute('aria-label')].filter(Boolean).join(' ').trim();
+    const root = b.getRootNode();
+    // (A button component's text is often slotted in from its host.)
+    return own || (isRoot(root) ? root.host.textContent.trim() : '');
+  };
+
+  // May `a` and `b` be fields of one sign-in. In the same tree: yes, as
+  // always. Across components only when it can be told: each component
+  // between them only wraps its field, and they share a form, or a close
+  // container with the sign-in's button (a sign-up's, for new passwords) and
+  // no other form, panel or action.
+  function pairable(a, b) {
+    if (a.getRootNode() === b.getRootNode()) return true;
+    if (isSearch(a) || isSearch(b)) return false;
+    const [x, y] = between(a, b);
+    if (![...x, ...y].every(fieldComponent)) return false;
+    const form = formOf(a);
+    if (form || formOf(b)) return form === formOf(b) && onePanel(form, a, b);
+    if (separated(a, b)) return false;
+    const wanted = [a, b].some(el => /new-password/.test(el.getAttribute('autocomplete') || '')) ? REGISTERS : SIGNS_IN;
+    for (const node of above(a, 4)) {
+      if (!contains(node, b)) continue;
+      const actions = all(ACTIONS, node).filter(shown);
+      const ok = actions.filter(el => wanted.test(labelOf(el)) && !OTHER_USE.test(labelOf(el)));
+      const other = actions.some(el => !ok.includes(el) && !HARMLESS.test(labelOf(el)));
+      if (!ok.length && !other) continue;
+      return !other && onePanel(node, a, b) && [...above(b, 4)].includes(node);
+    }
+    return false;
+  }
+  // May `button` act on `field`: same tree, or a component that is only a
+  // button and a field's wrapper, in the same form and panel.
+  function related(button, field) {
+    if (button.getRootNode() === field.getRootNode()) return true;
+    const [x, y] = between(button, field);
+    return x.every(buttonComponent) && y.every(fieldComponent) && !separated(button, field);
+  }
+  // Two boxes of one code.
+  function sameGroup(a, b) {
+    if (a.getRootNode() === b.getRootNode()) return true;
+    const [x, y] = between(a, b);
+    return [...x, ...y].every(fieldComponent) && formOf(a) === formOf(b) && !separated(a, b);
   }
   // The ancestors of a field, up to `max` levels: the wrappers inside its own
-  // one-field component don't count.
+  // field component don't count.
   function* above(el, max = Infinity) {
     let level = 0;
     for (let node = parent(el); node && level < max; node = parent(node)) {
       yield node;
       const root = node.getRootNode();
-      if (!isRoot(root) || !ownComponent(root)) level++;
+      if (!isRoot(root) || !fieldComponent(root)) level++;
     }
   }
 
@@ -303,7 +377,7 @@
   };
 
   globalThis.OtpDom = {
-    start, all, one, text, parent, contains, closest, compare, formOf, pairable, above, observe, listen, target, activeElement, byId,
+    start, all, one, ours, text, parent, contains, closest, compare, formOf, pairable, related, sameGroup, fieldComponent, above, observe, listen, target, activeElement, byId,
     deep: () => { start(); return roots.size > 0; },
   };
 })();

@@ -286,12 +286,15 @@
     return !(panel && hasSignIn(panel));
   };
 
+  // The page's own fields before its components'.
+  const documentFirst = list => [...list.filter(el => el.getRootNode() === document), ...list.filter(el => el.getRootNode() !== document)];
+
   // The sign-in password field and its username field (or null).
   // A read-only one only while empty (see isReadonlySignInPassword). The
   // username: autocomplete username / email, else a masked username before
   // the password, else the last text field before it.
   function findLoginFields() {
-    const password = passwordInputs(document)
+    const password = documentFirst(passwordInputs(document))
       .find(el => (isVisible(el) || (!el.value && isReadonlySignInPassword(el))) && !isNewPassword(el) && !isMaskedUsername(el)
         && !isAnswerControl(el)); // a masked security answer is no sign-in
     if (!password) return null;
@@ -497,6 +500,7 @@
     body.innerHTML = `<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:8px;">Sign in with</div>`;
     for (const login of logins) {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'otpilot-login-choice';
       Object.assign(btn.style, {
         display: 'block', width: '100%', textAlign: 'left', margin: '0 0 6px', padding: '8px 10px',
@@ -567,7 +571,7 @@
   // form-less password (formless branch).  This covers wrapped fields and
   // SPA layouts while rejecting cross-panel captures.
   // submit / click / Enter-from-password use the document-scoped path instead
-  // (captureMain / captureUsernameMain), identical to main.
+  // (captureMain / captureUsernameMain: a form's fields, or captureAround).
   const captureGroup = (anchor, form = formOf(anchor)) => {
     if (form) {
       const owns = el => el.isConnected && formOf(el) === form;
@@ -965,25 +969,26 @@
   // A control the security questions own: never an extra sign-in field.
   const isQuestionOrAnswer = el => isQuestionControl(el) || isAnswerControl(el);
 
-  // ── submit / click / Enter-from-password path (same scope as main) ──────────
-  // The filled password field (and its username, extras, security questions) for
-  // the submit / click / Enter-from-password capture paths.  Identical to main's
-  // findSubmittedFields: the scope is the form (when present) or the full document.
-  function findSubmittedFields(root = document) {
-    const all = passwordInputs(root).filter(el => el.value && isPasswordShown(el) && !isAnswerControl(el));
+  // ── submit / click / Enter-from-password path ───────────────────────────────
+  // The filled password field (and its username, extras, security questions)
+  // among `inputs`: the form's, or — outside a form — the ones captureAround
+  // picked. Its username is looked for in the same ones.
+  function findSubmittedFields(inputs) {
+    const all = inputs.filter(el => el.value && isPasswordField(el) && isPasswordShown(el) && !isAnswerControl(el));
     const filled = all.filter(el => !isMaskedUsername(el));
     if (!filled.length) return null;
     const password = filled.find(el => isNewPassword(el)) || filled[0];
-    const scope = formOf(password) || document;
+    const form = formOf(password);
+    const scope = form ? $$('input', form) : inputs;
     const questions = securityQuestions(password);
     const taken = el => questions.controls.has(el) || isQuestionOrAnswer(el) || followsQuestion(el);
     const own = el => precedes(el, filled[0]) && pairable(el, filled[0]);
-    const before = $$('input', scope).filter(el =>
+    const before = scope.filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && el.value && !isPasswordField(el)
       && !autocompleteOf(el).includes('one-time-code')
       && own(el)
       && !taken(el));
-    const masked = $$('input', scope).filter(el => el.value && own(el) && !isAnswerControl(el) && isMaskedUsername(el));
+    const masked = scope.filter(el => el.value && own(el) && !isAnswerControl(el) && isMaskedUsername(el));
     const usernameEl = before.find(el => /\b(username|email)\b/.test(autocompleteOf(el)))
       || masked[masked.length - 1] || before[before.length - 1];
     const fields = { username: usernameEl?.value || '', password: password.value };
@@ -1039,7 +1044,9 @@
       add(prev instanceof HTMLSelectElement ? (prev.value !== '' ? prev.selectedOptions[0]?.textContent : '') : prev.value);
     }
     let node = field;
-    for (let level = 0; node && level < 3 && texts.length < 6; level++, node = Dom.parent(node)) {
+    const up = n => n.parentElement
+      || (n.getRootNode() !== document && Dom.fieldComponent(n.getRootNode()) ? n.getRootNode().host : null);
+    for (let level = 0; node && level < 3 && texts.length < 6; level++, node = up(node)) {
       let sib = node.previousElementSibling;
       for (let n = 0; sib && n < 2; n++, sib = sib.previousElementSibling) {
         if (sib.matches('input, select, textarea') || Dom.one('input, select, textarea', sib)) { node = null; break; }
@@ -1119,6 +1126,7 @@
     body.innerHTML = '<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:8px;">Fill the answer saved in</div>';
     for (const login of logins) {
       const btn = document.createElement('button');
+      btn.type = 'button';
       btn.className = 'otpilot-answer-choice';
       Object.assign(btn.style, {
         display: 'block', width: '100%', textAlign: 'left', margin: '0 0 6px', padding: '8px 10px',
@@ -1276,11 +1284,41 @@
     setTimeout(offerSave, 2000);
   }
 
-  // submit / click / Enter-from-password: document-scoped capture.
-  function captureMain(root) {
-    if (!chrome.runtime?.id) return;
-    const fields = findSubmittedFields(root);
+  function captureMain(inputs) {
+    const fields = findSubmittedFields(inputs);
     if (fields) sendLoginCapture(fields);
+  }
+
+  // The fields of a form: its own (the form around a component is no form
+  // for a component with a button or more fields).
+  const formInputs = form => $$('input', form).filter(el => el.getRootNode() === form.getRootNode() || formOf(el) === form);
+
+  // A click or Enter outside any form. Its own tree is read, as a whole page
+  // is; else the nearest group around it, only with fields that can be told
+  // to be its own (Dom.related / pairable) and one password among them.
+  // Anything else captures nothing: never the whole composed page.
+  function captureAround(gesture) {
+    if (!chrome.runtime?.id) return;
+    const tree = gesture.getRootNode();
+    // (A field's own wrapper, <x-input>, is no group of its own.)
+    const wrapper = tree !== document && Dom.fieldComponent(tree);
+    const mine = wrapper ? [] : [...tree.querySelectorAll('input')].filter(el => !Dom.ours(el));
+    const typed = el => el.value && isPasswordField(el) && isPasswordShown(el) && !isAnswerControl(el);
+    if (mine.some(typed)) { captureMain(mine); return; }
+    let near = [];
+    for (const node of Dom.above(gesture, 4)) {
+      near = $$('input', node);
+      if (near.some(el => el.value && el.getRootNode() !== tree)) break;
+    }
+    const fromField = ['text', 'email', 'tel', 'password'].includes(gesture.type);
+    const linked = near.filter(el => (fromField ? pairable(el, gesture) : Dom.related(gesture, el)));
+    if (near.some(typed)) {
+      const passwords = near.filter(typed);
+      if (passwords.some(el => !linked.includes(el))
+        || (passwords.length > 1 && !passwords.some(el => isNewPassword(el)))
+        || passwords.some(el => !pairable(el, passwords[0]))) return;
+      captureMain(linked);
+    } else captureUsernameMain(mine.some(el => el.value) ? mine : linked);
   }
 
   // Two-step sign-ins ask for the username on one page and the password on
@@ -1293,9 +1331,9 @@
   const hasVisiblePassword = root => passwordInputs(root).some(isPasswordShown);
 
   // submit / click / Enter-from-password: document-scoped username step (same as main).
-  function findUsernameStep(root = document) {
-    if (hasVisiblePassword(root)) return null;
-    const filled = $$('input', root).filter(el =>
+  function findUsernameStep(inputs) {
+    if (inputs.some(el => isPasswordField(el) && isPasswordShown(el))) return null;
+    const filled = inputs.filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && el.value.trim() && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code'));
     const looksLikeUsername = el => /\b(username|email)\b/.test(autocompleteOf(el)) || el.type === 'email'
@@ -1309,9 +1347,8 @@
     return { username: el.value.trim(), extras: extras.map(extraOf) };
   }
 
-  function captureUsernameMain(root) {
-    if (!chrome.runtime?.id) return;
-    const step = findUsernameStep(root);
+  function captureUsernameMain(inputs) {
+    const step = findUsernameStep(inputs);
     if (!step) return;
     sendUsernameCapture(step.username, step.extras);
   }
@@ -1383,14 +1420,11 @@
       const login = submittedLogin(group);
       if (login?.password.value) captureGroupLogin(group, login);
       else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
-    } else {
-      if (hasVisiblePassword(document)) captureMain(document); else captureUsernameMain(document);
     }
   });
   // click: use form ownership when the button belongs to a form (respects
-  // cross-form= attributes); fall back to document scope (main behaviour)
-  // when there is no associated form, so wrapped fields and username steps
-  // in formless SPAs work exactly as in main.
+  // cross-form= attributes); without one, what's around the button
+  // (captureAround: in a page without components, the whole document).
   Dom.listen('click', e => {
     const clicked = Dom.target(e);
     if (clicked.closest?.(`#${OVERLAY_ID}, #${SAVE_ID}, #${DROP_ID}, #otpilot-password-suggest, .${BADGE_CLASS}`)) return; // our own UI
@@ -1413,7 +1447,7 @@
       if (login?.password.value) captureGroupLogin(group, login);
       else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
     } else {
-      if (hasVisiblePassword(document)) captureMain(document); else captureUsernameMain(document);
+      captureAround(btn);
     }
   });
   Dom.listen('keydown', e => {
@@ -1421,7 +1455,8 @@
     if (e.key !== 'Enter' || !(anchor instanceof HTMLInputElement)) return;
     if (isPasswordField(anchor)) {
       // Enter from the password field: exact main behaviour.
-      captureMain(formOf(anchor) || document);
+      const form = formOf(anchor);
+      if (form) captureMain(formInputs(form)); else captureAround(anchor);
       return;
     }
     if (!userInput(anchor)) return;
@@ -1480,6 +1515,7 @@
 
   function saveButton(label, primary) {
     const b = document.createElement('button');
+    b.type = 'button';
     b.textContent = label;
     Object.assign(b.style, {
       flex: primary ? '1' : '0 0 auto', padding: '7px 10px', borderRadius: '7px', cursor: 'pointer',
@@ -1769,6 +1805,7 @@
   // Clicks on our UI must not reach the page's outside-click handlers (see
   // makeOverlay) nor take the focus away from the field.
   function isolate(el, keepFocus) {
+    el.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('input, select')) e.preventDefault(); });
     for (const ev of ['pointerdown', 'mousedown', 'mouseup', 'click', 'touchstart', 'touchend']) {
       el.addEventListener(ev, e => {
         e.stopPropagation();
@@ -2380,7 +2417,7 @@
       if (scope === document.documentElement) break;
       if ($$('input', scope).some(other)) break;
       const hit = $$('button, input[type="submit"], input[type="button"]', scope)
-        .find(b => !formOf(b) && isVisible(b) && accepts(b) && pairable(b, field));
+        .find(b => !formOf(b) && isVisible(b) && accepts(b) && Dom.related(b, field));
       if (hit) return hit;
     }
     return null;
@@ -2416,7 +2453,7 @@
 
   function findUsernameOnlyField() {
     if (hasVisiblePassword(document)) return null;
-    const inputs = $$('input').filter(el =>
+    const inputs = documentFirst($$('input')).filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code'));
     for (const el of inputs) {

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'url';
 import { test, expect, seedUnlocked, seedLocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
 
 // Sign-ins inside open shadow roots (xStation's <xs6-login>): everything a
@@ -35,7 +36,7 @@ const offer = site => site.locator('#otpilot-login-fill .otpilot-login-choice');
 
 for (const [v, what] of [['xtb', 'the whole form in one root'], ['split', 'each input in its own root, the form outside'],
   ['split-noform', 'each input in its own root, no form'], ['nested', 'roots inside roots'],
-  ['late', 'a component that appears after load'], ['attach', 'a shadow root attached later, with no DOM change']]) {
+  ['x-button', 'x-inputs and an x-button'], ['late', 'a component that appears after load'], ['attach', 'a shadow root attached later, with no DOM change']]) {
   test(`${what}: badges, the offer, and the pick fills and submits`, async ({ context, extensionId }) => {
     await vaultWith(context, extensionId, [login]);
     const site = await open(context, v);
@@ -110,7 +111,7 @@ test('a modal <dialog> inside a root: the badge and dropdown work above it', asy
   await expect(pass(site)).toHaveValue('s3cret-pass!');
 });
 
-for (const [v, how] of [['xtb', 'click'], ['xtb', 'Enter'], ['split', 'click'], ['split', 'Enter'], ['split-noform', 'click'], ['nested', 'click']]) {
+for (const [v, how] of [['xtb', 'click'], ['xtb', 'Enter'], ['split', 'click'], ['split', 'Enter'], ['split-noform', 'click'], ['split-noform', 'Enter'], ['x-button', 'click'], ['nested', 'click']]) {
   test(`a sign-in typed in the ${v} form and sent with ${how} is offered and saved`, async ({ context, extensionId }) => {
     const popup = await vaultWith(context, extensionId, []);
     const site = await open(context, v);
@@ -262,4 +263,112 @@ test('a host no login covers gets no offer in a root', async ({ context, extensi
   await user(site).click();
   await site.waitForTimeout(500);
   await expect(site.locator('#otpilot-login-dropdown')).toHaveCount(0);
+});
+
+// Across components, when in doubt: nothing filled, captured or sent.
+for (const [v, what] of [['neg-news', 'a one-field newsletter with its own button'], ['neg-find', 'a one-field search with its own button'],
+  ['neg-panels', 'two one-field panels']]) {
+  test(`${what} is never the username of a password beside it`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+    const site = await open(context, v);
+    const other = site.locator('input:not([type="password"])');
+    await offer(site).click();
+    await expect(pass(site)).toHaveValue('s3cret-pass!');
+    await expect(other).toHaveValue('');
+    // Nor captured with it.
+    await other.fill('someone@else.example');
+    await pass(site).fill('typed-pass-1');
+    await site.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await site.waitForTimeout(500);
+    const pending = await popup.evaluate(async () => Object.entries(await chrome.storage.session.get(null))
+      .filter(([k]) => k.startsWith('pendingLogin:') || k.startsWith('pendingUsername:')).map(([, v]) => v));
+    expect(JSON.stringify(pending)).not.toContain('someone@else.example');
+  });
+}
+
+for (const [at_, order] of [[0, 'the first'], [1, 'the second']]) {
+  for (const how of ['click', 'Enter']) {
+    test(`two sign-ins without forms: ${how} on ${order} captures its values only`, async ({ context, extensionId }) => {
+      const popup = await vaultWith(context, extensionId, []);
+      const site = await open(context, 'two-halves');
+      for (const i of [0, 1]) {
+        await user(site).nth(i).fill(`user${i}@acme.io`);
+        await pass(site).nth(i).fill(`typed-pass-${i}`);
+      }
+      if (how === 'click') await site.getByRole('button', { name: 'Sign in' }).nth(at_).click();
+      else await pass(site).nth(at_).press('Enter');
+      await site.evaluate(() => document.getElementById('host').replaceChildren());
+      await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+      await expect.poll(() => saved(popup)).toEqual([{ username: `user${at_}@acme.io`, password: `typed-pass-${at_}` }]);
+    });
+  }
+}
+
+// OTPilot's UI inside a page's <form><dialog>: it never sends the form.
+const ourButtons = site => site.locator('[data-otpilot-ui] button, button[data-otpilot-ui]')
+  .evaluateAll(els => els.filter(b => b.type !== 'button').map(b => b.outerHTML.slice(0, 80)));
+for (const autoLogin of [false, true]) {
+  test(`a form around a modal dialog: a pick sends it ${autoLogin ? 'exactly once' : 'not at all'}`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, [{ ...login, autoLogin }]);
+    const site = await open(context, 'form-dialog');
+    await expect(badge(site)).toHaveCount(2);
+    await badge(site).first().click();
+    const drop = site.locator('#otpilot-login-dropdown');
+    expect(await drop.evaluate(el => !!el.closest('dialog') && !!el.closest('form'))).toBe(true);
+    expect(await ourButtons(site)).toEqual([]);
+    // Closing it is no submit either.
+    await drop.locator('.otpilot-overlay-close').click();
+    expect(await sent(site)).toEqual([]);
+    await badge(site).first().click();
+    await drop.locator('.otpilot-login-choice').click();
+    await expect(pass(site)).toHaveValue('s3cret-pass!');
+    await site.waitForTimeout(1500);
+    expect(await sent(site)).toEqual(autoLogin ? [['ana@acme.io', 's3cret-pass!']] : []);
+  });
+}
+
+test('picking a security answer in a dialog never sends its form', async ({ context, extensionId }) => {
+  const question = "What was your first pet's name?";
+  await vaultWith(context, extensionId, [{ ...login,
+    customFields: [{ id: 'q1', label: question, value: 'Rex', kind: 'hidden', format: 'question', custom: true }] }]);
+  const site = await open(context, 'question-dialog');
+  await site.locator('.otpilot-field-badge[data-kind="answer"]').click();
+  await site.locator('#otpilot-login-dropdown .otpilot-answer-choice').click();
+  await expect(site.locator('input[name="answer"]')).toHaveValue('Rex');
+  await site.waitForTimeout(1000);
+  expect(await sent(site)).toEqual([]);
+});
+
+test("a light-DOM form around a modal dialog: OTPilot's buttons never send it", async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'light-dialog');
+  await expect(badge(site)).toHaveCount(2);
+  expect(await ourButtons(site)).toEqual([]);
+  await popup.evaluate(async url => {
+    const [a] = await VaultAccounts.load(await VaultKeys.getKey());
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    await chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: a._id }, { frameId: 0 });
+  }, at('light-dialog'));
+  await expect(pass(site)).toHaveValue('s3cret-pass!');
+  await site.waitForTimeout(1000);
+  expect(await sent(site)).toEqual([]);
+});
+
+// The discovery's work per turn is one budget however many roots it is in.
+test('discovery takes its turns across many roots', async ({ context }) => {
+  const page = await context.newPage();
+  await page.goto('http://localhost:8765/test/blank.html');
+  await page.evaluate(() => {
+    for (let i = 0; i < 100; i++) {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML = '<i></i>'.repeat(600);
+      // Only found by looking at this root's content.
+      root.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }).innerHTML = '<b></b>';
+    }
+  });
+  await page.addScriptTag({ path: fileURLToPath(new URL('../shadowDom.js', import.meta.url)) });
+  const now = await page.evaluate(() => OtpDom.all('b').length);
+  expect(now).toBeLessThan(40); // 20,000 elements: some 33 roots of 601
+  await expect.poll(() => page.evaluate(() => OtpDom.all('b').length)).toBe(100);
 });
