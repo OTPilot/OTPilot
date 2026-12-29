@@ -149,7 +149,7 @@ const coversAll = (urls, ctx) => ctx.hosts.every(h => Vault.loginCoversHost(urls
 // A sub-frame asking for forms.js (frameForms.js): only a same-site frame of
 // a same-site page — every ancestor too (`ancestors`, location.ancestorOrigins
 // read in the extension's isolated world) — and once per document.
-const FRAME_FORMS_FILES = ['totp.js', 'emailCodes.js', 'content.js', 'generator.js', 'forms.js'];
+const FRAME_FORMS_FILES = ['totp.js', 'emailCodes.js', 'shadowDom.js', 'content.js', 'generator.js', 'forms.js'];
 async function injectFrameForms(sender, ancestors) {
   const ctx = formSender(sender);
   if (!ctx?.frame || !Array.isArray(ancestors) || !ancestors.length || ancestors.length > 8) return false;

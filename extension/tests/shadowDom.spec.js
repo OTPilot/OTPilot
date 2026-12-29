@@ -1,0 +1,265 @@
+import { test, expect, seedUnlocked, seedLocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
+
+// Sign-ins inside open shadow roots (xStation's <xs6-login>): everything a
+// plain form gets. Playwright's selectors reach open roots too.
+
+const SITE = 'http://localhost:8765/test/shadow.html';
+const at = v => `${SITE}?v=${v}`;
+const login = { name: 'Broker', email: 'ana@acme.io', secret: '', urls: 'localhost', password: 's3cret-pass!' };
+
+async function vaultWith(context, extensionId, accounts, prefs = {}) {
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await popup.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
+  await seedUnlocked(popup, { accounts: [], ...prefs });
+  await popup.reload();
+  await waitForVault(popup);
+  if (accounts.length) await writeAccounts(popup, accounts);
+  return popup;
+}
+const saved = popup => popup.evaluate(async () =>
+  (await VaultStore.readAll(await VaultKeys.getKey())).items
+    .filter(i => i.type === 'login')
+    .map(i => ({ username: Vault.getValue(i, 'username'), password: Vault.getValue(i, 'password') })));
+
+const open = async (context, v) => {
+  const site = await context.newPage();
+  await site.goto(at(v));
+  return site;
+};
+const user = site => site.locator('input[autocomplete="username"]');
+const pass = site => site.locator('input[type="password"]');
+const sent = site => site.evaluate(() => window.__sent);
+const badge = site => site.locator('.otpilot-field-badge[data-kind="login"]');
+const offer = site => site.locator('#otpilot-login-fill .otpilot-login-choice');
+
+for (const [v, what] of [['xtb', 'the whole form in one root'], ['split', 'each input in its own root, the form outside'],
+  ['split-noform', 'each input in its own root, no form'], ['nested', 'roots inside roots'],
+  ['late', 'a component that appears after load'], ['attach', 'a shadow root attached later, with no DOM change']]) {
+  test(`${what}: badges, the offer, and the pick fills and submits`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, [login]);
+    const site = await open(context, v);
+    await expect(badge(site)).toHaveCount(2, { timeout: 15_000 });
+    await expect(offer(site)).toContainText('Broker');
+    await expect(pass(site)).toHaveValue('');
+    await offer(site).click();
+    await expect.poll(() => sent(site)).toEqual([['ana@acme.io', 's3cret-pass!']]);
+  });
+}
+
+test('the badge sits inside its field, and its dropdown opens moving between two fields of one root', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'xtb');
+  await expect(badge(site)).toHaveCount(2);
+  const field = await pass(site).boundingBox();
+  await expect(async () => {
+    const b = await badge(site).nth(1).boundingBox();
+    expect(b.x).toBeGreaterThan(field.x);
+    expect(b.x + b.width).toBeLessThanOrEqual(field.x + field.width);
+    expect(b.y).toBeGreaterThanOrEqual(field.y);
+  }).toPass();
+  const drop = site.locator('#otpilot-login-dropdown');
+  await user(site).click();
+  await expect(drop).toBeVisible();
+  await site.keyboard.press('Escape');
+  await expect(drop).toHaveCount(0);
+  // Focus from one field of the root to the other: document listeners don't
+  // hear that focusin.
+  await pass(site).focus();
+  await expect(drop).toBeVisible();
+  // A click elsewhere closes it.
+  await site.locator('h1').click();
+  await expect(drop).toHaveCount(0);
+});
+
+test('a shadow root attached to a plain element long after load is found when the user gets to it', async ({ context, extensionId }) => {
+  test.slow();
+  await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'attach-div');
+  await site.waitForFunction(() => window.__attached, null, { timeout: 20_000 });
+  await user(site).click();
+  await expect(site.locator('#otpilot-login-dropdown')).toContainText('Broker');
+});
+
+test('a locked vault offers to unlock and fill', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [login]);
+  await seedLocked(popup);
+  const site = await open(context, 'xtb');
+  await expect(site.locator('#otpilot-login-fill .otpilot-login-unlock')).toBeVisible();
+});
+
+test('fields the framework replaces get their badges and fill again', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'replaced');
+  await expect(site.locator('input[data-replaced]')).toBeVisible();
+  await expect(badge(site)).toHaveCount(2);
+  await expect(async () => { // the old fields' badges go after a debounce
+    await badge(site).first().click();
+    await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click({ timeout: 1000 });
+  }).toPass();
+  await expect(user(site)).toHaveValue('ana@acme.io');
+  await expect(pass(site)).toHaveValue('s3cret-pass!');
+});
+
+test('a modal <dialog> inside a root: the badge and dropdown work above it', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'modal');
+  await expect(badge(site)).toHaveCount(2);
+  await badge(site).first().click();
+  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await expect(pass(site)).toHaveValue('s3cret-pass!');
+});
+
+for (const [v, how] of [['xtb', 'click'], ['xtb', 'Enter'], ['split', 'click'], ['split', 'Enter'], ['split-noform', 'click'], ['nested', 'click']]) {
+  test(`a sign-in typed in the ${v} form and sent with ${how} is offered and saved`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, []);
+    const site = await open(context, v);
+    await user(site).fill('new@acme.io');
+    await pass(site).fill('typed-pass-1');
+    // No implicit submission inside a component: the page's own.
+    if (how === 'click') await site.getByRole('button', { name: /^(Login|Sign in)$/ }).click();
+    else {
+      await pass(site).press('Enter');
+      await site.evaluate(() => document.getElementById('host').replaceChildren());
+    }
+    await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+    await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
+  });
+}
+
+test('a changed password is offered as an update', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...login, autofill: false }]);
+  const site = await open(context, 'xtb');
+  await user(site).fill('ana@acme.io');
+  await pass(site).fill('rotated-pass-2');
+  await site.locator('button[type="submit"]').click();
+  await expect(site.locator('#otpilot-login-save')).toContainText('Update');
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect.poll(() => saved(popup)).toEqual([{ username: 'ana@acme.io', password: 'rotated-pass-2' }]);
+});
+
+test('two steps: the username, then the password on the component that replaces it', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await open(context, 'twostep');
+  await offer(site).click();
+  await expect.poll(() => sent(site)).toEqual([['ana@acme.io']]);
+  await expect(pass(site)).toBeVisible();
+  await offer(site).or(site.locator('.otpilot-field-badge')).first().waitFor();
+  if (!await offer(site).count()) await badge(site).click();
+  await site.locator('.otpilot-login-choice').first().click();
+  await expect.poll(() => sent(site)).toEqual([['ana@acme.io'], ['s3cret-pass!']]);
+});
+
+test('two steps typed by hand are saved with the username', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await open(context, 'twostep');
+  await user(site).fill('new@acme.io');
+  await site.locator('button', { hasText: 'Next' }).click();
+  await pass(site).fill('typed-pass-1');
+  await site.locator('button', { hasText: 'Sign in' }).click();
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
+});
+
+test('a 2FA code field in a root is filled and submitted', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ name: 'Code', email: '', secret: TEST_SECRET, urls: 'localhost' }]);
+  const site = await open(context, '2fa');
+  await expect.poll(async () => (await sent(site))[0]?.[0] || '', { timeout: 10_000 }).toMatch(/^\d{6}$/);
+});
+
+test('sign-up in a root: a generated password for both fields, then the save offer', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await open(context, 'signup');
+  await expect(site.locator('.otpilot-field-badge[data-kind="generate"]')).toHaveCount(2);
+  await user(site).fill('new@acme.io');
+  await pass(site).first().click();
+  await site.locator('#otpilot-password-suggest .otpilot-gen-use').click();
+  const value = await pass(site).first().inputValue();
+  expect(value.length).toBeGreaterThanOrEqual(8);
+  await expect(pass(site).nth(1)).toHaveValue(value);
+  await site.locator('button', { hasText: 'Create account' }).click();
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: value }]);
+});
+
+test("the popup's Fill Page fills a form in a root", async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...login, autofill: false, autoLogin: false }]);
+  const site = await open(context, 'xtb');
+  await expect(badge(site)).toHaveCount(2);
+  const res = await popup.evaluate(async url => {
+    const [a] = await VaultAccounts.load(await VaultKeys.getKey());
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    return chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: a._id }, { frameId: 0 });
+  }, at('xtb'));
+  expect(res).toEqual({ ok: true, msg: 'Filled username and password' });
+  await expect(pass(site)).toHaveValue('s3cret-pass!');
+});
+
+test('"Open & sign in" and "Sign in when a sign-in page loads" sign in through a root', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...login, urls: 'localhost:8765/test/shadow.html' }]);
+  const opened = context.waitForEvent('page');
+  await popup.evaluate(async () => {
+    const [a] = await VaultAccounts.load(await VaultKeys.getKey());
+    chrome.runtime.sendMessage({ action: 'vaultLaunch', id: a._id });
+  });
+  const launched = await opened;
+  await launched.waitForURL(/shadow\.html/);
+  await launched.waitForLoadState();
+  await expect.poll(() => launched.evaluate(() => window.__sent)).toEqual([['ana@acme.io', 's3cret-pass!']]);
+
+  await popup.evaluate(() => chrome.storage.local.set({ autoSignInOnLoad: true }));
+  const site = await open(context, 'xtb');
+  await expect.poll(() => sent(site)).toEqual([['ana@acme.io', 's3cret-pass!']]);
+});
+
+test('inside a same-site frame too', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, urls: 'otp.localhost', autoLogin: false }]);
+  const site = await context.newPage();
+  const frameUrl = 'http://id.otp.localhost:8765/test/shadow.html?v=xtb';
+  await site.goto(`http://app.otp.localhost:8765/test/frame-top.html?frame=${encodeURIComponent(frameUrl)}`);
+  const frame = site.frameLocator('#signin');
+  await frame.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await expect(frame.locator('input[type="password"]')).toHaveValue('s3cret-pass!');
+});
+
+test('a search box and a newsletter in a root get nothing', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await open(context, 'neg-search');
+  await site.locator('input[type="email"]').click();
+  await site.waitForTimeout(1500);
+  await expect(site.locator('.otpilot-field-badge, #otpilot-login-fill, #otpilot-login-dropdown')).toHaveCount(0);
+});
+
+test("another component's fields are never this sign-in's username", async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'neg-two');
+  await offer(site).click();
+  await expect(pass(site)).toHaveValue('s3cret-pass!');
+  await expect(badge(site)).toHaveCount(1);
+  await expect(site.locator('input[name="contact_email"]')).toHaveValue('');
+});
+
+test('hidden fields in a root are never offered or filled', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await open(context, 'neg-hidden');
+  await site.waitForTimeout(1500);
+  await expect(site.locator('.otpilot-field-badge, #otpilot-login-fill')).toHaveCount(0);
+});
+
+test("XTB's hidden help-widget email is left alone", async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'xtb');
+  await offer(site).click();
+  await expect(pass(site)).toHaveValue('s3cret-pass!');
+  await expect(site.locator('input[type="email"]')).toHaveValue('');
+});
+
+test('a host no login covers gets no offer in a root', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [{ ...login, urls: 'example.com' }]);
+  const site = await open(context, 'xtb');
+  await site.waitForTimeout(1500);
+  await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
+  await user(site).click();
+  await site.waitForTimeout(500);
+  await expect(site.locator('#otpilot-login-dropdown')).toHaveCount(0);
+});

@@ -105,15 +105,18 @@ const CODE_PAGE_HINTS = [
   'enter your code', 'authentication code', 'enter code',
 ];
 
+// Open shadow roots included (shadowDom.js).
 function findOTPInput() {
+  // With roots, the inputs are gathered once rather than per selector.
+  const inputs = OtpDom.deep() ? OtpDom.all('input') : null;
   for (const sel of OTP_SELECTORS) {
-    const el = document.querySelector(sel);
+    const el = inputs ? inputs.find(i => i.matches(sel)) : document.querySelector(sel);
     if (el && el.offsetParent !== null) return el;
   }
 
   // Context-aware fallback: on a code-entry page, pick the first visible
   // non-readonly text/number/tel input that is within or near the code prompt.
-  const pageText = (document.body.innerText || '').toLowerCase();
+  const pageText = OtpDom.text(document.body).toLowerCase();
   if (CODE_PAGE_HINTS.some(h => pageText.includes(h))) {
     // Mirror the same exclusions used in OTP_SELECTORS so the fallback doesn't
     // pick up inputs that were explicitly excluded from the primary selectors.
@@ -122,9 +125,9 @@ function findOTPInput() {
       'verification', 'activation', 'invite', 'recovery',
       'csrf', 'reset', 'access', 'confirm', 'auth',
     ];
-    const inputs = [...document.querySelectorAll(
+    const fields = OtpDom.all(
       'input[type="text"], input[type="number"], input[type="tel"], input:not([type])'
-    )].filter(el => {
+    ).filter(el => {
       if (!el.offsetParent || el.readOnly || el.disabled) return false;
       const haystack = `${el.name || ''} ${el.id || ''} ${el.dataset.testid || ''}`.toLowerCase();
       return !NON_OTP_FRAGMENTS.some(f => haystack.includes(f));
@@ -133,9 +136,9 @@ function findOTPInput() {
     // Prefer inputs whose surrounding form/dialog contains code-page hints.
     // Intentionally limited to form/dialog — broader ancestors (main, section) span
     // entire pages and cause false positives when page content mentions these phrases.
-    for (const inp of inputs) {
-      const section = inp.closest('form, [role="dialog"]') || inp.parentElement;
-      const sectionText = (section?.innerText || '').toLowerCase();
+    for (const inp of fields) {
+      const section = OtpDom.closest(inp, 'form, [role="dialog"]') || OtpDom.parent(inp);
+      const sectionText = (section ? OtpDom.text(section) : '').toLowerCase();
       if (CODE_PAGE_HINTS.some(h => sectionText.includes(h))) return inp;
     }
   }
@@ -251,8 +254,9 @@ try {
 // reset. Used by the toasts and the API key card (apiKeyOffer.js).
 function activeModal() {
   try {
-    const modals = [...document.querySelectorAll('dialog')].filter(d => d.matches(':modal'));
-    return modals.find(d => d.contains(document.activeElement)) || modals.pop() || null;
+    const modals = OtpDom.all('dialog').filter(d => d.matches(':modal'));
+    const active = OtpDom.activeElement();
+    return modals.find(d => OtpDom.contains(d, active)) || modals.pop() || null;
   } catch { return null; }
 }
 function showOnTop(el, place = {}) {
@@ -320,7 +324,7 @@ function fillInputValue(input, code) {
   const setRaw = (el, val) => { if (nativeSetter) nativeSetter.call(el, val); else el.value = val; };
   function setVal(el, val) {
     setRaw(el, val);
-    el.dispatchEvent(new Event('input',  { bubbles: true }));
+    el.dispatchEvent(new Event('input',  { bubbles: true, composed: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
@@ -343,10 +347,10 @@ function fillInputValue(input, code) {
   let acc = '';
   for (const ch of code) {
     acc += ch;
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, composed: true }));
     setRaw(input, acc);
-    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
-    input.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: ch, inputType: 'insertText' }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, composed: true }));
   }
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -354,10 +358,10 @@ function fillInputValue(input, code) {
 // Returns the group of single-digit OTP boxes the input belongs to (split OTP
 // fields), or [] when it's a normal single field.
 function findSplitGroup(input) {
-  const container = input.closest('form, [role="group"], [role="dialog"]')
-    ?? input.parentElement?.parentElement?.parentElement;
+  const container = OtpDom.closest(input, 'form, [role="group"], [role="dialog"]')
+    ?? [...OtpDom.above(input, 3)][2];
   return container
-    ? [...container.querySelectorAll('input[autocomplete="one-time-code"]')]
+    ? OtpDom.all('input[autocomplete="one-time-code"]', container)
         .filter(el => el.offsetParent !== null && !el.disabled && !el.readOnly)
     : [];
 }
@@ -540,8 +544,16 @@ function watchAutoSubmit(hostname) {
 // doesn't dispatch a 'submit' event at all (React's onSubmit never runs) —
 // effectively a no-op for any JS-driven form.
 function findSubmitButton(form) {
-  return form.querySelector('[type="submit"]')
-    || form.querySelector('button:not([type="button"]):not([type="reset"])');
+  const untyped = 'button:not([type="button"]):not([type="reset"])';
+  const own = form.querySelector('[type="submit"]') || form.querySelector(untyped);
+  if (own || !OtpDom.deep()) return own;
+  // In a component: an untyped button only from one without fields (an
+  // input component's own button is its eye or clear, not the form's).
+  // Never the button of a form of its own inside one of them.
+  const ofThis = b => [form, null].includes(OtpDom.formOf(b));
+  return OtpDom.all('[type="submit"]', form).find(ofThis)
+    || OtpDom.all(untyped, form).find(b => ofThis(b) && !b.getRootNode().querySelector('input'))
+    || null;
 }
 
 // Guards against submitting the same form twice — several queued save-URL
@@ -577,7 +589,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
     // to remember the site so it auto-fills here next time.
     const offerSaveUrl = fromPopup && !accountMatchesHostname(result.acc, hostname);
 
-    const form = result.input.closest('form');
+    const form = OtpDom.formOf(result.input);
     const submit = () => {
       if (!form) return;
       // Already sent: the user presses Enter if it has to go again.
@@ -588,7 +600,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
       _autoSubmittedForms.add(form);
       const submitBtn = findSubmitButton(form);
       if (submitBtn) submitBtn.click();
-      else form.submit();
+      else if (result.input.form === form) form.submit(); // (a component's field isn't the form's: nothing to send)
       watchAutoSubmit(hostname);
     };
 
@@ -628,13 +640,13 @@ async function fillAndSubmitWithAccount(acc) {
   if (result.ok) {
     const hostname = location.hostname.toLowerCase();
     const noAutoSubmit = !(await shouldAutoSubmit(hostname, acc));
-    const form = result.input.closest('form');
+    const form = OtpDom.formOf(result.input);
     const submits = !!form && !noAutoSubmit && claimCodeSend(form);
     showToast(noAutoSubmit || (form && !submits) ? pressEnterToast(result.code) : 'OTP filled: ' + result.code);
     if (submits) {
       setTimeout(() => {
         const submitBtn = findSubmitButton(form);
-        if (submitBtn) submitBtn.click(); else form.submit();
+        if (submitBtn) submitBtn.click(); else if (result.input.form === form) form.submit();
         watchAutoSubmit(hostname);
       }, 600);
     }
@@ -1610,8 +1622,7 @@ async function runDetection() {
   await new Promise(r => setTimeout(r, 400));
   await tryAutoFill();
 
-  const fillObserver = new MutationObserver(scheduleFill);
-  fillObserver.observe(document.body, { childList: true, subtree: true });
+  const fillObserver = OtpDom.observe(scheduleFill, { childList: true, subtree: true }, document.body);
   // Disconnect after 5 minutes to avoid indefinite storage polling on high-churn SPAs.
   setTimeout(() => fillObserver.disconnect(), 300_000);
 })();

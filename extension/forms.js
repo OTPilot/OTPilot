@@ -20,6 +20,11 @@
   if (globalThis.__otpilotFormsLoaded) return;
   globalThis.__otpilotFormsLoaded = true;
 
+  // The page's fields, open shadow roots included (shadowDom.js).
+  const Dom = OtpDom;
+  const { formOf, pairable } = Dom;
+  const $$ = Dom.all;
+  const precedes = (a, b) => Dom.compare(a, b) < 0;
   const OVERLAY_ID = 'otpilot-login-fill';
   // These overlays live in the page's DOM, where its scripts can call
   // .click() on them: anything that fills, saves or changes credentials only
@@ -63,14 +68,14 @@
     if (el.value) _readonlyPrefilled.add(el);
   };
   const noteReadonlyPasswords = () => {
-    for (const el of document.querySelectorAll('input[type="password"]')) if (el.readOnly) noteReadonly(el);
+    for (const el of $$('input[type="password"]')) if (el.readOnly) noteReadonly(el);
   };
   const isReadonlySignInPassword = el => {
     if (!(el instanceof HTMLInputElement) || el.type !== 'password' || !el.readOnly) return false;
     noteReadonly(el);
     if (el.value && _readonlyPrefilled.has(el)) return false;
-    return isShown(el) && !autocompleteOf(el).includes('new-password') && !!el.form
-      && !!(findSubmitButton(el.form) || formButton(el.form, signsInToSubmit)) && !isNewPassword(el);
+    return isShown(el) && !autocompleteOf(el).includes('new-password') && !!formOf(el)
+      && !!(findSubmitButton(formOf(el)) || formButton(formOf(el), signsInToSubmit)) && !isNewPassword(el);
   };
   // A password field that a sign-in can use: editable, or read-only as above.
   const isPasswordShown = el => isVisible(el) || isReadonlySignInPassword(el);
@@ -91,20 +96,23 @@
   const textsOf = el => [el.name, generatedId(el.id) ? '' : el.id,
     el.getAttribute('aria-label') || '', el.getAttribute('placeholder') || '', labelTextOf(el),
     (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
-      .map(id => (document.getElementById(id)?.textContent || '').trim()).join(' ')];
+      .map(id => (Dom.byId(el, id)?.textContent || '').trim()).join(' ')];
   const identityOf = el => JSON.stringify([autocompleteOf(el), ...textsOf(el)]);
-  const notePasswords = () => {
-    for (const el of document.querySelectorAll('input[type="password"]')) _asPassword.set(el, identityOf(el));
+  // After a change, only the trees it happened in are read again.
+  const notePasswords = records => {
+    const trees = Array.isArray(records) ? new Set(records.map(r => r.shadowRoot || r.target.getRootNode())) : null;
+    const found = trees ? [...trees].flatMap(t => [...t.querySelectorAll('input[type="password"]')]) : $$('input[type="password"]');
+    for (const el of found) _asPassword.set(el, identityOf(el));
   };
   // (A callback runs after all of a render's changes: a field renamed and
   // turned into text at once is no password by then, and keeps the old note.)
-  const passwordObserver = new MutationObserver(notePasswords);
-  passwordObserver.observe(document.documentElement, {
+  const passwordObserver = Dom.observe(notePasswords, {
     subtree: true, childList: true, characterData: true, attributes: true,
     attributeFilter: ['type', 'name', 'id', 'autocomplete', 'aria-label', 'aria-labelledby', 'placeholder', 'for'],
   });
   const wasPassword = el => {
-    if (passwordObserver.takeRecords().length) notePasswords();
+    const pending = passwordObserver.takeRecords();
+    if (pending.length) notePasswords(pending);
     const noted = _asPassword.get(el);
     return noted !== undefined && noted === identityOf(el);
   };
@@ -120,7 +128,7 @@
   // is a text field (the username, by the masked-username rule).
   const isPasswordField = el => el instanceof HTMLInputElement
     && (el.type === 'password' || (isShownAgain(el) && saysPassword(el)));
-  const passwordInputs = root => [...root.querySelectorAll('input')].filter(isPasswordField);
+  const passwordInputs = root => $$('input', root).filter(isPasswordField);
 
   // A masked username: a password-type field that asks for the username
   // (BBVA's "Usuario"), followed by the real password field. Only by its
@@ -154,10 +162,10 @@
     const passwords = root => controls
       ? controls.filter(p => isPasswordField(p) && isSignInShown(p))
       : passwordInputs(root).filter(isSignInShown);
-    let scope = el.form;
+    let scope = formOf(el);
     if (!controls) {
-      for (let node = el.parentElement, i = 0; !scope && node && i < 5; i++, node = node.parentElement) {
-        if (passwords(node).length >= 2) scope = node;
+      if (!scope) for (const node of Dom.above(el, 5)) {
+        if (passwords(node).length >= 2) { scope = node; break; }
       }
       if (!scope) return false;
     }
@@ -166,12 +174,12 @@
     // a field that reads like a new password: there a password field named
     // "account" / "login" is the account's password.
     if (NEW_PW_PAGE.test(location.pathname) || CHANGE_PW_PAGE.test(location.pathname)) return false;
-    const others = passwords(scope).filter(p => p !== el && !readsLikeUsername(p));
+    const others = passwords(scope).filter(p => p !== el && !readsLikeUsername(p) && pairable(p, el));
     if (others.length !== 1) return false;
     const [p] = others;
     const hints = `${p.name} ${p.id} ${p.placeholder} ${p.getAttribute('aria-label') || ''} ${p.labels?.[0]?.textContent || ''}`;
     if (autocompleteOf(p).includes('new-password') || NEW_PW_HINT.test(hints)) return false;
-    return !!(el.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING);
+    return precedes(el, p);
   };
 
   // A field for a new password: autocomplete="new-password", or — on the
@@ -189,15 +197,14 @@
   // sign-in panels elsewhere on the page aren't one group.
   const passwordGroup = el => {
     // (A masked security answer is in no password group.)
-    const visible = root => passwordInputs(root).filter(f => isVisible(f) && !isMaskedUsername(f) && !isAnswerControl(f));
-    if (el.form) return visible(el.form);
-    let node = el.parentElement;
-    for (let i = 0; node && i < 5; i++, node = node.parentElement) {
+    const visible = root => passwordInputs(root).filter(f => isVisible(f) && pairable(f, el) && !isMaskedUsername(f) && !isAnswerControl(f));
+    if (formOf(el)) return visible(formOf(el));
+    for (const node of Dom.above(el, 5)) {
       const group = visible(node);
       if (group.length < 2) continue;
       // A username / email field between two password fields means two
       // sign-ins side by side, not a password and its confirmation.
-      const inputs = [...node.querySelectorAll('input')].filter(isVisible);
+      const inputs = $$('input', node).filter(isVisible);
       const from = inputs.indexOf(group[0]);
       const to = inputs.indexOf(group[group.length - 1]);
       const split = inputs.slice(from, to).some(i => ['text', 'email', 'tel'].includes(i.type) && !isPasswordField(i));
@@ -232,7 +239,8 @@
     // A sign-up form on another page (a "Join" modal on the login page):
     // its action / id / name say so, and nothing in it signs in (a combined
     // "login-register" form stays a sign-in).
-    if (el.form && formRegisters(el.form) && !formSignsIn(el.form)) return true;
+    const form = formOf(el);
+    if (form && formRegisters(form) && !formSignsIn(form)) return true;
     if (group.length >= 2) return true;
     // One field alone: new when what submits its form creates an account.
     return submitCreatesAccount(el);
@@ -248,33 +256,33 @@
   // or panel is a sign-in, whatever comes first in the DOM.
   // A control in `root` signs in. One that creates an account ('Create
   // account and continue') doesn't, unless its label also says so.
-  const formSignsIn = root => [...root.querySelectorAll(CONTROLS)].some(b => isVisible(b) && signsInToSubmit(b)
+  const formSignsIn = root => $$(CONTROLS, root).some(b => isVisible(b) && signsInToSubmit(b)
     && !(createsAccount(b) && !/\b(sign\s*in|log\s*in|login)\b/i.test(buttonLabel(b))));
   const submitCreatesAccount = el => {
     const hasSignIn = formSignsIn;
-    if (el.form) {
-      if (hasSignIn(el.form)) return false;
-      return createsAccount(findSubmitButton(el.form) || formButton(el.form, createsAccount));
+    const form = formOf(el);
+    if (form) {
+      if (hasSignIn(form)) return false;
+      return createsAccount(findSubmitButton(form) || formButton(form, createsAccount));
     }
     // Its username field (the nearest one before it) belongs to the panel.
-    const before = [...document.querySelectorAll('input')].filter(i => !i.form && i !== el
+    const before = $$('input').filter(i => !formOf(i) && i !== el
       && ['text', 'email', 'tel'].includes(i.type) && isVisible(i)
-      && (i.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
+      && precedes(i, el) && pairable(i, el));
     // The username belongs to the panel only when it sits close to the
     // password: a common ancestor within 4 levels. Never a search field.
     const prev = before[before.length - 1];
     let near = false;
     if (prev && !isSearchField(prev)) {
-      let a = el.parentElement;
-      for (let i = 0; a && i < 4 && !near; i++, a = a.parentElement) near = a.contains(prev);
+      for (const a of Dom.above(el, 4)) if ((near = Dom.contains(a, prev))) break;
     }
     const own = near ? [el, prev] : [el];
     // Bounded to the same 4 levels as `own`: a "Sign up" further away than
     // the field's own panel (a footer) isn't this field's submit control.
     const hit = buttonNear(el, createsAccount, own, 4);
     if (!hit) return false;
-    let panel = el.parentElement;
-    while (panel && !panel.contains(hit)) panel = panel.parentElement;
+    let panel = Dom.parent(el);
+    while (panel && !Dom.contains(panel, hit)) panel = Dom.parent(panel);
     return !(panel && hasSignIn(panel));
   };
 
@@ -287,16 +295,18 @@
       .find(el => (isVisible(el) || (!el.value && isReadonlySignInPassword(el))) && !isNewPassword(el) && !isMaskedUsername(el)
         && !isAnswerControl(el)); // a masked security answer is no sign-in
     if (!password) return null;
-    const scope = password.form || document;
-    const precedes = el => el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING;
-    const before = [...scope.querySelectorAll('input')].filter(el =>
+    const scope = formOf(password) || document;
+    // (Another component's search box is never this sign-in's username.)
+    const own = el => precedes(el, password) && pairable(el, password)
+      && (el.getRootNode() === password.getRootNode() || !isSearchField(el));
+    const before = $$('input', scope).filter(el =>
       el !== password
       && ['text', 'email', 'tel'].includes(el.type) && !isPasswordField(el)
       && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code')
-      && precedes(el)
+      && own(el)
       && !isQuestionOrAnswer(el) && !followsQuestion(el));
-    const masked = [...scope.querySelectorAll('input')].filter(el => el !== password && precedes(el) && isMaskedUsername(el));
+    const masked = $$('input', scope).filter(el => el !== password && own(el) && isMaskedUsername(el));
     const username = before.find(el => /\b(username|email)\b/.test(autocompleteOf(el)))
       || masked[masked.length - 1] || before[before.length - 1] || null;
     return { username, password };
@@ -558,10 +568,14 @@
   // SPA layouts while rejecting cross-panel captures.
   // submit / click / Enter-from-password use the document-scoped path instead
   // (captureMain / captureUsernameMain), identical to main.
-  const captureGroup = (anchor, form = anchor.form) => {
+  const captureGroup = (anchor, form = formOf(anchor)) => {
     if (form) {
-      const owns = el => el.isConnected && el.form === form;
-      const controls = () => [...form.elements].filter(el => el.matches('input, select') && owns(el));
+      const owns = el => el.isConnected && formOf(el) === form;
+      // (form.elements holds the `form=` ones outside it; a component's
+      // fields are inside it but in their own roots.)
+      const controls = () => [...new Set([...form.elements, ...$$('input, select', form)])]
+        .filter(el => el.matches('input, select') && owns(el))
+        .sort(Dom.compare);
       return { form, owns, controls };
     }
     // Without a form: climb from the anchor looking for the smallest ancestor
@@ -569,7 +583,7 @@
     // and no user input is found yet, keep climbing to include one.
     const MAX_LEVELS = 8;
     const SECTION_TAGS = new Set(['section', 'aside', 'article', 'main', 'nav', 'header', 'footer', 'dialog']);
-    const noFormPws = node => passwordInputs(node).filter(el => !el.form);
+    const noFormPws = node => passwordInputs(node).filter(el => !formOf(el) && pairable(el, anchor));
     // Reject this ancestor if the anchor and the password live in separate
     // panel subtrees. For Enter-from-text, two branches are only the same
     // group when:
@@ -578,17 +592,18 @@
     // This rejects «search-step div + unlock div» (no common button) while
     // accepting wrapped fields where the button lives in a sibling div.actions.
     const panelOk = (node, pw) => {
-      const aB = [...node.children].find(c => c === anchor || c.contains(anchor));
-      const pB = [...node.children].find(c => c === pw || c.contains(pw));
+      const children = [...(node.shadowRoot?.children || []), ...node.children];
+      const aB = children.find(c => Dom.contains(c, anchor));
+      const pB = children.find(c => Dom.contains(c, pw));
       if (!aB || !pB || aB === pB) return true;
       if (SECTION_TAGS.has(aB.localName) || SECTION_TAGS.has(pB.localName)) return false;
       // Different non-sectioning branches: require a shared submit control
       // in the ancestor that is not inside either branch.
-      return [...node.querySelectorAll('button, input[type="submit"], input[type="button"]')]
-        .some(el => isSubmitControl(el) && !aB.contains(el) && !pB.contains(el));
+      return $$('button, input[type="submit"], input[type="button"]', node)
+        .some(el => isSubmitControl(el) && !Dom.contains(aB, el) && !Dom.contains(pB, el));
     };
     let block = null;
-    for (let node = anchor.parentElement, i = 0; node && i < MAX_LEVELS; i++, node = node.parentElement) {
+    for (const node of Dom.above(anchor, MAX_LEVELS)) {
       const pws = noFormPws(node);
       if (pws.length > 1) break; // ambiguous: multiple passwords at this level
       if (pws.length === 1) {
@@ -596,8 +611,8 @@
         block = node;
         // If the anchor is the password itself and there is no user input yet,
         // keep climbing to include the username field.
-        const hasUser = [...node.querySelectorAll('input')].some(
-          el => !el.form && ['text', 'email', 'tel'].includes(el.type) && !isPasswordField(el));
+        const hasUser = $$('input', node).some(
+          el => !formOf(el) && ['text', 'email', 'tel'].includes(el.type) && !isPasswordField(el) && pairable(el, anchor));
         if (hasUser || pws[0] !== anchor) break;
       }
     }
@@ -605,9 +620,9 @@
     // panel check rejected every candidate), fall back to the anchor's immediate
     // parent.  This keeps captureUsername working for pure username-step pages
     // and restores the previous floor behaviour for ambiguous layouts.
-    if (!block) block = anchor.parentElement;
-    const owns = el => el.isConnected && !el.form && !!block?.contains(el);
-    const controls = () => block ? [...block.querySelectorAll('input, select')].filter(el => owns(el)) : [];
+    if (!block) block = Dom.parent(anchor) || anchor.getRootNode();
+    const owns = el => el.isConnected && !formOf(el) && !!block && Dom.contains(block, el) && pairable(el, anchor);
+    const controls = () => block ? $$('input, select', block).filter(el => owns(el)) : [];
     return { form: null, owns, controls };
   };
   const capturePassword = (el, controls) => isPasswordField(el)
@@ -764,7 +779,7 @@
     ? s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[-_.]+/g, ' ') : '');
   function controlLabel(el, host) {
     const labelledBy = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
-      .map(id => document.getElementById(id)?.textContent || '').join(' ');
+      .map(id => Dom.byId(el, id)?.textContent || '').join(' ');
     const chain = [host?.getAttribute('label'), host?.getAttribute('aria-label'), el.labels?.[0]?.textContent,
       el.getAttribute('aria-label'), labelledBy, el.getAttribute('placeholder'), readableName(el.name), readableName(el.id)];
     for (const s of chain) { const label = cleanLabel(s); if (label) return label; }
@@ -806,11 +821,11 @@
   // the nearest container (up to 5 levels) holding the username field and
   // no search box.
   function extrasScope(anchor, username) {
-    if (anchor.form) return anchor.form;
+    if (formOf(anchor)) return formOf(anchor);
     if (!username) return null;
-    for (let node = anchor.parentElement, i = 0; node && i < 5; i++, node = node.parentElement) {
-      if (!node.contains(username)) continue;
-      return [...node.querySelectorAll('input')].some(isSearchField) ? null : node;
+    for (const node of Dom.above(anchor, 5)) {
+      if (!Dom.contains(node, username)) continue;
+      return $$('input', node).some(isSearchField) ? null : node;
     }
     return null;
   }
@@ -832,9 +847,10 @@
     if (!controls && !scope) return [];
     const out = [];
     let changed = 0;
-    for (const el of controls || scope.querySelectorAll('input, select')) {
+    for (const el of controls || $$('input, select', scope)) {
       if (el === anchor || el === username) continue;
-      if (anchor.form && el.form !== anchor.form) continue;
+      if (formOf(anchor) && formOf(el) !== formOf(anchor)) continue;
+      if (!pairable(el, anchor)) continue;
       const select = el instanceof HTMLSelectElement;
       if (select ? el.multiple : !EXTRA_INPUT_TYPES.includes(el.type)) continue;
       if (el.readOnly || !(isVisible(el) || slottedHost(el))) continue;
@@ -897,9 +913,9 @@
   // The scope for security questions around a password: the form it's in,
   // or the nearest ancestor that has a question control, up to 6 levels.
   function questionsScope(password) {
-    if (password.form) return password.form;
-    for (let node = password.parentElement, i = 0; node && i < 6; i++, node = node.parentElement) {
-      if ([...node.querySelectorAll('input, select')].some(isQuestionControl)) return node;
+    if (formOf(password)) return formOf(password);
+    for (const node of Dom.above(password, 6)) {
+      if ($$('input, select', node).some(isQuestionControl)) return node;
     }
     return null;
   }
@@ -919,9 +935,9 @@
     } else {
       const scope = questionsScope(password);
       if (!scope) return { list: [], controls: new Set() };
-      controls = [...scope.querySelectorAll('input, select')].filter(el =>
+      controls = $$('input, select', scope).filter(el =>
         (el instanceof HTMLSelectElement ? !el.multiple : ['text', 'password'].includes(el.type)) && isShown(el)
-        && (!password.form || el.form === password.form));
+        && (!formOf(password) || formOf(el) === formOf(password)) && pairable(el, password));
     }
     const out = [], used = new Set();
     for (let i = 0; i < controls.length && out.length < MAX_QUESTIONS; i++) {
@@ -958,16 +974,16 @@
     const filled = all.filter(el => !isMaskedUsername(el));
     if (!filled.length) return null;
     const password = filled.find(el => isNewPassword(el)) || filled[0];
-    const scope = password.form || document;
+    const scope = formOf(password) || document;
     const questions = securityQuestions(password);
     const taken = el => questions.controls.has(el) || isQuestionOrAnswer(el) || followsQuestion(el);
-    const precedes = el => el.compareDocumentPosition(filled[0]) & Node.DOCUMENT_POSITION_FOLLOWING;
-    const before = [...scope.querySelectorAll('input')].filter(el =>
+    const own = el => precedes(el, filled[0]) && pairable(el, filled[0]);
+    const before = $$('input', scope).filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && el.value && !isPasswordField(el)
       && !autocompleteOf(el).includes('one-time-code')
-      && precedes(el)
+      && own(el)
       && !taken(el));
-    const masked = [...scope.querySelectorAll('input')].filter(el => el.value && precedes(el) && !isAnswerControl(el) && isMaskedUsername(el));
+    const masked = $$('input', scope).filter(el => el.value && own(el) && !isAnswerControl(el) && isMaskedUsername(el));
     const usernameEl = before.find(el => /\b(username|email)\b/.test(autocompleteOf(el)))
       || masked[masked.length - 1] || before[before.length - 1];
     const fields = { username: usernameEl?.value || '', password: password.value };
@@ -982,10 +998,11 @@
   // ── Answering one (a site asking a saved question) ──
   // An answer field: named / labelled like one (isAnswerControl), or a text
   // field right after a question control. Never a new password.
-  const shownControls = scope => [...scope.querySelectorAll('input, select')].filter(el =>
+  const shownControls = scope => $$('input, select', scope).filter(el =>
     (el instanceof HTMLSelectElement ? !el.multiple : ['text', 'password', 'email', 'tel'].includes(el.type)) && isShown(el));
   function controlBefore(field) {
-    const list = shownControls(field.form || document).filter(el => !field.form || el.form === field.form);
+    const form = formOf(field);
+    const list = shownControls(form || document).filter(el => (!form || formOf(el) === form) && pairable(el, field));
     return list[list.indexOf(field) - 1] || null;
   }
   // A text field right after a question control: its answer, whatever its
@@ -1015,17 +1032,17 @@
     add(field.labels?.[0]?.textContent);
     add(field.getAttribute('aria-label'));
     add((field.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
-      .map(id => document.getElementById(id)?.textContent || '').join(' '));
+      .map(id => Dom.byId(field, id)?.textContent || '').join(' '));
     add(field.getAttribute('placeholder'));
     const prev = controlBefore(field);
     if (prev && isQuestionControl(prev)) {
       add(prev instanceof HTMLSelectElement ? (prev.value !== '' ? prev.selectedOptions[0]?.textContent : '') : prev.value);
     }
     let node = field;
-    for (let level = 0; node && level < 3 && texts.length < 6; level++, node = node.parentElement) {
+    for (let level = 0; node && level < 3 && texts.length < 6; level++, node = Dom.parent(node)) {
       let sib = node.previousElementSibling;
       for (let n = 0; sib && n < 2; n++, sib = sib.previousElementSibling) {
-        if (sib.matches('input, select, textarea') || sib.querySelector('input, select, textarea')) { node = null; break; }
+        if (sib.matches('input, select, textarea') || Dom.one('input, select, textarea', sib)) { node = null; break; }
         add(sib.textContent);
       }
       if (!node) break;
@@ -1033,7 +1050,7 @@
     return texts;
   }
   // (Every input: one without a type attribute is a text field.)
-  const answerFields = () => [...document.querySelectorAll('input')].filter(isChallengeField);
+  const answerFields = () => $$('input').filter(isChallengeField);
 
   // The vault's state for the answer badges (asked once a page shows an
   // answer field): no badge before the vault is set up.
@@ -1140,7 +1157,7 @@
     if (!opt) return false;
     if (opt.selected) return true;
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, opt.value);
-    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
   }
@@ -1278,7 +1295,7 @@
   // submit / click / Enter-from-password: document-scoped username step (same as main).
   function findUsernameStep(root = document) {
     if (hasVisiblePassword(root)) return null;
-    const filled = [...root.querySelectorAll('input')].filter(el =>
+    const filled = $$('input', root).filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && el.value.trim() && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code'));
     const looksLikeUsername = el => /\b(username|email)\b/.test(autocompleteOf(el)) || el.type === 'email'
@@ -1345,9 +1362,9 @@
   function isSubmitControl(btn) {
     const text = [btn.textContent, btn.value, btn.getAttribute('aria-label'), btn.title].filter(Boolean).join(' ');
     if (NOT_SUBMIT.test(text)) return false;
-    if (btn.form && btn.type === 'submit') return true;
+    if (btn.type === 'submit' && 'form' in btn && formOf(btn)) return true;
     // A web component's submit button (<bbva-button type=submit>) in a form.
-    if (btn.localName.includes('-') && btn.getAttribute('type') === 'submit' && btn.closest('form')) return true;
+    if (btn.localName.includes('-') && btn.getAttribute('type') === 'submit' && formOf(btn)) return true;
     return LOOKS_SUBMIT.test(text);
   }
 
@@ -1359,41 +1376,52 @@
   const groupHasVisiblePw = group => group.controls().some(
     el => isPasswordField(el) && isPasswordShown(el));
 
-  document.addEventListener('submit', e => {
-    if (e.target instanceof HTMLFormElement) {
-      const group = captureGroup(e.target, e.target);
+  Dom.listen('submit', e => {
+    const sent = Dom.target(e);
+    if (sent instanceof HTMLFormElement) {
+      const group = captureGroup(sent, sent);
       const login = submittedLogin(group);
       if (login?.password.value) captureGroupLogin(group, login);
       else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
     } else {
       if (hasVisiblePassword(document)) captureMain(document); else captureUsernameMain(document);
     }
-  }, true);
+  });
   // click: use form ownership when the button belongs to a form (respects
   // cross-form= attributes); fall back to document scope (main behaviour)
   // when there is no associated form, so wrapped fields and username steps
   // in formless SPAs work exactly as in main.
-  document.addEventListener('click', e => {
-    if (e.target.closest?.(`#${OVERLAY_ID}, #${SAVE_ID}, #${DROP_ID}, #otpilot-password-suggest, .${BADGE_CLASS}`)) return; // our own UI
-    const btn = e.target.closest?.('button, input[type="submit"], input[type="button"], [role="button"], [type="submit"]');
-    if (!btn || !isSubmitControl(btn)) return;
-    const form = 'form' in btn ? btn.form : btn.closest('form');
+  Dom.listen('click', e => {
+    const clicked = Dom.target(e);
+    if (clicked.closest?.(`#${OVERLAY_ID}, #${SAVE_ID}, #${DROP_ID}, #otpilot-password-suggest, .${BADGE_CLASS}`)) return; // our own UI
+    // The control clicked, or the component's it's inside (<x-button>): the
+    // innermost that reads like submitting, unless one says it doesn't.
+    let btn = null;
+    let tree = null; // one match per tree: further out only through a host
+    for (const el of e.composedPath()) {
+      if (!(el instanceof Element) || el.getRootNode() === tree
+        || !el.matches('button, input[type="submit"], input[type="button"], [role="button"], [type="submit"]')) continue;
+      tree = el.getRootNode();
+      if (isSubmitControl(el)) { btn = el; break; }
+      if (NOT_SUBMIT.test(`${el.textContent} ${el.getAttribute('aria-label') || ''}`)) break;
+    }
+    if (!btn) return;
+    const form = formOf(btn);
     if (form) {
       const group = captureGroup(btn, form);
       const login = submittedLogin(group);
       if (login?.password.value) captureGroupLogin(group, login);
       else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
     } else {
-      const scope = btn.closest('form') || document;
-      if (hasVisiblePassword(scope)) captureMain(scope); else captureUsernameMain(scope);
+      if (hasVisiblePassword(document)) captureMain(document); else captureUsernameMain(document);
     }
-  }, true);
-  document.addEventListener('keydown', e => {
-    const anchor = e.target;
+  });
+  Dom.listen('keydown', e => {
+    const anchor = Dom.target(e);
     if (e.key !== 'Enter' || !(anchor instanceof HTMLInputElement)) return;
     if (isPasswordField(anchor)) {
       // Enter from the password field: exact main behaviour.
-      captureMain(anchor.form || document);
+      captureMain(formOf(anchor) || document);
       return;
     }
     if (!userInput(anchor)) return;
@@ -1413,7 +1441,7 @@
     setTimeout(() => {
       if (group.owns(anchor)) captureGroupLogin(group, login);
     }, 0);
-  }, true);
+  });
 
   const passwordFormShowing = () => passwordInputs(document).some(isPasswordShown);
   // In a frame, the background asks this before offering the frame's sign-in
@@ -1686,10 +1714,10 @@
 
   // Shown under the field (its badge opens it again after a dismissal).
   async function suggestPassword(field, { force = false } = {}) {
-    if ((_genDismissed && !force) || document.getElementById(GEN_ID) || !chrome.runtime?.id) return;
+    if ((_genDismissed && !force) || _anchor?.el.id === GEN_ID || !chrome.runtime?.id) return;
     let options = {};
     try { options = (await chrome.storage.local.get('generatorOptions')).generatorOptions || {}; } catch { /* defaults */ }
-    if (document.getElementById(GEN_ID)) return;
+    if (_anchor?.el.id === GEN_ID) return;
     let value = Generator.generate({ ...options, mode: 'password' });
 
     closeDropdown();
@@ -1705,8 +1733,7 @@
     const use = saveButton('Use', true);
     use.className = 'otpilot-gen-use';
     use.addEventListener('click', trusted(() => {
-      const scope = field.form || document;
-      const targets = passwordInputs(scope).filter(f => isNewPassword(f) && isVisible(f));
+      const targets = passwordInputs(formOf(field) || document).filter(f => isNewPassword(f) && isVisible(f) && pairable(f, field));
       _filling = true;
       try { for (const f of targets.length ? targets : [field]) fillInputValue(f, value); } finally { _filling = false; }
       closeDropdown();
@@ -1784,9 +1811,19 @@
     el.style.top = `${above ? r.top - 6 - Math.min(h, room) : r.bottom + 6}px`;
   }
 
+  // Our UI lives in the page's body — but a component's field in a modal
+  // <dialog> needs it inside that dialog, above it (the rest of the page is
+  // inert): showOnTop.
+  function mount(el, field) {
+    const dialog = field.getRootNode() !== document ? Dom.closest(field, 'dialog') : null;
+    if (!dialog?.matches(':modal')) { document.body.appendChild(el); return; }
+    el.style.padding = el.style.padding || '0';
+    showOnTop(el);
+  }
+
   function showAnchored(el, field) {
     closeDropdown();
-    document.body.appendChild(el);
+    mount(el, field);
     _anchor = { el, field };
     placeUnder(el, field);
   }
@@ -1856,13 +1893,19 @@
   // around it or ours: another password manager's icon (LastPass, 1Password,
   // Bitwarden…), or the site's own (show password, clear). Hit-testing
   // misses a control with pointer-events: none — see occupiedSpans.
+  // Hit-testing in the field's own tree: the document's would answer with the
+  // component around it.
+  const hitsAt = (field, x, y) => {
+    const root = field.getRootNode();
+    return (root.elementsFromPoint ? root : document).elementsFromPoint(x, y);
+  };
   function coveredAt(field, x, y) {
     let stack;
-    try { stack = document.elementsFromPoint(x, y); } catch { return null; }
+    try { stack = hitsAt(field, x, y); } catch { return null; }
     const r = field.getBoundingClientRect();
     for (const el of stack) {
       if (el === field || el.closest?.(`.${BADGE_CLASS}, [data-otpilot-ui]`)) continue;
-      if (el.contains(field)) return null; // down to the page under the field: nothing on top
+      if (Dom.contains(el, field)) return null; // down to the page under the field: nothing on top
       if (!iconBox(el.getBoundingClientRect(), r)) continue;
       return el;
     }
@@ -1877,7 +1920,7 @@
     const seen = new Set();
     const add = el => {
       if (!el || el.nodeType !== 1 || el === field || seen.has(el)) return;
-      if (el.contains(field) || field.contains(el)) return;
+      if (Dom.contains(el, field) || field.contains(el)) return;
       if (el.closest?.(`.${BADGE_CLASS}, [data-otpilot-ui]`)) return;
       seen.add(el);
       out.push(el);
@@ -1888,8 +1931,8 @@
         : 'button, [role="button"], a, svg, img, i, span, iframe, div';
       for (const el of root.querySelectorAll?.(sel) || []) add(el);
     };
-    let node = field.parentElement;
-    for (let i = 0; node && node !== document.body && i < 5; i++, node = node.parentElement) {
+    let node = Dom.parent(field);
+    for (let i = 0; node && node !== document.body && i < 5; i++, node = Dom.parent(node)) {
       const box = node.getBoundingClientRect();
       const tight = box.width <= r.width + 100 && box.height <= r.height + 80;
       if (tight) {
@@ -1899,7 +1942,7 @@
         // Direct children only, and only those that sit on this field: a
         // query of a wide sibling is the rest of the page.
         for (const c of node.children) {
-          if (c.contains(field)) continue;
+          if (Dom.contains(c, field)) continue;
           const o = c.getBoundingClientRect();
           if (o.bottom < r.top - 2 || o.top > r.bottom + 2 || o.right < r.left || o.left > r.right + 8) continue;
           add(c);
@@ -1909,8 +1952,12 @@
         break;
       }
     }
+    // The field's component, when it's no bigger than the field's wrapper.
     const rootNode = field.getRootNode();
-    if (rootNode instanceof ShadowRoot) scan(rootNode, false);
+    if (rootNode instanceof ShadowRoot) {
+      const box = rootNode.host.getBoundingClientRect();
+      if (box.width <= r.width + 100 && box.height <= r.height + 80) scan(rootNode, false);
+    }
     return out;
   }
 
@@ -1964,10 +2011,10 @@
     for (let x = r.right - 4; x > Math.max(r.left + 8, r.right - 88); x -= 6) {
       for (const y of ys) {
         let stack;
-        try { stack = document.elementsFromPoint(x, y); } catch { continue; }
+        try { stack = hitsAt(field, x, y); } catch { continue; }
         for (const el of stack) {
           if (el === field || el.closest?.(`.${BADGE_CLASS}, [data-otpilot-ui]`)) continue;
-          if (el.contains(field)) break;
+          if (Dom.contains(el, field)) break;
           const o = el.getBoundingClientRect();
           if (iconBox(o, r)) { spans.push([o.left, o.right]); break; }
           // Painted icon whose host box isn't the icon.
@@ -2007,7 +2054,7 @@
     // A manager's icon appended to <body> (LastPass…), including one that
     // doesn't take hits. Only roots that aren't the page around the field.
     for (const root of document.body?.children || []) {
-      if (root.contains(field)) continue;
+      if (Dom.contains(root, field)) continue;
       addEl(root); // the icon itself, not only something wrapped inside it
       const walk = (node, depth) => {
         if (depth > 4) return;
@@ -2022,7 +2069,7 @@
       walk(root, 0);
     }
     for (const span of probeForeignIcons(field, r)) spans.push(span);
-    for (const o of [...pseudoIcons(field), ...pseudoIcons(field.parentElement)]) {
+    for (const o of [...pseudoIcons(field), ...pseudoIcons(Dom.parent(field))]) {
       if (iconBox(o, r) && o.left < r.right - 2 && o.right > r.left) spans.push([o.left, o.right]);
     }
     const reserveBg = el => {
@@ -2050,7 +2097,7 @@
       else spans.push([right - 28, right]);
     };
     reserveBg(field);
-    reserveBg(field.parentElement);
+    reserveBg(Dom.parent(field));
     // Padding that reserves an eye we couldn't see: one icon at the edge,
     // not the whole padding (that shoved the badge onto the icon beside it).
     const edgeTaken = spans.some(([L, R]) => R > r.right - 16 && L < r.right);
@@ -2189,7 +2236,8 @@
     for (const [field, [kind, open]] of targets) {
       let b = _badges.get(field);
       if (b && b.dataset.kind !== kind) { b.remove(); b = null; }
-      if (!b) { b = makeBadge(field, kind, open); _badges.set(field, b); document.body.appendChild(b); }
+      if (!b) { b = makeBadge(field, kind, open); _badges.set(field, b); }
+      if (!b.isConnected) mount(b, field);
       _obstacles.delete(field); // late icons (LastPass, site eye) need fresh discovery
       placeBadge(b, field);
     }
@@ -2209,25 +2257,27 @@
     });
   };
   window.addEventListener('scroll', reposition, { capture: true, passive: true });
+  Dom.listen('scroll', reposition, { capture: true, passive: true });
   window.addEventListener('resize', reposition, { passive: true });
 
   // A click elsewhere (not on the field, its badge or the dropdown) or Escape
   // closes the dropdown.
-  document.addEventListener('pointerdown', e => {
+  Dom.listen('pointerdown', e => {
     if (!_anchor && !_pendingField) return;
-    const t = e.target;
+    const t = Dom.target(e);
     if (t === (_anchor?.field ?? _pendingField) || _anchor?.el.contains(t) || t.closest?.(`.${BADGE_CLASS}`)) return;
     closeDropdown();
-  }, true);
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeDropdown(); }, true);
+  });
+  Dom.listen('keydown', e => { if (e.key === 'Escape') closeDropdown(); });
   // Typing in the field: the user isn't picking from the dropdown (it would
   // also cover the fields below).
-  document.addEventListener('input', e => {
-    if (e.isTrusted && (_anchor?.field === e.target || _pendingField === e.target)) closeDropdown();
-  }, true);
+  Dom.listen('input', e => {
+    const f = Dom.target(e);
+    if (e.isTrusted && (_anchor?.field === f || _pendingField === f)) closeDropdown();
+  });
 
-  document.addEventListener('focusin', e => {
-    const f = e.target;
+  Dom.listen('focusin', e => {
+    const f = Dom.target(e);
     if (_filling || !(f instanceof HTMLInputElement) || !isVisible(f) || f.value) return;
     if (isNewPassword(f)) { suggestPassword(f); return; }
     // Not waiting for the page's first check: focusing the field before the
@@ -2239,7 +2289,7 @@
     if (_pageLogins && !autoOffered(_pageLogins).logins.length) return;
     const login = findFillFields();
     if (login && (f === login.username || f === login.password)) openLogins(f);
-  }, true);
+  });
 
   // The vault's logins changed (saved or imported in the popup, synced, a
   // lock or unlock rewrites the index): forget the page's last answer and
@@ -2278,8 +2328,8 @@
   // events from our fill (or the page) are not user intervention.
   const manualSignIn = event => {
     if (IN_FRAME || _autoInterrupted || !event.isTrusted || (event.type === 'keydown' && event.key !== 'Enter')) return;
-    const target = event.target;
-    if (event.type === 'click' ? !target.closest?.('button, input, [role="button"], [type="submit"]')
+    const target = Dom.target(event);
+    if (event.type === 'click' ? !Dom.closest(target, 'button, input, [role="button"], [type="submit"]')
       : !target.matches?.('input, select, textarea')) return;
     if (event.type !== 'click' && target instanceof HTMLInputElement
         && (isPasswordField(target) || autocompleteOf(target).split(/\s+/).includes('username'))) {
@@ -2292,11 +2342,11 @@
     if (event.type === 'click') {
       const button = fields.password ? passwordButtonFor(field) : signInButtonFor(field);
       if (button && event.composedPath().includes(button)) interruptAutoSignIn();
-    } else if (target === fields.username || target === fields.password || (field.form && target.form === field.form)) {
+    } else if (target === fields.username || target === fields.password || (formOf(field) && formOf(target) === formOf(field))) {
       interruptAutoSignIn();
     }
   };
-  for (const type of ['beforeinput', 'input', 'change', 'keydown', 'click']) document.addEventListener(type, manualSignIn, true);
+  for (const type of ['beforeinput', 'input', 'change', 'keydown', 'click']) Dom.listen(type, manualSignIn);
   const launchFill = (step, targets = []) => chrome.runtime.sendMessage({
     action: 'vaultLaunchFill', step, ...(targets.length ? { fields: targets.map(t => t.desc) } : {}),
   }).catch(() => null);
@@ -2324,12 +2374,13 @@
   const isSearchField = el => el.type === 'search' || el.getAttribute('role') === 'searchbox'
     || /^(q|query|s|search)$|search/i.test(`${el.name || ''} ${el.id || ''}`.trim());
   function buttonNear(field, accepts, own = [field], maxLevels = Infinity) {
-    const other = el => !el.form && !own.includes(el) && FIELD_TYPES.includes(el.type) && isVisible(el)
+    const other = el => !formOf(el) && !own.includes(el) && FIELD_TYPES.includes(el.type) && isVisible(el)
       && (!el.value || isSearchField(el));
-    for (let scope = field.parentElement, level = 0; scope && scope !== document.documentElement && level < maxLevels; scope = scope.parentElement, level++) {
-      if ([...scope.querySelectorAll('input')].some(other)) break;
-      const hit = [...scope.querySelectorAll('button, input[type="submit"], input[type="button"]')]
-        .find(b => !b.form && isVisible(b) && accepts(b));
+    for (const scope of Dom.above(field, maxLevels)) {
+      if (scope === document.documentElement) break;
+      if ($$('input', scope).some(other)) break;
+      const hit = $$('button, input[type="submit"], input[type="button"]', scope)
+        .find(b => !formOf(b) && isVisible(b) && accepts(b) && pairable(b, field));
       if (hit) return hit;
     }
     return null;
@@ -2342,19 +2393,20 @@
   // or a <button type="button"> run by the page's script): the visible one
   // that reads like `accepts`. Never requestSubmit() there — such a form
   // usually has no action, so submitting it just reloads the page.
-  const formButton = (form, accepts) => [...form.querySelectorAll('button, input[type="button"], [role="button"]')]
+  const formButton = (form, accepts) => $$('button, input[type="button"], [role="button"]', form)
     .find(b => isVisible(b) && accepts(b));
   const signsInToSubmit = b => SIGN_IN_SUBMIT.test(buttonLabel(b)) && !NOT_SIGN_IN.test(buttonLabel(b)) && !NOT_SUBMIT.test(buttonLabel(b));
 
-  const signInButtonFor = field => (field.form
-    ? findSubmitButton(field.form) || formButton(field.form, readsSignIn)
+  const signInButtonFor = field => (formOf(field)
+    ? findSubmitButton(formOf(field)) || formButton(formOf(field), readsSignIn)
     : buttonNear(field, readsSignIn));
 
   // The button that submits a sign-in form: its form's submit button, else
   // the nearest submit-looking control (Sign in, Continue, Submit, Verify…)
   // that isn't a sign-up.
   function passwordButtonFor(field) {
-    if (field.form) return findSubmitButton(field.form) || formButton(field.form, signsInToSubmit);
+    const form = formOf(field);
+    if (form) return findSubmitButton(form) || formButton(form, signsInToSubmit);
     const login = findLoginFields();
     const own = [field, login?.username, login?.password].filter(Boolean);
     // Without a form the button has to say it signs in: never a "Go" or
@@ -2364,7 +2416,7 @@
 
   function findUsernameOnlyField() {
     if (hasVisiblePassword(document)) return null;
-    const inputs = [...document.querySelectorAll('input')].filter(el =>
+    const inputs = $$('input').filter(el =>
       ['text', 'email', 'tel'].includes(el.type) && isVisible(el)
       && !autocompleteOf(el).includes('one-time-code'));
     for (const el of inputs) {
@@ -2416,13 +2468,13 @@
         const wrong = filled.find(f => !f.ok());
         if (wrong) { showToast(`Check ${wrong.label} before signing in`, false); return; }
         const button = field.isConnected ? findButton(field) : null;
-        if (!button && !field.form) return;
+        if (!button && !formOf(field)) return;
         const target = button?.localName.includes('-') ? componentSubmitTarget(button) : button;
         if (target?.disabled) return; // a click would send nothing
         send.values = [field, ...filled.map(f => f.el)].map(el => [el, el.value]);
         send.at = Date.now();
         if (target) target.click();
-        else field.form.requestSubmit?.();
+        else formOf(field).requestSubmit?.();
       } finally {
         if (send.at === null) _sends.delete(field); // nothing was sent
       }
@@ -2450,9 +2502,9 @@
   // of an automatic fill. Explicit launches may replace a remembered username.
   function autoFormGuard(fields) {
     const url = location.href;
-    const controls = [fields.username, fields.password].filter(Boolean).map(el => ({ el, form: el.form, value: el.value }));
+    const controls = [fields.username, fields.password].filter(Boolean).map(el => ({ el, form: formOf(el), value: el.value }));
     const current = () => chrome.runtime?.id && !_autoInterrupted && location.href === url
-      && controls.every(({ el, form }) => isShown(el) && el.form === form)
+      && controls.every(({ el, form }) => isShown(el) && formOf(el) === form)
       && signInEvidence(fields);
     const unchanged = () => {
       if (!current() || !controls.every(({ el, value }) => el.value === value)) return false;
@@ -2562,7 +2614,7 @@
 
   // Sign-in forms often appear after load (SPAs, modals).
   let timer;
-  const observer = new MutationObserver(records => {
+  const onChange = records => {
     // Class/style mutations are common (including on our own floating UI).
     // Only react if one reveals the pending sign-in button, on that button
     // or an ancestor. Ordinary DOM mutations still drive offers and badges.
@@ -2570,12 +2622,12 @@
     if (!regular) {
       const fields = _waitingForEvidence;
       if (_dismissed || !fields) return;
-      const form = (fields.password || fields.username).form;
+      const form = formOf(fields.password || fields.username);
       const nearby = records.filter(({ target }) => !target.closest(`[data-otpilot-ui], .${BADGE_CLASS}`)
-        && (!form || form.contains(target) || target.contains(form)));
+        && (!form || Dom.contains(form, target) || Dom.contains(target, form)));
       if (!nearby.length || !signInEvidence(fields)) return;
       const button = fields.password ? passwordButtonFor(fields.password) : signInButtonFor(fields.username);
-      if (!nearby.some(r => r.target.contains(button))) return;
+      if (!nearby.some(r => Dom.contains(r.target, button))) return;
     }
     // A read-only password field's value when it first shows (see
     // isReadonlySignInPassword): right away, before the page can fill it.
@@ -2583,7 +2635,7 @@
       for (const n of r.addedNodes) {
         if (n.nodeType !== Node.ELEMENT_NODE) continue;
         if (n.matches('input[type="password"]')) { if (n.readOnly) noteReadonly(n); }
-        else if (n.firstElementChild) for (const el of n.querySelectorAll('input[type="password"]')) if (el.readOnly) noteReadonly(el);
+        else if (n.firstElementChild || n.shadowRoot) for (const el of $$('input[type="password"]', n)) if (el.readOnly) noteReadonly(el);
       }
     }
     clearTimeout(timer);
@@ -2595,8 +2647,8 @@
       // A sign-in that takes a while to finish: offer once its form is gone.
       if (_capturedAt && Date.now() - _capturedAt < 3 * 60 * 1000) offerSave();
     }, 400);
-  });
-  observer.observe(document.documentElement, {
+  };
+  const observer = Dom.observe(onChange, {
     childList: true, subtree: true, attributes: true,
     attributeFilter: ['hidden', 'disabled', 'type', 'aria-label', 'class', 'style'],
   });

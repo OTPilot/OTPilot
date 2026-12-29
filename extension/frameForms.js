@@ -26,7 +26,7 @@
     ...['user', 'login', 'email', 'account'].flatMap(w => [`input[name*="${w}" i]`, `input[id*="${w}" i]`].map(x => `${x}:not([type="hidden"])`))].join(', ');
   let asked = false;
   const ask = () => {
-    if (asked || !document.querySelector(SIGN_IN)) return false;
+    if (asked || !OtpDom.one(SIGN_IN)) return false;
     asked = true;
     if (chrome.runtime?.id) chrome.runtime.sendMessage({ action: 'vaultFrameForms', ancestors }).catch(() => {});
     return true;
@@ -38,12 +38,11 @@
   if (chrome.runtime?.id) chrome.runtime.sendMessage({ action: 'vaultOfferInTop' }).catch(() => {});
   // A widget that renders its form after load: watched for two minutes.
   let timer;
-  const observer = new MutationObserver(() => {
+  const observer = OtpDom.observe(() => {
     clearTimeout(timer);
     timer = setTimeout(() => {
       if (!chrome.runtime?.id || ask()) observer.disconnect();
     }, 300);
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
+  }, { childList: true, subtree: true });
   setTimeout(() => observer.disconnect(), 120_000);
 })();
