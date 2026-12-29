@@ -962,7 +962,7 @@ test('a connected agent shows how to add it to Claude Code, Codex, Cursor and Pi
   await expect(detail.locator('.ag-hint')).toContainText('Not used yet');
   await detail.getByRole('button', { name: 'Show me how' }).click();
   await expect(detail).toContainText('Add it to your agent');
-  await expect(detail).toContainText('claude mcp add otpilot -- npx -y @otpilot/mcp@latest');
+  await expect(detail).toContainText('claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest');
   await expect(detail).toContainText('[mcp_servers.otpilot]');
   await expect(detail).toContainText('~/.cursor/mcp.json');
   await expect(detail).toContainText('pi mcp add otpilot -- npx -y @otpilot/mcp@latest');

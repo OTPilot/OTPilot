@@ -75,11 +75,11 @@ describe('serve / status: which agent a profile finds', () => {
 describe('what connect prints', () => {
   it('the setup lines run the profile it was saved to', () => {
     const plain = setupLines('default', 'Claude Code').join('\n')
-    expect(plain).toContain('claude mcp add otpilot -- npx -y @otpilot/mcp@latest\n')
+    expect(plain).toContain('claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest\n')
     expect(plain).toContain('args = ["-y","@otpilot/mcp@latest"]')
     expect(plain).toContain('Claude Code plugin')
     const codex = setupLines('codex', 'Codex').join('\n')
-    expect(codex).toContain('claude mcp add otpilot -- npx -y @otpilot/mcp@latest --profile codex')
+    expect(codex).toContain('claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest --profile codex')
     expect(codex).toContain('["-y","@otpilot/mcp@latest","--profile","codex"]')
     expect(codex).not.toContain('Claude Code plugin')
   })
