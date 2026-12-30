@@ -1,6 +1,7 @@
 // Packs the MCP, installs the tarball the way a user would, and checks that it
 // runs: the bundled versions are the ones in use, the native keychain module
-// loads on this platform, `status` starts and `serve` lists its tools.
+// loads on this platform (no entry is read), `status` starts and `serve` lists
+// its tools, both without access to the computer's keychain.
 //   node scripts/smokePackage.mjs [--old]     (after npm ci && npm run build)
 // --old installs over a tree that already has old releases of the transitives.
 // --tools <file> also writes the tools/list answer.
@@ -34,17 +35,43 @@ for (const id of ['@modelcontextprotocol/sdk/server/mcp.js', 'zod']) check(requi
 const keyring = await import(pathToFileURL(require.resolve('@napi-rs/keyring')))
 check(typeof (keyring.Entry ?? keyring.default?.Entry) === 'function', `@napi-rs/keyring loads on ${process.platform}-${process.arch}`)
 
-// A home of its own, with a made-up agent saved in a file (no keychain entry).
+// The real keychain is never touched: a launcher points the installed store at
+// a temporary folder with the keychain off before loading the CLI, and ends the
+// process (KEYCHAIN_ACCESS) if anything imports the keychain module all the same.
+const KEYCHAIN_ACCESS = 97
 const home = join(work, 'home')
-mkdirSync(join(home, '.config', 'otpilot'), { recursive: true })
-const env = { ...process.env, HOME: home, USERPROFILE: home, OTPILOT_PROFILE: 'smoke-test' }
-const cli = join(installed, 'dist', 'cli.js')
-const status = spawnSync(process.execPath, [cli, 'status'], { env, encoding: 'utf8', timeout: 60_000 })
-check(status.status === 1 && /No agent connected/.test(status.stdout + status.stderr), 'status starts')
-writeFileSync(join(home, '.config', 'otpilot', 'mcp-smoke-test.json'), JSON.stringify({ apiUrl: 'http://127.0.0.1:9', agentId: '00000000-0000-4000-8000-000000000000', name: 'smoke', token: 'otpa_smoke', publicKey: 'AA', privateJwk: {} }), { mode: 0o600 })
-writeFileSync(join(home, '.config', 'otpilot', 'profile-smoke-test'), 'smoke')
+const storeDir = join(home, 'store')
+mkdirSync(storeDir, { recursive: true })
+const launcher = join(work, 'launcher.mjs')
+writeFileSync(launcher, `import * as nodeModule from 'node:module'
+import { realpathSync } from 'node:fs'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
-const server = spawn(process.execPath, [cli, 'serve'], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+const trap = 'data:text/javascript,process.stderr.write("keychain access");process.exit(${KEYCHAIN_ACCESS})'
+const resolve = (specifier, context, next) => specifier === '@napi-rs/keyring' ? { url: trap, shortCircuit: true } : next(specifier, context)
+// Node 20 has only the off-thread hooks.
+if (nodeModule.registerHooks) nodeModule.registerHooks({ resolve })
+else nodeModule.register('data:text/javascript,' + encodeURIComponent('const trap = ' + JSON.stringify(trap) + '; export const resolve = ' + resolve))
+
+const [dist, dir, keychain, ...args] = process.argv.slice(2)
+const load = file => import(pathToFileURL(join(realpathSync(dist), file)))
+const { storeConfig } = await load('store.js')
+Object.assign(storeConfig, { dir, keychain: keychain === 'on' })
+process.argv = [process.argv[0], join(dist, 'cli.js'), ...args]
+await load('cli.js')
+`)
+const env = { ...process.env, HOME: home, USERPROFILE: home, OTPILOT_PROFILE: 'smoke-test' }
+const launch = (command, keychain = 'off') => [launcher, join(installed, 'dist'), storeDir, keychain, command]
+const status = keychain => spawnSync(process.execPath, launch('status', keychain), { env, encoding: 'utf8', timeout: 60_000 })
+const off = status('off')
+check(off.status === 1 && /No agent connected/.test(off.stderr), 'status starts, without the keychain')
+// The guard does catch an access: with the keychain on, the store asks for it.
+check(status('on').status === KEYCHAIN_ACCESS, 'a keychain access would have failed this check')
+writeFileSync(join(storeDir, 'mcp-smoke-test.json'), JSON.stringify({ apiUrl: 'http://127.0.0.1:9', agentId: '00000000-0000-4000-8000-000000000000', name: 'smoke', token: 'otpa_smoke', publicKey: 'AA', privateJwk: {} }), { mode: 0o600 })
+writeFileSync(join(storeDir, 'profile-smoke-test'), 'smoke')
+
+const server = spawn(process.execPath, launch('serve'), { env, stdio: ['pipe', 'pipe', 'inherit'] })
 const send = message => server.stdin.write(`${JSON.stringify(message)}\n`)
 const tools = await new Promise((resolve, reject) => {
   let buffer = ''
