@@ -47,7 +47,7 @@ With the Playwright MCP or a test runner, pass the same path as the storage stat
 
 A site behind a bot check gets a visible browser window where the user may have to solve it (`show_browser: false` never opens one, e.g. on a server). If it can't finish, its note says why (a bot check such as Cloudflare Turnstile inside the form, a code the site emailed, sign-ins limited for now, a wrong password): tell the user that, in their words, and what they can do (clear the check in a window with `show_browser: true`, sign in themselves, try later); don't retry in a loop.
 
-**Prefer the API when there is one.** Cloud dashboards often block automated browsers: Cloudflare's dashboard runs Turnstile, which often blocks automated browsers. For a service with an API or a CLI (Cloudflare's `cf` or `wrangler`, GitHub's `gh`, Stripe, AWS…), ask the user to save an API token in OTPilot (an "API credential" item, the token in its API key field) and allow it to you, then use `run` with it, e.g. `{ "CLOUDFLARE_API_TOKEN": "Cloudflare API/API key" }`. Sign in with `browser_login` for what only the website does.
+**Prefer the API when there is one.** Cloud dashboards often block automated browsers (Cloudflare's runs Turnstile, for one). For a service with an API or a CLI (Cloudflare's `cf` or `wrangler`, GitHub's `gh`, Stripe, AWS…), ask the user to save an API token in OTPilot (an "API credential" item, the token in its API key field) and allow it to you, then use `run` with it, e.g. `{ "CLOUDFLARE_API_TOKEN": "Cloudflare API/API key" }`. Sign in with `browser_login` for what only the website does.
 
 ## Run a command that needs a secret
 
@@ -78,4 +78,4 @@ A `run` with a wrong field name still counts as a use (it can only be checked on
 
 - Never print, echo, encode, write to a file or send a secret anywhere: the user trusted you with access, not with the values. (OTPilot scrubs what it returns, but don't try to get around it.)
 - Never chain other commands onto a command an account is limited to.
-- Session files are stored in `~/.otpilot/sessions/` (outside your project). OTPilot deletes each about an hour after creating it, while its server is running, or the next time it starts. The session lasts until the site ends it: deleting the file does not close it.
+- Session files are stored in `~/.otpilot/sessions/` (outside your project). OTPilot deletes each about an hour after creating it, while its server is running, or the next time it starts. The session lasts until the site ends it: deleting the file does not close it. Files from an earlier connection aren't deleted when the agent is reconnected: delete them by hand.
