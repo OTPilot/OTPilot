@@ -8,6 +8,8 @@
 
 - Fixed: **sign-in forms inside a web component** (open shadow DOM, e.g. xStation): OTPilot now finds them and can fill, submit, offer to save, suggest a password and fill a 2FA code there, when the whole form is inside one component. Forms whose username and password sit in separate components are not supported yet; neither are closed shadow roots. With several such sign-ins on one page, use the OTPilot badge in the one you want.
 
+- Fixed: **site icons after importing or restoring many accounts**. With more than 50 new sites the rest had no icon until you reopened OTPilot, and none showed until all were done. They're now fetched in small batches, the ones on screen first, and appear as they arrive.
+
 - Fixed: **sync is tied to one account**. Signing in to another account on the same browser (or an expired session followed by another sign-in) no longer lets this vault, its sync progress, shares or team key reach that account: sync stays off for it, nothing is deleted, and the Sync view says whose vault it is and lets you switch back or, with your master password, use it with the new account.
 
 - **Recover with your master password** (optional, off by default): your account can keep a copy of your vault key encrypted with your master password, to recover your synced vault without the recovery key. Turn it on from the recovery-key screen or Settings → Master password; it asks for a strong password. Recover from Sync on a new browser with **Use your master password**. Turn off deletes our copy (not one already downloaded). The master password is never sent.
