@@ -1,0 +1,60 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "otpilot",
+  "version": "0.3.23",
+  "description": "Guides your agent to connect OTPilot, a password manager with a built-in authenticator, and use the logins you allow: sign in to websites with 2FA/TOTP codes and run commands with secrets, without being handed the password or code. Needs local execution.",
+  "author": {
+    "name": "OTPilot",
+    "url": "https://otpilot.app",
+    "email": "hello@otpilot.app"
+  },
+  "homepage": "https://otpilot.app/ai-agents",
+  "repository": "https://github.com/OTPilot/OTPilot",
+  "license": "GPL-3.0-only",
+  "keywords": [
+    "password-manager",
+    "authenticator",
+    "authentication",
+    "login",
+    "sign-in",
+    "2fa",
+    "totp",
+    "two-factor-authentication",
+    "passwords",
+    "secrets",
+    "api-keys",
+    "ai-agents"
+  ],
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "onboardingSkill": "./skills/otpilot/SKILL.md",
+      "interface": {
+        "displayName": "OTPilot",
+        "shortDescription": "Password manager & 2FA login",
+        "longDescription": "Connect your agent to OTPilot, a password manager with a built-in authenticator, and use only the accounts you allow. The skill walks you through the setup (browser extension, pairing code, your approval, the local MCP server) and then teaches the agent to sign in to websites, including the 2FA/TOTP step, and to run commands with secrets such as API keys or database passwords. OTPilot uses those values on your computer and its tools don't return them to the agent. A command the agent runs could still print what it receives, and the session file a sign-in creates is a credential. Needs local execution on your computer: it does not work in web or mobile chat.",
+        "developerName": "OTPilot",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Website sign-in",
+          "2FA/TOTP authentication",
+          "Commands with secrets"
+        ],
+        "websiteURL": "https://otpilot.app/ai-agents",
+        "supportURL": "https://otpilot.app/support",
+        "privacyPolicyURL": "https://otpilot.app/privacy",
+        "termsOfServiceURL": "https://otpilot.app/tos",
+        "defaultPrompt": [
+          "Set up OTPilot so you can sign in without me pasting passwords.",
+          "Log in to my staging site with OTPilot, 2FA included, and test the checkout.",
+          "Run my database query with the password saved in OTPilot."
+        ],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      },
+      "publication": {
+        "release_notes": "First version: a skill that guides the OTPilot connection and teaches the agent to use the accounts you allow."
+      }
+    }
+  }
+}
