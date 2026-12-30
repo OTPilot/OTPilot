@@ -4,7 +4,7 @@ Lets Claude sign in to websites and run commands with the accounts you allow in 
 
 ## What it adds
 
-- **The OTPilot MCP server** (`@otpilot/mcp`, open source in this repository under `mcp/`), with five tools:
+- **The OTPilot MCP server** (`@otpilot/mcp`, open source in this repository under `mcp/`), with seven tools:
   - `list_accounts`: the accounts you allowed, by name and site (never a value).
   - `request_access`: asks you, in the extension, for an account Claude doesn't have yet.
   - `check_request`: whether you answered a request.
@@ -33,7 +33,7 @@ In Claude Code:
 - **Runs** `npx -y @otpilot/mcp@<version>`, which downloads the package from npm, and, for `browser_login`, your installed Google Chrome or Microsoft Edge (or Playwright's Chromium) through Playwright. `run` runs the command Claude asks for, limited to the programs you allowed for that account when you set any.
 - **Stores** this agent's key pair and token in your operating system's keychain (or a file only your user can read, `~/.config/otpilot/`, where there is no keychain), each session file `browser_login` creates under the private `~/.otpilot/sessions/<agentId>/` folder (never the working folder; sign-in is refused if private permissions cannot be verified; OTPilot deletes each file about an hour after creating it, while its server is running, or the next time it starts; the session itself lasts until the site ends it, and deleting the file does not close it; files from an earlier connection aren't deleted when you reconnect the agent, so delete those by hand), and, while a `run` command that uses a file field is running, a copy of that file in a new private temporary folder (the folder 0700, the file 0600), deleted when the command ends.
 - **Shows Claude**, and so its model provider, the names, sites and permissions of the accounts you allowed (`list_accounts`).
-- **Sends** to OTPilot's API (`https://api.otpilot.app`): the agent's public key, its name and this computer's name (hostname) when it connects, its requests for accounts, a record of each use (which account, which site or command, never a value), the MCP client and version it runs in, its operating system, and errors it hit with names, sites, emails and paths removed. The accounts you allow come back encrypted for this agent's key only; OTPilot's servers can't read them.
+- **Sends** to OTPilot's API (`https://api.otpilot.app`): the agent's public key, its name and this computer's name (hostname) when it connects, its requests for accounts (their text and reason, which can include an account's name), a record of each use (which account, which site or command, never a value), the MCP client and version it runs in, its operating system, and errors it hit with names, sites, emails and paths removed. The accounts you allow come back encrypted for this agent's key only; OTPilot's servers can't read them.
 - **Signs in** only on the sites saved in each account, over HTTPS (plain HTTP only for local addresses).
 
 ## Limits

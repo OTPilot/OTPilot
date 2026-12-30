@@ -34,11 +34,11 @@ describe('the directory plugin', () => {
   })
 
   it('every command runs this exact version', () => {
-    // Fenced blocks and inline code: the commands and args, not the prose that names the package.
+    // Every fenced block and inline code with the package, but for its name alone.
     const code = (text: string) => text.match(/```[\s\S]*?```|`[^`\n]+`/g) ?? []
     const unpinned = new RegExp(`@otpilot/mcp(?!@${version.replaceAll('.', '\\.')}(?![\\w.-]))`)
     for (const f of ['directory-plugin/README.md', 'directory-plugin/skills/otpilot/SKILL.md']) {
-      const commands = code(read(f)).filter(c => /\bnpx\b|\bargs\b/.test(c))
+      const commands = code(read(f)).filter(c => c.includes('@otpilot/mcp') && c.replaceAll('`', '').trim() !== '@otpilot/mcp')
       expect(commands.length, f).toBeGreaterThan(0)
       expect(commands.filter(c => unpinned.test(c)), f).toEqual([])
       expect(read(f), f).not.toContain('@latest')
