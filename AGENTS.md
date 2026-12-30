@@ -27,6 +27,8 @@ make zip                        # build release zip (runs prod first, then rever
 make zip_dev                    # build dev zip
 bash use-config.sh dev          # alternative to make dev
 ```
+**Release zips (rule):** always build them with `make zip` from the main checkout's `extension/`, so they land in `extension/releases/otpilot-<version>.zip` (gitignored) beside the earlier ones. Never zip by hand or leave the package elsewhere. It needs `config-prod.js` and ends with `config.js` set to dev. Before publishing, test the update from the published version's zip in that folder to the new one, in the same profile.
+
 Load into Chrome: `chrome://extensions` → Developer mode → Load unpacked → select `extension/`.
 
 **Config setup:** Copy `config.example.js` to `config-dev.js` and `config-prod.js`, fill in values. `config.js` is the active file (gitignored); swap it with `make dev` / `make prod`.
