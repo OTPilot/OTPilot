@@ -1,3 +1,4 @@
+import { Fragment } from 'react'
 import { Head } from 'vite-react-ssg'
 import { Seo } from '../../seo'
 import Navbar from '../../components/Navbar'
@@ -5,7 +6,7 @@ import Footer from '../../components/Footer'
 import { CHROME_STORE_URL } from '../../lib/browser'
 import { track } from '../../lib/analytics'
 import { GUIDES, plain, videoObject, type Guide } from './guides'
-import { CodeBlock, GuideVideoPlayer, Inline } from './blocks'
+import { CodeBlock, GuideTable, GuideVideoPlayer, Inline } from './blocks'
 
 // One search-intent page (an alternative, a how-to): the answer first, then
 // how it works, then questions — each page ends on installing the extension.
@@ -38,7 +39,7 @@ export default function GuidePage({ guide }: { guide: Guide }) {
           ))}
           <Cta />
 
-          {guide.video && <GuideVideoPlayer video={guide.video} />}
+          {guide.video && !guide.sections.some((s) => s.videoHere) && <GuideVideoPlayer video={guide.video} />}
 
           {guide.image && (
             <img
@@ -51,55 +52,45 @@ export default function GuidePage({ guide }: { guide: Guide }) {
           )}
 
           {guide.sections.map((s) => (
-            <section key={s.h2} id={s.id} className="mt-12">
-              <h2 className="text-2xl font-bold text-white mb-4 tracking-tight">{s.h2}</h2>
-              {s.quote && (
-                <blockquote className="border-l-4 border-teal-400 bg-white/[0.03] rounded-r-xl px-5 py-3 text-zinc-200 leading-relaxed mb-4">{s.quote}</blockquote>
-              )}
-              <Paragraphs text={s.paragraphs} />
-              {s.subsections?.map((sub) => (
-                <div key={sub.h3 ?? sub.command}>
-                  {sub.h3 && <h3 className="text-lg font-semibold text-zinc-200 mt-7 mb-2">{sub.h3}</h3>}
-                  <Paragraphs text={sub.paragraphs} />
-                  {sub.command && <CodeBlock code={sub.command} />}
-                  <Paragraphs text={sub.after} />
-                </div>
-              ))}
-              {s.list && (
-                <ul className="list-disc pl-6 space-y-2 text-zinc-400 leading-relaxed mb-4">
-                  {s.list.map((li) => <li key={li}><Inline text={li} /></li>)}
-                </ul>
-              )}
-              {s.steps && (
-                <ol className="list-decimal pl-6 space-y-2 text-zinc-400 leading-relaxed mb-4">
-                  {s.steps.map((st) => <li key={st}>{st}</li>)}
-                </ol>
-              )}
-              {s.bullets && (
-                <ul className="space-y-3 mb-4">
-                  {s.bullets.map((b) => (
-                    <li key={b.title} className="text-zinc-400 leading-relaxed">
-                      <span className="text-white font-medium">{b.title}.</span> {b.text}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {s.table && (
-                <div className="overflow-x-auto mb-4">
-                  <table className="w-full text-sm text-left border-collapse">
-                    <thead>
-                      <tr>{s.table.head.map((h) => <th key={h} className="py-2 pr-4 text-zinc-300 font-semibold border-b border-white/10">{h}</th>)}</tr>
-                    </thead>
-                    <tbody>
-                      {s.table.rows.map((r) => (
-                        <tr key={r[0]}>{r.map((c, i) => <td key={i} className={`py-2 pr-4 border-b border-white/5 ${i === 0 ? 'text-zinc-300' : 'text-zinc-400'}`}><Inline text={c} /></td>)}</tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-              <Paragraphs text={s.after} />
-            </section>
+            <Fragment key={s.h2}>
+              <section id={s.id} className="mt-12">
+                <h2 className="text-2xl font-bold text-white mb-4 tracking-tight">{s.h2}</h2>
+                {s.quote && (
+                  <blockquote className="border-l-4 border-teal-400 bg-white/[0.03] rounded-r-xl px-5 py-3 text-zinc-200 leading-relaxed mb-4">{s.quote}</blockquote>
+                )}
+                <Paragraphs text={s.paragraphs} />
+                {s.subsections?.map((sub) => (
+                  <div key={sub.h3 ?? sub.command}>
+                    {sub.h3 && <h3 className="text-lg font-semibold text-zinc-200 mt-7 mb-2">{sub.h3}</h3>}
+                    <Paragraphs text={sub.paragraphs} />
+                    {sub.command && <CodeBlock code={sub.command} />}
+                    <Paragraphs text={sub.after} />
+                  </div>
+                ))}
+                {s.list && (
+                  <ul className="list-disc pl-6 space-y-2 text-zinc-400 leading-relaxed mb-4">
+                    {s.list.map((li) => <li key={li}><Inline text={li} /></li>)}
+                  </ul>
+                )}
+                {s.steps && (
+                  <ol className="list-decimal pl-6 space-y-2 text-zinc-400 leading-relaxed mb-4">
+                    {s.steps.map((st) => <li key={st}>{st}</li>)}
+                  </ol>
+                )}
+                {s.bullets && (
+                  <ul className="space-y-3 mb-4">
+                    {s.bullets.map((b) => (
+                      <li key={b.title} className="text-zinc-400 leading-relaxed">
+                        <span className="text-white font-medium">{b.title}.</span> {b.text}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {s.table && <GuideTable table={s.table} />}
+                <Paragraphs text={s.after} />
+              </section>
+              {s.videoHere && guide.video && <GuideVideoPlayer video={guide.video} />}
+            </Fragment>
           ))}
 
           {guide.faq.length > 0 && (
@@ -115,6 +106,8 @@ export default function GuidePage({ guide }: { guide: Guide }) {
               </dl>
             </section>
           )}
+
+          {guide.afterFaq && <p className="mt-8 text-zinc-400"><Inline text={guide.afterFaq} /></p>}
 
           <nav aria-label="More from OTPilot" className="mt-12">
             <h2 className="text-sm font-semibold text-zinc-300 mb-3">More from OTPilot</h2>
