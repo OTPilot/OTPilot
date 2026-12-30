@@ -14,7 +14,7 @@ If you have no `list_accounts` tool, OTPilot isn't connected to this agent yet. 
 1. In a terminal: `npx -y @otpilot/mcp@latest connect --name "<this agent, e.g. Codex>"`. It shows a verification code and opens a page to sign in to OTPilot: press **Codes match · Continue** there if it shows the same code.
 2. In the extension, **Agents**: approve the agent if the code matches, then allow it some accounts.
 3. Add the server to this agent with the lines `connect` prints (the Claude Code plugin needs nothing more). For the first agent on the computer they are:
-   - Claude Code: `claude mcp add otpilot -- npx -y @otpilot/mcp@latest`
+   - Claude Code: `claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest`
    - Codex, `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@latest"]`
    - Cursor, `~/.cursor/mcp.json`: `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }`
    - Pi: `pi mcp add otpilot -- npx -y @otpilot/mcp@latest`

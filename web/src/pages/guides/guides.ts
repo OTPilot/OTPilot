@@ -5,6 +5,8 @@
 import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 
 const AS_OF = 'October 2026'
+// The AI agents comparison was checked on its own, later.
+const AGENTS_AS_OF = 'December 2026'
 const COST = 'Free for unlimited passwords, 2FA codes and items on one browser. Sync across devices is $3/month or $30/year.'
 
 export type GuideVideo = {
@@ -78,8 +80,12 @@ export type Guide = {
     /** Titled steps (h3), each with its text and a command to copy. */
     subsections?: { h3?: string; paragraphs?: string[]; command?: string; after?: string[] }[]
     table?: { head: string[]; rows: string[][] }
+    /** The page's video goes after this section, not after the introduction. */
+    videoHere?: boolean
   }[]
   faq: { q: string; a: string }[]
+  /** A line after the questions. */
+  afterFaq?: string
 }
 
 const FILL_SHOT = {
@@ -92,6 +98,17 @@ const AGENT_CLOSING = {
   title: 'Let your agent finish the job',
   text: 'Sign-ins, 2FA and secrets, handled by OTPilot. Free to start.',
   link: { href: '/ai-agents', label: 'OTPilot for AI agents' },
+}
+
+/** The Claude Code setup video, shown by its guide and the agents comparison. */
+const CLAUDE_2FA_VIDEO: GuideVideo = {
+  youtubeId: '9keXwOV33oc',
+  poster: '/screens/claude-code-2fa.webp',
+  name: 'Claude Code signs in to a site with 2FA',
+  description: 'Connect Claude Code to OTPilot once, allow an account, and it signs in by itself, 2FA included.',
+  note: 'The terminal is a recreation; the connection, the approval and the sign-in are real, on a made-up site.',
+  seconds: 39,
+  uploadDate: '2026-12-28',
 }
 
 export const GUIDES: Guide[] = [
@@ -351,31 +368,45 @@ export const GUIDES: Guide[] = [
     path: '/ai-agent-password-manager',
     kind: 'compare',
     nav: 'Password manager for AI agents',
-    title: 'Password manager for AI agents: OTPilot vs 1Password vs Bitwarden | OTPilot',
-    description: 'Let Claude Code, Codex or Cursor sign in with your passwords and 2FA codes without seeing them. How OTPilot compares to 1Password, Bitwarden\'s MCP server and pasting secrets into the chat.',
-    h1: 'A password manager your AI agents can use, without seeing your passwords',
-    intro: 'Coding agents now test logins, check dashboards and query databases. They need your credentials to do it, and the easy ways to hand them over put the secret in the model\'s context. Here is how the options compare.',
+    title: `Password manager for AI agents: which one fits yours (${AGENTS_AS_OF}) | OTPilot`,
+    description: 'OTPilot, 1Password, Bitwarden and Proton Pass compared for Claude Code, Codex, Cursor and personal agents: who sees the password, who handles 2FA, and who signs in to websites.',
+    h1: 'A password manager for AI agents that sign in to websites',
+    intro: 'Agents need your accounts to do real work: test a login, read a dashboard, run a migration. Several password managers can help now, and they do different things. The first question is which agent you use.',
+    video: CLAUDE_2FA_VIDEO,
     sections: [
       {
-        h2: 'Side by side',
-        table: {
-          head: ['', 'OTPilot', '1Password', 'Bitwarden MCP server', 'Pasting into the chat'],
-          rows: [
-            ['The model sees the password', 'No', 'No', 'Yes: items are returned to the agent', 'Yes'],
-            ['2FA codes in the same flow', 'Yes', 'Yes', 'Returned to the agent like any field', 'You type them'],
-            ['Approve each agent and each account', 'Yes, per agent and per account', 'You approve each request (1Password for Claude)', 'No: the agent reaches the whole vault', 'No'],
-            ['Terminal agents (Claude Code, Codex, Cursor)', 'Yes, through MCP', 'Environments MCP server and CLI', 'Yes, through MCP', 'Yes'],
-            ['Sign in to websites for the agent', 'Yes, the agent\'s browser gets the session', '1Password for Claude (Mac)', 'No', 'No'],
-            ['Free plan', `Yes: ${FREE_AGENTS} agent, ${FREE_AGENT_USES} uses a month`, 'No (14-day trial)', 'The server is free; 2FA codes need Premium', 'Free, and risky'],
-          ],
-        },
-        after: [`Compared as of ${AS_OF}, from each product's public documentation.`],
+        h2: 'Which one fits you',
+        list: [
+          '**A coding agent (Claude Code, Codex, Cursor) that has to sign in to websites, 2FA included:** OTPilot. It\'s what we built it for.',
+          '**A personal agent that runs in the cloud (ChatGPT Work, Claude Duet, Grok Bot), booking or shopping for you:** 1Password for Agents. It fills logins in their hosted browsers. OTPilot doesn\'t work there.',
+          '**Only API keys for your code, no websites:** any of them, or your cloud\'s secret manager. If you already pay for one, start there.',
+          '**You want your agent to read and edit your whole vault:** Bitwarden\'s MCP server does that. The agent sees the passwords, so think about it twice.',
+        ],
+        videoHere: true,
       },
       {
-        h2: 'Why "the model never sees it" matters',
+        h2: 'Side by side, for coding agents',
+        table: {
+          head: ['', 'OTPilot', '1Password', 'Proton Pass', 'Bitwarden MCP server'],
+          rows: [
+            ['Signs in to websites for Claude Code, Codex or Cursor', 'Yes, and hands over the session', 'Documented for supported personal agents, not for these', 'Gives the agent the credential; a built-in sign-in isn\'t documented', 'Gives the agent the credential; a built-in sign-in isn\'t documented'],
+            ['2FA codes', 'Filled in for the agent', 'Filled for personal agents', 'The agent can read the code', 'The agent can read the code (with Premium, or in a paid shared vault)'],
+            ['Can the agent read the password?', 'Not through its tools*', 'Not through its MCP server; it can from the `.env` file it mounts', 'Yes with `item view`; `run` hides it in the output', 'Yes'],
+            ['What you approve', 'Each agent, and each account', 'Each project\'s secrets', 'The vaults or items each agent can open', 'The unlocked vault'],
+            ['Secrets for commands', 'Yes, hidden in the output*', 'Yes, through a `.env` file, or `op run`, which hides them in the output', 'Yes, hidden in the output', 'No'],
+            ['Free plan for agents', `Yes: ${FREE_AGENTS} agent, ${FREE_AGENT_USES} uses a month`, 'No, 14-day trial', 'No, needs a paid plan', 'The server is free'],
+          ],
+        },
+        after: [
+          '* An agent with a shell on your computer can still get at things on purpose: see the honest limit below.',
+          `Checked in ${AGENTS_AS_OF} against each product's public documentation: [1Password for AI agents](https://www.1password.dev/security-for-ai), [Proton Pass access tokens](https://proton.me/support/pass-access-tokens), [Bitwarden MCP server](https://github.com/bitwarden/mcp-server). Bitwarden also has an early preview called [Agent Access](https://github.com/bitwarden/agent-access), which shares one credential at a time. Something changed? Tell us and we'll fix it.`,
+        ],
+      },
+      {
+        h2: 'Why it matters who sees the password',
         paragraphs: [
-          'Whatever enters an agent\'s context can end up in the transcript, your history, logs and the model provider\'s systems, and a prompt injection on any page the agent reads can try to get it repeated somewhere else.',
-          'OTPilot\'s tools never return a secret. The agent asks to sign in or to run a command, OTPilot does it with the real values, and returns the result: "signed in", or the command\'s output with secrets scrubbed.',
+          'What enters an agent\'s context can end up in the transcript, in logs and at the model provider. And a page the agent reads can try to trick it into repeating a secret.',
+          'With OTPilot, the agent asks for a sign-in or a command, OTPilot does it with the real values, and the agent gets the result: a signed-in session, or the output with the secrets removed.',
         ],
       },
       {
@@ -392,14 +423,18 @@ export const GUIDES: Guide[] = [
         h2: 'The honest limit',
         paragraphs: [
           'An agent that runs commands chooses what those commands do, and could try to reveal a secret on purpose. No password manager can fully prevent that. OTPilot narrows it: secrets are scrubbed from what it returns, and for sensitive accounts you can allow only the 2FA code, limit the commands, or approve every use.',
+          'The session matters too: whoever has it is signed in as you, until the site ends it. And an agent with a shell on your computer could read OTPilot\'s own stored key. Give each agent only the accounts you would trust it with.',
         ],
       },
     ],
     faq: [
-      { q: 'Which agents does it work with?', a: 'Any agent that supports the Model Context Protocol (MCP): Claude Code, Codex, Cursor, Claude Desktop and others.' },
+      { q: 'Which agents does OTPilot work with?', a: 'Agents that can run a local MCP server on your computer: Claude Code, Codex, Cursor, Claude Desktop and others. A website sign-in comes back as a session file for Playwright, so the agent needs a browser tool that can load it.' },
       { q: 'Does the agent use the browser extension?', a: 'No. You manage agents and accounts in the extension; the agent only talks to the OTPilot MCP server on your computer.' },
-      { q: 'How much does it cost?', a: `Agents are in every plan: Free connects ${FREE_AGENTS} agent with as many accounts as you like and ${FREE_AGENT_USES} uses a month, Personal ($3/month) and Team have no limit on uses.` },
+      { q: 'I already use 1Password or Bitwarden. Do I have to move?', a: 'No. Keep your passwords where they are, and put in OTPilot only the accounts your agents need. You can import them from a CSV file.' },
+      { q: 'Can it use passkeys, or get past a captcha?', a: 'No. If the site also accepts an authenticator app, OTPilot uses that. For the rest it stops and tells you: [why agents fail to log in](/guides/why-ai-agents-fail-to-log-in).' },
+      { q: 'How much does it cost?', a: `Agents are in every plan: Free connects ${FREE_AGENTS} agent with as many accounts as you like and ${FREE_AGENT_USES} uses a month, Personal ($${PERSONAL_PRICE.monthly}/month) and Team have no limit on uses.` },
     ],
+    afterFaq: '[Set it up with Claude Code](/guides/claude-sign-in-2fa)',
   },
   {
     path: '/1password-alternative',
@@ -694,15 +729,7 @@ export const GUIDES: Guide[] = [
     h1: 'How to let Claude Code sign in to sites with 2FA',
     intro: 'You ask Claude Code to check something on your staging site. It reaches the login page and stops: it needs a password, and then a 6-digit code from your phone.',
     introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own and never sees either.'],
-    video: {
-      youtubeId: '9keXwOV33oc',
-      poster: '/screens/claude-code-2fa.webp',
-      name: 'Claude Code signs in to a site with 2FA',
-      description: 'Connect Claude Code to OTPilot once, allow an account, and it signs in by itself, 2FA included.',
-      note: 'The terminal is a recreation; the connection, the approval and the sign-in are real, on a made-up site.',
-      seconds: 39,
-      uploadDate: '2026-12-28',
-    },
+    video: CLAUDE_2FA_VIDEO,
     sections: [
       {
         h2: 'What you need',

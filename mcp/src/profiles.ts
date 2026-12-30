@@ -54,7 +54,7 @@ export function setupLines(profile: string, name: string) {
     'Add it to your agent:',
     ...(profile === 'claude-code' || (profile === 'default' && slug(name) === 'claude-code')
       ? ['  Claude Code plugin   nothing to add: it finds "Claude Code" (restart Claude Code)'] : []),
-    `  Claude Code   claude mcp add otpilot -- npx -y @otpilot/mcp@latest${args}`,
+    `  Claude Code   claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest${args}`,
     `  Codex         in ~/.codex/config.toml:  [mcp_servers.otpilot]  command = "npx"  args = ${argList}`,
     `  Cursor        in ~/.cursor/mcp.json:  { "mcpServers": { "otpilot": { "command": "npx", "args": ${argList} } } }`,
     `  Pi            pi mcp add otpilot -- npx -y @otpilot/mcp@latest${args}`,
