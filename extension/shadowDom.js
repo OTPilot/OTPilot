@@ -54,13 +54,20 @@
     if (queue.length) setTimeout(drain, 0);
     else draining = false;
   }
-  function scan(node) {
-    if (node.nodeType === Node.ELEMENT_NODE) look(node, 1);
+  function enqueue(node) {
+    if (node.nodeType === Node.ELEMENT_NODE) queue.push({ list: [node], from: 0 });
     const list = node.querySelectorAll?.('*');
-    if (!list?.length) return;
-    queue.push({ list, from: 0 });
-    if (!draining) { draining = true; drain(); }
+    if (list?.length) queue.push({ list, from: 0 });
   }
+  // Everything `find` queues — all of a delivery of mutations, all of a
+  // recheck — is looked at under one SLICE, not one each.
+  function batch(find) {
+    if (draining) { find(); return; }
+    draining = true;
+    find();
+    drain();
+  }
+  const scan = node => batch(() => enqueue(node));
 
   function addRoot(root) {
     if (roots.has(root) || roots.size >= MAX_ROOTS || !root.host.isConnected) return;
@@ -109,10 +116,12 @@
   // or rendered later attaches it without any mutation.
   let rechecking = false;
   function recheck() {
-    for (const el of candidates) {
-      if (!el.isConnected) candidates.delete(el);
-      else if (el.shadowRoot) { candidates.delete(el); addRoot(el.shadowRoot); }
-    }
+    batch(() => {
+      for (const el of candidates) {
+        if (!el.isConnected) candidates.delete(el);
+        else if (el.shadowRoot) { candidates.delete(el); addRoot(el.shadowRoot); }
+      }
+    });
   }
   function scheduleRecheck() {
     if (rechecking || !candidates.size) return;
@@ -128,8 +137,10 @@
   }
 
   function onFound(records) {
+    batch(() => {
+      for (const r of records) for (const n of r.addedNodes) if (n.nodeType === Node.ELEMENT_NODE) enqueue(n);
+    });
     for (const r of records) {
-      for (const n of r.addedNodes) if (n.nodeType === Node.ELEMENT_NODE) scan(n);
       if (r.removedNodes.length && roots.size && !pruneTimer) pruneTimer = setTimeout(prune, 1000);
     }
     scheduleRecheck();
@@ -288,36 +299,50 @@
     return own || (isRoot(root) ? root.host.textContent.trim() : '');
   };
 
+  // The buttons of `scope` that do something (not show / forgot / cancel),
+  // a button component and the control it draws counted once.
+  function actionsIn(scope) {
+    const list = all(ACTIONS, scope).filter(el => shown(el) && !HARMLESS.test(labelOf(el)));
+    return list.filter(el => !(el.localName.includes('-') && list.filter(other => other !== el && contains(el, other)).length === 1));
+  }
+  // The child of the first common ancestor of `a` and `b` that holds `el`
+  // has a button of its own: that side is a panel, not a field of the other's.
+  function actsAlone(el, other) {
+    let branch = el;
+    while (parent(branch) && !contains(parent(branch), other)) branch = parent(branch);
+    return branch !== el && actionsIn(branch).length > 0;
+  }
+
   // May `a` and `b` be fields of one sign-in. In the same tree: yes, as
   // always. Across components only when it can be told: each component
-  // between them only wraps its field, and they share a form, or a close
-  // container with the sign-in's button (a sign-up's, for new passwords) and
-  // no other form, panel or action.
+  // between them only wraps its field, neither side has a button of its own,
+  // and they share a form, or a close container with one button, the
+  // sign-in's (a sign-up's, for new passwords), and no other form or panel.
   function pairable(a, b) {
     if (a.getRootNode() === b.getRootNode()) return true;
     if (isSearch(a) || isSearch(b)) return false;
     const [x, y] = between(a, b);
     if (![...x, ...y].every(fieldComponent)) return false;
     const form = formOf(a);
-    if (form || formOf(b)) return form === formOf(b) && onePanel(form, a, b);
+    if (form || formOf(b)) return form === formOf(b) && onePanel(form, a, b) && !actsAlone(a, b) && !actsAlone(b, a);
     if (separated(a, b)) return false;
     const wanted = [a, b].some(el => /new-password/.test(el.getAttribute('autocomplete') || '')) ? REGISTERS : SIGNS_IN;
     for (const node of above(a, 4)) {
       if (!contains(node, b)) continue;
-      const actions = all(ACTIONS, node).filter(shown);
-      const ok = actions.filter(el => wanted.test(labelOf(el)) && !OTHER_USE.test(labelOf(el)));
-      const other = actions.some(el => !ok.includes(el) && !HARMLESS.test(labelOf(el)));
-      if (!ok.length && !other) continue;
-      return !other && onePanel(node, a, b) && [...above(b, 4)].includes(node);
+      const actions = actionsIn(node);
+      if (!actions.length) continue;
+      return actions.length === 1 && wanted.test(labelOf(actions[0])) && !OTHER_USE.test(labelOf(actions[0]))
+        && !actsAlone(a, b) && !actsAlone(b, a) && onePanel(node, a, b) && [...above(b, 4)].includes(node);
     }
     return false;
   }
   // May `button` act on `field`: same tree, or a component that is only a
-  // button and a field's wrapper, in the same form and panel.
+  // button and a field's wrapper, in the same form and panel, the field's
+  // side without a button of its own.
   function related(button, field) {
     if (button.getRootNode() === field.getRootNode()) return true;
     const [x, y] = between(button, field);
-    return x.every(buttonComponent) && y.every(fieldComponent) && !separated(button, field);
+    return x.every(buttonComponent) && y.every(fieldComponent) && !separated(button, field) && !actsAlone(field, button);
   }
   // Two boxes of one code.
   function sameGroup(a, b) {

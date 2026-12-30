@@ -81,6 +81,15 @@ const dialogOf = (el, r) => {
 define('x-formdialog', inDialog(`<input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button>`), dialogOf);
 define('x-questiondialog', inDialog(`<label for="a">What was your first pet's name?</label><input id="a" name="answer"><button type="submit">Continue</button>`), dialogOf);
 
+// A component with a form and a "Sign in" of its own.
+// (Built with the DOM: parsed inside the outer form, its <form> would be dropped.)
+define('x-help', css, (el, r) => {
+  const button = r.appendChild(document.createElement('form')).appendChild(document.createElement('button'));
+  button.type = 'button';
+  button.textContent = 'Sign in';
+  button.addEventListener('click', () => window.__sent.push('inner'));
+});
+
 const put = html => { host.innerHTML = html; };
 const split = `<x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input>`;
 if (v === 'xtb') put('<xs6-login></xs6-login>');
@@ -100,6 +109,21 @@ if (v === 'light-dialog') {
   put(`<form><dialog style="padding:24px"><input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button></dialog></form>`);
   wire(host.querySelector('form'), () => [...host.querySelectorAll('input')].map(i => i.value));
   host.querySelector('dialog').showModal();
+}
+// Two boxes, each a field and a button of its own, in either order.
+if (v === 'two-divs' || v === 'two-divs-reversed') {
+  const boxes = [half('email'), half('password')].map(f => `<div>${f}<button type="button">Sign in</button></div>`);
+  put(`<div>${(v === 'two-divs' ? boxes : boxes.reverse()).join('')}</div>`);
+}
+// The form's button is no submit button; a component before it has one.
+if (v === 'inner-form') {
+  put(`<form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><x-help></x-help><button type="button" id="outer">Sign in</button></form>`);
+  host.querySelector('#outer').addEventListener('click', () => window.__sent.push('outer'));
+}
+// A script's "submit" on an element that is no form.
+if (v === 'custom-submit') {
+  put('<div id="box"><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><a href="#">Go</a></div>');
+  host.querySelector('a').addEventListener('click', e => { e.preventDefault(); const box = document.getElementById('box'); box.dispatchEvent(new Event('submit', { bubbles: true })); box.remove(); });
 }
 // Code boxes: nothing to add here (2fa). Many roots and elements, for the
 // discovery's budget: ?v=big is built by the test.

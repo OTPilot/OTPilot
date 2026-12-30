@@ -113,7 +113,9 @@ function findOTPInput() {
     () => document.body.innerText || '');
   if (own || !OtpDom.deep()) return own;
   const inputs = OtpDom.all('input');
-  return codeFieldIn(sel => inputs.find(i => i.matches(sel)), sel => OtpDom.all(sel), () => OtpDom.text(document.body));
+  // (The page's own inputs were judged above, by the page's own text.)
+  return codeFieldIn(sel => inputs.find(i => i.matches(sel)),
+    sel => OtpDom.all(sel).filter(el => el.getRootNode() !== document), () => OtpDom.text(document.body));
 }
 
 function codeFieldIn(one, many, text) {
@@ -145,7 +147,11 @@ function codeFieldIn(one, many, text) {
     // Intentionally limited to form/dialog — broader ancestors (main, section) span
     // entire pages and cause false positives when page content mentions these phrases.
     for (const inp of fields) {
-      const section = OtpDom.closest(inp, 'form, [role="dialog"]') || OtpDom.parent(inp);
+      // Past its component only when that just wraps the field.
+      const root = inp.getRootNode();
+      const outward = root !== document && OtpDom.fieldComponent(root);
+      const section = (outward ? OtpDom.closest(inp, 'form, [role="dialog"]') : inp.closest('form, [role="dialog"]'))
+        || OtpDom.parent(inp);
       const sectionText = (section ? OtpDom.text(section) : '').toLowerCase();
       if (CODE_PAGE_HINTS.some(h => sectionText.includes(h))) return inp;
     }

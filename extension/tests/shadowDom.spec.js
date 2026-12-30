@@ -372,3 +372,63 @@ test('discovery takes its turns across many roots', async ({ context }) => {
   expect(now).toBeLessThan(40); // 20,000 elements: some 33 roots of 601
   await expect.poll(() => page.evaluate(() => OtpDom.all('b').length)).toBe(100);
 });
+
+// Each box has its own button: two panels, whatever their order.
+for (const v of ['two-divs', 'two-divs-reversed']) {
+  test(`${v}: the email of one box is never filled or captured with the other's password`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+    const site = await open(context, v);
+    const email = site.locator('input[type="email"]');
+    await offer(site).click();
+    await expect(pass(site)).toHaveValue('s3cret-pass!');
+    await expect(email).toHaveValue('');
+    await email.fill('someone@else.example');
+    await pass(site).fill('typed-pass-1');
+    // The password box's button.
+    await site.getByRole('button', { name: 'Sign in' }).nth(v === 'two-divs' ? 1 : 0).click();
+    const pending = () => popup.evaluate(async () => JSON.stringify(Object.entries(await chrome.storage.session.get(null))
+      .filter(([k]) => k.startsWith('pending'))));
+    await expect.poll(pending).toContain('typed-pass-1');
+    expect(await pending()).not.toContain('someone@else.example');
+  });
+}
+
+test("a component's inner form button is never the outer form's", async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await open(context, 'inner-form');
+  await offer(site).click();
+  await expect.poll(() => sent(site)).toEqual(['outer']);
+  await site.waitForTimeout(800);
+  expect(await sent(site)).toEqual(['outer']);
+});
+
+test("a submit event on something that is no form is still captured", async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await open(context, 'custom-submit');
+  await user(site).fill('new@acme.io');
+  await pass(site).fill('typed-pass-1');
+  await site.locator('a', { hasText: 'Go' }).click();
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
+});
+
+test('one delivery of many subtrees takes one turn of work, not one each', async ({ context }) => {
+  const page = await context.newPage();
+  await page.goto('http://localhost:8765/test/blank.html');
+  await page.addScriptTag({ path: fileURLToPath(new URL('../shadowDom.js', import.meta.url)) });
+  const now = await page.evaluate(async () => {
+    globalThis.chrome = { runtime: { id: 'test' } };
+    OtpDom.start();
+    for (let i = 0; i < 100; i++) {
+      const host = document.createElement('div');
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML = '<i></i>'.repeat(600);
+      root.appendChild(document.createElement('div')).attachShadow({ mode: 'open' }).innerHTML = '<b></b>';
+      document.body.appendChild(host);
+    }
+    await Promise.resolve(); // the observer's delivery, before any timer
+    return OtpDom.all('b').length;
+  });
+  expect(now).toBeLessThan(40);
+  await expect.poll(() => page.evaluate(() => OtpDom.all('b').length)).toBe(100);
+});

@@ -256,7 +256,8 @@
   // or panel is a sign-in, whatever comes first in the DOM.
   // A control in `root` signs in. One that creates an account ('Create
   // account and continue') doesn't, unless its label also says so.
-  const formSignsIn = root => $$(CONTROLS, root).some(b => isVisible(b) && signsInToSubmit(b)
+  // (A form's own buttons: not a component's inner form's. A panel's: all.)
+  const formSignsIn = root => $$(CONTROLS, root).some(b => (root.localName !== 'form' || formOf(b) === root) && isVisible(b) && signsInToSubmit(b)
     && !(createsAccount(b) && !/\b(sign\s*in|log\s*in|login)\b/i.test(buttonLabel(b))));
   const submitCreatesAccount = el => {
     const hasSignIn = formSignsIn;
@@ -604,7 +605,8 @@
       // Different non-sectioning branches: require a shared submit control
       // in the ancestor that is not inside either branch.
       return $$('button, input[type="submit"], input[type="button"]', node)
-        .some(el => isSubmitControl(el) && !Dom.contains(aB, el) && !Dom.contains(pB, el));
+        .some(el => isSubmitControl(el) && Dom.related(el, anchor) && (el.getRootNode() === node.getRootNode() || !formOf(el))
+          && !Dom.contains(aB, el) && !Dom.contains(pB, el));
     };
     let block = null;
     for (const node of Dom.above(anchor, MAX_LEVELS)) {
@@ -1407,7 +1409,6 @@
 
   // submit: use captureGroup(form, form) for real form submits so that
   // controls with a cross-form= attribute are excluded by legal ownership.
-  // For formless submits fall back to the full document scope (main behaviour).
   // Group has a visible password field (even if empty): mirrors
   // findUsernameStep's hasVisiblePassword(root) cut from main.
   const groupHasVisiblePw = group => group.controls().some(
@@ -1420,6 +1421,10 @@
       const login = submittedLogin(group);
       if (login?.password.value) captureGroupLogin(group, login);
       else if (!groupHasVisiblePw(group)) captureGroupUsername(group);
+    } else {
+      // A page's own "submit" event (a script's, a component's): read around
+      // it, as a click outside a form is.
+      captureAround(sent);
     }
   });
   // click: use form ownership when the button belongs to a form (respects
@@ -2431,7 +2436,7 @@
   // that reads like `accepts`. Never requestSubmit() there — such a form
   // usually has no action, so submitting it just reloads the page.
   const formButton = (form, accepts) => $$('button, input[type="button"], [role="button"]', form)
-    .find(b => isVisible(b) && accepts(b));
+    .find(b => formOf(b) === form && isVisible(b) && accepts(b));
   const signsInToSubmit = b => SIGN_IN_SUBMIT.test(buttonLabel(b)) && !NOT_SIGN_IN.test(buttonLabel(b)) && !NOT_SUBMIT.test(buttonLabel(b));
 
   const signInButtonFor = field => (formOf(field)
@@ -2527,11 +2532,13 @@
   function componentSubmitTarget(host) {
     const root = host.shadowRoot; // null when closed
     if (!root) return host;
-    const submit = root.querySelector('button[type="submit"]');
+    // (Never the button of a form of its own in there.)
+    const buttons = selector => [...root.querySelectorAll(selector)].filter(b => !b.form);
+    const submit = buttons('button[type="submit"]')[0];
     if (submit) return submit;
-    const untyped = root.querySelectorAll('button:not([type])');
+    const untyped = buttons('button:not([type])');
     if (untyped.length === 1) return untyped[0];
-    const all = root.querySelectorAll('button');
+    const all = buttons('button');
     return all.length === 1 ? all[0] : host;
   }
 
