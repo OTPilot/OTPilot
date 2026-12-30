@@ -55,6 +55,10 @@
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
+### MCP (`@otpilot/mcp` 0.3.23)
+
+- Security: installs get patched dependencies. The package now ships the MCP SDK (1.32.3) and zod with everything they need, at tested versions, so an older copy already on the computer isn't used and npm can't resolve a vulnerable one (fixes the `hono`, `@hono/node-server`, `body-parser`, `fast-uri`, `cross-spawn` and `zod` advisories). No change in what the tools do.
+
 ### MCP (`@otpilot/mcp` 0.3.22) and API
 
 - **Saved but unreadable**: with the keychain locked, or a damaged or forbidden credentials file, `serve`, `status` and `disconnect` say the agent is saved and what's wrong, instead of "No agent connected". Another agent is never used or saved over it, `connect` warns before replacing it, and `disconnect --profile <name>` forgets it. Reconnecting with the keychain locked no longer brings the old identity back once it's unlocked.
