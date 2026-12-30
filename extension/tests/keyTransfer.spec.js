@@ -728,9 +728,17 @@ test('pasting takes a code however it comes', async ({ context, extensionId }) =
     await expect(field, JSON.stringify(text)).toHaveValue(code);
     await expect.poll(() => focused(page)).toBe('restore-code-password');
   }
-  // Two codes: neither is picked. Part of one: inserted where the caret is.
-  await paste(`${code} or 0000-1111-2222-3333`);
-  await expect(field).toHaveValue('');
+  // Two codes, however each is written: neither is picked.
+  for (const other of ['0000-1111-2222-3333', '0000111122223333', '0000 1111 2222 3333']) {
+    for (const mine of [code, '7K3M9QWD2FXTR8NC', '7K3M 9QWD 2FXT R8NC']) {
+      await paste(`${mine}, or: ${other}`);
+      await expect(field, `${mine} / ${other}`).toHaveValue('');
+    }
+  }
+  // Short words beside a code aren't another one.
+  await paste(`Then type this code: ${code}`);
+  await expect(field).toHaveValue(code);
+  // Part of one: inserted where the caret is.
   await paste('7k3m-9q');
   await expect(field).toHaveValue('7K3M-9Q');
   expect(await focused(page)).toBe('restore-code-input');
@@ -769,4 +777,45 @@ test('Copy puts the code, hyphens and all, on the clipboard and nowhere else', a
   await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('denied')); });
   await page.locator('#btn-transfer-copy').click();
   await expect(page.locator('#transfer-err')).toHaveText("Couldn't copy. Select the code and copy it.");
+});
+
+// A composition ends when the focus leaves the field.
+async function composing(context, page, field) {
+  const cdp = await context.newCDPSession(page);
+  await field.focus();
+  await cdp.send('Input.imeSetComposition', { text: 'abcde', selectionStart: 5, selectionEnd: 5 });
+  await expect(field).toHaveValue('abcde');
+}
+
+test('a composition ended by moving to the password writes and focuses nothing else', async ({ context, extensionId }) => {
+  const { page, field } = await codeField(context, extensionId);
+  await composing(context, page, field);
+  await page.locator('#restore-code-password').click();
+  await expect(field).toHaveValue('ABCD-E');
+  await expect(page.locator('#restore-code-password')).toHaveValue('');
+  expect(await focused(page)).toBe('restore-code-password');
+});
+
+test('a composition ended by locking leaves nothing behind', async ({ context, extensionId }) => {
+  const { page, field } = await codeField(context, extensionId);
+  await composing(context, page, field);
+  await page.locator('#btn-logout').click();
+  await expect(page.locator('#lock-password')).toBeVisible();
+  await expect(field).toHaveValue('');
+  await page.waitForTimeout(300);
+  await expect(field).toHaveValue('');
+  await expect(page.locator('#lock-password')).toHaveValue('');
+});
+
+test('a view cleared as the composition ends is not filled again', async ({ context, extensionId }) => {
+  const { page, field } = await codeField(context, extensionId);
+  await composing(context, page, field);
+  // In one turn: the composition ends (its formatting still to run) and the
+  // view is cleared, as a lock does.
+  await page.evaluate(() => {
+    document.getElementById('restore-code-password').focus();
+    forgetRecoveryCopy();
+  });
+  await page.waitForTimeout(300);
+  await expect(field).toHaveValue('');
 });

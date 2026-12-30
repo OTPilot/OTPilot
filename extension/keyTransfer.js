@@ -44,10 +44,17 @@ const KeyTransfer = (() => {
     const whole = normalize(text);
     if (whole) return whole;
     const upper = String(text).toUpperCase();
-    const found = pattern => new Set([...upper.matchAll(pattern)].map(m => normalize(m[1] ?? m[0])).filter(Boolean));
-    // Dashed or unbroken first: words around a spaced one can look like groups.
-    let codes = found(/(?<![0-9A-Z]|[0-9A-Z]-)(?:[0-9A-Z]{4}\s*[-\u2010-\u2015]\s*){3}[0-9A-Z]{4}(?![0-9A-Z]|-[0-9A-Z])|(?<![0-9A-Z])[0-9A-Z]{16}(?![0-9A-Z])/g);
-    if (!codes.size) codes = found(/(?<![0-9A-Z])(?=([0-9A-Z]{4}(?:\s+[0-9A-Z]{4}){3})(?![0-9A-Z]))/g);
+    // Every way of writing one is looked for: another code written differently
+    // must not go unseen.
+    const dashed = /(?<![0-9A-Z]|[0-9A-Z]-)(?:[0-9A-Z]{4}\s*[-\u2010-\u2015]\s*){3}[0-9A-Z]{4}(?![0-9A-Z]|-[0-9A-Z])/g;
+    const unbroken = /(?<![0-9A-Z])[0-9A-Z]{16}(?![0-9A-Z])/g;
+    const spaced = /(?<![0-9A-Z])(?=([0-9A-Z]{4}(?:\s+[0-9A-Z]{4}){3})(?![0-9A-Z]))/g;
+    const codes = new Set([
+      ...[...upper.matchAll(dashed), ...upper.matchAll(unbroken)].map(m => m[0]),
+      // Spaced, four short words look like one ("then type this code"): it
+      // needs a digit, as nearly every code has.
+      ...[...upper.matchAll(spaced)].map(m => m[1]).filter(t => /[0-9]/.test(t)),
+    ].map(normalize).filter(Boolean));
     return codes.size === 1 ? [...codes][0] : null;
   }
 

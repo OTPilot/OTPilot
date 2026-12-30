@@ -180,6 +180,7 @@ for (const mode of ['code', 'copy', 'key']) {
 // Called by forgetRecoveryCopy, with the rest of a restore under way.
 function forgetTransferCode() {
   _transfer = null;
+  _codeGen++;
   for (const id of ['restore-code-input', 'restore-code-password']) rc(id).value = '';
   rc('restore-code-err').textContent = '';
   rcShow('btn-restore-code-again', false);
@@ -242,9 +243,14 @@ for (const id of ['restore-code-input', 'restore-code-password']) {
 // Every change goes through execCommand, over only what differs, so the
 // browser's undo still works.
 let _codeWriting = false;
+// Goes up when the field is cleared: a composition's late formatting is dropped.
+let _codeGen = 0;
 function writeCode(value, caret) {
   const input = rc('restore-code-input');
   const old = input.value;
+  // Not the field being typed in (a composition ended by moving away):
+  // execCommand would write into whatever is, and selecting could take focus.
+  if (document.activeElement !== input) { input.value = value; return; }
   if (old !== value) {
     let start = 0, end = 0;
     while (start < old.length && start < value.length && old[start] === value[start]) start++;
@@ -310,6 +316,7 @@ rc('restore-code-input').addEventListener('compositionend', e => {
   const { value, selectionStart } = e.target;
   const all = KeyTransfer.clean(value).slice(0, 16);
   const before = KeyTransfer.clean(value.slice(0, selectionStart)).slice(0, 16);
-  // After the browser has finished with the composition.
-  setTimeout(() => showCodeValue(before, all.slice(before.length)), 0);
+  // After the browser has finished with the composition, unless cleared since.
+  const gen = _codeGen;
+  setTimeout(() => { if (gen === _codeGen) showCodeValue(before, all.slice(before.length)); }, 0);
 });
