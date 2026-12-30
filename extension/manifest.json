@@ -27,12 +27,12 @@
     {
       "matches": ["*://*/*"],
       "css": ["saveOffer.css"],
-      "js": ["jsqr.js", "totp.js", "emailCodes.js", "email-reader.js", "content.js", "generator.js", "forms.js", "bip39.js", "seedGuard.js", "apiKeys.js", "apiKeyOffer.js"],
+      "js": ["jsqr.js", "totp.js", "emailCodes.js", "email-reader.js", "shadowDom.js", "content.js", "generator.js", "forms.js", "bip39.js", "seedGuard.js", "apiKeys.js", "apiKeyOffer.js"],
       "run_at": "document_idle"
     },
     {
       "matches": ["*://*/*"],
-      "js": ["frameForms.js"],
+      "js": ["shadowDom.js", "frameForms.js"],
       "all_frames": true,
       "run_at": "document_idle"
     }
