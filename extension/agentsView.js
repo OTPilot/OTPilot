@@ -18,7 +18,7 @@ const AGENT_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" s
 const AGENT_CONNECT_CMD = 'npx -y @otpilot/mcp@latest connect';
 // How to add the MCP server to each agent (what `connect` prints, mcp/src/cli.ts).
 const AGENT_SETUP = [
-  ['Claude Code', 'In a terminal', 'claude mcp add otpilot -- npx -y @otpilot/mcp@latest'],
+  ['Claude Code', 'In a terminal', 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest'],
   ['Codex', 'In ~/.codex/config.toml', '[mcp_servers.otpilot]\ncommand = "npx"\nargs = ["-y", "@otpilot/mcp@latest"]'],
   ['Cursor', 'In ~/.cursor/mcp.json', '{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }'],
   ['Pi', 'In a terminal', 'pi mcp add otpilot -- npx -y @otpilot/mcp@latest'],

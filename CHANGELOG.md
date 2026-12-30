@@ -30,10 +30,12 @@
 
 - **Sign-in forms with random field ids** (BBVA): now and then an id spelled something like "cvc" or "pwd", and the extra fields weren't offered or the username wasn't recognized.
 - **Agents**: an agent that only tried long ago is no longer shown as never set up when other agents have filled the latest activity.
+- **Adding OTPilot to Claude Code**: the command shown (extension, `connect`, README, skill) now uses `--scope user`, so it works in every project instead of only the folder it was run in.
 - **Trial ending**: the Home reminder also says AI agents go back to 10 uses a month on Free, not only that sync pauses.
 
 ### Web
 
+- **Password manager for AI agents** (`/ai-agent-password-manager`): rewritten. It starts with which option fits which agent, compares OTPilot, 1Password, Proton Pass and Bitwarden's MCP server as of December 2026, and shows the Claude Code video. Guide text can link to other sites (https only, new tab), and wide tables scroll with the first column in view.
 - New guide, `/guides/why-ai-agents-fail-to-log-in`: the seven reasons an agent can't log in and what to do. Guide text can link, and the Claude, Playwright and 2FA-for-agents pages point to it.
 - **Claude Code and 2FA guide** (`/guides/claude-sign-in-2fa`, also at `/claude-code-2fa`): rewritten as a step-by-step setup with copyable commands and a 39 s video (played from YouTube, loaded only on play; the privacy policy says so).
 - **Getting started on the dashboard**: until OTPilot works for your account, Overview shows "Get OTPilot working in 2 minutes": add it to Chrome (or Edge), open it and sign in with this email, save your first login (accounts created in the last 30 days, or without any device yet). The stat tiles wait until then. Steps tick themselves, also when you come back to the tab; "Hide" removes it. Firefox and Safari are told OTPilot works in Chrome and Edge, a phone to open the page on a computer. While it shows, the trial is one line with no payment button (the full card in its last 3 days).

@@ -26,7 +26,7 @@ Or add the server to your agent yourself (`connect` prints these for you):
 
 | Agent | |
 |---|---|
-| Claude Code | `claude mcp add otpilot -- npx -y @otpilot/mcp@latest` |
+| Claude Code | `claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest` |
 | Codex | `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@latest"]` |
 | Cursor | `~/.cursor/mcp.json`: `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }` |
 | [Pi](https://pi.dev) | `pi mcp add otpilot -- npx -y @otpilot/mcp@latest` |

@@ -121,6 +121,6 @@ The user manages everything in the extension; the agent only talks to the OTPilo
 - Chrome Web Store: https://chromewebstore.google.com/detail/otpilot/mbfpjhjhcmgcchnnnnjcdblkbjifgjpk
 - GitHub: https://github.com/OTPilot/OTPilot
 - Compared with: 1Password https://otpilot.app/1password-alternative, Bitwarden https://otpilot.app/bitwarden-alternative, LastPass https://otpilot.app/lastpass-alternative, Authy https://otpilot.app/authy-alternative
-- A password manager for AI agents (guide): https://otpilot.app/ai-agent-password-manager
+- A password manager for AI agents (guide; OTPilot, 1Password, Proton Pass and Bitwarden compared, December 2026): https://otpilot.app/ai-agent-password-manager
 - Privacy policy: https://otpilot.app/privacy
 - Terms of service: https://otpilot.app/tos
