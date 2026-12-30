@@ -436,7 +436,8 @@ function showEmailOtpBanner(code, input, onClose) {
     fontWeight: '700', cursor: 'pointer', flexShrink: '0',
   });
   btn.addEventListener('click', () => {
-    fillInputValue(input, code);
+    if (stillTheCodeField(input)) fillInputValue(input, code);
+    else showToast(CHOICE_CHANGED, false);
     dismiss();
     banner.remove();
   });
@@ -454,6 +455,11 @@ function showEmailOtpBanner(code, input, onClose) {
   setTimeout(() => { dismiss(); banner.remove(); }, 30000);
 }
 
+// After an await: is `input` still the field to fill? On a page with shadow
+// roots another code field may have shown meanwhile, and then none is.
+const stillTheCodeField = input => input.isConnected && (!OtpDom.roots().length || findOTPInput() === input);
+const CHOICE_CHANGED = 'More than one code field here: none was filled';
+
 async function fillOTP(accountIndexHint) {
   const { acc, idx } = await getActiveAccount(accountIndexHint);
   if (!acc)         return { ok: false, msg: 'No account configured for this URL' };
@@ -465,6 +471,7 @@ async function fillOTP(accountIndexHint) {
   let code;
   try { code = await generateTOTP(acc.secret); }
   catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
+  if (!stillTheCodeField(input)) return { ok: false, msg: CHOICE_CHANGED };
 
   fillInputValue(input, code);
 
@@ -633,6 +640,7 @@ async function fillOTPWithAccount(acc) {
   let code;
   try { code = await generateTOTP(acc.secret); }
   catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
+  if (!stillTheCodeField(input)) return { ok: false, msg: CHOICE_CHANGED };
   fillInputValue(input, code);
   // Filling a code counts as activity for the vault's inactivity auto-lock.
   try { chrome.runtime.sendMessage({ action: 'vaultTouch' }, () => void chrome.runtime.lastError); } catch {}
@@ -671,6 +679,10 @@ function hasCodeFieldForPopup() {
   return !globalThis.__otpilotIsSignInUsername?.(input);
 }
 const NO_CODE_FIELD = { ok: false, noField: true, msg: 'No OTP field found on this page' };
+// Why the popup's code fill doesn't run, or null. Several code fields is no
+// `noField`: the popup mustn't go on to fill a sign-in instead.
+const codeFieldRefusal = () => (hasCodeFieldForPopup() ? null
+  : _severalCodeFields ? { ok: false, msg: CHOICE_CHANGED } : NO_CODE_FIELD);
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (OTPILOT_SUBFRAME) return;
   // From the popup, a login shared with the user (not in the page's own
@@ -679,7 +691,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
       if (!msg.account?.secret) { reply({ ok: false, msg: 'No 2FA code saved for this account' }); return; }
-      if (!hasCodeFieldForPopup()) { reply(NO_CODE_FIELD); return; }
+      const refusal = codeFieldRefusal();
+      if (refusal) { reply(refusal); return; }
       fillAndSubmitWithAccount({ name: String(msg.account.name || ''), secret: String(msg.account.secret), autoLogin: msg.account.autoLogin !== false })
         .then(r => reply({ ok: r.ok, code: r.code, msg: r.msg }));
     });
@@ -688,10 +701,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'fill') {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
-      if (!hasCodeFieldForPopup()) {
-        reply(_severalCodeFields ? { ok: false, msg: 'More than one code field here: none was filled' } : NO_CODE_FIELD);
-        return;
-      }
+      const refusal = codeFieldRefusal();
+      if (refusal) { reply(refusal); return; }
       fillAndSubmit(msg.accountIndex, true).then(r => reply(r));
     });
     return true;
@@ -1502,7 +1513,8 @@ async function runDetection() {
       chrome.runtime.sendMessage({ action: 'getEmailOtp', expectedLength }, r)
     ).catch(() => null);
     const code = resp?.code ?? null;
-    if (!code) return false;
+    // (Checked right before filling: nothing is awaited from here on.)
+    if (!code || !stillTheCodeField(input)) return false;
     if (input === _lastFilledInput) return true;
     if (emailAutoFill) {
       console.debug('[OTPilot] attemptEmailOtp: filling email OTP', code);
@@ -1536,11 +1548,11 @@ async function runDetection() {
     const stop = () => { clearInterval(_emailPollTimer); _emailPollTimer = null; _emailPollFor = null; };
     _emailPollTimer = setInterval(async () => {
       if (!chrome.runtime?.id) { clearInterval(_emailPollTimer); _emailPollTimer = null; return; }
-      if (Date.now() - startedAt > 180_000 || !input.isConnected || input === _lastFilledInput) {
+      if (Date.now() - startedAt > 180_000 || !stillTheCodeField(input) || input === _lastFilledInput) {
         stop();
         return;
       }
-      if (await attemptEmailOtp(input)) stop();
+      if (await attemptEmailOtp(input) && _emailPollFor === input) stop();
     }, 3000);
   }
 

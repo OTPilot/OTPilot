@@ -453,9 +453,14 @@ test('two sign-ins in two roots: "Sign in when a page loads" does nothing and sa
 test("the document's own sign-in comes first", async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [login]);
   const site = await open(context, 'page-and-root');
+  // Each tree has its badges; the page's offer is the document's.
+  await expect(badge(site)).toHaveCount(4);
   await offer(site).click();
   await expect.poll(() => sent(site)).toEqual([['ana@acme.io', 's3cret-pass!']]);
   await expect(pass(site).nth(1)).toHaveValue('');
+  await badge(site).nth(3).click();
+  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await expect(pass(site).nth(1)).toHaveValue('s3cret-pass!');
 });
 
 test("a component's own sign-in form does not turn a registration into a sign-in", async ({ context, extensionId }) => {
@@ -491,4 +496,75 @@ test('two independent code widgets: neither is filled', async ({ context, extens
     return chrome.tabs.sendMessage(tab.id, { action: 'fill', accountIndex: 0 }, { frameId: 0 });
   }, at('two-codes'));
   expect(res).toEqual({ ok: false, msg: 'More than one code field here: none was filled' });
+});
+
+// A username typed in one component is not the password's typed in another.
+test('Enter in two components never saves one with the other', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await open(context, 'split-noform');
+  await user(site).fill('someone@else.example');
+  await user(site).press('Enter');
+  await expect.poll(async () => JSON.stringify(await pending(popup))).toContain('someone@else.example');
+  await pass(site).fill('typed-pass-1');
+  await pass(site).press('Enter');
+  await expect.poll(async () => (await pending(popup)).some(p => p.password === 'typed-pass-1')).toBe(true);
+  expect((await pending(popup)).find(p => p.password === 'typed-pass-1').username).toBe('');
+});
+
+test('two steps with Enter, the username component replaced by the password one: saved together', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await open(context, 'twostep');
+  await user(site).fill('new@acme.io');
+  await user(site).press('Enter');
+  await pass(site).fill('typed-pass-1');
+  await pass(site).press('Enter');
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
+});
+
+// An emailed code arrives later: it goes in only while one field is the choice.
+async function emailedCode(context) {
+  const [worker] = context.serviceWorkers();
+  await worker.evaluate(() => {
+    gmailFeedCode = async () => null;
+    globalThis.__asked = 0;
+    scanWebmailTab = () => new Promise(res => { globalThis.__asked++; globalThis.__give = res; });
+  });
+  return {
+    asked: () => worker.evaluate(() => globalThis.__asked),
+    give: () => worker.evaluate(() => globalThis.__give('482913')),
+  };
+}
+for (const second of [false, true]) {
+  test(`an emailed code arriving late is ${second ? 'dropped once a second code field shows' : 'filled into the one field'}`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, []);
+    const mail = await emailedCode(context);
+    const site = await open(context, '2fa');
+    await expect.poll(mail.asked).toBeGreaterThan(0);
+    if (second) await site.evaluate(() => document.getElementById('host').appendChild(document.createElement('x-code')));
+    await site.waitForTimeout(500);
+    await mail.give();
+    const fields = site.locator('input[name="otp"]');
+    if (!second) { await expect(fields).toHaveValue('482913'); return; }
+    await site.waitForTimeout(4500); // and no later round fills it either
+    for (const i of [0, 1]) await expect(fields.nth(i)).toHaveValue('');
+  });
+}
+
+test("two code fields and a sign-in: the popup's Fill Page fills neither, for an own or a shared code", async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...login, secret: TEST_SECRET, autofill: false }]);
+  const site = await open(context, 'two-codes-login');
+  await expect(badge(site)).toHaveCount(2);
+  for (const message of [{ action: 'fill', accountIndex: 0 }, { action: 'fillWith', account: { name: 'Shared', secret: TEST_SECRET, autoLogin: true } }]) {
+    const res = await popup.evaluate(async ([url, msg]) => {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+      return chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 });
+    }, [at('two-codes-login'), message]);
+    // No `noField`: the popup stops here instead of filling the sign-in.
+    expect(res).toEqual({ ok: false, msg: 'More than one code field here: none was filled' });
+  }
+  await site.waitForTimeout(800);
+  for (const i of [0, 1]) await expect(site.locator('input[name="otp"]').nth(i)).toHaveValue('');
+  await expect(pass(site)).toHaveValue('');
+  expect(await sent(site)).toEqual([]);
 });

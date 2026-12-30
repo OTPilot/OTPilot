@@ -322,6 +322,8 @@
     const step = findUsernameOnlyField(tree);
     return step ? { username: step.field, password: null } : null;
   }
+  // Every tree's sign-in: each gets its badges.
+  const allFields = () => Dom.trees().map(findFillFields).filter(Boolean);
   // The sign-in to act on when no field says which: the document's, else the
   // only root's. With several roots, none (`several`): the user picks one by
   // its badge. → { fields, several, found: every tree's }
@@ -1282,12 +1284,23 @@
     };
   }
 
-  function sendLoginCapture(fields) {
+  // Where a capture comes from: an id per tree, made up for this page load.
+  // The background joins a waiting username to a password typed in another
+  // tree only once the username's tree is gone (or the page changed).
+  const _scopes = new WeakMap(); // tree → id
+  const scopeOf = tree => {
+    if (!_scopes.has(tree)) _scopes.set(tree, Math.random().toString(36).slice(2));
+    return _scopes.get(tree);
+  };
+  const liveScopes = () => Dom.trees().filter(t => _scopes.has(t)).map(scopeOf);
+
+  function sendLoginCapture(fields, tree) {
     const sig = `${fields.username}\u0000${fields.password}`;
     if (sig === _lastCapture.sig && Date.now() - _lastCapture.at < 1500) return;
     _lastCapture = { sig, at: Date.now() };
     _capturedAt = Date.now();
-    chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields, ...capturePageTitle() }).catch(() => {});
+    const scope = scopeOf(tree);
+    chrome.runtime.sendMessage({ action: 'vaultCaptureLogin', ...fields, scope, live: liveScopes(), ...capturePageTitle() }).catch(() => {});
     // A single-page app may never navigate: ask again once it settles.
     setTimeout(offerSave, 2000);
   }
@@ -1296,7 +1309,7 @@
   function captureMain(root) {
     if (!chrome.runtime?.id) return;
     const fields = findSubmittedFields(root);
-    if (fields) sendLoginCapture(fields);
+    if (fields) sendLoginCapture(fields, root.getRootNode());
   }
 
   // Two-step sign-ins ask for the username on one page and the password on
@@ -1329,11 +1342,11 @@
     if (!chrome.runtime?.id) return;
     const step = findUsernameStep(root);
     if (!step) return;
-    sendUsernameCapture(step.username, step.extras);
+    sendUsernameCapture(step.username, step.extras, root.getRootNode());
   }
 
-  function sendUsernameCapture(username, extras) {
-    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username,
+  function sendUsernameCapture(username, extras, tree) {
+    chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username, scope: scopeOf(tree),
       ...(extras.length ? { extras } : {}), ...capturePageTitle(),
     }).catch(() => {});
   }
@@ -1352,7 +1365,7 @@
       if (extras.length) fields.extras = extras;
     }
     if (questions.list.length) fields.questions = questions.list;
-    sendLoginCapture(fields);
+    sendLoginCapture(fields, password.getRootNode());
   }
 
   function captureGroupUsername(group, anchor) {
@@ -1366,7 +1379,7 @@
     if (anchor && username !== anchor) return;
     const extras = extraFields(username, username, { filled: true, controls });
     if (filled.some(el => el !== username && !extras.some(x => x.el === el))) return;
-    sendUsernameCapture(username.value.trim(), extras.map(extraOf));
+    sendUsernameCapture(username.value.trim(), extras.map(extraOf), username.getRootNode());
   }
 
   // A click counts as submitting a sign-in only on a submit button (a
@@ -2195,7 +2208,7 @@
   // the badge too. The background decides which and answers positions only;
   // nothing is asked while locked. Asked again when the form or the logins
   // change.
-  let _extraAsk = null; // { key, indices }
+  const _extraAsks = new Map(); // key (one sign-in's fields) → { indices }
   function extraBadgeFields(login) {
     if (!login || _pageLogins?.state !== 'unlocked' || !_pageLogins.logins.length) return [];
     const targets = extraFields(login.password || login.username, login.username, { filled: false });
@@ -2204,15 +2217,17 @@
     // (The same form and logins: not asked again when the list is re-read, as
     // opening the dropdown does.)
     const key = JSON.stringify([fields, _pageLogins.logins.map(l => l.id)]);
-    if (_extraAsk?.key !== key) {
-      const ask = _extraAsk = { key, indices: [] };
+    if (!_extraAsks.has(key)) {
+      const ask = { indices: [] };
+      _extraAsks.set(key, ask);
+      if (_extraAsks.size > 8) _extraAsks.delete(_extraAsks.keys().next().value);
       chrome.runtime.sendMessage({ action: 'vaultExtraControls', fields }).then(res => {
-        if (_extraAsk !== ask || !Array.isArray(res?.indices) || !res.indices.length) return;
+        if (_extraAsks.get(key) !== ask || !Array.isArray(res?.indices) || !res.indices.length) return;
         ask.indices = res.indices;
         syncBadges();
-      }, () => { if (_extraAsk === ask) _extraAsk = null; }); // asked again next time
+      }, () => { if (_extraAsks.get(key) === ask) _extraAsks.delete(key); }); // asked again next time
     }
-    return (_extraAsk?.indices || []).map(i => targets[i]?.el).filter(el => el instanceof HTMLInputElement);
+    return (_extraAsks.get(key)?.indices || []).map(i => targets[i]?.el).filter(el => el instanceof HTMLInputElement);
   }
 
   // The fields that get a badge now: the sign-in fields (or a two-step
@@ -2220,10 +2235,9 @@
   // the site, its dropdown says so —, and every visible new-password field.
   function badgeTargets() {
     const out = new Map();
-    const logins = _pageLogins ? pageFields().found : [];
+    const logins = _pageLogins ? allFields() : [];
     for (const login of logins) for (const f of [login.username, login.password]) if (f) out.set(f, ['login', () => openLogins(f, true)]);
-    // (Extra fields: of the one sign-in the page is about.)
-    for (const f of extraBadgeFields(_pageLogins ? pageFields().fields : null)) out.set(f, ['extra', () => openLogins(f, true)]);
+    for (const f of logins.flatMap(extraBadgeFields)) out.set(f, ['extra', () => openLogins(f, true)]);
     for (const f of everywhere('input').filter(isPasswordField)) {
       if (isNewPassword(f) && isVisible(f)) out.set(f, ['generate', () => suggestPassword(f, { force: true })]);
     }
@@ -2307,7 +2321,7 @@
       if (changes.autoSignInOnLoad && changes.autoSignInOnLoad.newValue !== true) interruptAutoSignIn();
       if (!changes.vaultIndex) return;
       _pageLogins = null;
-      _extraAsk = null;
+      _extraAsks.clear();
       _checkedFor = null;
       _answerState = null; // set up / locked / unlocked meanwhile
       if (!_dismissed) check();

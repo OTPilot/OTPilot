@@ -108,6 +108,11 @@ if (v === 'two-panels') {
   put('<form><x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input><button>Sign in</button></form>');
   wire(host.querySelector('form'), () => []);
 }
+// Two code widgets and a sign-in form of the page's own.
+if (v === 'two-codes-login') {
+  put('<x-code></x-code><x-code></x-code><form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><button>Sign in</button></form>');
+  wire(host.querySelector('form'), () => ['sent']);
+}
 // Two code widgets that have nothing to do with each other.
 if (v === 'two-codes') put('<x-code></x-code><x-code></x-code>');
 if (v === 'form-dialog') put('<x-formdialog></x-formdialog>');
