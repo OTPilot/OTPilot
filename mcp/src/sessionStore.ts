@@ -38,7 +38,8 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { windowsSessionFiles } from './windowsSessionFiles.js'
 
 export { NoSessionDir } from './sessionFiles.js'
-import { NoSessionDir } from './sessionFiles.js'
+import { checkCode, NoSessionDir, saveCode, saveError, type SaveCode } from './sessionFiles.js'
+export { saveCode, SessionWriteError, type SaveCode } from './sessionFiles.js'
 
 /** Session TTL: 1 hour. Configurable via OTPilot agent settings is a future feature. */
 export const SESSION_TTL_MS = 60 * 60 * 1000
@@ -131,17 +132,36 @@ function windowsChain(dir: string, home: string): void {
 
 /**
  * Validate the chain from the home root to `dir` (`sessions/` or
- * `sessions/<agentId>/`), on every platform. False when the path doesn't have
- * the store's layout or a component isn't what it should be.
+ * `sessions/<agentId>/`), on every platform. Null when it's sound; else why
+ * not (`unsafe`: the path doesn't have the store's layout or a component isn't
+ * what it should be).
  */
-function validStoreChain(dir: string): boolean {
+function chainFailure(dir: string): SaveCode | null {
   const home = homeFromDir(dir)
-  if (!home) return false
+  if (!home) return 'unsafe'
   try {
     if (process.platform === 'win32') windowsChain(dir, home)
     else revalidateChain(dir, home)
-    return true
-  } catch { return false }
+    return null
+  } catch (e) { return checkCode(e) }
+}
+
+const validStoreChain = (dir: string) => chainFailure(dir) === null
+
+/**
+ * Session files that must go but couldn't be deleted yet (held by another
+ * process, or their folder didn't validate then): the next sweep of their
+ * folder, or the server stopping, removes them, whatever their age. Kept in
+ * memory: after a restart only the age rules apply.
+ */
+const condemned = new Set<string>()
+
+/** Removes a file of the store (its chain already validated). */
+function discard(path: string): void {
+  try { unlinkSync(path); condemned.delete(path) } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') condemned.delete(path)
+    else condemned.add(path)
+  }
 }
 
 /**
@@ -185,18 +205,30 @@ function sessionsRoot(home: string): string {
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
+ * A last try at what couldn't be deleted (the server is stopping). Only file
+ * system calls, after validating each folder again.
+ */
+export function sweepCondemned(): void {
+  for (const path of condemned) if (validStoreChain(dirname(path))) discard(path)
+}
+
+const AGENT_ID = /^[a-zA-Z0-9_-]{1,64}$/
+
+/**
  * Per-agent session directory: ~/.otpilot/sessions/<agentId>/
  *
  * agentId must match /^[a-zA-Z0-9_-]{1,64}$/. An invalid agentId throws
  * NoSessionDir rather than silently falling back to the base directory, to
  * prevent two agents with different ids from sharing one directory.
  *
- * Throws NoSessionDir if the directory chain cannot be verified as private.
+ * Throws NoSessionDir if the directory chain cannot be verified as private,
+ * SessionWriteError (a fixed code) if the check itself failed (on Windows, a
+ * PowerShell that timed out or didn't start).
  * Callers should catch this and not let it prevent non-session tools from working.
  */
 export function agentSessionDir(agentId: string, home = homedir()): string {
   try {
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(agentId)) throw new NoSessionDir()
+    if (!AGENT_ID.test(agentId)) throw new NoSessionDir()
     if (process.platform === 'win32') {
       const root = resolve(home)
       windowsSessionFiles(root, undefined, undefined, agentId)
@@ -206,7 +238,7 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
     const dir = join(base, agentId)
     privateDirectory(dir, true)
     return dir
-  } catch { throw new NoSessionDir() }
+  } catch (e) { throw saveError(checkCode(e)) }
 }
 
 /**
@@ -216,44 +248,45 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
  *   3. rename() to `<uuid>.json`.
  *
  * Returns the final path. On Windows: delegates to PowerShell.
+ *
+ * Throws NoSessionDir (the folder or the file isn't private) or
+ * SessionWriteError (a fixed code). A failed attempt removes both its names;
+ * what can't be deleted then (held, or the folder no longer validates) is
+ * left to `condemned`.
  */
 export function writeSessionAtomic(dir: string, state: unknown): string {
-  if (process.platform === 'win32') {
-    const parent = resolve(dir, '..')
-    const grandParent = resolve(dir, '..', '..')
-    const isPerAgent = basename(parent) === 'sessions' && basename(grandParent) === '.otpilot'
-    const isBase = basename(parent) === '.otpilot' && basename(dir) === 'sessions'
-    if (!isBase && !isPerAgent) throw new NoSessionDir()
-    const homeRoot = isPerAgent ? resolve(dir, '..', '..', '..') : resolve(dir, '..', '..')
-    const agentId = isPerAgent ? basename(dir) : undefined
-    const name = `${randomUUID()}.json`
-    if (!validStoreChain(dir)) throw new NoSessionDir()
-    try { windowsSessionFiles(homeRoot, name, JSON.stringify(state), agentId) } catch { throw new NoSessionDir() }
-    return join(dir, name)
-  }
+  const failed = chainFailure(dir)
+  if (failed) throw saveError(failed)
+  const uuid = randomUUID()
+  const staging = join(dir, `${uuid}.staging`)
+  const final = join(dir, `${uuid}.json`)
   try {
-    if (!validStoreChain(dir)) throw new NoSessionDir()
+    const content = JSON.stringify(state)
+    if (process.platform === 'win32') {
+      const isPerAgent = basename(resolve(dir, '..')) === 'sessions'
+      const homeRoot = isPerAgent ? resolve(dir, '..', '..', '..') : resolve(dir, '..', '..')
+      windowsSessionFiles(homeRoot, `${uuid}.json`, content, isPerAgent ? basename(dir) : undefined)
+      return final
+    }
     // Also check the leaf dir itself.
     const st = lstatSync(dir)
     if (!st.isDirectory() || st.isSymbolicLink()) throw new NoSessionDir()
     const uid = process.getuid?.()
     if (uid === undefined || st.uid !== uid || (st.mode & 0o777) !== 0o700) throw new NoSessionDir()
-    const uuid = randomUUID()
-    const staging = join(dir, `${uuid}.staging`)
-    const final = join(dir, `${uuid}.json`)
     const fd = openSync(staging, 'wx', 0o600)
     try {
       fchmodSync(fd, 0o600)
-      writeFileSync(fd, JSON.stringify(state))
-    } catch (e) {
-      try { unlinkSync(staging) } catch { /* already gone */ }
-      closeSync(fd)
-      throw e
-    }
-    closeSync(fd)
+      writeFileSync(fd, content)
+    } finally { closeSync(fd) }
     renameSync(staging, final)
     return final
-  } catch { throw new NoSessionDir() }
+  } catch (e) {
+    // The attempt's own names, even if it was killed half way (a timeout may
+    // leave the staging file or the finished one).
+    if (validStoreChain(dir)) { discard(staging); discard(final) }
+    else { condemned.add(staging); condemned.add(final) }
+    throw saveError(saveCode(e))
+  }
 }
 
 /**
@@ -262,8 +295,8 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
  */
 export function retireSession(file: string): void {
   if (!/^[0-9a-f-]{36}\.json$/.test(basename(file))) return
-  if (!validStoreChain(dirname(file))) return
-  try { unlinkSync(file) } catch { /* already gone */ }
+  if (!validStoreChain(dirname(file))) { condemned.add(file); return }
+  discard(file)
 }
 
 /**
@@ -286,6 +319,7 @@ export function purgeExpired(dir: string, now = Date.now()): void {
     try {
       const st = lstatSync(path)
       if (st.isSymbolicLink()) { unlinkSync(path); continue }
+      if (condemned.has(path)) { discard(path); continue }
       if (isStaging && st.mtimeMs + STAGING_MIN_AGE_MS < now) {
         unlinkSync(path)
       } else if (isSession && st.mtimeMs + SESSION_TTL_MS < now) {
@@ -321,4 +355,23 @@ export function startCleanupTimer(dir: string): { stop(): void } {
   const timer = setInterval(() => { try { purgeExpired(dir) } catch { /* non-fatal */ } }, SESSION_CLEANUP_INTERVAL_MS)
   timer.unref()
   return { stop: () => clearInterval(timer) }
+}
+
+/**
+ * The sweeps of serve(): one now, then on the timer. A folder that can't be
+ * verified at startup (PowerShell slow or missing) is still swept later, by its
+ * expected path: each sweep validates the chain again before touching anything.
+ */
+export function startSessionCleanup(agentId: string, home = homedir(), verify = agentSessionDir): { stop(): void } {
+  let dir: string
+  try { dir = verify(agentId, home) } catch {
+    if (!AGENT_ID.test(agentId)) return { stop: () => {} }
+    try {
+      // As agentSessionDir names it.
+      const root = process.platform === 'win32' ? resolve(home) : realpathSync(home)
+      dir = join(root, '.otpilot', 'sessions', agentId)
+    } catch { return { stop: () => {} } }
+  }
+  try { purgeExpired(dir) } catch { /* non-fatal */ }
+  return startCleanupTimer(dir)
 }

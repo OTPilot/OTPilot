@@ -60,6 +60,10 @@
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
+### MCP (`@otpilot/mcp`, next release)
+
+- **A sign-in isn't lost when saving its session fails once** (seen on Windows): the save alone is tried again, up to 3 times, without signing in again or counting another use. When it can't be saved, the agent is told why (it took too long, the file was in use, the disk is full, access refused…) instead of always being told to check the folder's permissions, also when the folder can't be prepared before signing in. A failed attempt leaves no session file behind, and support gets the failure as a fixed code, never a path or a system message.
+
 ### MCP (`@otpilot/mcp` 0.3.23)
 
 - Security: installs get patched dependencies. The package now ships the MCP SDK (1.32.3) and zod with everything they need, at tested versions, so an older copy already on the computer isn't used and npm can't resolve a vulnerable one (fixes the `hono`, `@hono/node-server`, `body-parser`, `fast-uri`, `cross-spawn` and `zod` advisories). No change in what the tools do.
