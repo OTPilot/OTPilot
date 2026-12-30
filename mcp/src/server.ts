@@ -19,7 +19,7 @@ import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publis
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js'
 import type { StorageState } from './sessionPolicy.js'
-import { agentSessionDir, purgeExpired, retireSession, startCleanupTimer, writeSessionAtomic, SESSION_TTL_MS } from './sessionStore.js'
+import { agentSessionDir, purgeExpired, retireSession, saveCode, startCleanupTimer, writeSessionAtomic, SESSION_TTL_MS, type SaveCode } from './sessionStore.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -156,6 +156,21 @@ export const LOGIN_WHY: Record<LoginWhy | UnseenWhy, string> = {
 function hostCaption(url: string | undefined): string {
   try { if (url) return new URL(loginUrl(url)).hostname || 'Sign-in' } catch { /* the generic label */ }
   return 'Sign-in'
+}
+
+/** How many times one sign-in tries to save its session. */
+export const SAVE_ATTEMPTS = 3
+/** Failures to save that may pass on their own; the rest are final at once. */
+const PASSING: ReadonlySet<SaveCode> = new Set(['timeout', 'no_start', 'busy', 'other'])
+/** Why the session couldn't be saved, for the agent (`unsafe` has NoSessionDir's own text). */
+const SAVE_WHY: Record<Exclude<SaveCode, 'unsafe'>, string> = {
+  timeout: 'writing it on this computer took too long',
+  no_start: 'the system program OTPilot writes it with (Windows PowerShell) could not be started',
+  busy: 'its file was in use by another program',
+  disk_full: 'the disk is full',
+  denied: 'the system refused access to the private session folder',
+  content: 'the session is too large or could not be read back',
+  other: 'an error on this computer stopped the write',
 }
 
 /** How long browser_login waits for its use to be recorded before answering. */
@@ -483,6 +498,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     used: { itemId: string; revision?: number }[]
     itemId: string
     amended?: { original: Grant; host: string }
+    /** Failed attempts to save it. */
+    save: { failures: number }
   }
   const status = (answer: Answer, s: string) => ({ ...answer, structuredContent: { status: s, ...(answer.structuredContent || {}) } })
 
@@ -491,9 +508,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
    * used are listed again (nothing opened), everything the answer needs is
    * prepared, then, with no await in between: this call still live and within
    * the cap, every grant still listed at the revision of the copy opened and
-   * not expired by the clock now, the write, the answer. A passing failure of the check (no answer, 5xx) throws
-   * TryAgain before anything was written; any other outcome is one final
-   * answer.
+   * not expired by the clock now, the write, the answer. A passing failure of
+   * the check (no answer, 5xx), or of the write (which leaves no file), throws
+   * TryAgain, the latter up to SAVE_ATTEMPTS times: only the save is repeated,
+   * never the sign-in or the open. Any other outcome is one final answer.
    */
   const publish: Publisher<Answer, Ready> = async (ready, signal, step) => {
     let current: Grant[]
@@ -549,8 +567,16 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     if (!step.wanted(jobTimes.writeMs)) return
     if (!unchanged()) return changed()
     let sessionPath: string
-    try { sessionPath = (ctx.writeSession ?? writeSessionAtomic)(ready.outDir, ready.session) } catch {
-      if (step.commit(status({ ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))) {
+    try { sessionPath = (ctx.writeSession ?? writeSessionAtomic)(ready.outDir, ready.session) } catch (e) {
+      // Only the fixed code is kept of the error, for support too: every
+      // failed attempt, so one a retry saves is seen.
+      const code = saveCode(e)
+      const attempt = ++ready.save.failures
+      void keep(ctx.api.post('/agent/events', { kind: 'error', tool: 'browser_login', detail: `Session save: ${code} (attempt ${attempt} of ${SAVE_ATTEMPTS})` }))
+      if (PASSING.has(code) && attempt < SAVE_ATTEMPTS) throw new TryAgain()
+      const message = code === 'unsafe' ? new NoSessionDir().message
+        : `Could not finish signing in: the sign-in worked, but its session could not be saved because ${SAVE_WHY[code]}. Ask the user before signing in again.`
+      if (step.commit(status({ ...fail(message), structuredContent: loginDiagnostic('save_session', code === 'unsafe' ? 'session_error' : 'session_save_error', 0) }, 'failed'))) {
         void attempted(ready.itemId, ready.caption, 'session_save_error')
       }
       return
@@ -578,6 +604,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     // from the labels already listed (null until then, or when none fits).
     const cache: { grants?: Grant[] } = {}
     let found: Grant | undefined
+    const save = { failures: 0 }
     const listed = (grants = cache.grants): Grant | undefined => {
       if (found) return found
       try { return (grants && matchGrant(grants, account)) || undefined } catch { return undefined } // ambiguous
@@ -633,7 +660,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const caption = hostCaption(items.get(grant.itemId)!.urls[0])
       // The credentials are open: the safety cap starts, and a sign-in the agent
       // cancels or stops checking from now on is recorded with its reason.
-      job.opened(why => { if (job.claimReport()) void attempted(grant.itemId, caption, why === 'expired' && job.site ? 'export_refused' : why) })
+      // Expired after a save that failed: that is why the session was lost.
+      job.opened(why => { if (job.claimReport()) void attempted(grant.itemId, caption, why !== 'expired' ? why : save.failures ? 'session_save_error' : job.site ? 'export_refused' : why) })
       if (signal.aborted) return cancelled().answer
       const item = items.get(grant.itemId)!
       const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
@@ -744,7 +772,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
               allowed = true
               job.site = undefined
               job.progress('save_session')
-              return { ready: { session: candidate.state, caption, secrets, outDir, used, itemId: grant.itemId, amended: { original: grant, host: candidate.host } } }
+              return { ready: { session: candidate.state, caption, secrets, outDir, used, itemId: grant.itemId, amended: { original: grant, host: candidate.host }, save } }
             }
             if (decision.status !== 'pending') break
             await pause(2000, undefined, { signal })
@@ -762,7 +790,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         const via = result.provider ? providers.find(p => p.provider === result.provider) : undefined
         const used = [grant, ...(via ? [via.grant] : [])].map(g => ({ itemId: g.itemId, revision: revisions.get(g.itemId) }))
         job.progress('save_session')
-        return { ready: { session: result.session, note: result.note, secrets, caption, outDir, used, itemId: grant.itemId } }
+        return { ready: { session: result.session, note: result.note, secrets, caption, outDir, used, itemId: grant.itemId, save } }
       }
       // A cancel stops the wait, not the report.
       if (job.claimReport()) await unlessAborted(result.why ? attempted(grant.itemId, caption, result.why, REPORT_MS) : record(grant.itemId, 'login_attempt', caption, REPORT_MS), signal)

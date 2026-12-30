@@ -13,8 +13,9 @@ import { Api, ApiError } from '../src/api.js'
 import type { LoginResult } from '../src/browser.js'
 import { generateKeyPair } from '../src/ecies.js'
 import { fromThisProcess, jobTimes, LoginJobs, PROCESS_MARK } from '../src/loginJobs.js'
-import { buildServer, whenIdle } from '../src/server.js'
+import { buildServer, SAVE_ATTEMPTS, whenIdle } from '../src/server.js'
 import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
+import { saveError, type SaveCode } from '../src/sessionFiles.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 
 /** Makes preparing the answer fail (a formatting error), for one test. */
@@ -117,6 +118,7 @@ async function setup(opts: SetupOpts = {}) {
   const rows = () => [row, otherRow, ...(googleRow ? [googleRow] : [])]
   const opens: any[] = []
   const uses: any[] = []
+  const events: any[] = []
   let exporting = false
   let exportChecks = 0
   const api = new HeldApi(async (m, p, b, signal) => {
@@ -139,6 +141,7 @@ async function setup(opts: SetupOpts = {}) {
     }
     if (m === 'POST' && p === '/agent/uses') { await opts.holdUses?.(); uses.push(b); return { body: {} } }
     if (m === 'POST' && p === '/agent/client') return { body: {} }
+    if (m === 'POST' && p === '/agent/events') { events.push(b); return { body: {} } }
     return opts.extra?.(m, p, b)
   })
   const runs: Run[] = []
@@ -186,7 +189,7 @@ async function setup(opts: SetupOpts = {}) {
   const started = (n = 1) => until(() => runs.length >= n, `browser started ${n} time(s)`)
   /** Until `n` checks before saving reached the API. */
   const checking = (n = 1) => until(() => exportChecks >= n, `${n} access check(s) before saving`)
-  return { server, client, call, files, runs, opens, uses, api, item, other, flush, until, started, checking, recovery, dir, checks: () => exportChecks }
+  return { server, client, call, files, runs, opens, uses, events, api, item, other, flush, until, started, checking, recovery, dir, checks: () => exportChecks }
 }
 
 /** A hold on the access check before saving: each call to `hold` waits until `release`. */
@@ -755,6 +758,136 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
       expect(t.files()).toHaveLength(1)
       expect(t.uses).toHaveLength(uses)
       expect((await t.call('check_browser_login', { login_id: id })).structuredContent.storage_state).toBe(rb.structuredContent.storage_state)
+    } finally { jobTimes.writeMs = writeMs }
+  })
+
+  /** A writer that fails with `codes`, one per attempt, then writes. */
+  const failing = (...codes: SaveCode[]) => { let n = 0; return { onWrite: () => { const code = codes[n++]; if (code) throw saveError(code) }, attempts: () => n } }
+  const saveEvent = (code: string, n: number) => ({ kind: 'error', tool: 'browser_login', detail: `Session save: ${code} (attempt ${n} of ${SAVE_ATTEMPTS})` })
+  const saveFailedUse = (t: { item: { id: string } }) => ({ item_id: t.item.id, action: 'login_attempt', detail: 'app.example · the session couldn\'t be saved' })
+  /** browser_login whose sign-in ends at once. */
+  async function signedIn(t: Awaited<ReturnType<typeof setup>>) {
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    t.runs[0].finish()
+    return call
+  }
+  /** Waits for a call that may need the clock (the delay before trying again). */
+  async function settle<T>(t: Awaited<ReturnType<typeof setup>>, p: Promise<T>): Promise<T> {
+    let done = false
+    void p.finally(() => { done = true })
+    for (let i = 0; i < 60 && !done; i++) { await t.flush(); await vi.advanceTimersByTimeAsync(1_000) }
+    return p
+  }
+
+  it.each(['timeout', 'no_start', 'busy', 'other'] as const)('a save that fails once (%s) is tried again: one sign-in, one open, one file', async code => {
+    const w = failing(code)
+    const t = await setup({ onWrite: w.onWrite })
+    const r = await settle(t, signedIn(t))
+    expect(r.structuredContent).toMatchObject({ status: 'signed_in' })
+    await whenIdle(t.server)
+    expect(w.attempts()).toBe(2)
+    expect(t.runs).toHaveLength(1)
+    expect(t.opens).toHaveLength(1)
+    expect(t.checks()).toBe(2) // the access is checked again before each write
+    expect(t.files()).toHaveLength(1)
+    expect(t.uses).toEqual([{ item_id: t.item.id, action: 'browser_login', detail: 'app.example' }])
+    expect(t.events).toEqual([saveEvent(code, 1)])
+  })
+
+  it('a save that keeps failing ends after the last attempt, reported once', async () => {
+    const w = failing('timeout', 'timeout', 'timeout', 'timeout')
+    const t = await setup({ onWrite: w.onWrite })
+    const r = await settle(t, signedIn(t))
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'session_save_error' })
+    expect(r.content[0].text).toContain('took too long')
+    expect(r.content[0].text).not.toContain('private home session folder')
+    await whenIdle(t.server)
+    expect(w.attempts()).toBe(SAVE_ATTEMPTS)
+    expect(t.files()).toHaveLength(0)
+    expect(t.uses).toEqual([saveFailedUse(t)])
+    expect(t.events).toEqual([1, 2, 3].map(n => saveEvent('timeout', n)))
+  })
+
+  it.each([
+    ['unsafe', 'session_error', 'could not verify a private home session folder'],
+    ['denied', 'session_save_error', 'refused access'],
+    ['disk_full', 'session_save_error', 'the disk is full'],
+    ['content', 'session_save_error', 'too large'],
+  ] as const)('a save that fails as %s is final at once', async (code, reason, text) => {
+    const w = failing(code, code)
+    const t = await setup({ onWrite: w.onWrite })
+    const r = await signedIn(t)
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason })
+    expect(r.content[0].text).toContain(text)
+    await vi.advanceTimersByTimeAsync(10_000)
+    await whenIdle(t.server)
+    expect(w.attempts()).toBe(1)
+    expect(t.files()).toHaveLength(0)
+    expect(t.uses).toEqual([saveFailedUse(t)])
+    expect(t.events).toEqual([saveEvent(code, 1)])
+  })
+
+  it('an error of the writer\'s own never reaches the agent or support', async () => {
+    let n = 0
+    const t = await setup({ onWrite: () => { if (n++ < SAVE_ATTEMPTS) throw new Error('C:\\Users\\ana\\.otpilot private stderr') } })
+    const r = await settle(t, signedIn(t))
+    await whenIdle(t.server)
+    expect(JSON.stringify([r, t.events, t.uses])).not.toMatch(/Users|stderr/)
+  })
+
+  it.each(['cancelled', 'expired'] as const)('%s between attempts: nothing more is written', async how => {
+    let attempts = 0
+    // The failed write takes the whole call, so the next attempt is another check's.
+    const t = await setup({ onWrite: () => { attempts++; vi.setSystemTime(Date.now() + jobTimes.answerMs); throw saveError('busy') } })
+    const id = await pending(t)
+    t.runs[0].finish()
+    await t.flush()
+    expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: 'pending' })
+    if (how === 'cancelled') await t.call('cancel_browser_login', { login_id: id })
+    else await vi.advanceTimersByTimeAsync(jobTimes.readyMs)
+    expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: how })
+    await whenIdle(t.server)
+    expect(attempts).toBe(1)
+    expect(t.files()).toHaveLength(0)
+    expect(t.uses).toEqual([how === 'cancelled'
+      ? { item_id: t.item.id, action: 'login_attempt', detail: 'app.example · cancelled before it finished' }
+      : saveFailedUse(t)])
+  })
+
+  it('a grant that changes between attempts stops the save', async () => {
+    let revoked = false
+    let n = 0
+    const t = await setup({
+      onWrite: () => { if (n++ === 0) { revoked = true; throw saveError('busy') } },
+      expiresAtExport: () => new Date(Date.now() + (revoked ? -1_000 : 60 * 60_000)).toISOString(),
+    })
+    const r = await settle(t, signedIn(t))
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
+    await whenIdle(t.server)
+    expect(n).toBe(1)
+    expect(t.files()).toHaveLength(0)
+    expect(t.uses).toEqual([{ item_id: t.item.id, action: 'login_attempt', detail: 'app.example · the access changed during sign-in' }])
+  })
+
+  it('a failed save without time for another answers pending; the next check saves', async () => {
+    const writeMs = jobTimes.writeMs
+    jobTimes.writeMs = 15_000
+    try {
+      let n = 0
+      // As on Windows: the failed write blocks for its whole timeout.
+      const t = await setup({ onWrite: () => { if (n++ === 0) { vi.setSystemTime(Date.now() + 15_000); throw saveError('timeout') } } })
+      const call = t.call('browser_login', { account: 'Acme' })
+      await t.started()
+      await vi.advanceTimersByTimeAsync(20_000) // 25 s left: one write fits, not two
+      t.runs[0].finish()
+      const r = await call
+      expect(r.structuredContent).toMatchObject({ status: 'pending' })
+      expect(n).toBe(1)
+      const again = await settle(t, t.call('check_browser_login', { login_id: r.structuredContent.login_id }))
+      expect(again.structuredContent).toMatchObject({ status: 'signed_in' })
+      expect(t.opens).toHaveLength(1)
+      expect(t.files()).toHaveLength(1)
     } finally { jobTimes.writeMs = writeMs }
   })
 

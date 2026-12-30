@@ -4,7 +4,7 @@ export type LoginStage = 'approval' | 'open_page' | 'find_form' | 'username' | '
 export type HumanStep = 'email' | 'sms' | 'delivered_code' | 'passkey' | 'oauth_consent' | 'captcha'
 export type LoginProgress = (stage: LoginStage, intervention?: HumanStep) => void
 export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'recovery_code_required' | 'limited' | 'wrong_password' | 'site_error' | 'export_refused' | 'cancelled' | 'expired' | 'grant_changed'
-export type DiagnosticReason = LoginWhy | 'browser_error' | 'session_error' | 'approval_not_completed'
+export type DiagnosticReason = LoginWhy | 'browser_error' | 'session_error' | 'session_save_error' | 'approval_not_completed'
 /** What the page still showed when a sign-in stopped without a known human step (closed vocabulary). */
 export type StillShowing = 'password_form' | 'username_form' | 'code_form' | 'bot_check' | 'second_step' | 'site_unreachable'
 
@@ -105,6 +105,7 @@ const advice: Record<DiagnosticReason, string> = {
   site_error: 'Check the site in your own browser.',
   browser_error: 'Check the browser and the saved site. Do not retry automatically.',
   session_error: 'Check the private session folder permissions before trying again.',
+  session_save_error: 'The sign-in itself worked. Ask the user to check what the message says about this computer before signing in again.',
   export_refused: 'The sign-in ended outside the saved sites. Add the destination to this login\'s saved sites in OTPilot if it belongs to the same app.',
   cancelled: 'The sign-in was cancelled before it finished. Try again if you still need it.',
   expired: 'The agent stopped waiting for the sign-in. Try again if you still need it.',

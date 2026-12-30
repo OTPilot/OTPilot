@@ -38,7 +38,8 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { windowsSessionFiles } from './windowsSessionFiles.js'
 
 export { NoSessionDir } from './sessionFiles.js'
-import { NoSessionDir } from './sessionFiles.js'
+import { NoSessionDir, saveCode, saveError, type SaveCode } from './sessionFiles.js'
+export { saveCode, SessionWriteError, type SaveCode } from './sessionFiles.js'
 
 /** Session TTL: 1 hour. Configurable via OTPilot agent settings is a future feature. */
 export const SESSION_TTL_MS = 60 * 60 * 1000
@@ -131,17 +132,34 @@ function windowsChain(dir: string, home: string): void {
 
 /**
  * Validate the chain from the home root to `dir` (`sessions/` or
- * `sessions/<agentId>/`), on every platform. False when the path doesn't have
- * the store's layout or a component isn't what it should be.
+ * `sessions/<agentId>/`), on every platform. Null when it's sound; else why
+ * not (`unsafe`: the path doesn't have the store's layout or a component isn't
+ * what it should be).
  */
-function validStoreChain(dir: string): boolean {
+function chainFailure(dir: string): SaveCode | null {
   const home = homeFromDir(dir)
-  if (!home) return false
+  if (!home) return 'unsafe'
   try {
     if (process.platform === 'win32') windowsChain(dir, home)
     else revalidateChain(dir, home)
-    return true
-  } catch { return false }
+    return null
+  } catch (e) { return saveCode(e) }
+}
+
+const validStoreChain = (dir: string) => chainFailure(dir) === null
+
+/**
+ * Session files that must go but couldn't be deleted yet (held by another
+ * process): the next sweep removes them, whatever their age.
+ */
+const condemned = new Set<string>()
+
+/** Removes a file of the store (its chain already validated). */
+function discard(path: string): void {
+  try { unlinkSync(path); condemned.delete(path) } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') condemned.delete(path)
+    else condemned.add(path)
+  }
 }
 
 /**
@@ -216,44 +234,43 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
  *   3. rename() to `<uuid>.json`.
  *
  * Returns the final path. On Windows: delegates to PowerShell.
+ *
+ * Throws NoSessionDir (the folder or the file isn't private) or
+ * SessionWriteError (a fixed code). A failed attempt leaves neither file
+ * behind: what can't be deleted now goes with the next sweep.
  */
 export function writeSessionAtomic(dir: string, state: unknown): string {
-  if (process.platform === 'win32') {
-    const parent = resolve(dir, '..')
-    const grandParent = resolve(dir, '..', '..')
-    const isPerAgent = basename(parent) === 'sessions' && basename(grandParent) === '.otpilot'
-    const isBase = basename(parent) === '.otpilot' && basename(dir) === 'sessions'
-    if (!isBase && !isPerAgent) throw new NoSessionDir()
-    const homeRoot = isPerAgent ? resolve(dir, '..', '..', '..') : resolve(dir, '..', '..')
-    const agentId = isPerAgent ? basename(dir) : undefined
-    const name = `${randomUUID()}.json`
-    if (!validStoreChain(dir)) throw new NoSessionDir()
-    try { windowsSessionFiles(homeRoot, name, JSON.stringify(state), agentId) } catch { throw new NoSessionDir() }
-    return join(dir, name)
-  }
+  const failed = chainFailure(dir)
+  if (failed) throw saveError(failed)
+  const uuid = randomUUID()
+  const staging = join(dir, `${uuid}.staging`)
+  const final = join(dir, `${uuid}.json`)
   try {
-    if (!validStoreChain(dir)) throw new NoSessionDir()
+    const content = JSON.stringify(state)
+    if (process.platform === 'win32') {
+      const isPerAgent = basename(resolve(dir, '..')) === 'sessions'
+      const homeRoot = isPerAgent ? resolve(dir, '..', '..', '..') : resolve(dir, '..', '..')
+      windowsSessionFiles(homeRoot, `${uuid}.json`, content, isPerAgent ? basename(dir) : undefined)
+      return final
+    }
     // Also check the leaf dir itself.
     const st = lstatSync(dir)
     if (!st.isDirectory() || st.isSymbolicLink()) throw new NoSessionDir()
     const uid = process.getuid?.()
     if (uid === undefined || st.uid !== uid || (st.mode & 0o777) !== 0o700) throw new NoSessionDir()
-    const uuid = randomUUID()
-    const staging = join(dir, `${uuid}.staging`)
-    const final = join(dir, `${uuid}.json`)
     const fd = openSync(staging, 'wx', 0o600)
     try {
       fchmodSync(fd, 0o600)
-      writeFileSync(fd, JSON.stringify(state))
-    } catch (e) {
-      try { unlinkSync(staging) } catch { /* already gone */ }
-      closeSync(fd)
-      throw e
-    }
-    closeSync(fd)
+      writeFileSync(fd, content)
+    } finally { closeSync(fd) }
     renameSync(staging, final)
     return final
-  } catch { throw new NoSessionDir() }
+  } catch (e) {
+    // The attempt's own names, even if it was killed half way (a timeout may
+    // leave the staging file or the finished one).
+    if (validStoreChain(dir)) { discard(staging); discard(final) }
+    throw saveError(saveCode(e))
+  }
 }
 
 /**
@@ -263,7 +280,7 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
 export function retireSession(file: string): void {
   if (!/^[0-9a-f-]{36}\.json$/.test(basename(file))) return
   if (!validStoreChain(dirname(file))) return
-  try { unlinkSync(file) } catch { /* already gone */ }
+  discard(file)
 }
 
 /**
@@ -286,6 +303,7 @@ export function purgeExpired(dir: string, now = Date.now()): void {
     try {
       const st = lstatSync(path)
       if (st.isSymbolicLink()) { unlinkSync(path); continue }
+      if (condemned.has(path)) { discard(path); continue }
       if (isStaging && st.mtimeMs + STAGING_MIN_AGE_MS < now) {
         unlinkSync(path)
       } else if (isSession && st.mtimeMs + SESSION_TTL_MS < now) {

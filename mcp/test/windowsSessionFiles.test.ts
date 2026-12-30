@@ -3,9 +3,28 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { NoSessionDir, sessionDir, writeSession } from '../src/sessionFiles.js'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { NoSessionDir, saveCode, sessionDir, writeSession } from '../src/sessionFiles.js'
 import { agentSessionDir, purgeAgentSessions, purgeExpired, retireSession, SESSION_TTL_MS, writeSessionAtomic } from '../src/sessionStore.js'
+
+/**
+ * A fault injected into the session script, on its way to the real PowerShell:
+ * `code` runs before or after the staging file becomes the session.
+ */
+const fault = vi.hoisted(() => ({ at: undefined as undefined | { when: 'before' | 'after'; code: string; timeoutMs?: number } }))
+vi.mock('node:child_process', async real => {
+  const mod = await real<typeof import('node:child_process')>()
+  return { ...mod, execFileSync: (file: string, args: string[], options: any) => {
+    const f = fault.at
+    const i = args.indexOf('-EncodedCommand') + 1
+    const script = Buffer.from(args[i], 'base64').toString('utf16le')
+    const move = '[IO.File]::Move($stagingFile, $finalPath)'
+    if (!f || !script.includes(move)) return mod.execFileSync(file, args, options)
+    const changed = script.replace(move, () => f.when === 'before' ? `${f.code}\n  ${move}` : `${move}\n  ${f.code}`)
+    return mod.execFileSync(file, args.map((a, n) => n === i ? Buffer.from(changed, 'utf16le').toString('base64') : a),
+      { ...options, ...(f.timeoutMs ? { timeout: f.timeoutMs } : {}) })
+  } }
+})
 
 function ps(path: string, command: string) {
   const exe = join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -28,7 +47,7 @@ ConvertTo-Json -Compress @{
 describe.skipIf(process.platform !== 'win32')('Windows private session storage (NTFS ACLs)', () => {
   let root: string
   beforeEach(() => { root = mkdtempSync(join(homedir(), 'otpilot-acl-test-')) })
-  afterEach(() => { rmSync(root, { force: true, recursive: true }) })
+  afterEach(() => { fault.at = undefined; rmSync(root, { force: true, recursive: true }) })
 
   it('creates protected owner-only ACLs on the folders and exclusive session file', () => {
     const dir = sessionDir(root)
@@ -89,5 +108,69 @@ describe.skipIf(process.platform !== 'win32')('Windows private session storage (
     expect(() => writeSessionAtomic(dir, {})).toThrow(NoSessionDir)
     expect(existsSync(kept)).toBe(true)
     expect(readdirSync(join(target, agentId))).toHaveLength(1)
+  })
+
+  /** The code a write fails with, and what it left in the session folder. */
+  function failedWrite(dir: string) {
+    try { writeSessionAtomic(dir, { cookies: [] }) } catch (e) {
+      return { code: saveCode(e), message: String((e as Error).message), left: readdirSync(dir).filter(n => n !== '.gitignore') }
+    }
+    throw new Error('the write did not fail')
+  }
+
+  it('a file held by another handle is `busy`, and nothing stays', () => {
+    const dir = agentSessionDir('busy', root)
+    fault.at = { when: 'before', code: "$held = [IO.File]::Open($stagingFile, 'Open', 'Read', 'None')" }
+    expect(failedWrite(dir)).toMatchObject({ code: 'busy', left: [] })
+    fault.at = undefined
+    expect(existsSync(writeSessionAtomic(dir, { cookies: [] }))).toBe(true)
+  })
+
+  it.each([
+    ['disk_full', "throw [IO.IOException]::new('x', -2147024784)"],
+    ['denied', "throw [UnauthorizedAccessException]::new('x')"],
+    ['other', "throw 'x'"],
+    ['other', 'exit 7'],
+  ])('the script says why it stopped with a code: %s', (code, inject) => {
+    const dir = agentSessionDir('codes', root)
+    fault.at = { when: 'before', code: inject }
+    const r = failedWrite(dir)
+    expect(r).toMatchObject({ code, left: [] })
+    expect(r.message).not.toContain(root)
+  })
+
+  it('a foreign ACE on the folder is `unsafe`, never retried as something else', () => {
+    const dir = agentSessionDir('unsafe', root)
+    ps(dir, `
+      $acl = [IO.Directory]::GetAccessControl($path)
+      $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone, 'ReadAndExecute', 'Allow'))
+      [IO.Directory]::SetAccessControl($path, $acl)
+    `)
+    expect(() => writeSessionAtomic(dir, {})).toThrow(NoSessionDir)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it.each(['before', 'after'] as const)('a PowerShell killed by its timeout %s the rename leaves nothing and writes nothing later', async when => {
+    const dir = agentSessionDir(`timeout-${when}`, root)
+    const reached = join(root, 'reached')
+    const late = join(root, 'late')
+    fault.at = { when, timeoutMs: 10_000, code: `[IO.File]::WriteAllText([IO.Path]::Combine($profileRoot, 'reached'), 'x'); Start-Sleep -Seconds 20; [IO.File]::WriteAllText([IO.Path]::Combine($profileRoot, 'late'), 'x')` }
+    expect(failedWrite(dir)).toMatchObject({ code: 'timeout', left: [] })
+    expect(existsSync(reached)).toBe(true) // it was at that point when killed
+    await new Promise(r => setTimeout(r, 22_000))
+    expect(existsSync(late)).toBe(false)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it.each([1, 5, 20])('writes a %i MB session through Windows PowerShell 5.1', mb => {
+    const dir = agentSessionDir(`size-${mb}`, root)
+    const value = 'sintético "\\ '.repeat(128)
+    const origins = [{ origin: 'https://app.example', localStorage: Array.from({ length: Math.ceil(mb * 1024 * 1024 / value.length) }, (_, i) => ({ name: `k${i}`, value })) }]
+    const state = { cookies: [], origins }
+    const started = performance.now()
+    const file = writeSessionAtomic(dir, state)
+    process.stdout.write(`session ${mb} MB (${JSON.stringify(state).length} chars): ${Math.round(performance.now() - started)} ms\n`)
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(state)
   })
 })
