@@ -19,7 +19,7 @@ import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publis
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js'
 import type { StorageState } from './sessionPolicy.js'
-import { agentSessionDir, purgeExpired, retireSession, saveCode, startCleanupTimer, writeSessionAtomic, SESSION_TTL_MS, type SaveCode } from './sessionStore.js'
+import { agentSessionDir, purgeExpired, retireSession, saveCode, startCleanupTimer, sweepCondemned, writeSessionAtomic, SESSION_TTL_MS, type SaveCode } from './sessionStore.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -161,7 +161,7 @@ function hostCaption(url: string | undefined): string {
 /** How many times one sign-in tries to save its session. */
 export const SAVE_ATTEMPTS = 3
 /** Failures to save that may pass on their own; the rest are final at once. */
-const PASSING: ReadonlySet<SaveCode> = new Set(['timeout', 'no_start', 'busy', 'other'])
+const PASSING: ReadonlySet<SaveCode> = new Set(['timeout', 'no_start', 'busy', 'denied', 'other'])
 /** Why the session couldn't be saved, for the agent (`unsafe` has NoSessionDir's own text). */
 const SAVE_WHY: Record<Exclude<SaveCode, 'unsafe'>, string> = {
   timeout: 'writing it on this computer took too long',
@@ -171,6 +171,17 @@ const SAVE_WHY: Record<Exclude<SaveCode, 'unsafe'>, string> = {
   denied: 'the system refused access to the private session folder',
   content: 'the session is too large or could not be read back',
   other: 'an error on this computer stopped the write',
+}
+
+/** Why the session folder couldn't be checked, before any sign-in. */
+const FOLDER_WHY: Record<Exclude<SaveCode, 'unsafe'>, string> = {
+  timeout: 'checking it took too long',
+  no_start: 'the system program OTPilot checks it with (Windows PowerShell) could not be started',
+  busy: 'it was in use by another program',
+  disk_full: 'the disk is full',
+  denied: 'the system refused access to it',
+  content: 'the check could not be read back',
+  other: 'an error on this computer stopped the check',
 }
 
 /** How long browser_login waits for its use to be recorded before answering. */
@@ -395,6 +406,7 @@ export async function shutdownServer(server: McpServer, ms: number): Promise<voi
     new Promise<void>(r => { timer = setTimeout(r, ms); timer.unref() }),
   ])
   clearTimeout(timer)
+  sweepCondemned()
 }
 
 export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional override for agentSessionDir (tests only)
@@ -558,7 +570,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       body('')
     } catch {
       if (step.commit(status({ ...fail('Could not finish signing in: OTPilot could not prepare the session\'s answer, so the session was not saved.'),
-        structuredContent: loginDiagnostic('save_session', 'session_error', 0) }, 'failed'))) void attempted(ready.itemId, ready.caption, 'session_save_error')
+        structuredContent: loginDiagnostic('save_session', 'session_save_error', 0) }, 'failed'))) void attempted(ready.itemId, ready.caption, 'session_save_error')
       return
     }
     // Synchronous from here to the commit: the last checks (this call still
@@ -630,7 +642,15 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // Use per-agent subdirectory so disconnect can purge exactly this agent's sessions.
       // A storage failure is reported but doesn't block other tools (run, list, etc.).
       let outDir: string
-      try { outDir = (ctx.sessionDir ?? agentSessionDir)(ctx.creds.agentId, ctx.sessionHome) } catch {
+      try { outDir = (ctx.sessionDir ?? agentSessionDir)(ctx.creds.agentId, ctx.sessionHome) } catch (e) {
+        const code = saveCode(e)
+        // For support, at most once per code every 10 min, like the activity log.
+        const key = `session folder|${code}`
+        if (Date.now() - (mem.repeated.get(key) ?? -Infinity) >= REPEAT_MS) {
+          mem.repeated.set(key, Date.now())
+          void keep(ctx.api.post('/agent/events', { kind: 'error', tool: 'browser_login', detail: `Session folder: ${code}` })
+            .catch(() => { mem.repeated.delete(key) }))
+        }
         if (job.claimReport()) {
           // Named after its login when the labels can be listed; the answer
           // doesn't wait. No such account (or several): nothing is logged.
@@ -639,7 +659,9 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
             if (!grants || g) return unseen('session_error', undefined, g)
           }))
         }
-        return { ...fail(new NoSessionDir().message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
+        const message = code === 'unsafe' ? new NoSessionDir().message
+          : `OTPilot did not start the sign-in: the private session folder could not be prepared because ${FOLDER_WHY[code]}. No use was counted. Ask the user before trying again.`
+        return { ...fail(message), structuredContent: loginDiagnostic('save_session', 'session_error', duration()) }
       }
       if (signal.aborted) return cancelled().answer
       let grant: Grant, providers: Awaited<ReturnType<typeof ssoGrants>>, opened: Awaited<ReturnType<typeof openGrants>>

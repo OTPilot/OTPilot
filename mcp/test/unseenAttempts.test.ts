@@ -15,6 +15,7 @@ import { openRetry, pollEvery } from '../src/grants.js'
 import { jobTimes } from '../src/loginJobs.js'
 import { buildServer, REPEAT_MS, shutdownServer, wait, whenIdle } from '../src/server.js'
 import { NoSessionDir } from '../src/sessionStore.js'
+import { saveError } from '../src/sessionFiles.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 import type { VaultItem } from '../src/extension.js'
 
@@ -119,6 +120,19 @@ describe.skipIf(process.platform === 'win32')('sign-ins that never reached the s
     const t = await setup({ sessionDir: noFolder })
     expect((await t.login()).structuredContent).toMatchObject({ reason: 'session_error' })
     await expect.poll(() => t.uses).toEqual([attempt(t.item, 'no private folder for the session')])
+    expect(t.api.calls).not.toContain('POST /agent/grants/open')
+  })
+
+  it.each(['timeout', 'no_start'] as const)('a folder check that fails as %s says so, opens nothing and tells support once', async code => {
+    const t = await setup({ sessionDir: () => { throw saveError(code) } })
+    const r = await t.login()
+    expect(r.structuredContent).toMatchObject({ reason: 'session_error' })
+    const said = JSON.stringify(r)
+    expect(said).toContain('did not start the sign-in')
+    expect(said).not.toMatch(/worked|private home session folder/)
+    await t.login()
+    await expect.poll(() => t.uses).toEqual([attempt(t.item, 'no private folder for the session')])
+    expect(t.api.calls.filter(c => c === 'POST /agent/events')).toHaveLength(1)
     expect(t.api.calls).not.toContain('POST /agent/grants/open')
   })
 

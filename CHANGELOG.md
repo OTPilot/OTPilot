@@ -62,7 +62,7 @@
 
 ### MCP (`@otpilot/mcp`, next release)
 
-- **A sign-in isn't lost when saving its session fails once** (seen on Windows): the save alone is tried again, up to 3 times, without signing in again or counting another use. When it can't be saved, the agent is told why (it took too long, the file was in use, the disk is full, access refused…) instead of always being told to check the folder's permissions. A failed attempt leaves no session file behind, and support gets the failure as a fixed code, never a path or a system message.
+- **A sign-in isn't lost when saving its session fails once** (seen on Windows): the save alone is tried again, up to 3 times, without signing in again or counting another use. When it can't be saved, the agent is told why (it took too long, the file was in use, the disk is full, access refused…) instead of always being told to check the folder's permissions, also when the folder can't be prepared before signing in. A failed attempt leaves no session file behind, and support gets the failure as a fixed code, never a path or a system message.
 
 ### MCP (`@otpilot/mcp` 0.3.23)
 

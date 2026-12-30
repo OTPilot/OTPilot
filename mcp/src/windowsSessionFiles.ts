@@ -27,7 +27,7 @@ $phase = 'read'
 try {
 $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::UTF8)
 $request = ConvertFrom-Json -InputObject ($reader.ReadToEnd())
-$phase = 'work'
+$phase = 'check' # nothing is written until 'write'
 $sidType = [Security.Principal.SecurityIdentifier]
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $trusted = @($user.Value, 'S-1-5-18', 'S-1-5-32-544') # user, SYSTEM, local Administrators
@@ -106,6 +106,7 @@ if ($agentId) {
 # any file behind. This guarantees that ACL-rejection tests see an empty directory.
 if ($request.file) {
   if ($request.file -cnotmatch '^[0-9a-f-]{36}\.json$') { throw 'invalid session filename' }
+  $phase = 'write'
 
   # .gitignore: CreateNew (O_EXCL equivalent) — never follows a symlink.
   $gi = [IO.Path]::Combine($sessionsDir, '.gitignore')
@@ -123,9 +124,11 @@ if ($request.file) {
   $stagingFile = [IO.Path]::Combine($dir, ($request.file -replace '\.json$', '.staging'))
   $stream = [IO.FileStream]::new($stagingFile, 'CreateNew', $full, 'None', 4096, 'None', (New-PrivateAcl $false))
   try {
+    $phase = 'acl'
     $acl = $stream.GetAccessControl()
     Assert-SafeAcl $acl $true
     if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner($sidType).Value -ne $user.Value) { throw [Security.SecurityException]::new('unexpected file ACL') }
+    $phase = 'write'
     $bytes = [Text.Encoding]::UTF8.GetBytes([string]$request.content)
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
@@ -139,16 +142,22 @@ if ($request.file) {
 } catch {
   # Method calls wrap the .NET exception: look down the chain.
   $code = 45
+  $noCommand = $false
   for ($e = $_.Exception; $e; $e = $e.InnerException) {
     if ($e -is [Security.SecurityException]) { $code = 40; break }
-    if ($e -is [UnauthorizedAccessException]) { $code = 41; break }
+    # Refused while checking a folder or the new file's ACL: privacy can't be
+    # verified. Only a refused write is 'denied'.
+    if ($e -is [UnauthorizedAccessException]) { $code = if ($phase -eq 'write') { 41 } else { 40 }; break }
+    if ($e -is [Management.Automation.CommandNotFoundException]) { $noCommand = $true }
     if ($e -is [IO.IOException]) {
       $win32 = $e.HResult -band 0xFFFF
       if ($win32 -eq 32 -or $win32 -eq 33) { $code = 42; break } # sharing / lock violation
       if ($win32 -eq 39 -or $win32 -eq 112) { $code = 43; break } # disk full
     }
   }
-  if ($phase -eq 'read') { $code = 44 }
+  # A request that can't be read is its size or JSON, unless the command that
+  # reads it didn't load.
+  if ($phase -eq 'read') { $code = if ($noCommand) { 45 } else { 44 } }
   exit $code
 }
 `

@@ -461,7 +461,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
         t.call('check_browser_login', { login_id: id }),
         t.call('check_browser_login', { login_id: id }),
       ])
-      expect(a.structuredContent).toMatchObject({ status: 'failed', reason: 'session_error' })
+      expect(a.structuredContent).toMatchObject({ status: 'failed', reason: 'session_save_error' })
       expect(b.structuredContent).toEqual(a.structuredContent)
       await vi.advanceTimersByTimeAsync(10_000)
       const c = await t.call('check_browser_login', { login_id: id })
@@ -780,7 +780,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     return p
   }
 
-  it.each(['timeout', 'no_start', 'busy', 'other'] as const)('a save that fails once (%s) is tried again: one sign-in, one open, one file', async code => {
+  it.each(['timeout', 'no_start', 'busy', 'denied', 'other'] as const)('a save that fails once (%s) is tried again: one sign-in, one open, one file', async code => {
     const w = failing(code)
     const t = await setup({ onWrite: w.onWrite })
     const r = await settle(t, signedIn(t))
@@ -811,7 +811,6 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
 
   it.each([
     ['unsafe', 'session_error', 'could not verify a private home session folder'],
-    ['denied', 'session_save_error', 'refused access'],
     ['disk_full', 'session_save_error', 'the disk is full'],
     ['content', 'session_save_error', 'too large'],
   ] as const)('a save that fails as %s is final at once', async (code, reason, text) => {
@@ -853,6 +852,60 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(t.uses).toEqual([how === 'cancelled'
       ? { item_id: t.item.id, action: 'login_attempt', detail: 'app.example · cancelled before it finished' }
       : saveFailedUse(t)])
+  })
+
+  it('the 3 attempts are the job\'s, spread over calls; a later check gets the same answer without writing', async () => {
+    let attempts = 0
+    // The first two take their whole call.
+    const t = await setup({ onWrite: () => { if (++attempts < 3) vi.setSystemTime(Date.now() + jobTimes.answerMs); throw saveError('busy') } })
+    const id = await pending(t)
+    t.runs[0].finish()
+    await t.flush()
+    for (let i = 0; i < 2; i++) expect((await settle(t, t.call('check_browser_login', { login_id: id }))).structuredContent).toMatchObject({ status: 'pending' })
+    const third = await settle(t, t.call('check_browser_login', { login_id: id }))
+    expect(third.structuredContent).toMatchObject({ status: 'failed', reason: 'session_save_error' })
+    const again = await t.call('check_browser_login', { login_id: id })
+    expect(again.structuredContent).toEqual(third.structuredContent)
+    await whenIdle(t.server)
+    expect(attempts).toBe(SAVE_ATTEMPTS)
+    expect(t.uses).toEqual([saveFailedUse(t)])
+  })
+
+  it.each([
+    ['then saved', ['busy'], 'signed_in', 2, 1],
+    ['every time', ['busy', 'busy', 'busy'], 'failed', 3, 0],
+  ] as const)('two checks at once during a save that fails (%s) share the attempts and the answer', async (_name, codes, status, attempts, files) => {
+    const g = gate()
+    const w = failing(...codes)
+    const t = await setup({ onWrite: w.onWrite, holdGrants: g.hold })
+    const id = await pending(t)
+    t.runs[0].finish()
+    const a = t.call('check_browser_login', { login_id: id })
+    const b = t.call('check_browser_login', { login_id: id })
+    await t.checking()
+    g.open()
+    const [ra, rb] = await settle(t, Promise.all([a, b]))
+    expect(ra.structuredContent).toMatchObject({ status })
+    expect(rb.structuredContent).toEqual(ra.structuredContent)
+    await whenIdle(t.server)
+    expect(w.attempts()).toBe(attempts)
+    expect(t.files()).toHaveLength(files)
+    expect(t.uses).toHaveLength(1)
+  })
+
+  it('the 10-minute cap between attempts: no other write', async () => {
+    let attempts = 0
+    const t = await setup({ onWrite: () => { attempts++; vi.setSystemTime(Date.now() + jobTimes.answerMs); throw saveError('busy') } })
+    const id = await pending(t)
+    t.runs[0].finish()
+    await t.flush()
+    expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: 'pending' })
+    vi.setSystemTime(Date.now() + jobTimes.capMs)
+    expect((await t.call('check_browser_login', { login_id: id })).structuredContent).toMatchObject({ status: 'expired' })
+    await whenIdle(t.server)
+    expect(attempts).toBe(1)
+    expect(t.files()).toHaveLength(0)
+    expect(t.uses).toEqual([saveFailedUse(t)])
   })
 
   it('a grant that changes between attempts stops the save', async () => {

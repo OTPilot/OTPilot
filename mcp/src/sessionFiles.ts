@@ -12,14 +12,15 @@ export class NoSessionDir extends Error {
 /**
  * Why a session couldn't be written, as fixed codes: the only thing about the
  * failure that leaves the store (never stderr, a path, a user or a message).
- * `unsafe` (ownership, ACL, link or junction) is a NoSessionDir, the rest a
- * SessionWriteError.
+ * `unsafe` (ownership, ACL, link or junction, or a folder that couldn't be
+ * checked) is a NoSessionDir, the rest a SessionWriteError. `denied` is only a
+ * refused write, never a refused check.
  */
 export type SaveCode = 'timeout' | 'no_start' | 'busy' | 'disk_full' | 'denied' | 'unsafe' | 'content' | 'other'
 
 export class SessionWriteError extends Error {
   name = 'SessionWriteError'
-  constructor(readonly code: Exclude<SaveCode, 'unsafe'>) { super(`The session could not be written (${code}).`) }
+  constructor(readonly code: Exclude<SaveCode, 'unsafe'>) { super(`The session folder or file could not be used (${code}).`) }
 }
 
 /** The code of whatever a write threw. */
@@ -33,6 +34,12 @@ export function saveCode(e: unknown): SaveCode {
   if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') return 'denied'
   if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'ELOOP') return 'unsafe'
   return 'other'
+}
+
+/** The code of a failed folder check: access refused to it is never a passing failure. */
+export function checkCode(e: unknown): SaveCode {
+  const code = saveCode(e)
+  return code === 'denied' ? 'unsafe' : code
 }
 
 export const saveError = (code: SaveCode) => code === 'unsafe' ? new NoSessionDir() : new SessionWriteError(code)

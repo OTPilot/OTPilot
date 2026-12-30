@@ -1,11 +1,11 @@
 // What a failed write leaves and says, with the Windows script replaced by a
 // stand-in (the real one is in windowsSessionFiles.test.ts).
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NoSessionDir, saveCode, saveError, SessionWriteError } from '../src/sessionFiles.js'
-import { agentSessionDir, purgeExpired, writeSessionAtomic } from '../src/sessionStore.js'
+import { agentSessionDir, purgeExpired, retireSession, sweepCondemned, writeSessionAtomic } from '../src/sessionStore.js'
 
 const fake = vi.hoisted(() => ({
   /** Stands in for PowerShell. */
@@ -72,6 +72,36 @@ describe.skipIf(platform === 'win32')('a failed session write', () => {
     purgeExpired(dir)
     expect(readdirSync(dir)).toEqual([])
     expect(existsSync(dir)).toBe(true)
+  })
+
+  it('a folder that no longer validates when cleaning up: removed by a later sweep', () => {
+    const dir = agentSessionDir('w', home)
+    fake.script = (root, file) => {
+      try { killed(() => dir)(root, file) } finally {
+        renameSync(dir, `${dir}.moved`)
+        symlinkSync(`${dir}.moved`, dir)
+      }
+    }
+    as('win32')
+    failure(dir)
+    purgeExpired(dir)
+    expect(readdirSync(`${dir}.moved`)).toHaveLength(2)
+    rmSync(dir)
+    renameSync(`${dir}.moved`, dir)
+    purgeExpired(dir)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it.each([['the next sweep', purgeExpired], ['the server stopping', () => sweepCondemned()]] as const)('a session that could not be retired goes with %s', (_name, sweep) => {
+    const dir = agentSessionDir('w', home)
+    const file = writeSessionAtomic(dir, {})
+    chmodSync(dir, 0o755)
+    retireSession(file)
+    sweep(dir)
+    expect(existsSync(file)).toBe(true)
+    chmodSync(dir, 0o700)
+    sweep(dir)
+    expect(existsSync(file)).toBe(false)
   })
 
   it.each([

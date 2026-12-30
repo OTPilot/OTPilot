@@ -38,7 +38,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { windowsSessionFiles } from './windowsSessionFiles.js'
 
 export { NoSessionDir } from './sessionFiles.js'
-import { NoSessionDir, saveCode, saveError, type SaveCode } from './sessionFiles.js'
+import { checkCode, NoSessionDir, saveCode, saveError, type SaveCode } from './sessionFiles.js'
 export { saveCode, SessionWriteError, type SaveCode } from './sessionFiles.js'
 
 /** Session TTL: 1 hour. Configurable via OTPilot agent settings is a future feature. */
@@ -143,14 +143,16 @@ function chainFailure(dir: string): SaveCode | null {
     if (process.platform === 'win32') windowsChain(dir, home)
     else revalidateChain(dir, home)
     return null
-  } catch (e) { return saveCode(e) }
+  } catch (e) { return checkCode(e) }
 }
 
 const validStoreChain = (dir: string) => chainFailure(dir) === null
 
 /**
  * Session files that must go but couldn't be deleted yet (held by another
- * process): the next sweep removes them, whatever their age.
+ * process, or their folder didn't validate then): the next sweep of their
+ * folder, or the server stopping, removes them, whatever their age. Kept in
+ * memory: after a restart only the age rules apply.
  */
 const condemned = new Set<string>()
 
@@ -203,13 +205,23 @@ function sessionsRoot(home: string): string {
 // ─── Public API ───────────────────────────────────────────────────────────────
 
 /**
+ * A last try at what couldn't be deleted (the server is stopping). Only file
+ * system calls, after validating each folder again.
+ */
+export function sweepCondemned(): void {
+  for (const path of condemned) if (validStoreChain(dirname(path))) discard(path)
+}
+
+/**
  * Per-agent session directory: ~/.otpilot/sessions/<agentId>/
  *
  * agentId must match /^[a-zA-Z0-9_-]{1,64}$/. An invalid agentId throws
  * NoSessionDir rather than silently falling back to the base directory, to
  * prevent two agents with different ids from sharing one directory.
  *
- * Throws NoSessionDir if the directory chain cannot be verified as private.
+ * Throws NoSessionDir if the directory chain cannot be verified as private,
+ * SessionWriteError (a fixed code) if the check itself failed (on Windows, a
+ * PowerShell that timed out or didn't start).
  * Callers should catch this and not let it prevent non-session tools from working.
  */
 export function agentSessionDir(agentId: string, home = homedir()): string {
@@ -224,7 +236,7 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
     const dir = join(base, agentId)
     privateDirectory(dir, true)
     return dir
-  } catch { throw new NoSessionDir() }
+  } catch (e) { throw saveError(checkCode(e)) }
 }
 
 /**
@@ -236,8 +248,9 @@ export function agentSessionDir(agentId: string, home = homedir()): string {
  * Returns the final path. On Windows: delegates to PowerShell.
  *
  * Throws NoSessionDir (the folder or the file isn't private) or
- * SessionWriteError (a fixed code). A failed attempt leaves neither file
- * behind: what can't be deleted now goes with the next sweep.
+ * SessionWriteError (a fixed code). A failed attempt removes both its names;
+ * what can't be deleted then (held, or the folder no longer validates) is
+ * left to `condemned`.
  */
 export function writeSessionAtomic(dir: string, state: unknown): string {
   const failed = chainFailure(dir)
@@ -269,6 +282,7 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
     // The attempt's own names, even if it was killed half way (a timeout may
     // leave the staging file or the finished one).
     if (validStoreChain(dir)) { discard(staging); discard(final) }
+    else { condemned.add(staging); condemned.add(final) }
     throw saveError(saveCode(e))
   }
 }
@@ -279,7 +293,7 @@ export function writeSessionAtomic(dir: string, state: unknown): string {
  */
 export function retireSession(file: string): void {
   if (!/^[0-9a-f-]{36}\.json$/.test(basename(file))) return
-  if (!validStoreChain(dirname(file))) return
+  if (!validStoreChain(dirname(file))) { condemned.add(file); return }
   discard(file)
 }
 

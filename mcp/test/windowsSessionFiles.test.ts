@@ -9,9 +9,10 @@ import { agentSessionDir, purgeAgentSessions, purgeExpired, retireSession, SESSI
 
 /**
  * A fault injected into the session script, on its way to the real PowerShell:
- * `code` runs before or after the staging file becomes the session.
+ * `code` runs before or after the staging file becomes the session, while the
+ * request is read, while the folders are checked or after the new file's ACL is read.
  */
-const fault = vi.hoisted(() => ({ at: undefined as undefined | { when: 'before' | 'after'; code: string; timeoutMs?: number } }))
+const fault = vi.hoisted(() => ({ at: undefined as undefined | { when: 'before' | 'after' | 'read' | 'check' | 'acl'; code: string; timeoutMs?: number } }))
 vi.mock('node:child_process', async real => {
   const mod = await real<typeof import('node:child_process')>()
   return { ...mod, execFileSync: (file: string, args: string[], options: any) => {
@@ -20,7 +21,10 @@ vi.mock('node:child_process', async real => {
     const script = Buffer.from(args[i], 'base64').toString('utf16le')
     const move = '[IO.File]::Move($stagingFile, $finalPath)'
     if (!f || !script.includes(move)) return mod.execFileSync(file, args, options)
-    const changed = script.replace(move, () => f.when === 'before' ? `${f.code}\n  ${move}` : `${move}\n  ${f.code}`)
+    const anchor = { before: move, after: move, read: '$request = ConvertFrom-Json', check: '$profileRoot = $request.root', acl: '$acl = $stream.GetAccessControl()' }[f.when]
+    const after = f.when === 'after' || f.when === 'acl'
+    const changed = script.replace(anchor, () => after ? `${anchor}\n  ${f.code}` : `${f.code}\n  ${anchor}`)
+    if (changed === script) throw new Error(`no place for the fault: ${f.when}`)
     return mod.execFileSync(file, args.map((a, n) => n === i ? Buffer.from(changed, 'utf16le').toString('base64') : a),
       { ...options, ...(f.timeoutMs ? { timeout: f.timeoutMs } : {}) })
   } }
@@ -137,6 +141,30 @@ describe.skipIf(process.platform !== 'win32')('Windows private session storage (
     const r = failedWrite(dir)
     expect(r).toMatchObject({ code, left: [] })
     expect(r.message).not.toContain(root)
+  })
+
+  it.each([
+    ['check', "throw [UnauthorizedAccessException]::new('x')", 'unsafe'],
+    ['acl', "throw [UnauthorizedAccessException]::new('x')", 'unsafe'],
+    ['acl', "throw [Security.SecurityException]::new('x')", 'unsafe'],
+    ['read', 'Nope-NotACommand', 'other'],
+    ['read', "throw 'x'", 'content'],
+  ] as const)('failing in the %s phase with %s is %s', (when, inject, code) => {
+    const dir = agentSessionDir('phases', root)
+    fault.at = { when, code: inject }
+    expect(failedWrite(dir)).toMatchObject({ code, left: [] })
+  })
+
+  it('a deny ACE on the folder is `unsafe`', () => {
+    const dir = agentSessionDir('deny', root)
+    ps(dir, `
+      $acl = [IO.Directory]::GetAccessControl($path)
+      $me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me, 'CreateFiles', 'Deny'))
+      [IO.Directory]::SetAccessControl($path, $acl)
+    `)
+    expect(() => writeSessionAtomic(dir, {})).toThrow(NoSessionDir)
+    expect(readdirSync(dir)).toEqual([])
   })
 
   it('a foreign ACE on the folder is `unsafe`, never retried as something else', () => {
