@@ -565,6 +565,18 @@ function requestIcons(hints = {}) {
   // prune: once this is the full set (shared items loaded), so the SW can
   // evict icons of deleted accounts.
   chrome.runtime.sendMessage({ action: 'resolveIcons', domains, hints, prune: _sharedKnown }, () => chrome.runtime.lastError);
+  resumeIconsLater();
+}
+
+// While this popup stays open, what's still missing is asked for again (a slow
+// or briefly unreachable server): a few times, further apart, starting over
+// only when icons have come since. The background decides what to ask.
+const ICON_RESUME_AFTER = [20_000, 60_000, 150_000, 360_000];
+let _iconResume = null, _iconResumes = 0;
+function resumeIconsLater() {
+  clearTimeout(_iconResume);
+  if (_iconResumes >= ICON_RESUME_AFTER.length || iconDomains().every(d => iconCache[d])) return;
+  _iconResume = setTimeout(() => { _iconResumes++; requestIcons(); }, ICON_RESUME_AFTER[_iconResumes]);
 }
 
 // Puts `acc`'s icon in `av`'s place when it changed. Only the avatar: the row,
@@ -591,7 +603,9 @@ function refreshIcons() {
 let _iconsDue = null;
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.iconCache) return;
-  iconCache = changes.iconCache.newValue ?? {};
+  const next = changes.iconCache.newValue ?? {};
+  if (Object.keys(next).some(d => !iconCache[d])) _iconResumes = 0;
+  iconCache = next;
   _iconsDue ??= setTimeout(() => { _iconsDue = null; refreshIcons(); }, 100);
 });
 

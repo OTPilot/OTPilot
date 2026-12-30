@@ -1984,12 +1984,21 @@ function bytesToDataUrl(buf, contentType) {
 // stopped worker didn't get to isn't cached, so the next popup asks for it.
 const ICON_BATCH = 10;
 const ICON_PARALLEL = 3;
-const ICON_RETRY_AFTER = [2000, 8000];    // then given up on…
-const ICON_GIVE_UP_FOR = 5 * 60 * 1000;   // …for this long
-const ICON_API_FAILURES = 3;              // in a row: the API isn't asked again this run
-// A worker is stopped when an answer takes 30 s: given up on before that. The
-// server goes on fetching, so the retry finds what it got.
-const ICON_REQUEST_TIMEOUT = 25_000;
+const ICON_API_FAILURES = 3; // errors in a row: the API is down, left alone a while
+// Slow isn't down: a request out of time is asked again in halves, ahead of
+// the rest, up to ICON_SLOW_TRIES per domain. This many in a row, with no
+// answer between them, is down too.
+const ICON_SLOW_TRIES = 5;
+const ICON_SLOW_IN_A_ROW = 12;
+// (An object so tests can shorten them.)
+const ICON_TIMING = {
+  // A worker is stopped when an answer takes 30 s: given up on before that.
+  // The server goes on fetching, so the retry finds what it got.
+  timeout: 25_000,
+  retryAfter: [2000, 8000],   // pending or failed: then given up on…
+  giveUpFor: 5 * 60_000,      // …for this long
+  downFor: 60_000,            // the API, after it looked down
+};
 
 // Per domain returns one of:
 //   { url }     → download these bytes
@@ -2008,7 +2017,7 @@ async function askIconApi(domains, hints) {
       method: 'POST',
       headers,
       body: JSON.stringify({ domains, hints }),
-      signal: AbortSignal.timeout(ICON_REQUEST_TIMEOUT),
+      signal: AbortSignal.timeout(ICON_TIMING.timeout),
     });
     if (!res.ok) return null;
     const data = await res.json();
@@ -2044,12 +2053,13 @@ function updateIconCache(fn) {
 const _iconJobs = new Map();   // domain → { hint, tries, notBefore, done, resolve }
 let _iconQueue = [];           // domains waiting, in the order they're asked
 const _iconGivenUp = new Map(); // domain → until when
-let _iconRun = null, _iconWake = () => {}, _iconFailures = 0;
+let _iconRun = null, _iconWake = () => {};
+let _iconFailures = 0, _iconSlowInRow = 0, _iconSize = ICON_BATCH, _iconDownUntil = 0;
 
 function queueIcon(domain, hint) {
   let job = _iconJobs.get(domain);
   if (!job) {
-    job = { hint: null, tries: 0, notBefore: 0 };
+    job = { hint: null, tries: 0, slow: 0, size: ICON_BATCH, notBefore: 0 };
     job.done = new Promise(resolve => { job.resolve = resolve; });
     _iconJobs.set(domain, job);
     _iconQueue.push(domain);
@@ -2070,10 +2080,14 @@ function runIconQueue() {
     const alive = setInterval(() => chrome.runtime.getPlatformInfo(), 20_000);
     const running = new Set();
     _iconFailures = 0;
+    _iconSlowInRow = 0;
+    _iconSize = ICON_BATCH;
     while (_iconQueue.length || running.size) {
       while (running.size < ICON_PARALLEL) {
         const now = Date.now();
-        const batch = _iconQueue.filter(d => _iconJobs.get(d).notBefore <= now).slice(0, ICON_BATCH);
+        const ready = _iconQueue.filter(d => _iconJobs.get(d).notBefore <= now);
+        // What was slow stays in smaller requests; so does the run meanwhile.
+        const batch = ready.slice(0, Math.min(_iconSize, _iconJobs.get(ready[0])?.size ?? ICON_BATCH));
         if (!batch.length) break;
         const taken = new Set(batch);
         _iconQueue = _iconQueue.filter(d => !taken.has(d));
@@ -2103,12 +2117,22 @@ async function runIconBatch(batch) {
   const jobs = batch.map(d => [d, _iconJobs.get(d)]);
   const sent = new Map(jobs.map(([d, job]) => [d, job.hint]));
   const hints = Object.fromEntries(jobs.filter(([, job]) => job.hint).map(([d, job]) => [d, job.hint]));
-  const down = _iconFailures >= ICON_API_FAILURES;
-  let resolved = down ? null : await askIconApi(batch, hints);
-  // A slow answer counts for half: the server is working, just not in time.
-  if (resolved === 'slow') { _iconFailures += 0.5; resolved = {}; }
-  else if (resolved) _iconFailures = 0;
-  else { if (!down) _iconFailures++; resolved = guessIconUrls(batch); }
+  const down = () => Date.now() < _iconDownUntil;
+  let resolved = down() ? guessIconUrls(batch) : await askIconApi(batch, hints);
+  let slow = false;
+  if (resolved === 'slow') {
+    slow = true;
+    resolved = {};
+    _iconSize = Math.max(1, Math.floor(batch.length / 2));
+    if (++_iconSlowInRow >= ICON_SLOW_IN_A_ROW) _iconDownUntil = Date.now() + ICON_TIMING.downFor;
+  } else if (resolved === null) {
+    if (++_iconFailures >= ICON_API_FAILURES) _iconDownUntil = Date.now() + ICON_TIMING.downFor;
+    resolved = guessIconUrls(batch);
+  } else if (!down()) {
+    _iconFailures = 0;
+    _iconSlowInRow = 0;
+    _iconSize = Math.min(ICON_BATCH, _iconSize * 2);
+  }
 
   const now = Date.now();
   const entries = new Map();
@@ -2117,7 +2141,7 @@ async function runIconBatch(batch) {
     if (info.none) { entries.set(d, { dataUrl: null, fetchedAt: now }); return; }
     if (!info.url) return;
     try {
-      const r = await fetch(info.url, { signal: AbortSignal.timeout(ICON_REQUEST_TIMEOUT) });
+      const r = await fetch(info.url, { signal: AbortSignal.timeout(ICON_TIMING.timeout) });
       // non-ok (e.g. 404 on a CDN guess) → leave uncached so it retries later
       if (r.ok) entries.set(d, { dataUrl: bytesToDataUrl(await r.arrayBuffer(), r.headers.get('content-type') || 'image/png'), fetchedAt: now });
     } catch { /* transient — leave uncached to retry */ }
@@ -2135,20 +2159,65 @@ async function runIconBatch(batch) {
     return changed;
   });
 
+  const again = [];
   for (const [d, job] of jobs) {
     if (_iconJobs.get(d) !== job) continue;
     const entry = entries.get(d);
     // The page said where its icon is while the server was looking without it.
     if (job.hint !== sent.get(d) && !entry?.dataUrl) { _iconQueue.push(d); continue; }
     if (entry) { _iconGivenUp.delete(d); endIconJob(d, job, entry); continue; }
-    if (_iconFailures < ICON_API_FAILURES && job.tries < ICON_RETRY_AFTER.length) {
-      job.notBefore = Date.now() + ICON_RETRY_AFTER[job.tries++];
+    // Down: not given up on, asked by a later request once it's back.
+    if (down()) { endIconJob(d, job); continue; }
+    if (slow && ++job.slow < ICON_SLOW_TRIES) {
+      job.size = _iconSize;
+      again.push(d);
+    } else if (!slow && job.tries < ICON_TIMING.retryAfter.length) {
+      job.notBefore = Date.now() + ICON_TIMING.retryAfter[job.tries++];
       _iconQueue.push(d);
     } else {
-      _iconGivenUp.set(d, Date.now() + ICON_GIVE_UP_FOR);
+      _iconGivenUp.set(d, Date.now() + ICON_TIMING.giveUpFor);
       endIconJob(d, job);
     }
   }
+  // Ahead of those not asked yet.
+  _iconQueue.unshift(...again);
+}
+
+// The icon domains of the vault as it is now, shared items included; null when
+// it can't be read.
+async function vaultIconDomains() {
+  try {
+    const key = await VaultKeys.getKey();
+    if (!key) return null;
+    return (await Agents.vaultItems(key))
+      .flatMap(item => [normalizeIconDomain(item.iconDomain), normalizeIconDomain(item.urls?.[0])])
+      .filter(Boolean);
+  } catch { return null; }
+}
+
+// Evicts what's no longer in the account set. The caller's list may be older
+// than the vault (another window added accounts since it was read): the vault
+// as it is now has the last word, and only what existed before it was read can
+// go — never what a newer request queued meanwhile.
+async function pruneIcons(domains) {
+  const listed = new Set(domains);
+  const { iconCache = {} } = await chrome.storage.local.get('iconCache');
+  const cached = Object.keys(iconCache).filter(d => !listed.has(d));
+  const jobs = [..._iconJobs].filter(([d]) => !listed.has(d));
+  if (!cached.length && !jobs.length) return;
+  const current = await vaultIconDomains();
+  if (!current) return;
+  const keep = new Set(current);
+  const gone = new Set(jobs.filter(([d, job]) => !keep.has(d) && _iconJobs.get(d) === job).map(([d, job]) => {
+    endIconJob(d, job);
+    return d;
+  }));
+  _iconQueue = _iconQueue.filter(d => !gone.has(d));
+  await updateIconCache(cache => {
+    const old = cached.filter(d => !keep.has(d) && d in cache);
+    for (const d of old) delete cache[d];
+    return old.length > 0;
+  });
 }
 
 // Resolves and caches the icons of `rawDomains` (in that order: what's on
@@ -2160,16 +2229,7 @@ async function handleResolveIcons(rawDomains, hints, prune) {
   const domains = [...new Set(rawDomains.map(normalizeIconDomain).filter(Boolean))];
   if (!domains.length) return {};
 
-  if (prune) {
-    const keep = new Set(domains);
-    for (const [d, job] of _iconJobs) if (!keep.has(d)) endIconJob(d, job);
-    _iconQueue = _iconQueue.filter(d => keep.has(d));
-    await updateIconCache(cache => {
-      const gone = Object.keys(cache).filter(d => !keep.has(d));
-      for (const d of gone) delete cache[d];
-      return gone.length > 0;
-    });
-  }
+  if (prune) await pruneIcons(domains);
 
   const { iconCache = {} } = await chrome.storage.local.get('iconCache');
 
@@ -2196,7 +2256,9 @@ async function handleResolveIcons(rawDomains, hints, prune) {
   const jobs = need.map(d => [d, queueIcon(d, normHints[d])]);
   // The latest request's order goes first (what it has on screen).
   const asked = new Set(need);
-  _iconQueue = [...need.filter(d => _iconQueue.includes(d)), ..._iconQueue.filter(d => !asked.has(d))];
+  // (What was out of time stays ahead of it.)
+  const late = _iconQueue.filter(d => _iconJobs.get(d).slow);
+  _iconQueue = [...late, ...need.filter(d => _iconQueue.includes(d) && !late.includes(d)), ..._iconQueue.filter(d => !asked.has(d) && !late.includes(d))];
   runIconQueue();
 
   const updated = {};
