@@ -6,7 +6,7 @@
 
 <!-- Add extension changes here from now on. -->
 
-- Fixed: **sign-in forms built with web components** (open shadow DOM, e.g. xStation) get everything a plain form does: the badge and its list, filling and submitting, Fill Page, Open & sign in, two-step sign-ins, offering to save or update, password suggestions, extra fields, security questions and 2FA codes, also in same-site sign-in frames. Closed shadow roots are still out of reach.
+- Fixed: **sign-in forms inside a web component** (open shadow DOM, e.g. xStation): OTPilot now finds them and can fill, submit, offer to save, suggest a password and fill a 2FA code there, when the whole form is inside one component. Forms whose username and password sit in separate components are not supported yet; neither are closed shadow roots. With several such sign-ins on one page, use the OTPilot badge in the one you want.
 
 - Fixed: **sync is tied to one account**. Signing in to another account on the same browser (or an expired session followed by another sign-in) no longer lets this vault, its sync progress, shares or team key reach that account: sync stays off for it, nothing is deleted, and the Sync view says whose vault it is and lets you switch back or, with your master password, use it with the new account.
 

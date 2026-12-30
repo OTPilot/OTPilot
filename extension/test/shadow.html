@@ -64,14 +64,18 @@ define('x-hidden', `${css}<input type="email" name="email" autocomplete="usernam
 
 define('x-modal', '<dialog style="padding:24px"><xs6-login></xs6-login></dialog>', (el, r) => r.querySelector('dialog').showModal());
 
-// Components side by side that are not one sign-in.
-define('x-news', el => `${css}<input type="email" name="${el.getAttribute('name') || 'email'}" autocomplete="username"><button type="button">Subscribe</button>`,
-  (el, r) => { el.value = ''; });
-define('x-find', `${css}<input type="text" name="q" placeholder="Search"><button type="button">Search</button>`);
-define('x-button', el => `${css}<button type="button">${el.textContent}</button>`);
 // A whole sign-in of its own: its values are only its own.
 define('x-half', `${css}<div><input name="user" autocomplete="username"><input type="password" autocomplete="current-password"><button type="button">Sign in</button></div>`,
   (el, r) => r.querySelector('button').addEventListener('click', () => window.__sent.push(values(r))));
+// A component with a form and a "Sign in" of its own.
+// (Built with the DOM: parsed inside an outer form, its <form> would be dropped.)
+define('x-help', css, (el, r) => {
+  const button = r.appendChild(document.createElement('form')).appendChild(document.createElement('button'));
+  button.type = 'button';
+  button.textContent = 'Sign in';
+});
+// Another sign-in altogether, with values of its own.
+define('x-foreign', `${css}<form><input type="email" name="other_email" value="other@else.example"><input type="password" name="other_pw" value="foreign-pass"><button type="button">Sign in</button></form>`);
 // A form around a modal dialog, in one root: OTPilot's UI goes into the dialog.
 const inDialog = inner => `${css}<form><dialog style="padding:24px">${inner}</dialog></form>`;
 const dialogOf = (el, r) => {
@@ -81,39 +85,37 @@ const dialogOf = (el, r) => {
 define('x-formdialog', inDialog(`<input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button>`), dialogOf);
 define('x-questiondialog', inDialog(`<label for="a">What was your first pet's name?</label><input id="a" name="answer"><button type="submit">Continue</button>`), dialogOf);
 
-// A component with a form and a "Sign in" of its own.
-// (Built with the DOM: parsed inside the outer form, its <form> would be dropped.)
-define('x-help', css, (el, r) => {
-  const button = r.appendChild(document.createElement('form')).appendChild(document.createElement('button'));
-  button.type = 'button';
-  button.textContent = 'Sign in';
-  button.addEventListener('click', () => window.__sent.push('inner'));
-});
 
 const put = html => { host.innerHTML = html; };
 const split = `<x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input>`;
 if (v === 'xtb') put('<xs6-login></xs6-login>');
-const half = type => `<x-input name="${type}" type="${type}" ac="${type === 'email' ? 'username' : 'current-password'}"></x-input>`;
-if (v === 'x-button') {
-  put(`<div>${split}<x-button>Sign in</x-button></div>`);
-  host.querySelector('x-button').addEventListener('click', () => { window.__sent.push([...host.querySelectorAll('x-input')].map(x => x.value)); host.innerHTML = 'Welcome'; });
-}
-// A one-field component with a button of its own, then a password alone.
-if (v === 'neg-news') put(`<div><x-news></x-news>${half('password')}<button type="button">Sign in</button></div>`);
-if (v === 'neg-find') put(`<div><x-find></x-find>${half('password')}<button type="button">Sign in</button></div>`);
-if (v === 'neg-panels') put(`<section>${half('email')}</section><section>${half('password')}<button type="button">Sign in</button></section>`);
 if (v === 'two-halves') put('<x-half></x-half><x-half></x-half>');
+// The document's own sign-in beside a component's.
+if (v === 'page-and-root') {
+  put('<form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><button>Sign in</button></form><x-half></x-half>');
+  wire(host.querySelector('form'), () => [...host.querySelectorAll('form input')].map(i => i.value));
+}
+// A registration form holding a component with a sign-in form of its own.
+if (v === 'signup-help') put('<form id="register"><input type="email" name="email"><input type="password" name="secret"><x-help></x-help><button>Go</button></form>');
+// A registration form with another form's component inside it.
+if (v === 'signup-foreign') {
+  put('<form><input type="email" name="email" autocomplete="username"><input type="password" name="pw" autocomplete="new-password"><input type="password" name="pw2" autocomplete="new-password"><x-foreign></x-foreign><button>Create account</button></form>');
+  const form = host.querySelector('form');
+  wire(form, () => [], () => form.remove());
+}
+// Two panels, each a component, inside one form.
+if (v === 'two-panels') {
+  put('<form><x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input><button>Sign in</button></form>');
+  wire(host.querySelector('form'), () => []);
+}
+// Two code widgets that have nothing to do with each other.
+if (v === 'two-codes') put('<x-code></x-code><x-code></x-code>');
 if (v === 'form-dialog') put('<x-formdialog></x-formdialog>');
 if (v === 'question-dialog') put('<x-questiondialog></x-questiondialog>');
 if (v === 'light-dialog') {
   put(`<form><dialog style="padding:24px"><input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button></dialog></form>`);
   wire(host.querySelector('form'), () => [...host.querySelectorAll('input')].map(i => i.value));
   host.querySelector('dialog').showModal();
-}
-// Two boxes, each a field and a button of its own, in either order.
-if (v === 'two-divs' || v === 'two-divs-reversed') {
-  const boxes = [half('email'), half('password')].map(f => `<div>${f}<button type="button">Sign in</button></div>`);
-  put(`<div>${(v === 'two-divs' ? boxes : boxes.reverse()).join('')}</div>`);
 }
 // The form's button is no submit button; a component before it has one.
 if (v === 'inner-form') {

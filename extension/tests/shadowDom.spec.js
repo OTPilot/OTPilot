@@ -34,9 +34,8 @@ const sent = site => site.evaluate(() => window.__sent);
 const badge = site => site.locator('.otpilot-field-badge[data-kind="login"]');
 const offer = site => site.locator('#otpilot-login-fill .otpilot-login-choice');
 
-for (const [v, what] of [['xtb', 'the whole form in one root'], ['split', 'each input in its own root, the form outside'],
-  ['split-noform', 'each input in its own root, no form'], ['nested', 'roots inside roots'],
-  ['x-button', 'x-inputs and an x-button'], ['late', 'a component that appears after load'], ['attach', 'a shadow root attached later, with no DOM change']]) {
+for (const [v, what] of [['xtb', 'the whole form in one root'], ['nested', 'roots inside roots'],
+  ['late', 'a component that appears after load'], ['attach', 'a shadow root attached later, with no DOM change']]) {
   test(`${what}: badges, the offer, and the pick fills and submits`, async ({ context, extensionId }) => {
     await vaultWith(context, extensionId, [login]);
     const site = await open(context, v);
@@ -111,7 +110,7 @@ test('a modal <dialog> inside a root: the badge and dropdown work above it', asy
   await expect(pass(site)).toHaveValue('s3cret-pass!');
 });
 
-for (const [v, how] of [['xtb', 'click'], ['xtb', 'Enter'], ['split', 'click'], ['split', 'Enter'], ['split-noform', 'click'], ['split-noform', 'Enter'], ['x-button', 'click'], ['nested', 'click']]) {
+for (const [v, how] of [['xtb', 'click'], ['xtb', 'Enter'], ['nested', 'click']]) {
   test(`a sign-in typed in the ${v} form and sent with ${how} is offered and saved`, async ({ context, extensionId }) => {
     const popup = await vaultWith(context, extensionId, []);
     const site = await open(context, v);
@@ -265,27 +264,6 @@ test('a host no login covers gets no offer in a root', async ({ context, extensi
   await expect(site.locator('#otpilot-login-dropdown')).toHaveCount(0);
 });
 
-// Across components, when in doubt: nothing filled, captured or sent.
-for (const [v, what] of [['neg-news', 'a one-field newsletter with its own button'], ['neg-find', 'a one-field search with its own button'],
-  ['neg-panels', 'two one-field panels']]) {
-  test(`${what} is never the username of a password beside it`, async ({ context, extensionId }) => {
-    const popup = await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
-    const site = await open(context, v);
-    const other = site.locator('input:not([type="password"])');
-    await offer(site).click();
-    await expect(pass(site)).toHaveValue('s3cret-pass!');
-    await expect(other).toHaveValue('');
-    // Nor captured with it.
-    await other.fill('someone@else.example');
-    await pass(site).fill('typed-pass-1');
-    await site.getByRole('button', { name: 'Sign in', exact: true }).click();
-    await site.waitForTimeout(500);
-    const pending = await popup.evaluate(async () => Object.entries(await chrome.storage.session.get(null))
-      .filter(([k]) => k.startsWith('pendingLogin:') || k.startsWith('pendingUsername:')).map(([, v]) => v));
-    expect(JSON.stringify(pending)).not.toContain('someone@else.example');
-  });
-}
-
 for (const [at_, order] of [[0, 'the first'], [1, 'the second']]) {
   for (const how of ['click', 'Enter']) {
     test(`two sign-ins without forms: ${how} on ${order} captures its values only`, async ({ context, extensionId }) => {
@@ -368,30 +346,10 @@ test('discovery takes its turns across many roots', async ({ context }) => {
     }
   });
   await page.addScriptTag({ path: fileURLToPath(new URL('../shadowDom.js', import.meta.url)) });
-  const now = await page.evaluate(() => OtpDom.all('b').length);
+  const now = await page.evaluate(() => OtpDom.trees().flatMap(t => [...t.querySelectorAll('b')]).length);
   expect(now).toBeLessThan(40); // 20,000 elements: some 33 roots of 601
-  await expect.poll(() => page.evaluate(() => OtpDom.all('b').length)).toBe(100);
+  await expect.poll(() => page.evaluate(() => OtpDom.trees().flatMap(t => [...t.querySelectorAll('b')]).length)).toBe(100);
 });
-
-// Each box has its own button: two panels, whatever their order.
-for (const v of ['two-divs', 'two-divs-reversed']) {
-  test(`${v}: the email of one box is never filled or captured with the other's password`, async ({ context, extensionId }) => {
-    const popup = await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
-    const site = await open(context, v);
-    const email = site.locator('input[type="email"]');
-    await offer(site).click();
-    await expect(pass(site)).toHaveValue('s3cret-pass!');
-    await expect(email).toHaveValue('');
-    await email.fill('someone@else.example');
-    await pass(site).fill('typed-pass-1');
-    // The password box's button.
-    await site.getByRole('button', { name: 'Sign in' }).nth(v === 'two-divs' ? 1 : 0).click();
-    const pending = () => popup.evaluate(async () => JSON.stringify(Object.entries(await chrome.storage.session.get(null))
-      .filter(([k]) => k.startsWith('pending'))));
-    await expect.poll(pending).toContain('typed-pass-1');
-    expect(await pending()).not.toContain('someone@else.example');
-  });
-}
 
 test("a component's inner form button is never the outer form's", async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [login]);
@@ -427,8 +385,110 @@ test('one delivery of many subtrees takes one turn of work, not one each', async
       document.body.appendChild(host);
     }
     await Promise.resolve(); // the observer's delivery, before any timer
-    return OtpDom.all('b').length;
+    return OtpDom.trees().flatMap(t => [...t.querySelectorAll('b')]).length;
   });
   expect(now).toBeLessThan(40);
-  await expect.poll(() => page.evaluate(() => OtpDom.all('b').length)).toBe(100);
+  await expect.poll(() => page.evaluate(() => OtpDom.trees().flatMap(t => [...t.querySelectorAll('b')]).length)).toBe(100);
+});
+
+// ── Each tree is its own: nothing is paired or searched across them ─────────
+
+const pending = popup => popup.evaluate(async () => Object.entries(await chrome.storage.session.get(null))
+  .filter(([k]) => k.startsWith('pendingLogin:') || k.startsWith('pendingUsername:')).map(([, v]) => v));
+
+// Username and password each in its own component: not supported. Each field
+// fills alone from its badge, and nothing typed is put together.
+for (const v of ['split', 'split-noform', 'two-panels']) {
+  test(`${v}: fields in separate components are never filled or captured together`, async ({ context, extensionId }) => {
+    const popup = await vaultWith(context, extensionId, [login]);
+    const site = await open(context, v);
+    await expect(badge(site)).toHaveCount(2);
+    await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
+    await badge(site).nth(1).click();
+    await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+    await expect(pass(site)).toHaveValue('s3cret-pass!');
+    await expect(user(site)).toHaveValue('');
+    await site.waitForTimeout(800);
+    expect(await sent(site)).toEqual([]);
+    await user(site).fill('someone@else.example');
+    await pass(site).fill('typed-pass-1');
+    await site.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await site.waitForTimeout(800);
+    expect(await pending(popup)).toEqual([]);
+  });
+}
+
+test('two sign-ins in two roots: no offer on its own, each badge fills its own', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
+  const site = await open(context, 'two-halves');
+  await expect(badge(site)).toHaveCount(4);
+  await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
+  // Fill Page can't tell which: it says so and fills neither.
+  const res = await popup.evaluate(async url => {
+    const [a] = await VaultAccounts.load(await VaultKeys.getKey());
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    return chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: a._id }, { frameId: 0 });
+  }, at('two-halves'));
+  expect(res.ok).toBe(false);
+  expect(res.msg).toContain('More than one sign-in form');
+  await expect(pass(site).nth(0)).toHaveValue('');
+  await expect(pass(site).nth(1)).toHaveValue('');
+  await badge(site).nth(3).click();
+  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await expect(pass(site).nth(1)).toHaveValue('s3cret-pass!');
+  await expect(user(site).nth(1)).toHaveValue('ana@acme.io');
+  await expect(pass(site).nth(0)).toHaveValue('');
+  await expect(user(site).nth(0)).toHaveValue('');
+});
+
+test('two sign-ins in two roots: "Sign in when a page loads" does nothing and says so', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login], { autoSignInOnLoad: true });
+  const site = await open(context, 'two-halves');
+  await expect(site.getByText('More than one sign-in form here')).toBeVisible();
+  await site.waitForTimeout(800);
+  expect(await sent(site)).toEqual([]);
+  await expect(pass(site).nth(0)).toHaveValue('');
+});
+
+test("the document's own sign-in comes first", async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await open(context, 'page-and-root');
+  await offer(site).click();
+  await expect.poll(() => sent(site)).toEqual([['ana@acme.io', 's3cret-pass!']]);
+  await expect(pass(site).nth(1)).toHaveValue('');
+});
+
+test("a component's own sign-in form does not turn a registration into a sign-in", async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await open(context, 'signup-help');
+  await expect(site.locator('.otpilot-field-badge[data-kind="generate"]')).toHaveCount(1);
+  await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
+});
+
+test("a registration with another form's component inside: nothing of it is filled or captured", async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const site = await open(context, 'signup-foreign');
+  const own = site.locator('input[name="pw"]');
+  await site.locator('input[name="email"]').fill('new@acme.io');
+  await own.click();
+  await site.locator('#otpilot-password-suggest .otpilot-gen-use').click();
+  const value = await own.inputValue();
+  await expect(site.locator('input[name="pw2"]')).toHaveValue(value);
+  await expect(site.locator('input[name="other_pw"]')).toHaveValue('foreign-pass');
+  await site.getByRole('button', { name: 'Create account' }).click();
+  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: value }]);
+});
+
+test('two independent code widgets: neither is filled', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ name: 'Code', email: '', secret: TEST_SECRET, urls: 'localhost' }]);
+  const site = await open(context, 'two-codes');
+  await site.waitForTimeout(2000);
+  expect(await sent(site)).toEqual([]);
+  for (const i of [0, 1]) await expect(site.locator('input[name="otp"]').nth(i)).toHaveValue('');
+  const res = await popup.evaluate(async url => {
+    const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    return chrome.tabs.sendMessage(tab.id, { action: 'fill', accountIndex: 0 }, { frameId: 0 });
+  }, at('two-codes'));
+  expect(res).toEqual({ ok: false, msg: 'More than one code field here: none was filled' });
 });

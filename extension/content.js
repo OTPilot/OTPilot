@@ -105,28 +105,29 @@ const CODE_PAGE_HINTS = [
   'enter your code', 'authentication code', 'enter code',
 ];
 
-// Open shadow roots included (shadowDom.js).
-// The document's own fields are looked at first: its components' only when
-// it has no code field.
+// The document's code field, else the one root's that has one (shadowDom.js).
+// With several roots showing one, none: independent widgets.
+let _severalCodeFields = false;
 function findOTPInput() {
-  const own = codeFieldIn(sel => document.querySelector(sel), sel => [...document.querySelectorAll(sel)],
-    () => document.body.innerText || '');
-  if (own || !OtpDom.deep()) return own;
-  const inputs = OtpDom.all('input');
-  // (The page's own inputs were judged above, by the page's own text.)
-  return codeFieldIn(sel => inputs.find(i => i.matches(sel)),
-    sel => OtpDom.all(sel).filter(el => el.getRootNode() !== document), () => OtpDom.text(document.body));
+  _severalCodeFields = false;
+  const own = codeFieldIn(document);
+  if (own) return own;
+  const found = OtpDom.roots().map(codeFieldIn).filter(Boolean);
+  _severalCodeFields = found.length > 1;
+  return found.length === 1 ? found[0] : null;
 }
 
-function codeFieldIn(one, many, text) {
+// Within one tree.
+function codeFieldIn(tree) {
   for (const sel of OTP_SELECTORS) {
-    const el = one(sel);
+    const el = tree.querySelector(sel);
     if (el && el.offsetParent !== null) return el;
   }
 
   // Context-aware fallback: on a code-entry page, pick the first visible
   // non-readonly text/number/tel input that is within or near the code prompt.
-  const pageText = text().toLowerCase();
+  const pageText = (tree === document ? document.body.innerText || ''
+    : [...tree.children].filter(c => c.localName !== 'style').map(c => c.innerText || '').join('\n')).toLowerCase();
   if (CODE_PAGE_HINTS.some(h => pageText.includes(h))) {
     // Mirror the same exclusions used in OTP_SELECTORS so the fallback doesn't
     // pick up inputs that were explicitly excluded from the primary selectors.
@@ -135,9 +136,9 @@ function codeFieldIn(one, many, text) {
       'verification', 'activation', 'invite', 'recovery',
       'csrf', 'reset', 'access', 'confirm', 'auth',
     ];
-    const fields = many(
+    const inputs = [...tree.querySelectorAll(
       'input[type="text"], input[type="number"], input[type="tel"], input:not([type])'
-    ).filter(el => {
+    )].filter(el => {
       if (!el.offsetParent || el.readOnly || el.disabled) return false;
       const haystack = `${el.name || ''} ${el.id || ''} ${el.dataset.testid || ''}`.toLowerCase();
       return !NON_OTP_FRAGMENTS.some(f => haystack.includes(f));
@@ -146,13 +147,9 @@ function codeFieldIn(one, many, text) {
     // Prefer inputs whose surrounding form/dialog contains code-page hints.
     // Intentionally limited to form/dialog — broader ancestors (main, section) span
     // entire pages and cause false positives when page content mentions these phrases.
-    for (const inp of fields) {
-      // Past its component only when that just wraps the field.
-      const root = inp.getRootNode();
-      const outward = root !== document && OtpDom.fieldComponent(root);
-      const section = (outward ? OtpDom.closest(inp, 'form, [role="dialog"]') : inp.closest('form, [role="dialog"]'))
-        || OtpDom.parent(inp);
-      const sectionText = (section ? OtpDom.text(section) : '').toLowerCase();
+    for (const inp of inputs) {
+      const section = inp.closest('form, [role="dialog"]') || inp.parentElement;
+      const sectionText = (section?.innerText || '').toLowerCase();
       if (CODE_PAGE_HINTS.some(h => sectionText.includes(h))) return inp;
     }
   }
@@ -268,9 +265,9 @@ try {
 // reset. Used by the toasts and the API key card (apiKeyOffer.js).
 function activeModal() {
   try {
-    const modals = OtpDom.all('dialog').filter(d => d.matches(':modal'));
-    const active = OtpDom.activeElement();
-    return modals.find(d => OtpDom.contains(d, active)) || modals.pop() || null;
+    const modals = OtpDom.trees().flatMap(t => [...t.querySelectorAll('dialog')]).filter(d => d.matches(':modal'));
+    // (A root's dialog holds the focus as its own tree sees it.)
+    return modals.find(d => d.contains(d.getRootNode().activeElement)) || modals.pop() || null;
   } catch { return null; }
 }
 function showOnTop(el, place = {}) {
@@ -372,11 +369,12 @@ function fillInputValue(input, code) {
 // Returns the group of single-digit OTP boxes the input belongs to (split OTP
 // fields), or [] when it's a normal single field.
 function findSplitGroup(input) {
-  const container = OtpDom.closest(input, 'form, [role="group"], [role="dialog"]')
-    ?? [...OtpDom.above(input, 3)][2];
+  const container = input.closest('form, [role="group"], [role="dialog"]')
+    ?? input.parentElement?.parentElement?.parentElement
+    ?? (input.getRootNode() === document ? null : input.getRootNode());
   return container
-    ? OtpDom.all('input[autocomplete="one-time-code"]', container)
-        .filter(el => el.offsetParent !== null && !el.disabled && !el.readOnly && OtpDom.sameGroup(el, input))
+    ? [...container.querySelectorAll('input[autocomplete="one-time-code"]')]
+        .filter(el => el.offsetParent !== null && !el.disabled && !el.readOnly)
     : [];
 }
 
@@ -431,7 +429,6 @@ function showEmailOtpBanner(code, input, onClose) {
   label.textContent = `📧 Email code: ${code}`;
 
   const btn = document.createElement('button');
-  btn.type = 'button';
   btn.textContent = 'Fill';
   Object.assign(btn.style, {
     padding: '4px 10px', background: 'var(--accent-2, #38bdf8)', color: 'var(--bg, #0f172a)',
@@ -445,7 +442,6 @@ function showEmailOtpBanner(code, input, onClose) {
   });
 
   const close = document.createElement('button');
-  close.type = 'button';
   close.textContent = '✕';
   Object.assign(close.style, {
     background: 'none', border: 'none', color: 'var(--ink-4, #64748b)',
@@ -560,17 +556,8 @@ function watchAutoSubmit(hostname) {
 // doesn't dispatch a 'submit' event at all (React's onSubmit never runs) —
 // effectively a no-op for any JS-driven form.
 function findSubmitButton(form) {
-  const untyped = 'button:not([type="button"]):not([type="reset"])';
-  const native = sel => [...form.querySelectorAll(sel)].find(b => !OtpDom.ours(b));
-  const own = native('[type="submit"]') || native(untyped);
-  if (own || !OtpDom.deep()) return own;
-  // In a component: an untyped button only from one without fields (an
-  // input component's own button is its eye or clear, not the form's).
-  // Never the button of a form of its own inside one of them.
-  const ofThis = b => OtpDom.formOf(b) === form;
-  return OtpDom.all('[type="submit"]', form).find(ofThis)
-    || OtpDom.all(untyped, form).find(b => ofThis(b) && !b.getRootNode().querySelector('input'))
-    || null;
+  return form.querySelector('[type="submit"]')
+    || form.querySelector('button:not([type="button"]):not([type="reset"])');
 }
 
 // Guards against submitting the same form twice — several queued save-URL
@@ -606,7 +593,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
     // to remember the site so it auto-fills here next time.
     const offerSaveUrl = fromPopup && !accountMatchesHostname(result.acc, hostname);
 
-    const form = OtpDom.formOf(result.input);
+    const form = result.input.closest('form');
     const submit = () => {
       if (!form) return;
       // Already sent: the user presses Enter if it has to go again.
@@ -617,7 +604,7 @@ async function fillAndSubmit(accountIndexHint, fromPopup = false) {
       _autoSubmittedForms.add(form);
       const submitBtn = findSubmitButton(form);
       if (submitBtn) submitBtn.click();
-      else if (result.input.form === form) form.submit(); // (a component's field isn't the form's: nothing to send)
+      else form.submit();
       watchAutoSubmit(hostname);
     };
 
@@ -657,13 +644,13 @@ async function fillAndSubmitWithAccount(acc) {
   if (result.ok) {
     const hostname = location.hostname.toLowerCase();
     const noAutoSubmit = !(await shouldAutoSubmit(hostname, acc));
-    const form = OtpDom.formOf(result.input);
+    const form = result.input.closest('form');
     const submits = !!form && !noAutoSubmit && claimCodeSend(form);
     showToast(noAutoSubmit || (form && !submits) ? pressEnterToast(result.code) : 'OTP filled: ' + result.code);
     if (submits) {
       setTimeout(() => {
         const submitBtn = findSubmitButton(form);
-        if (submitBtn) submitBtn.click(); else if (result.input.form === form) form.submit();
+        if (submitBtn) submitBtn.click(); else form.submit();
         watchAutoSubmit(hostname);
       }, 600);
     }
@@ -701,7 +688,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'fill') {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
-      if (!hasCodeFieldForPopup()) { reply(NO_CODE_FIELD); return; }
+      if (!hasCodeFieldForPopup()) {
+        reply(_severalCodeFields ? { ok: false, msg: 'More than one code field here: none was filled' } : NO_CODE_FIELD);
+        return;
+      }
       fillAndSubmit(msg.accountIndex, true).then(r => reply(r));
     });
     return true;
@@ -725,7 +715,7 @@ function showAgentsNotice(text, activity) {
   el.innerHTML = `${OVERLAY_HEADER}
     <div style="padding:12px 14px;">
       <div class="otpilot-agents-text" style="color:var(--ink-2, #cbd5e1);font-size:13px;line-height:1.45;margin-bottom:10px;"></div>
-      <button type="button" class="otpilot-agents-review" style="width:100%;padding:8px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:13px;font-weight:600;cursor:pointer;">Review in OTPilot</button>
+      <button class="otpilot-agents-review" style="width:100%;padding:8px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:13px;font-weight:600;cursor:pointer;">Review in OTPilot</button>
     </div>`;
   el.querySelector('.otpilot-agents-text').textContent = text;
   const others = ['otpilot-lock', 'otpilot-login-fill', 'otpilot-suggestion', 'otpilot-save-url', 'otpilot-code-reveal']
@@ -1125,7 +1115,7 @@ function showCodeRevealOverlay(name, code) {
       <div style="color:var(--ink-3, #94a3b8);font-size:11px;margin-bottom:6px;">${safeName} added — copy your code:</div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span class="otpilot-reveal-code" style="flex:1;font-size:22px;font-weight:700;letter-spacing:3px;color:var(--ink-0, #f1f5f9);font-family:monospace;">${formatted}</span>
-        <button type="button" class="otpilot-copy-code" style="padding:6px 12px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:12px;font-weight:600;cursor:pointer;">Copy</button>
+        <button class="otpilot-copy-code" style="padding:6px 12px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:12px;font-weight:600;cursor:pointer;">Copy</button>
       </div>
     </div>`;
   document.body.appendChild(el);
@@ -1165,7 +1155,7 @@ function showSuggestionOverlay(name, secret, email = '', locked = false) {
 
   const el = makeOverlay('otpilot-suggestion');
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const btn = (cls, label, primary) => `<button type="button" class="${cls}" style="${primary ? 'flex:1;' : ''}padding:7px 10px;${primary
+  const btn = (cls, label, primary) => `<button class="${cls}" style="${primary ? 'flex:1;' : ''}padding:7px 10px;${primary
     ? 'background:var(--accent, #0ea5e9);border:none;color:var(--on-accent, #fff);font-weight:600;'
     : 'background:transparent;border:1px solid var(--surface-2, #334155);color:var(--ink-4, #64748b);'}border-radius:6px;font-size:12px;cursor:pointer;">${label}</button>`;
 
@@ -1290,8 +1280,8 @@ function showSaveUrlOverlay(acc, idx, hostname, onResolve) {
         Save <strong style="color:var(--ink-0, #f1f5f9);">${safeHost}</strong> to <strong style="color:var(--ink-0, #f1f5f9);">${safeName}</strong>? It'll auto-fill here next time.
       </div>
       <div style="display:flex;gap:8px;">
-        <button type="button" class="otpilot-primary" style="flex:1;padding:7px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:12px;font-weight:600;cursor:pointer;">Save</button>
-        <button type="button" class="otpilot-secondary" style="padding:7px 10px;background:transparent;border:1px solid var(--surface-2, #334155);border-radius:6px;color:var(--ink-4, #64748b);font-size:12px;cursor:pointer;">Not now</button>
+        <button class="otpilot-primary" style="flex:1;padding:7px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:12px;font-weight:600;cursor:pointer;">Save</button>
+        <button class="otpilot-secondary" style="padding:7px 10px;background:transparent;border:1px solid var(--surface-2, #334155);border-radius:6px;color:var(--ink-4, #64748b);font-size:12px;cursor:pointer;">Not now</button>
       </div>
     </div>`;
 
@@ -1356,9 +1346,9 @@ function showAccountPickerOverlay(matchingAccounts, onClose) {
           <span style="display:block;color:var(--ink-1, #e2e8f0);font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeName}</span>
           ${emailHtml}
         </div>
-        <button type="button" class="otpilot-fill-btn" style="padding:5px 10px;background:var(--accent, #0ea5e9);border:none;
+        <button class="otpilot-fill-btn" style="padding:5px 10px;background:var(--accent, #0ea5e9);border:none;
                 border-radius:5px;color:var(--on-accent, #fff);font-size:11px;font-weight:600;cursor:pointer;">Fill</button>
-        <button type="button" class="otpilot-copy-btn" style="padding:5px 10px;background:transparent;border:1px solid var(--surface-2, #334155);
+        <button class="otpilot-copy-btn" style="padding:5px 10px;background:transparent;border:1px solid var(--surface-2, #334155);
                 border-radius:5px;color:var(--ink-3, #94a3b8);font-size:11px;cursor:pointer;">Copy</button>
       </div>`;
   }).join('');

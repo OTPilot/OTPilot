@@ -26,7 +26,7 @@
     ...['user', 'login', 'email', 'account'].flatMap(w => [`input[name*="${w}" i]`, `input[id*="${w}" i]`].map(x => `${x}:not([type="hidden"])`))].join(', ');
   let asked = false;
   const ask = () => {
-    if (asked || !OtpDom.one(SIGN_IN)) return false;
+    if (asked || !OtpDom.trees().some(t => t.querySelector(SIGN_IN))) return false;
     asked = true;
     if (chrome.runtime?.id) chrome.runtime.sendMessage({ action: 'vaultFrameForms', ancestors }).catch(() => {});
     return true;
