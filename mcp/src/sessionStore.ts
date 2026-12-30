@@ -212,6 +212,8 @@ export function sweepCondemned(): void {
   for (const path of condemned) if (validStoreChain(dirname(path))) discard(path)
 }
 
+const AGENT_ID = /^[a-zA-Z0-9_-]{1,64}$/
+
 /**
  * Per-agent session directory: ~/.otpilot/sessions/<agentId>/
  *
@@ -226,7 +228,7 @@ export function sweepCondemned(): void {
  */
 export function agentSessionDir(agentId: string, home = homedir()): string {
   try {
-    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(agentId)) throw new NoSessionDir()
+    if (!AGENT_ID.test(agentId)) throw new NoSessionDir()
     if (process.platform === 'win32') {
       const root = resolve(home)
       windowsSessionFiles(root, undefined, undefined, agentId)
@@ -353,4 +355,23 @@ export function startCleanupTimer(dir: string): { stop(): void } {
   const timer = setInterval(() => { try { purgeExpired(dir) } catch { /* non-fatal */ } }, SESSION_CLEANUP_INTERVAL_MS)
   timer.unref()
   return { stop: () => clearInterval(timer) }
+}
+
+/**
+ * The sweeps of serve(): one now, then on the timer. A folder that can't be
+ * verified at startup (PowerShell slow or missing) is still swept later, by its
+ * expected path: each sweep validates the chain again before touching anything.
+ */
+export function startSessionCleanup(agentId: string, home = homedir(), verify = agentSessionDir): { stop(): void } {
+  let dir: string
+  try { dir = verify(agentId, home) } catch {
+    if (!AGENT_ID.test(agentId)) return { stop: () => {} }
+    try {
+      // As agentSessionDir names it.
+      const root = process.platform === 'win32' ? resolve(home) : realpathSync(home)
+      dir = join(root, '.otpilot', 'sessions', agentId)
+    } catch { return { stop: () => {} } }
+  }
+  try { purgeExpired(dir) } catch { /* non-fatal */ }
+  return startCleanupTimer(dir)
 }

@@ -147,6 +147,13 @@ describe.skipIf(process.platform !== 'win32')('Windows private session storage (
     ['check', "throw [UnauthorizedAccessException]::new('x')", 'unsafe'],
     ['acl', "throw [UnauthorizedAccessException]::new('x')", 'unsafe'],
     ['acl', "throw [Security.SecurityException]::new('x')", 'unsafe'],
+    ['check', "throw [NotSupportedException]::new('x')", 'unsafe'],
+    ['check', "throw [IO.DirectoryNotFoundException]::new('x')", 'unsafe'],
+    ['acl', "throw [NotSupportedException]::new('x')", 'unsafe'],
+    ['acl', "throw [IO.DirectoryNotFoundException]::new('x')", 'unsafe'],
+    ['check', 'Nope-NotACommand', 'other'],
+    ['check', "throw [IO.IOException]::new('x', -2147024864)", 'busy'],
+    ['acl', "throw [IO.IOException]::new('x', -2147024784)", 'disk_full'],
     ['read', 'Nope-NotACommand', 'other'],
     ['read', "throw 'x'", 'content'],
   ] as const)('failing in the %s phase with %s is %s', (when, inject, code) => {

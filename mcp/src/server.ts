@@ -19,7 +19,7 @@ import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publis
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js'
 import type { StorageState } from './sessionPolicy.js'
-import { agentSessionDir, purgeExpired, retireSession, saveCode, startCleanupTimer, sweepCondemned, writeSessionAtomic, SESSION_TTL_MS, type SaveCode } from './sessionStore.js'
+import { agentSessionDir, purgeExpired, retireSession, saveCode, startSessionCleanup, sweepCondemned, writeSessionAtomic, SESSION_TTL_MS, type SaveCode } from './sessionStore.js'
 import { redact } from './redact.js'
 import { noteSecrets, safeMessage, withSecrets } from './secrets.js'
 import { fileSecrets, resolveAllowed, runCommand, writeTempFiles } from './run.js'
@@ -399,6 +399,8 @@ export async function whenIdle(server: McpServer): Promise<void> {
  */
 export async function shutdownServer(server: McpServer, ms: number): Promise<void> {
   lifecycles.get(server)?.jobs?.closeAll()
+  // At once too: the client may kill the process before the waits below end.
+  sweepCondemned()
   try { await server.close() } catch { /* already closed */ }
   let timer: NodeJS.Timeout | undefined
   await Promise.race([
@@ -1031,12 +1033,7 @@ export async function serve(ctx: Ctx) {
   const server = buildServer(ctx)
   // Start periodic cleanup of expired sessions for this agent.
   // A storage failure at startup does not prevent non-session tools from working.
-  let cleanup = { stop: () => {} }
-  try {
-    const dir = agentSessionDir(ctx.creds.agentId, ctx.sessionHome)
-    purgeExpired(dir) // initial sweep
-    cleanup = startCleanupTimer(dir)
-  } catch { /* NoSessionDir: browser_login will report it at call time */ }
+  const cleanup = startSessionCleanup(ctx.creds.agentId, ctx.sessionHome)
   const transport = new StdioServerTransport()
   await server.connect(transport)
 

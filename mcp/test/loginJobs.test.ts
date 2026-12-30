@@ -3,7 +3,7 @@
 // sign-in nobody follows ends without saving anything. Fake clock, the MCP
 // over InMemoryTransport, and a stand-in browser (the real one is in
 // cancellation.test.ts).
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -13,8 +13,8 @@ import { Api, ApiError } from '../src/api.js'
 import type { LoginResult } from '../src/browser.js'
 import { generateKeyPair } from '../src/ecies.js'
 import { fromThisProcess, jobTimes, LoginJobs, PROCESS_MARK } from '../src/loginJobs.js'
-import { buildServer, SAVE_ATTEMPTS, whenIdle } from '../src/server.js'
-import { agentSessionDir, writeSessionAtomic } from '../src/sessionStore.js'
+import { buildServer, SAVE_ATTEMPTS, shutdownServer, whenIdle } from '../src/server.js'
+import { agentSessionDir, retireSession, writeSessionAtomic } from '../src/sessionStore.js'
 import { saveError, type SaveCode } from '../src/sessionFiles.js'
 import { grantRow, loginItem, openFrom } from './helpers.js'
 
@@ -883,14 +883,28 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     const a = t.call('check_browser_login', { login_id: id })
     const b = t.call('check_browser_login', { login_id: id })
     await t.checking()
+    await t.flush() // the second check has joined by now
     g.open()
     const [ra, rb] = await settle(t, Promise.all([a, b]))
+    expect(t.checks()).toBe(attempts) // one access check per attempt: both shared each
     expect(ra.structuredContent).toMatchObject({ status })
     expect(rb.structuredContent).toEqual(ra.structuredContent)
     await whenIdle(t.server)
     expect(w.attempts()).toBe(attempts)
     expect(t.files()).toHaveLength(files)
     expect(t.uses).toHaveLength(1)
+  })
+
+  it('stopping the server removes at once what couldn\'t be deleted earlier', async () => {
+    const t = await setup()
+    const file = writeSessionAtomic(t.dir, {})
+    chmodSync(t.dir, 0o755) // the folder doesn't validate: the file stays, remembered
+    retireSession(file)
+    chmodSync(t.dir, 0o700)
+    expect(t.files()).toHaveLength(1)
+    const stopping = shutdownServer(t.server, 1_000)
+    expect(t.files()).toHaveLength(0) // before any of the shutdown's waits
+    await settle(t, stopping)
   })
 
   it('the 10-minute cap between attempts: no other write', async () => {
