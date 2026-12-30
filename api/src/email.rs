@@ -893,6 +893,8 @@ pub enum RecoveryEvent {
     Replaced,
     Off,
     Downloaded,
+    /// Another computer asked for the one-time-code transfer of the vault key.
+    Transfer,
 }
 
 /// A security notice about the recovery copy. Never carries a secret;
@@ -950,6 +952,14 @@ fn recovery(event: RecoveryEvent, device: Option<&str>) -> Mail {
                 "If this wasn't you: secure your email account, disconnect devices you don't know, change your master password to one you use nowhere else, and change your important passwords. None of this cancels a copy already downloaded.",
             ],
         ),
+        RecoveryEvent::Transfer => (
+            "A computer started setting up with your account",
+            vec![
+                "Someone signed in to your account started setting up a computer with a one-time code.",
+                "It can't be opened without the code. If this wasn't you: secure your email account and disconnect devices you don't know.",
+                "If you gave the code to anyone, they can open your vault: change your important passwords now. Cancelling the code or disconnecting devices doesn't undo that.",
+            ],
+        ),
     };
     Mail {
         subject: format!("OTPilot: {}", title.to_lowercase()),
@@ -960,10 +970,11 @@ fn recovery(event: RecoveryEvent, device: Option<&str>) -> Mail {
             .map(|d| vec![("Browser", d.to_string())])
             .unwrap_or_default(),
         cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
-        footnote: Some(
+        // The transfer notice already says it in full.
+        footnote: (event != RecoveryEvent::Transfer).then(|| {
             "If this wasn't you, secure your email account and disconnect devices you don't know."
-                .into(),
-        ),
+                .into()
+        }),
         ..Default::default()
     }
 }
@@ -976,14 +987,22 @@ pub async fn send_new_device_email(
     to: &str,
     device_name: &str,
     plan: &str,
+    setup_code: bool,
 ) {
-    send(enabled, api_key, from, to, new_device(device_name, plan)).await;
+    send(
+        enabled,
+        api_key,
+        from,
+        to,
+        new_device(device_name, plan, setup_code),
+    )
+    .await;
 }
 
 /// It goes out when the browser registers, before anyone enters the recovery
 /// key there: it never says the vault synced. No key is ever in it (the server
 /// doesn't have one).
-fn new_device(device_name: &str, plan: &str) -> Mail {
+fn new_device(device_name: &str, plan: &str, setup_code: bool) -> Mail {
     if plan == "free" {
         Mail {
             subject: "A new device connected to your OTPilot account".into(),
@@ -1003,9 +1022,21 @@ fn new_device(device_name: &str, plan: &str) -> Mail {
             eyebrow: "Security notice",
             title: "A new device connected to your account".into(),
             paras: vec![
-                "If your saved logins don't show up in that browser, there is one step left. On a device where OTPilot already works, open OTPilot → Sync → Show recovery key. In the new browser, open Sync, paste the key, enter that browser's master password and choose Restore accounts.".into(),
-                "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that.".into(),
-                "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it by email.".into(),
+                if setup_code {
+                    "If your saved logins don't show up in that browser, there is one step left. On a computer where OTPilot already works, open OTPilot → Sync → Set up another computer. In the new browser, open Sync, type the code it shows, enter that browser's master password and choose Set up. Only type a code you're reading on your own computer.".into()
+                } else {
+                    "If your saved logins don't show up in that browser, there is one step left. On a device where OTPilot already works, open OTPilot → Sync → Show recovery key. In the new browser, open Sync, paste the key, enter that browser's master password and choose Restore accounts.".into()
+                },
+                if setup_code {
+                    "Don't see that button? Update OTPilot there, or open Sync → Show recovery key, then choose Use your recovery key in the new browser, paste it and choose Restore accounts.".into()
+                } else {
+                    "Don't have the other device with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that.".into()
+                },
+                if setup_code {
+                    "Don't have the other computer with you? Use the recovery key you saved, or your Emergency Kit. If you turned on recovery with your master password, Sync also offers that. OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it or for a setup code.".into()
+                } else {
+                    "OTPilot doesn't have your recovery key and can't recover it. We will never ask you for it by email.".into()
+                },
             ],
             details: vec![("Device", device_name.to_string())],
             cta: ("Review your devices", format!("{SITE}/dashboard/devices")),
@@ -1039,9 +1070,12 @@ mod tests {
     #[test]
     fn new_device_with_sync_explains_the_recovery_key_step() {
         for plan in ["personal", "team_lite", "team_pro"] {
-            let mail = new_device("Chrome on <Mac>", plan);
+            let mail = new_device("Chrome on <Mac>", plan, false);
             for body in [mail.text(), mail.html()] {
                 assert!(!body.contains("synced your"), "{body}");
+                // Off: nothing about a button the published extension lacks.
+                assert!(!body.contains("Set up another computer"), "{body}");
+                assert!(!body.contains("setup code"), "{body}");
                 for said in [
                     "Sync → Show recovery key",
                     "Restore accounts",
@@ -1059,8 +1093,23 @@ mod tests {
     }
 
     #[test]
+    fn new_device_with_the_setup_code_gives_those_steps_first() {
+        let text = new_device("Chrome on Mac", "personal", true).text();
+        let code = text.find("Sync → Set up another computer").unwrap();
+        assert!(code < text.find("Show recovery key").unwrap(), "{text}");
+        for said in [
+            "reading on your own computer",
+            "Use your recovery key",
+            "Emergency Kit",
+            "or for a setup code",
+        ] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+    }
+
+    #[test]
     fn new_device_on_free_promises_no_sync_steps() {
-        let mail = new_device("Chrome on Mac", "free");
+        let mail = new_device("Chrome on Mac", "free", true);
         for body in [mail.text(), mail.html()] {
             assert!(body.contains("With the Personal plan"), "{body}");
             assert!(body.contains("review your devices"), "{body}");
@@ -1311,13 +1360,22 @@ mod tests {
     #[test]
     fn recovery_notices_promise_nothing_and_carry_the_advice() {
         use RecoveryEvent::*;
-        for event in [On, Replaced, Off, Downloaded] {
+        for event in [On, Replaced, Off, Downloaded, Transfer] {
             let mail = recovery(event, Some("Chrome on <Mac>"));
             for body in [mail.text(), mail.html()] {
                 assert!(!body.contains("Start fresh"), "{body}");
                 assert!(body.contains("secure your email account"), "{body}");
             }
             assert!(mail.html().contains("Chrome on &lt;Mac&gt;"));
+        }
+        let transfer = recovery(Transfer, None).text();
+        for said in [
+            "If you gave the code to anyone",
+            "they can open your vault",
+            "change your important passwords now",
+            "doesn't undo that",
+        ] {
+            assert!(transfer.contains(said), "{said}: {transfer}");
         }
         let downloaded = recovery(Downloaded, None).text();
         for said in [

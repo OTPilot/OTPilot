@@ -439,6 +439,7 @@ function forgetRecoveryCopy() {
   for (const id of ['restore-copy-password', 'restore-copy-local']) rc(id).value = '';
   rcShow('restore-copy-local', false);
   rc('restore-copy-err').textContent = '';
+  forgetTransferCode();
 }
 
 async function restoreAccount() {
@@ -459,6 +460,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   const c = changes.cloudSession;
   if (area === 'local' && c && (c.oldValue?.user?.id !== c.newValue?.user?.id || c.oldValue?.signInId !== c.newValue?.signInId)) {
     forgetRecoveryCopy();
+    forgetTransferView();
   }
 });
 
@@ -466,9 +468,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // server says there is no copy.
 async function renderRestoreCopy() {
   const status = await RecoveryCopy.serverStatus().catch(() => null);
-  if (!status?.exists) { rcShow('restore-copy', false); return; }
-  rc('restore-copy-text').textContent = `Don't have the key? Use the master password you had on ${status.device_name} (saved ${onDate(status.set_at)}).`;
-  rcShow('restore-copy', true);
+  _copyExists = !!status?.exists;
+  if (_copyExists) {
+    rc('restore-copy-text').textContent = `Use the master password you had on ${status.device_name} (saved ${onDate(status.set_at)}).`;
+  }
+  showRestoreMode();
 }
 
 rc('btn-restore-copy').addEventListener('click', async () => {

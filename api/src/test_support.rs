@@ -120,6 +120,7 @@ pub fn test_state(db: PgPool) -> AppState {
         welcome_mailbox: None,
         recovery_mailbox: None,
         trial_enabled: false,
+        setup_code_email: false,
         supabase_url: SUPABASE_URL.to_string(),
         supabase_service_key: String::new(),
         icons: None,

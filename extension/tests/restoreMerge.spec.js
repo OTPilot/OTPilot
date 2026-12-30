@@ -1,4 +1,4 @@
-import { test, expect, readAccounts, TEST_PASSWORD, TEST_SECRET, confirmRecoveryKit } from './fixtures.js';
+import { test, expect, readAccounts, TEST_PASSWORD, TEST_SECRET, confirmRecoveryKit, useRecoveryKey } from './fixtures.js';
 import { account, session, fakeServer, openPopup, serverItems, failDownload } from './fakeAccount.js';
 
 // Restoring over a v1 blob a 1.x device wrote: the vault downloaded from
@@ -15,6 +15,7 @@ const v1 = (extra = {}) => ({ name: 'GitHub', email: '', secret: TEST_SECRET, ur
 const oneX = (accounts, tombstones = {}) => ({ writer: null, accounts, tombstones });
 
 async function restore(page, key) {
+  await useRecoveryKey(page);
   await page.locator('#sync-restore-input').fill(key);
   await page.locator('#sync-restore-password').fill(TEST_PASSWORD);
   await page.locator('#btn-restore-key').click();

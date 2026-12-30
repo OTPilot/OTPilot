@@ -1,4 +1,4 @@
-import { test, expect, seedUnlocked, waitForVault, TEST_VAULT_KEY, TEST_PASSWORD, TEST_SECRET } from './fixtures.js';
+import { test, expect, seedUnlocked, waitForVault, TEST_VAULT_KEY, TEST_PASSWORD, TEST_SECRET, useRecoveryKey } from './fixtures.js';
 import { fakeServer } from './fakeAccount.js';
 
 // Sync belongs to one account from start to end: another one signed in (in this
@@ -295,7 +295,17 @@ async function brunosData(page, B) {
   return made.key;
 }
 
+// The popup's own start redraws this view (its first sync finds the vault isn't
+// this account's), which closes the confirmation: let it finish first.
+async function ownStartDone(page) {
+  // Until the popup assigns it, _homeReady resolves to nothing.
+  await page.waitForFunction(() => _homeReady.then(Array.isArray));
+  await expect(page.locator('#sv-other')).toBeVisible();
+  await page.evaluate(() => renderSyncPanel()); // and the jump to Sync behind it
+}
+
 async function confirmTakeOver(page) {
+  await ownStartDone(page);
   await page.click('#btn-other-take');
   await page.fill('#other-password', TEST_PASSWORD);
   await page.click('#btn-other-confirm');
@@ -310,6 +320,7 @@ test('taking the vault over by restoring the other account: both vaults end up t
   await signIn(page, sB());
   await page.reload();
   await confirmTakeOver(page);
+  await useRecoveryKey(page);
   await page.fill('#sync-restore-input', key);
   await page.fill('#sync-restore-password', TEST_PASSWORD);
   await page.click('#btn-restore-key');
@@ -760,6 +771,7 @@ test('restoring another key while taking over needs a saved copy of this one', a
   await confirmTakeOver(page);
   // "Remind me later" isn't a saved copy.
   await page.evaluate(() => chrome.storage.local.remove('recoveryKeyChecked'));
+  await useRecoveryKey(page);
   await page.fill('#sync-restore-input', key);
   await page.fill('#sync-restore-password', TEST_PASSWORD);
   await page.click('#btn-restore-key');
@@ -780,6 +792,7 @@ for (const verdict of ['doubt', 'unreadable']) {
     await page.evaluate(v => chrome.storage.local.set({ ownerCheck: { u2: v }, ownerCheckAt: { u2: Date.now() } }), verdict);
     await signIn(page, sB());
     await page.reload();
+    await ownStartDone(page);
     await page.click('#btn-other-take');
     await page.fill('#other-password', TEST_PASSWORD);
     await page.click('#btn-other-confirm');
@@ -800,6 +813,7 @@ test('Cancel while a takeover is being saved stops it', async ({ context, extens
   await page.evaluate(() => new Promise(held => {
     navigator.locks.request('otpilot-vault', () => new Promise(release => { window.__release = release; held(); }));
   }));
+  await useRecoveryKey(page);
   await page.fill('#sync-restore-input', key);
   await page.fill('#sync-restore-password', TEST_PASSWORD);
   await page.click('#btn-restore-key');

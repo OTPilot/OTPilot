@@ -6,6 +6,7 @@
 
 <!-- Add extension changes here from now on. -->
 
+- **Set up another computer with a code**: on a computer where OTPilot works, Sync → Set up another computer asks for your master password and shows a one-time code (10 minutes) you can copy. Type or paste it on the new computer, with that browser's master password, and your vault is there: no recovery key to copy. The code is never sent to us; you get an email when a computer downloads the encrypted key. On a new browser, Sync now offers the code first, with your recovery key and master password recovery one link away.
 - Fixed: **sign-in forms inside a web component** (open shadow DOM, e.g. xStation): OTPilot now finds them and can fill, submit, offer to save, suggest a password and fill a 2FA code there, when the whole form is inside one component. Forms whose username and password sit in separate components are not supported yet; neither are closed shadow roots. With several such sign-ins on one page, use the OTPilot badge in the one you want.
 
 - Fixed: **site icons after importing or restoring many accounts**. With more than 50 new sites the rest had no icon until you reopened OTPilot, and none showed until all were done. They're now fetched in small batches, the ones on screen first, and appear as they arrive.

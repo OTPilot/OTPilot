@@ -98,6 +98,7 @@ export async function fakeServer(context, server) {
       return json({ ok: true });
     }
     if (path.startsWith('/recovery-copy')) return recovery(server, request, url, json);
+    if (path.startsWith('/key-transfers')) return keyTransfers(server, request, url, token, json, route);
     if (path === '/accounts') {
       if (request.method() === 'GET') {
         // A command is its account's and its device's (the first that asks, unless set).
@@ -206,4 +207,40 @@ function recovery(server, request, url, json) {
   r.copy = { copy_id, wrapped, device_name };
   r.revision++;
   return json(status());
+}
+
+// /key-transfers as the API keeps it (api/src/routes/transfer.rs):
+// `server.transfer` = { id, wrapped, by (the token that made it), expiresAt,
+// downloads, state, finishedBy } | null. `server.noTransfers`: an older API.
+// `server.holdTransfer(method)`: a promise the request waits on before it is
+// applied.
+// Requests are told apart by sign-in (their token), not only by account:
+// `server.transferCalls` = "METHOD token".
+async function keyTransfers(server, request, url, by, json, route) {
+  if (server.noTransfers) return route.fulfill({ status: 404, body: '' });
+  const method = request.method();
+  (server.transferCalls ||= []).push(`${method} ${by}`);
+  await server.holdTransfer?.(method, url.pathname);
+  let t = server.transfer;
+  if (t && Date.now() >= t.expiresAt) t = server.transfer = null;
+  const status = () => ({ state: t.state, expires_at: new Date(t.expiresAt).toISOString(), finished_by: t.finishedBy ?? null });
+  if (url.pathname === '/key-transfers/download') {
+    if (!t?.wrapped) return json({ error: 'not found' }, 404);
+    server.downloads = (server.downloads ?? 0) + 1;
+    t.state = 'downloaded';
+    t.finishedBy = request.postDataJSON().device_name;
+    return json({ id: t.id, wrapped: t.wrapped });
+  }
+  const id = url.pathname.split('/').pop();
+  if (method === 'PUT') {
+    const { wrapped } = request.postDataJSON();
+    server.transfer = t = { id, wrapped, by, expiresAt: Date.now() + 600_000, state: 'waiting' };
+    return json(status());
+  }
+  if (method === 'GET') return t?.id === id && t.by === by ? json(status()) : json({ error: 'not found' }, 404);
+  if (t?.id === id) {
+    if (url.searchParams.get('reason') !== 'done') server.transfer = null;
+    else if (t.state === 'downloaded') Object.assign(t, { state: 'done', wrapped: null });
+  }
+  return route.fulfill({ status: 204 });
 }
