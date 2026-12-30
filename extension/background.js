@@ -1703,10 +1703,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   // Resolve domain favicons: ask the backend (when signed in) or the public CDN
   // for each domain, download the PNG once, and cache it locally as a data URL.
   if (msg.action === 'resolveIcons') {
-    handleResolveIcons(msg.domains || [], msg.hints || {}, msg.prune === true)
-      .then(updated => sendResponse({ updated }))
-      .catch(() => sendResponse({ updated: {} }));
-    return true;
+    // Answered at once: a long run mustn't hang on the message (Chrome stops
+    // a worker over one that takes 5 minutes). The popup follows iconCache.
+    handleResolveIcons(msg.domains || [], msg.hints || {}, msg.prune === true).catch(() => {});
+    sendResponse({ ok: true });
+    return false;
   }
 
   // A content script (on some tab) thinks its auto-submitted OTP form didn't
@@ -1976,19 +1977,30 @@ function bytesToDataUrl(buf, contentType) {
   return `data:${contentType || 'image/png'};base64,${btoa(bin)}`;
 }
 
+// Icons are asked in small batches, a few at a time, each stored as it lands:
+// the API only looks at the first 50 domains of a request and fetches them one
+// by one, and an import or a restore brings hundreds. One queue for every
+// caller, here in the worker, so it goes on with the popup closed; what a
+// stopped worker didn't get to isn't cached, so the next popup asks for it.
+const ICON_BATCH = 10;
+const ICON_PARALLEL = 3;
+const ICON_RETRY_AFTER = [2000, 8000];    // then given up on…
+const ICON_GIVE_UP_FOR = 5 * 60 * 1000;   // …for this long
+const ICON_API_FAILURES = 3;              // in a row: the API isn't asked again this run
+// A worker is stopped when an answer takes 30 s: given up on before that. The
+// server goes on fetching, so the retry finds what it got.
+const ICON_REQUEST_TIMEOUT = 25_000;
+
 // Per domain returns one of:
 //   { url }     → download these bytes
 //   { none:true}→ authoritative "no icon" (safe to negative-cache)
-//   {}          → unknown/pending → retry next time (do NOT negative-cache)
+//   {}          → unknown/pending → retry (do NOT negative-cache)
 // /icons/resolve is public, so we always call it (icons work for free /
 // not-signed-in users too); the Bearer token is attached only when present.
-// On network failure we fall back to a deterministic CDN guess (a 404 there is
-// only "unknown", so it must not be cached as authoritative "none").
-async function resolveIconUrls(domains, hints) {
-  const out = {};
+// Null when the API didn't answer, 'slow' when not in time.
+async function askIconApi(domains, hints) {
   let token = null;
   try { token = await SupabaseAuth.getAccessToken(); } catch { /* not signed in */ }
-
   try {
     const headers = { 'Content-Type': 'application/json' };
     if (token) headers.Authorization = `Bearer ${token}`;
@@ -1996,28 +2008,26 @@ async function resolveIconUrls(domains, hints) {
       method: 'POST',
       headers,
       body: JSON.stringify({ domains, hints }),
+      signal: AbortSignal.timeout(ICON_REQUEST_TIMEOUT),
     });
-    if (res.ok) {
-      const data = await res.json();
-      for (const d of domains) {
-        const r = data[d];
-        if (r && r.status === 'ok' && r.url) out[d] = { url: r.url };
-        else if (r && r.status === 'none') out[d] = { none: true };
-        else out[d] = {}; // pending / missing → retry later
-      }
-      return out;
+    if (!res.ok) return null;
+    const data = await res.json();
+    const out = {};
+    for (const d of domains) {
+      const r = data[d];
+      if (r && r.status === 'ok' && r.url) out[d] = { url: r.url };
+      else if (r && r.status === 'none') out[d] = { none: true };
+      else out[d] = {}; // pending / missing → retry later
     }
-  } catch { /* offline / API down → CDN guess below */ }
-
-  for (const d of domains) {
-    out[d] = S3_PUBLIC_BASE_URL ? { url: `${S3_PUBLIC_BASE_URL}/icons/${d}.png` } : {};
-  }
-  return out;
+    return out;
+  } catch (e) { return e?.name === 'TimeoutError' ? 'slow' : null; }
 }
 
-// `prune` is set when `rawDomains` is the full current account set (popup), so
-// stale iconCache entries for deleted accounts can be evicted. It must NOT be set
-// for single-domain calls (e.g. enrollment) or they'd wipe the rest of the cache.
+// Without the API: a deterministic CDN guess (a 404 there is only "unknown", so
+// it must not be cached as authoritative "none").
+const guessIconUrls = domains => Object.fromEntries(domains.map(d =>
+  [d, S3_PUBLIC_BASE_URL ? { url: `${S3_PUBLIC_BASE_URL}/icons/${d}.png` } : {}]));
+
 // Every change to `iconCache` is a read-modify-write of the whole object, run
 // one at a time here (`fn(cache)` edits it, returns true to save), so one
 // writer never puts back entries another just removed.
@@ -2031,9 +2041,135 @@ function updateIconCache(fn) {
   return run;
 }
 
+const _iconJobs = new Map();   // domain → { hint, tries, notBefore, done, resolve }
+let _iconQueue = [];           // domains waiting, in the order they're asked
+const _iconGivenUp = new Map(); // domain → until when
+let _iconRun = null, _iconWake = () => {}, _iconFailures = 0;
+
+function queueIcon(domain, hint) {
+  let job = _iconJobs.get(domain);
+  if (!job) {
+    job = { hint: null, tries: 0, notBefore: 0 };
+    job.done = new Promise(resolve => { job.resolve = resolve; });
+    _iconJobs.set(domain, job);
+    _iconQueue.push(domain);
+  }
+  if (hint && hint !== job.hint) Object.assign(job, { hint, notBefore: 0 });
+  return job;
+}
+
+function endIconJob(domain, job, entry) {
+  if (_iconJobs.get(domain) === job) _iconJobs.delete(domain);
+  job.resolve(entry);
+}
+
+function runIconQueue() {
+  _iconWake();
+  _iconRun ??= (async () => {
+    // Nothing else may be keeping the worker up (the popup closed).
+    const alive = setInterval(() => chrome.runtime.getPlatformInfo(), 20_000);
+    const running = new Set();
+    _iconFailures = 0;
+    while (_iconQueue.length || running.size) {
+      while (running.size < ICON_PARALLEL) {
+        const now = Date.now();
+        const batch = _iconQueue.filter(d => _iconJobs.get(d).notBefore <= now).slice(0, ICON_BATCH);
+        if (!batch.length) break;
+        const taken = new Set(batch);
+        _iconQueue = _iconQueue.filter(d => !taken.has(d));
+        const run = runIconBatch(batch).catch(() => batch.forEach(d => _iconJobs.has(d) && endIconJob(d, _iconJobs.get(d))))
+          .finally(() => running.delete(run));
+        running.add(run);
+      }
+      // Until a batch ends, a retry is due or more is asked for.
+      const waits = [...running, new Promise(resolve => { _iconWake = resolve; })];
+      let timer;
+      if (_iconQueue.length && running.size < ICON_PARALLEL) {
+        const next = Math.min(..._iconQueue.map(d => _iconJobs.get(d).notBefore));
+        waits.push(new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, next - Date.now())); }));
+      }
+      if (_iconQueue.length || running.size) await Promise.race(waits);
+      clearTimeout(timer);
+    }
+    clearInterval(alive);
+  })().finally(() => {
+    _iconRun = null;
+    // Asked between the last look at the queue and here.
+    if (_iconQueue.length) runIconQueue();
+  });
+}
+
+async function runIconBatch(batch) {
+  const jobs = batch.map(d => [d, _iconJobs.get(d)]);
+  const sent = new Map(jobs.map(([d, job]) => [d, job.hint]));
+  const hints = Object.fromEntries(jobs.filter(([, job]) => job.hint).map(([d, job]) => [d, job.hint]));
+  const down = _iconFailures >= ICON_API_FAILURES;
+  let resolved = down ? null : await askIconApi(batch, hints);
+  // A slow answer counts for half: the server is working, just not in time.
+  if (resolved === 'slow') { _iconFailures += 0.5; resolved = {}; }
+  else if (resolved) _iconFailures = 0;
+  else { if (!down) _iconFailures++; resolved = guessIconUrls(batch); }
+
+  const now = Date.now();
+  const entries = new Map();
+  await Promise.all(jobs.map(async ([d]) => {
+    const info = resolved[d] || {};
+    if (info.none) { entries.set(d, { dataUrl: null, fetchedAt: now }); return; }
+    if (!info.url) return;
+    try {
+      const r = await fetch(info.url, { signal: AbortSignal.timeout(ICON_REQUEST_TIMEOUT) });
+      // non-ok (e.g. 404 on a CDN guess) → leave uncached so it retries later
+      if (r.ok) entries.set(d, { dataUrl: bytesToDataUrl(await r.arrayBuffer(), r.headers.get('content-type') || 'image/png'), fetchedAt: now });
+    } catch { /* transient — leave uncached to retry */ }
+  }));
+
+  // One write per batch, against the cache as it is now. A job pruned
+  // meanwhile (its account is gone) writes nothing.
+  await updateIconCache(cache => {
+    let changed = false;
+    for (const [d, job] of jobs) {
+      if (_iconJobs.get(d) !== job || !entries.has(d)) continue;
+      cache[d] = entries.get(d);
+      changed = true;
+    }
+    return changed;
+  });
+
+  for (const [d, job] of jobs) {
+    if (_iconJobs.get(d) !== job) continue;
+    const entry = entries.get(d);
+    // The page said where its icon is while the server was looking without it.
+    if (job.hint !== sent.get(d) && !entry?.dataUrl) { _iconQueue.push(d); continue; }
+    if (entry) { _iconGivenUp.delete(d); endIconJob(d, job, entry); continue; }
+    if (_iconFailures < ICON_API_FAILURES && job.tries < ICON_RETRY_AFTER.length) {
+      job.notBefore = Date.now() + ICON_RETRY_AFTER[job.tries++];
+      _iconQueue.push(d);
+    } else {
+      _iconGivenUp.set(d, Date.now() + ICON_GIVE_UP_FOR);
+      endIconJob(d, job);
+    }
+  }
+}
+
+// Resolves and caches the icons of `rawDomains` (in that order: what's on
+// screen first). `prune` is set when they are the full current account set
+// (popup), so stale iconCache entries for deleted accounts can be evicted. It
+// must NOT be set for single-domain calls (e.g. enrollment) or they'd wipe the
+// rest of the cache. Returns { domain: entry } of what this call waited for.
 async function handleResolveIcons(rawDomains, hints, prune) {
   const domains = [...new Set(rawDomains.map(normalizeIconDomain).filter(Boolean))];
   if (!domains.length) return {};
+
+  if (prune) {
+    const keep = new Set(domains);
+    for (const [d, job] of _iconJobs) if (!keep.has(d)) endIconJob(d, job);
+    _iconQueue = _iconQueue.filter(d => keep.has(d));
+    await updateIconCache(cache => {
+      const gone = Object.keys(cache).filter(d => !keep.has(d));
+      for (const d of gone) delete cache[d];
+      return gone.length > 0;
+    });
+  }
 
   const { iconCache = {} } = await chrome.storage.local.get('iconCache');
 
@@ -2049,45 +2185,25 @@ async function handleResolveIcons(rawDomains, hints, prune) {
   // server's blind fetch may have been blocked where the page's link works.
   const now = Date.now();
   const need = domains.filter(d => {
+    if (!normHints[d] && _iconGivenUp.get(d) > now) return false;
     const e = iconCache[d];
     if (!e) return true;
     if (!e.dataUrl) return !!normHints[d] || (now - e.fetchedAt) > ICON_NONE_TTL_MS;
     return (now - e.fetchedAt) > ICON_TTL_MS;
   });
+  if (!need.length) return {};
+
+  const jobs = need.map(d => [d, queueIcon(d, normHints[d])]);
+  // The latest request's order goes first (what it has on screen).
+  const asked = new Set(need);
+  _iconQueue = [...need.filter(d => _iconQueue.includes(d)), ..._iconQueue.filter(d => !asked.has(d))];
+  runIconQueue();
 
   const updated = {};
-  if (need.length) {
-    const resolved = await resolveIconUrls(need, normHints);
-    for (const d of need) {
-      const info = resolved[d] || {};
-      if (info.none) { updated[d] = { dataUrl: null, fetchedAt: now }; continue; }
-      if (!info.url) continue; // unknown/pending → retry later, don't cache
-      try {
-        const r = await fetch(info.url);
-        if (r.ok) {
-          const buf = await r.arrayBuffer();
-          const ct  = r.headers.get('content-type') || 'image/png';
-          updated[d] = { dataUrl: bytesToDataUrl(buf, ct), fetchedAt: now };
-        }
-        // non-ok (e.g. 404 on a CDN guess) → leave uncached so it retries later
-      } catch { /* transient — leave uncached to retry */ }
-    }
+  for (const [d, job] of jobs) {
+    const entry = await job.done;
+    if (entry) updated[d] = entry;
   }
-
-  // Written against the cache as it is now (not the copy read above, which a
-  // download may have outlived): this call's results, and the eviction of
-  // domains no longer in the account set.
-  await updateIconCache(cache => {
-    let changed = false;
-    if (prune) {
-      const keep = new Set(domains);
-      for (const d of Object.keys(cache)) {
-        if (!keep.has(d)) { delete cache[d]; changed = true; }
-      }
-    }
-    for (const [d, e] of Object.entries(updated)) { cache[d] = e; changed = true; }
-    return changed;
-  });
   return updated;
 }
 
