@@ -51,9 +51,9 @@ const KeyTransfer = (() => {
     const spaced = /(?<![0-9A-Z])(?=([0-9A-Z]{4}(?:\s+[0-9A-Z]{4}){3})(?![0-9A-Z]))/g;
     const codes = new Set([
       ...[...upper.matchAll(dashed), ...upper.matchAll(unbroken)].map(m => m[0]),
-      // Spaced, four short words look like one ("then type this code"): it
-      // needs a digit, as nearly every code has.
-      ...[...upper.matchAll(spaced)].map(m => m[1]).filter(t => /[0-9]/.test(t)),
+      // Also without a digit (a code may have none). Four short words around
+      // one look like a second: then nothing is picked.
+      ...[...upper.matchAll(spaced)].map(m => m[1]),
     ].map(normalize).filter(Boolean));
     return codes.size === 1 ? [...codes][0] : null;
   }

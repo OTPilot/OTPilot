@@ -735,9 +735,17 @@ test('pasting takes a code however it comes', async ({ context, extensionId }) =
       await expect(field, `${mine} / ${other}`).toHaveValue('');
     }
   }
-  // Short words beside a code aren't another one.
+  // A code with no digit counts too: found in a message, and a second one.
+  const letters = 'ABCD EFGH JKMN PQRS';
+  await paste(`My code: ${letters.toLowerCase()} (today)`);
+  await expect(field).toHaveValue('ABCD-EFGH-JKMN-PQRS');
+  for (const text of [`${letters}, or: ${code}`, `${code}, or: ${letters}`, `${letters} or 0000 1111 2222 3333`]) {
+    await paste(text);
+    await expect(field, text).toHaveValue('');
+  }
+  // So four short words read as a second code: nothing is guessed.
   await paste(`Then type this code: ${code}`);
-  await expect(field).toHaveValue(code);
+  await expect(field).toHaveValue('');
   // Part of one: inserted where the caret is.
   await paste('7k3m-9q');
   await expect(field).toHaveValue('7K3M-9Q');

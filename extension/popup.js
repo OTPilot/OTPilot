@@ -544,28 +544,70 @@ async function activeTabIconHint() {
   }
 }
 
-// Ask the background SW to resolve+cache any missing icons, then re-render.
+// The domains whose icons are on screen in Home: asked for first.
+function visibleIconDomains() {
+  const out = [homeAccount(), ...[...document.querySelectorAll('#home-list .lc-row')]
+    .filter(row => {
+      const r = row.getBoundingClientRect();
+      return r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
+    })
+    .map(row => row.iconOf)];
+  return out.map(acc => acc && accountIconDomain(acc)).filter(Boolean);
+}
+
+// Ask the background SW to resolve+cache any missing icons. It stores them as
+// they arrive; the listener below shows them.
 function requestIcons(hints = {}) {
   if (!chrome.runtime?.id) return;
-  const domains = iconDomains();
-  if (!domains.length) return;
+  const all = iconDomains();
+  if (!all.length) return;
+  const domains = [...new Set([...visibleIconDomains().filter(d => all.includes(d)), ...all])];
   // prune: once this is the full set (shared items loaded), so the SW can
   // evict icons of deleted accounts.
-  chrome.runtime.sendMessage({ action: 'resolveIcons', domains, hints, prune: _sharedKnown }, resp => {
-    if (chrome.runtime.lastError) return;
-    const updated = resp?.updated || {};
-    if (!Object.keys(updated).length) return;
-    Object.assign(iconCache, updated);
-    renderAccountBar();
-    refreshDisplay(); // the big icon above the code only knows the real favicon once this lands
-    refreshHomeRelatedAvatars();
-    // Refresh vault rows too, but only when no row is being edited.
-    if (document.getElementById('settings-panel')?.style.display !== 'none' && openAccIdx < 0) {
-      rebuildAccountsDOM();
-      applyVaultSearch();
-    }
-  });
+  chrome.runtime.sendMessage({ action: 'resolveIcons', domains, hints, prune: _sharedKnown }, () => chrome.runtime.lastError);
+  resumeIconsLater();
 }
+
+// While this popup stays open, what's still missing is asked for again (a slow
+// or briefly unreachable server): a few times, further apart, starting over
+// only when icons have come since. The background decides what to ask.
+const ICON_RESUME_AFTER = [20_000, 60_000, 150_000, 360_000];
+let _iconResume = null, _iconResumes = 0;
+function resumeIconsLater() {
+  clearTimeout(_iconResume);
+  if (_iconResumes >= ICON_RESUME_AFTER.length || iconDomains().every(d => iconCache[d])) return;
+  _iconResume = setTimeout(() => { _iconResumes++; requestIcons(); }, ICON_RESUME_AFTER[_iconResumes]);
+}
+
+// Puts `acc`'s icon in `av`'s place when it changed. Only the avatar: the row,
+// its focus and the list's scroll stay.
+function swapAvatar(av, acc, cls) {
+  if (!av || !acc) return;
+  const url = accountIconDataUrl(acc);
+  if (url ? av.getAttribute('src') === url : !av.hasAttribute('src')) return;
+  av.replaceWith(avatarNode(acc, cls));
+}
+
+function refreshIcons() {
+  for (const row of document.querySelectorAll('#home-list .lc-row')) swapAvatar(row.querySelector('.acc-av'), row.iconOf);
+  // The big icon above the code only shows a real favicon.
+  const acc = homeAccount();
+  const url = acc && accountIconDataUrl(acc);
+  const big = document.getElementById('account-big-icon');
+  if (url && big.querySelector('img')?.getAttribute('src') !== url) big.innerHTML = `<img src="${url}" alt="">`;
+  refreshHomeRelatedAvatars();
+  if (document.getElementById('settings-panel')?.style.display !== 'none') refreshVaultAvatars();
+}
+
+// Batches land close together: drawn once.
+let _iconsDue = null;
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.iconCache) return;
+  const next = changes.iconCache.newValue ?? {};
+  if (Object.keys(next).some(d => !iconCache[d])) _iconResumes = 0;
+  iconCache = next;
+  _iconsDue ??= setTimeout(() => { _iconsDue = null; refreshIcons(); }, 100);
+});
 
 // The account matching the active tab's URL, set once by syncActiveIndexToUrl()
 // at popup open. Kept separate from activeIndex (which changes freely as the
@@ -846,6 +888,7 @@ function renderAccountBar() {
     row.className = 'lc-row' + (i === activeIndex && !activeSharedId ? ' sel' : '');
 
     const av = avatarNode(acc);
+    row.iconOf = acc;
 
     const cat = (acc.category || '').trim();
     const text = document.createElement('span');
@@ -896,6 +939,7 @@ function renderAccountBar() {
     text.querySelector('.lc-row-sub').textContent = acc.email || `Shared · ${acc._shared.collectionName}`;
     row.title = `Shared · ${acc._shared.collectionName}`;
     row.append(avatarNode(acc), text);
+    row.iconOf = acc;
     if (acc._id === _sharedTabMatch) {
       const dot = document.createElement('span');
       dot.className = 'lc-row-tab-dot';
@@ -933,6 +977,7 @@ function renderAccountBar() {
     text.querySelector('.lc-row-name').textContent = e.name || `Untitled ${typeLabel(e.type).toLowerCase()}`;
     text.querySelector('.lc-row-sub').textContent = [typeLabel(e.type), e.email].filter(Boolean).join(' · ');
     row.append(avatarNode(e), text);
+    row.iconOf = e;
     row.addEventListener('click', () => showView('accounts', { openItemId: e._id }));
     const item = document.createElement('div');
     item.className = 'lc-item';
@@ -1209,8 +1254,7 @@ function refreshHomeRelatedAvatars() {
   const entries = new Map(homeVaultEntries().map(e => [e.id, e]));
   for (const btn of document.querySelectorAll('#home-creds .home-rel-head[data-rel-id]')) {
     const r = entries.get(btn.dataset.relId);
-    const av = btn.querySelector('.acc-av');
-    if (r && av) av.replaceWith(avatarNode(homeRelatedAvatar(r), 'acc-av-sm'));
+    if (r) swapAvatar(btn.querySelector('.acc-av'), homeRelatedAvatar(r), 'acc-av-sm');
   }
 }
 
@@ -1787,9 +1831,7 @@ function renderVaultFilters() {
 // website shows a related login's icon), without rebuilding the rows.
 function refreshVaultAvatars() {
   for (const row of document.querySelectorAll('#accounts-list .acc-row')) {
-    const acc = draft[row.dataset.i];
-    const av = row.querySelector('.acc-head .acc-av');
-    if (acc && av) av.replaceWith(avatarNode(acc, 'acc-av-md'));
+    swapAvatar(row.querySelector('.acc-head .acc-av'), draft[row.dataset.i], 'acc-av-md');
   }
 }
 

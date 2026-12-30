@@ -7,6 +7,8 @@
 <!-- Add extension changes here from now on. -->
 
 - **Set up another computer with a code**: on a computer where OTPilot works, Sync → Set up another computer asks for your master password and shows a one-time code (10 minutes) you can copy. Type or paste it on the new computer, with that browser's master password, and your vault is there: no recovery key to copy. The code is never sent to us; you get an email when a computer downloads the encrypted key. On a new browser, Sync now offers the code first, with your recovery key and master password recovery one link away.
+- Fixed: **site icons after importing or restoring many accounts**. With more than 50 new sites the rest had no icon until you reopened OTPilot, and none showed until all were done. They're now fetched in small batches, the ones on screen first, and appear as they arrive.
+
 - Fixed: **sync is tied to one account**. Signing in to another account on the same browser (or an expired session followed by another sign-in) no longer lets this vault, its sync progress, shares or team key reach that account: sync stays off for it, nothing is deleted, and the Sync view says whose vault it is and lets you switch back or, with your master password, use it with the new account.
 
 - **Recover with your master password** (optional, off by default): your account can keep a copy of your vault key encrypted with your master password, to recover your synced vault without the recovery key. Turn it on from the recovery-key screen or Settings → Master password; it asks for a strong password. Recover from Sync on a new browser with **Use your master password**. Turn off deletes our copy (not one already downloaded). The master password is never sent.
@@ -55,6 +57,10 @@
 - **Welcome email**: no longer lost when the connection drops while signing up.
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
+
+### MCP (`@otpilot/mcp` 0.3.23)
+
+- Security: installs get patched dependencies. The package now ships the MCP SDK (1.32.3) and zod with everything they need, at tested versions, so an older copy already on the computer isn't used and npm can't resolve a vulnerable one (fixes the `hono`, `@hono/node-server`, `body-parser`, `fast-uri`, `cross-spawn` and `zod` advisories). No change in what the tools do.
 
 ### MCP (`@otpilot/mcp` 0.3.22) and API
 
