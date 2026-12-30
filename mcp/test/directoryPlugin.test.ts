@@ -34,18 +34,23 @@ describe('the directory plugin', () => {
   })
 
   it('every command runs this exact version', () => {
+    // Fenced blocks and inline code: the commands and args, not the prose that names the package.
+    const code = (text: string) => text.match(/```[\s\S]*?```|`[^`\n]+`/g) ?? []
+    const unpinned = new RegExp(`@otpilot/mcp(?!@${version.replaceAll('.', '\\.')}(?![\\w.-]))`)
     for (const f of ['directory-plugin/README.md', 'directory-plugin/skills/otpilot/SKILL.md']) {
-      const refs = read(f).match(/@otpilot\/mcp@[\w.-]+/g) ?? []
-      expect(refs.length, f).toBeGreaterThan(0)
-      expect(refs.filter(r => r !== `@otpilot/mcp@${version}`), f).toEqual([])
-      expect(read(f), f).not.toMatch(/@latest|npx -y @otpilot\/mcp(?!@)/)
+      const commands = code(read(f)).filter(c => /\bnpx\b|\bargs\b/.test(c))
+      expect(commands.length, f).toBeGreaterThan(0)
+      expect(commands.filter(c => unpinned.test(c)), f).toEqual([])
+      expect(read(f), f).not.toContain('@latest')
     }
   })
 
   it("the skill matches plugin/'s from “Find what you can use” on, but for the plan limit", () => {
     const body = (p: string) => {
       const text = read(p)
-      return text.slice(text.indexOf('## Find what you can use')).split('\n')
+      const start = text.indexOf('## Find what you can use')
+      expect(start, p).toBeGreaterThan(0)
+      return text.slice(start).split('\n')
         .filter(l => !/^(On the Free plan|Some accounts' plans limit)/.test(l)).join('\n')
     }
     expect(body('directory-plugin/skills/otpilot/SKILL.md')).toBe(body('plugin/skills/otpilot/SKILL.md'))

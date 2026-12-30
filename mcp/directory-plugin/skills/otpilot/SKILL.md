@@ -11,7 +11,7 @@ If you have the `list_accounts` tool, OTPilot is connected: skip the setup below
 
 ## Where this works
 
-The `otpilot` tools come from a server that runs on the user's computer. It needs an agent with local execution, such as Claude Code, Cowork working on the user's computer, or Codex. In a web or mobile chat there is nothing to set up: tell the user that, and don't look for another way to get or type their credentials.
+The `otpilot` tools come from a server that runs on the user's computer. It needs an agent with local execution, such as Claude Code. The server also has setup steps for Codex, but this plugin hasn't been tested there. In a web or mobile chat there is nothing to set up: tell the user that, and don't look for another way to get or type their credentials.
 
 ## Setup (only if the `otpilot` tools aren't available)
 
@@ -28,7 +28,6 @@ This plugin holds only these instructions; the server is added separately. Expla
 3. Only the user can approve it: on that page they check the code matches and press **Codes match · Continue**; then in the extension, **Agents**, they check the code again and approve the agent.
 4. Add the server to this agent. Keep the exact version below (`connect` prints lines with a newer-version tag; use these instead), and keep any `--profile <profile>` that `connect` printed, after the package name:
    - Claude Code: `claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@0.3.23`
-   - Claude desktop app (for Cowork on this computer), under `"mcpServers"` in `claude_desktop_config.json`: `"otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@0.3.23"] }`
    - Codex, `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@0.3.23"]`
 5. The user restarts the agent (or reloads its MCP servers) so the tools load. Then call `list_accounts`: an answer, even with no accounts yet, means it works.
 6. A new agent can use no account. The user allows them one by one in the extension (**Agents**), or you ask for one with `request_access`.
@@ -52,13 +51,13 @@ You don't have to check first: `browser_login` and `run` ask the user themselves
 const context = await browser.newContext({ storageState: '/path/returned/by/browser_login.json' })
 ```
 
-With the Playwright MCP or a test runner, pass the same path as the storage state. **The session is a credential: it expires in 1 hour and is deleted automatically. Deleting the file does not close the session on the site.** Sessions are stored outside the working directory and outside any git repository.
+With the Playwright MCP or a test runner, pass the same path as the storage state. **The session file is a credential.** OTPilot deletes the file about an hour after creating it, while its server is running, or the next time it starts; the session itself lasts until the site ends it, and deleting the file does not close it. Sessions are stored outside the working directory and outside any git repository.
 
 **2FA with another default method.** Many sites (GitHub, Google, Microsoft…) show a passkey, a security key or a prompt on a phone first, and the authenticator app's code only under "More options", "Try another way" or "Use your authenticator app". OTPilot looks for that option and uses the code; you don't need to do anything. If it still can't (the site offers no authenticator app, or the account has no 2FA code in OTPilot), the result says so: tell the user what the site asked for. Never finish the sign-in by hand, and never ask the user to paste a code.
 
 A site behind a bot check gets a visible browser window where the user may have to solve it (`show_browser: false` never opens one, e.g. on a server). If it can't finish, its note says why (a bot check such as Cloudflare Turnstile inside the form, a code the site emailed, sign-ins limited for now, a wrong password): tell the user that, in their words, and what they can do (clear the check in a window with `show_browser: true`, sign in themselves, try later); don't retry in a loop.
 
-**Prefer the API when there is one.** Cloud dashboards often block automated browsers: Cloudflare's dashboard runs Turnstile, which never lets a browser OTPilot drives through. For a service with an API or a CLI (Cloudflare's `cf` or `wrangler`, GitHub's `gh`, Stripe, AWS…), ask the user to save an API token in OTPilot (an "API credential" item, the token in its API key field) and allow it to you, then use `run` with it, e.g. `{ "CLOUDFLARE_API_TOKEN": "Cloudflare API/API key" }`. Sign in with `browser_login` for what only the website does.
+**Prefer the API when there is one.** Cloud dashboards often block automated browsers: Cloudflare's dashboard runs Turnstile, which often blocks automated browsers. For a service with an API or a CLI (Cloudflare's `cf` or `wrangler`, GitHub's `gh`, Stripe, AWS…), ask the user to save an API token in OTPilot (an "API credential" item, the token in its API key field) and allow it to you, then use `run` with it, e.g. `{ "CLOUDFLARE_API_TOKEN": "Cloudflare API/API key" }`. Sign in with `browser_login` for what only the website does.
 
 ## Run a command that needs a secret
 
@@ -69,7 +68,7 @@ Call `run` with the secrets as environment variables written as references `"<ac
   "env": { "PGPASSWORD": "Staging DB/password" } }
 ```
 
-Fields: `username`, `password`, `totp` (a fresh 2FA code), `notes`, or a custom field by its label (`"Stripe/Secret key"`). The output comes back with every secret replaced by `[REDACTED]`.
+Fields: `username`, `password`, `totp` (a fresh 2FA code), `notes`, or a custom field by its label (`"Stripe/Secret key"`). The output comes back with the values OTPilot recognizes replaced by `[REDACTED]`; a partial or transformed value can get through, so never print them.
 
 Recipes:
 - **API call**: `curl -s -H "Authorization: Bearer $TOKEN" https://api.example.com/me` with `{ "TOKEN": "Example API/API key" }`.
@@ -89,4 +88,4 @@ A `run` with a wrong field name still counts as a use (it can only be checked on
 
 - Never print, echo, encode, write to a file or send a secret anywhere: the user trusted you with access, not with the values. (OTPilot scrubs what it returns, but don't try to get around it.)
 - Never chain other commands onto a command an account is limited to.
-- Session files are stored in `~/.otpilot/sessions/` (outside your project), expire in 1 hour, and are deleted automatically. Deleting a session file does not close the session on the site.
+- Session files are stored in `~/.otpilot/sessions/` (outside your project). OTPilot deletes each about an hour after creating it, while its server is running, or the next time it starts. The session lasts until the site ends it: deleting the file does not close it.

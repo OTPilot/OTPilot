@@ -6,7 +6,7 @@ This plugin is **a skill only**: instructions that guide your agent through the 
 
 ## Where it works
 
-It needs local execution on your computer: Claude Code, Cowork working on your computer, or Codex. It does not work in web or mobile chat.
+It needs local execution on your computer, such as Claude Code. OTPilot's server also has setup steps for Codex, but this plugin hasn't been tested there. It does not work in web or mobile chat.
 
 ## Examples
 
@@ -30,12 +30,13 @@ The plugin itself runs, stores and sends nothing. After you connect it, the serv
 
 - **Runs** `@otpilot/mcp` through `npx`, which downloads it from npm; for a sign-in, your installed Chrome or Edge (or Playwright's Chromium); for `run`, the command the agent asks for, limited to the programs you allowed for that account when you set any.
 - **Uses** your passwords and 2FA codes locally: it decrypts the copies you allowed, types them into the account's own site or sets them in one command's environment.
-- **Stores** the agent's key pair and token in your operating system's keychain (or a file only your user can read, under `~/.config/otpilot/`), sign-in session files under `~/.otpilot/sessions/` (they expire in 1 hour and are deleted automatically) and, while a command uses a file, a temporary private copy of it.
+- **Stores** the agent's key pair and token in your operating system's keychain (or a file only your user can read, under `~/.config/otpilot/`), sign-in session files under `~/.otpilot/sessions/` (OTPilot deletes each file about an hour after creating it, while its server is running, or the next time it starts) and, while a command uses a file, a temporary private copy of it.
+- **Shows your agent**, and so its model provider, the names, sites and permissions of the accounts you allowed (`list_accounts`).
 - **Sends** to OTPilot's API (`https://api.otpilot.app`): the agent's public key, its name and the computer's name, requests for accounts, a record of each use (which account, which site or command, never a value), the client and server version, the operating system, and errors with names, sites, emails and paths removed. Allowed accounts are encrypted for this agent's key; OTPilot's servers can't read them. The command's output, with the secrets it knows replaced, goes to your agent, and so to its model provider.
 
 ## Limits
 
-No tool returns a password or a 2FA code, but a command the agent runs could print what it receives (scrubbing the output is not a security boundary), and a process with its own shell on your computer could read the stored key. The session file of a sign-in is a credential: anyone holding it is signed in until it expires on the site, and deleting it does not close the session. Allow only what you would trust the agent with.
+No tool returns a password or a 2FA code, but a command the agent runs could print what it receives (scrubbing the output is not a security boundary), and a process with its own shell on your computer could read the stored key. The session file of a sign-in is a credential: anyone holding it can use the session until the site ends it, and deleting the file does not close it. Allow only what you would trust the agent with.
 
 ## Help
 

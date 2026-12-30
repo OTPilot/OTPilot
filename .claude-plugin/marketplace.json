@@ -1,6 +1,6 @@
 {
   "name": "otpilot",
-  "description": "OTPilot's Claude Code plugins: password manager and 2FA authenticator logins for AI agents, without the agent seeing passwords or codes.",
+  "description": "OTPilot's Claude Code plugins: password manager and 2FA authenticator logins for AI agents, without handing the agent the password or the code.",
   "owner": {
     "name": "OTPilot",
     "url": "https://otpilot.app"
