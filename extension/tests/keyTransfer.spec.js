@@ -614,3 +614,159 @@ test('ownership lost while the code is being made: refused, not stuck', async ({
   expect(sent(server, 'PUT /key-transfers')).toEqual([]);
   expect(await transferState(page)).toBeNull();
 });
+
+// ── The code field ──
+
+const codeField = async (context, extensionId) => {
+  await fakeServer(context, (await account(context, extensionId, [{ type: 'note', title: 'Alpha' }])).server);
+  const page = await openPopup(context, extensionId, signedIn());
+  await waitForVault(page);
+  await page.locator('#nav-sync').click();
+  const field = page.locator('#restore-code-input');
+  await expect(field).toBeVisible();
+  return { page, field };
+};
+const caret = field => field.evaluate(el => el.selectionStart);
+const at = (field, position) => field.evaluate((el, n) => el.setSelectionRange(n, n), position);
+const focused = page => page.evaluate(() => document.activeElement?.id);
+
+test('the code field formats what is typed, and moves to the password once complete', async ({ context, extensionId }) => {
+  const { page, field } = await codeField(context, extensionId);
+  await expect(field).toHaveAttribute('placeholder', 'XXXX-XXXX-XXXX-XXXX');
+  await expect(field).toHaveAttribute('aria-label', 'One-time code');
+  await expect(field).toHaveAttribute('spellcheck', 'false');
+  await field.click();
+  await page.keyboard.type('oil4');
+  await expect(field).toHaveValue('0114');
+  await page.keyboard.type('5 -!u67');
+  await expect(field).toHaveValue('0114-567');
+  await page.keyboard.type('89abcdef');
+  await expect(field).toHaveValue('0114-5678-9ABC-DEF');
+  expect(await focused(page)).toBe('restore-code-input');
+  await page.keyboard.type('g');
+  await expect(field).toHaveValue('0114-5678-9ABC-DEFG');
+  await expect.poll(() => focused(page)).toBe('restore-code-password');
+  // No 17th.
+  await field.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('H');
+  await expect(field).toHaveValue('0114-5678-9ABC-DEFG');
+  expect(await focused(page)).toBe('restore-code-input');
+  // Enter still submits.
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#restore-code-err')).toHaveText('Enter this browser’s master password.');
+});
+
+test('editing in the middle keeps the caret, and deleting never stops at a hyphen', async ({ context, extensionId }) => {
+  const { page, field } = await codeField(context, extensionId);
+  await field.click();
+  await page.keyboard.type('ABCDEFGH');
+  await at(field, 2);
+  await page.keyboard.type('z');
+  await expect(field).toHaveValue('ABZC-DEFG-H');
+  expect(await caret(field)).toBe(3);
+  await page.keyboard.press('Backspace');
+  await expect(field).toHaveValue('ABCD-EFGH');
+  expect(await caret(field)).toBe(2);
+  // Right after the hyphen: the character before it goes.
+  await at(field, 5);
+  await page.keyboard.press('Backspace');
+  await expect(field).toHaveValue('ABCE-FGH');
+  expect(await caret(field)).toBe(3);
+  // Delete before a hyphen takes the character after it.
+  await at(field, 4);
+  await page.keyboard.press('Delete');
+  await expect(field).toHaveValue('ABCE-GH');
+  expect(await caret(field)).toBe(4);
+  // A full code finished in the middle doesn't move the focus.
+  await field.fill('0123-4567-89AB-CDE');
+  await at(field, 3);
+  await page.keyboard.type('F');
+  await expect(field).toHaveValue('012F-3456-789A-BCDE');
+  expect(await focused(page)).toBe('restore-code-input');
+});
+
+test('undo brings back what was there, and a composition is formatted when it ends', async ({ context, extensionId }) => {
+  const { page, field } = await codeField(context, extensionId);
+  await field.click();
+  await page.keyboard.type('ABCD');
+  await field.evaluate(el => el.blur());
+  await field.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type('e');
+  await expect(field).toHaveValue('ABCD-E');
+  await field.evaluate(() => document.execCommand('undo'));
+  await expect(field).not.toHaveValue('ABCD-E');
+  expect((await field.inputValue()).length).toBeLessThan(6);
+  await field.evaluate(() => document.execCommand('redo'));
+  await expect(field).toHaveValue('ABCD-E');
+
+  await field.fill('');
+  const cdp = await context.newCDPSession(page);
+  await field.focus();
+  await cdp.send('Input.imeSetComposition', { text: 'abcde', selectionStart: 5, selectionEnd: 5 });
+  await expect(field).toHaveValue('abcde'); // untouched while composing
+  await cdp.send('Input.insertText', { text: 'abcde' });
+  await expect(field).toHaveValue('ABCD-E');
+});
+
+test('pasting takes a code however it comes', async ({ context, extensionId }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const { page, field } = await codeField(context, extensionId);
+  const paste = async text => {
+    await field.fill('');
+    await page.evaluate(t => navigator.clipboard.writeText(t), text);
+    await field.click();
+    await page.keyboard.press('ControlOrMeta+V');
+  };
+  const code = '7K3M-9QWD-2FXT-R8NC';
+  for (const text of [
+    code, code.toLowerCase(), '7K3M9QWD2FXTR8NC', ' 7k3m 9qwd 2fxt r8nc ', '7K3M\n9QWD\n2FXT\nR8NC\n', '7K3M – 9QWD – 2FXT – R8NC',
+    `Your code is ${code}, it expires soon.`, `code:\n  ${code}\n\nsent from my phone`, 'Here: 7K3M9QWD2FXTR8NC.', 'My code: 7k3m 9qwd 2fxt r8nc (today)',
+  ]) {
+    await paste(text);
+    await expect(field, JSON.stringify(text)).toHaveValue(code);
+    await expect.poll(() => focused(page)).toBe('restore-code-password');
+  }
+  // Two codes: neither is picked. Part of one: inserted where the caret is.
+  await paste(`${code} or 0000-1111-2222-3333`);
+  await expect(field).toHaveValue('');
+  await paste('7k3m-9q');
+  await expect(field).toHaveValue('7K3M-9Q');
+  expect(await focused(page)).toBe('restore-code-input');
+  await page.evaluate(() => navigator.clipboard.writeText('zz'));
+  await at(field, 4);
+  await page.keyboard.press('ControlOrMeta+V');
+  await expect(field).toHaveValue('7K3M-ZZ9Q');
+  expect(await caret(field)).toBe(7);
+  // A whole one over a partial one replaces it.
+  await page.evaluate(t => navigator.clipboard.writeText(t), code);
+  await page.keyboard.press('ControlOrMeta+V');
+  await expect(field).toHaveValue(code);
+});
+
+test('Copy puts the code, hyphens and all, on the clipboard and nowhere else', async ({ context, extensionId }) => {
+  const seen = [];
+  watchRequests(context, seen);
+  const { page } = await working(context, extensionId);
+  const code = await showCode(page);
+  await page.evaluate(() => {
+    window.__copied = [];
+    navigator.clipboard.writeText = async text => { window.__copied.push(text); };
+  });
+  await expect(page.locator('#transfer-code')).toContainText('Type or paste this code on your other computer');
+  await expect(page.locator('#transfer-code')).toContainText('is trying to steal your vault');
+  expect(await page.locator('#transfer-code-value').evaluate(el => getComputedStyle(el).userSelect)).not.toBe('none');
+  await page.locator('#btn-transfer-copy').click();
+  await expect(page.locator('#btn-transfer-copy')).toHaveText('Copied');
+  expect(await page.evaluate(() => window.__copied)).toEqual([code]);
+  await expect(page.locator('#btn-transfer-copy')).toHaveText('Copy');
+  const stored = await page.evaluate(async () => JSON.stringify([await chrome.storage.local.get(null), localStorage]));
+  for (const secret of [code, code.replaceAll('-', '')]) {
+    expect(stored).not.toContain(secret);
+    expect(seen.filter(r => r.includes(secret))).toEqual([]);
+  }
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('denied')); });
+  await page.locator('#btn-transfer-copy').click();
+  await expect(page.locator('#transfer-err')).toHaveText("Couldn't copy. Select the code and copy it.");
+});

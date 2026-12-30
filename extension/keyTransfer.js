@@ -26,13 +26,29 @@ const KeyTransfer = (() => {
 
   // 80 bits. 32 symbols, so a byte's low 5 bits are unbiased.
   const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => ALPHABET[b & 31]).join('');
-  const format = code => code.match(/.{4}/g).join('-');
+  const format = code => (code.match(/.{1,4}/g) ?? []).join('-');
+
+  const lookalikes = text => String(text).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1');
+  // Only what a code can hold, whatever else was typed.
+  const clean = typed => [...lookalikes(typed)].filter(c => ALPHABET.includes(c)).join('');
 
   // What was typed, as the code it means; null when it can't be one.
   function normalize(typed) {
-    const code = String(typed).toUpperCase().replace(/[\s\-\u2010-\u2015]/g, '')
-      .replace(/O/g, '0').replace(/[IL]/g, '1');
+    const code = lookalikes(typed).replace(/[\s\-\u2010-\u2015]/g, '');
     return code.length === 16 && [...code].every(c => ALPHABET.includes(c)) ? code : null;
+  }
+
+  // The one code in a pasted text (a message around it, say); null when there
+  // is none or more than one.
+  function fromText(text) {
+    const whole = normalize(text);
+    if (whole) return whole;
+    const upper = String(text).toUpperCase();
+    const found = pattern => new Set([...upper.matchAll(pattern)].map(m => normalize(m[1] ?? m[0])).filter(Boolean));
+    // Dashed or unbroken first: words around a spaced one can look like groups.
+    let codes = found(/(?<![0-9A-Z]|[0-9A-Z]-)(?:[0-9A-Z]{4}\s*[-\u2010-\u2015]\s*){3}[0-9A-Z]{4}(?![0-9A-Z]|-[0-9A-Z])|(?<![0-9A-Z])[0-9A-Z]{16}(?![0-9A-Z])/g);
+    if (!codes.size) codes = found(/(?<![0-9A-Z])(?=([0-9A-Z]{4}(?:\s+[0-9A-Z]{4}){3})(?![0-9A-Z]))/g);
+    return codes.size === 1 ? [...codes][0] : null;
   }
 
   // The password `VaultCrypto.wrapVaultKey` gets: bound to the code, this use
@@ -223,5 +239,5 @@ const KeyTransfer = (() => {
   // Set up: the server forgets the wrapped key. Best effort: it expires anyway.
   const done = (id, account) => CloudSync.api(`/key-transfers/${id}?reason=done`, { method: 'DELETE', asUser: account }).catch(() => {});
 
-  return { STATE, normalize, format, secretFor, create, current, expire, status, cancel, finished, take, removed, forget, download, done };
+  return { STATE, clean, normalize, fromText, format, secretFor, create, current, expire, status, cancel, finished, take, removed, forget, download, done };
 })();

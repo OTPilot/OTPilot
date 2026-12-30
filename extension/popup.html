@@ -1220,7 +1220,8 @@
     @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
     .restore-way { display: flex; flex-direction: column; gap: 10px; }
     .restore-way[hidden] { display: none; }
-    #transfer-code-value { user-select: none; text-align: center; font-size: 15px; letter-spacing: .08em; }
+    #transfer-code-value { text-align: center; font-size: 15px; letter-spacing: .08em; }
+    #restore-code-input { font-family: var(--font-code); letter-spacing: .08em; }
     .sync-input {
       width: 100%; padding: 8px 10px; background: var(--bg); border: 1px solid var(--border);
       border-radius: 6px; color: var(--ink-1); font-size: 11px; font-family: var(--font-code); outline: none;
@@ -2288,8 +2289,8 @@
     <div class="sync-hint" id="restore-disconnected-hint" hidden>Sync was turned off from another device. Turn it back on here below.</div>
     <!-- One way at a time (transferView.js showRestoreMode) -->
     <div id="restore-code" class="restore-way">
-      <div class="sync-desc">On a computer where OTPilot works, open Sync → Set up another computer. Type the code it shows. Only use a code you're reading on your own computer.</div>
-      <input type="text" class="sync-input" id="restore-code-input" placeholder="XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocomplete="off">
+      <div class="sync-desc">On a computer where OTPilot works, open Sync → Set up another computer. Type or paste the code it shows. Only use a code you got from your own computer.</div>
+      <input type="text" class="sync-input" id="restore-code-input" placeholder="XXXX-XXXX-XXXX-XXXX" aria-label="One-time code" spellcheck="false" autocomplete="off" autocapitalize="characters">
       <input type="password" class="sync-input" id="restore-code-password" placeholder="This browser's master password" autocomplete="current-password">
       <div class="sync-err" id="restore-code-err" aria-live="polite"></div>
       <button type="button" class="signin-link" id="btn-restore-code-again" hidden>I made a new code: get it again</button>
@@ -2330,8 +2331,9 @@
     </div>
     <div id="transfer-wait" class="sync-desc" hidden>Creating a code…</div>
     <div id="transfer-code" class="signin-email" hidden>
-      <div class="sync-desc">Type this code on the computer in front of you</div>
+      <div class="sync-desc">Type or paste this code on your other computer</div>
       <div class="sync-key-box" id="transfer-code-value"></div>
+      <button type="button" class="btn-sync-ghost" id="btn-transfer-copy" aria-live="polite">Copy</button>
       <div class="sync-desc" id="transfer-expires"></div>
       <div class="sync-hint" id="transfer-state" aria-live="polite"></div>
       <div class="sync-err" id="transfer-unread" hidden>Part of your synced data can't be read with this browser's key: the other computer won't get it.</div>

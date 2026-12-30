@@ -25,6 +25,7 @@ function forgetTransferView() {
   _transferEnded = '';
   _transferUntil = 0;
   rc('transfer-code-value').textContent = '';
+  rc('btn-transfer-copy').textContent = 'Copy';
   rc('transfer-password').value = '';
   rc('transfer-err').textContent = '';
 }
@@ -119,6 +120,18 @@ rc('btn-transfer-create').addEventListener('click', async () => {
   }
 });
 rc('transfer-password').addEventListener('keydown', e => { if (e.key === 'Enter') rc('btn-transfer-create').click(); });
+
+// With its hyphens, as shown. It goes to the clipboard and nowhere else.
+rc('btn-transfer-copy').addEventListener('click', async () => {
+  const code = rc('transfer-code-value').textContent;
+  const button = rc('btn-transfer-copy');
+  if (!code) return;
+  try { await clipboardWrite(code); }
+  catch { rc('transfer-err').textContent = "Couldn't copy. Select the code and copy it."; return; }
+  rc('transfer-err').textContent = '';
+  button.textContent = 'Copied';
+  setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+});
 
 // Cancel, and "New code" (which asks for the master password again).
 async function dropTransfer() {
@@ -221,5 +234,82 @@ rc('btn-restore-code-again').addEventListener('click', () => {
   rc('btn-restore-code').click();
 });
 for (const id of ['restore-code-input', 'restore-code-password']) {
-  rc(id).addEventListener('keydown', e => { if (e.key === 'Enter') rc('btn-restore-code').click(); });
+  rc(id).addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) rc('btn-restore-code').click(); });
 }
+
+// ── The code field: XXXX-XXXX-XXXX-XXXX as it's typed ──
+
+// Every change goes through execCommand, over only what differs, so the
+// browser's undo still works.
+let _codeWriting = false;
+function writeCode(value, caret) {
+  const input = rc('restore-code-input');
+  const old = input.value;
+  if (old !== value) {
+    let start = 0, end = 0;
+    while (start < old.length && start < value.length && old[start] === value[start]) start++;
+    while (end < old.length - start && end < value.length - start && old[old.length - 1 - end] === value[value.length - 1 - end]) end++;
+    input.setSelectionRange(start, old.length - end);
+    const middle = value.slice(start, value.length - end);
+    _codeWriting = true;
+    if (middle) document.execCommand('insertText', false, middle);
+    else document.execCommand('delete');
+    _codeWriting = false;
+  }
+  input.setSelectionRange(caret, caret);
+}
+
+// The code with `before` + `after` around the caret, shown with the caret kept
+// between them.
+function showCodeValue(before, after) {
+  const typed = KeyTransfer.format(before).length;
+  writeCode(KeyTransfer.format((before + after).slice(0, 16)), typed);
+}
+
+rc('restore-code-input').addEventListener('beforeinput', e => {
+  // Undo and redo bring back what was already formatted; a composition can't
+  // be stopped, and is formatted when it ends.
+  if (_codeWriting || e.isComposing || e.inputType.startsWith('history') || e.inputType === 'insertCompositionText') return;
+  const input = e.target;
+  const { selectionStart: from, selectionEnd: to, value } = input;
+  let before = KeyTransfer.clean(value.slice(0, from));
+  let after = KeyTransfer.clean(value.slice(to));
+  e.preventDefault();
+
+  if (e.inputType.startsWith('delete')) {
+    // Counted in code characters: a hyphen is never what gets deleted.
+    if (from === to) {
+      if (e.inputType === 'deleteContentBackward') before = before.slice(0, -1);
+      else if (e.inputType === 'deleteContentForward') after = after.slice(1);
+      else if (e.inputType === 'deleteWordBackward') before = before.slice(0, Math.floor((before.length - 1) / 4) * 4);
+      else if (e.inputType.endsWith('Backward')) before = '';
+      else after = '';
+    }
+    showCodeValue(before, after);
+    return;
+  }
+
+  const text = e.data ?? e.dataTransfer?.getData('text/plain') ?? '';
+  // A whole code, with whatever came around it, replaces the field.
+  const whole = text.length >= 16 ? KeyTransfer.fromText(text) : null;
+  let added = KeyTransfer.clean(text);
+  if (whole) { before = whole; after = ''; added = whole; }
+  else {
+    // Too long to be part of one (two codes, say): nothing changes. A single
+    // key past the 16th is just ignored.
+    added = added.length > 16 ? '' : added.slice(0, 16 - before.length - after.length);
+    if (!added) return;
+    before += added;
+  }
+  showCodeValue(before, after);
+  // Finished at the end: on to the password.
+  if (!after && before.length === 16) rc('restore-code-password').focus();
+});
+
+rc('restore-code-input').addEventListener('compositionend', e => {
+  const { value, selectionStart } = e.target;
+  const all = KeyTransfer.clean(value).slice(0, 16);
+  const before = KeyTransfer.clean(value.slice(0, selectionStart)).slice(0, 16);
+  // After the browser has finished with the composition.
+  setTimeout(() => showCodeValue(before, all.slice(before.length)), 0);
+});
