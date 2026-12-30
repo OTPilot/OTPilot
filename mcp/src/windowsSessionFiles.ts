@@ -155,6 +155,9 @@ if ($request.file) {
       if ($win32 -eq 39 -or $win32 -eq 112) { $code = 43; break } # disk full
     }
   }
+  # Any other failure while checking the folders or the new file's ACL leaves
+  # privacy unverified too.
+  if ($phase -in 'check', 'acl' -and $code -eq 45 -and -not $noCommand) { $code = 40 }
   # A request that can't be read is its size or JSON, unless the command that
   # reads it didn't load.
   if ($phase -eq 'read') { $code = if ($noCommand) { 45 } else { 44 } }
