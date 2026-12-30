@@ -55,3 +55,30 @@ jobs:
           OTPILOT_REQUIRE_TEST_BROWSER: '1'
         run: npm test -- test/browser.test.ts -t 'signs in through username, password and 2FA'
       - run: npm run build
+
+  # The published tarball, installed like a user would (over old releases of
+  # its dependencies), on each system: the bundled versions are used and the
+  # platform's keychain module loads.
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # npm '' keeps the one that comes with Node (10 with Node 20).
+        setup: [{ node: 20, npm: '' }, { node: 24, npm: '12' }]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: mcp
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.setup.node }}
+          cache: npm
+          cache-dependency-path: mcp/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - if: matrix.setup.npm != ''
+        run: npm install -g npm@${{ matrix.setup.npm }}
+      - run: node scripts/smokePackage.mjs --old
