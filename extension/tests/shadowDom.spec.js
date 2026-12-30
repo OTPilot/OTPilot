@@ -532,7 +532,7 @@ async function emailedCode(context) {
   });
   return {
     asked: () => worker.evaluate(() => globalThis.__asked),
-    give: () => worker.evaluate(() => globalThis.__give('482913')),
+    give: (code = '482913') => worker.evaluate(c => globalThis.__give(c), code),
   };
 }
 for (const second of [false, true]) {
@@ -546,6 +546,8 @@ for (const second of [false, true]) {
     await mail.give();
     const fields = site.locator('input[name="otp"]');
     if (!second) { await expect(fields).toHaveValue('482913'); return; }
+    // Not lost: shown to the user.
+    await expect(site.getByText('Email code: 482913')).toBeVisible();
     await site.waitForTimeout(4500); // and no later round fills it either
     for (const i of [0, 1]) await expect(fields.nth(i)).toHaveValue('');
   });
@@ -567,4 +569,86 @@ test("two code fields and a sign-in: the popup's Fill Page fills neither, for an
   for (const i of [0, 1]) await expect(site.locator('input[name="otp"]').nth(i)).toHaveValue('');
   await expect(pass(site)).toHaveValue('');
   expect(await sent(site)).toEqual([]);
+});
+
+// The page redraws its code field while the email is on its way.
+const redraw = (site, whole) => site.evaluate(whole => {
+  const host = document.getElementById('host');
+  const own = host.querySelector('input[name="otp"]');
+  if (own) { own.replaceWith(own.cloneNode()); return; }
+  if (whole) { host.firstElementChild.replaceWith(document.createElement('x-code')); return; }
+  const input = host.firstElementChild.shadowRoot.querySelector('input');
+  input.replaceWith(input.cloneNode());
+}, whole);
+for (const [v, whole, what] of [['light-code', false, 'a field of the page, no roots'], ['2fa', false, 'a field replaced inside its root'],
+  ['2fa', true, 'a component replaced by another']]) {
+  test(`an emailed code follows ${what}`, async ({ context, extensionId }) => {
+    await vaultWith(context, extensionId, []);
+    const mail = await emailedCode(context);
+    const site = await open(context, v);
+    await expect.poll(mail.asked).toBeGreaterThan(0);
+    await redraw(site, whole);
+    await site.waitForTimeout(500);
+    await mail.give();
+    await expect(site.locator('input[name="otp"]')).toHaveValue('482913');
+  });
+}
+
+test('an emailed code whose field went away is shown, not lost', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, []);
+  const mail = await emailedCode(context);
+  const site = await open(context, '2fa');
+  await expect.poll(mail.asked).toBeGreaterThan(0);
+  await site.evaluate(() => document.getElementById('host').replaceChildren());
+  await mail.give();
+  await expect(site.getByText('Email code: 482913')).toBeVisible();
+});
+
+test('the banner says the field went away, and keeps the code', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [], { emailAutoFill: false });
+  const mail = await emailedCode(context);
+  const site = await open(context, '2fa');
+  await expect.poll(mail.asked).toBeGreaterThan(0);
+  await mail.give();
+  const banner = site.locator('#otpilot-email-banner');
+  await expect(banner).toContainText('482913');
+  await site.evaluate(() => document.getElementById('host').replaceChildren());
+  await banner.getByRole('button', { name: 'Fill' }).click();
+  await expect(site.getByText('The code field went away')).toBeVisible();
+  await expect(banner).toContainText('482913');
+});
+
+test('a hidden code field only skips rounds: the code still arrives', async ({ context, extensionId }) => {
+  test.slow();
+  await vaultWith(context, extensionId, []);
+  const mail = await emailedCode(context);
+  const site = await open(context, '2fa');
+  await expect.poll(mail.asked).toBe(1);
+  await mail.give(null);
+  const hide = hidden => site.evaluate(h => { document.getElementById('host').style.display = h ? 'none' : ''; }, hidden);
+  await hide(true);
+  await site.waitForTimeout(7000);
+  const asked = await mail.asked();
+  await hide(false);
+  await expect.poll(mail.asked, { timeout: 10_000 }).toBeGreaterThan(asked);
+  await mail.give();
+  await expect(site.locator('input[name="otp"]')).toHaveValue('482913');
+});
+
+test('a text node that changes and leaves at once breaks nothing', async ({ context, extensionId }) => {
+  await vaultWith(context, extensionId, [login]);
+  const site = await context.newPage();
+  const errors = [];
+  const cdp = await context.newCDPSession(site);
+  cdp.on('Runtime.exceptionThrown', e => errors.push(e.exceptionDetails.exception?.description));
+  await cdp.send('Runtime.enable');
+  await site.goto(at('xtb'));
+  await expect(badge(site)).toHaveCount(2);
+  await site.evaluate(() => {
+    const text = document.body.appendChild(document.createTextNode('a'));
+    text.data = 'b';
+    text.remove();
+  });
+  await site.waitForTimeout(800);
+  expect(errors).toEqual([]);
 });

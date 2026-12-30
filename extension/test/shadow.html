@@ -108,6 +108,8 @@ if (v === 'two-panels') {
   put('<form><x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input><button>Sign in</button></form>');
   wire(host.querySelector('form'), () => []);
 }
+// A code field of the page's own, no roots at all.
+if (v === 'light-code') put('<form><label>Verification code</label><input name="otp" autocomplete="one-time-code" maxlength="6"></form>');
 // Two code widgets and a sign-in form of the page's own.
 if (v === 'two-codes-login') {
   put('<x-code></x-code><x-code></x-code><form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><button>Sign in</button></form>');

@@ -402,6 +402,8 @@ function getExpectedOtpLength(input) {
 
 function showEmailOtpBanner(code, input, onClose) {
   if (document.getElementById('otpilot-email-banner')) return;
+  const tree = input.getRootNode();
+  const length = getExpectedOtpLength(input);
 
   // Run onClose at most once, however the banner is dismissed (Fill / ✕ / timeout),
   // so the caller can avoid re-showing it for the same input.
@@ -436,8 +438,9 @@ function showEmailOtpBanner(code, input, onClose) {
     fontWeight: '700', cursor: 'pointer', flexShrink: '0',
   });
   btn.addEventListener('click', () => {
-    if (stillTheCodeField(input)) fillInputValue(input, code);
-    else showToast(CHOICE_CHANGED, false);
+    const target = codeTarget(input, tree, length);
+    if (!target) { showToast(notFilled(), false); return; } // the code stays on screen
+    fillInputValue(target, code);
     dismiss();
     banner.remove();
   });
@@ -459,6 +462,32 @@ function showEmailOtpBanner(code, input, onClose) {
 // roots another code field may have shown meanwhile, and then none is.
 const stillTheCodeField = input => input.isConnected && (!OtpDom.roots().length || findOTPInput() === input);
 const CHOICE_CHANGED = 'More than one code field here: none was filled';
+const CODE_FIELD_GONE = 'The code field went away: nothing was filled';
+// Why a code wasn't filled into the field it was meant for.
+const notFilled = () => (findOTPInput(), _severalCodeFields ? CHOICE_CHANGED : CODE_FIELD_GONE);
+
+// The page's code field, when it's the only one in its tree (split boxes are
+// one field); else null.
+function soleCodeField() {
+  const input = findOTPInput();
+  if (!input) return null;
+  const group = findSplitGroup(input);
+  const another = [...input.getRootNode().querySelectorAll(OTP_SELECTORS.join(','))]
+    .some(el => el !== input && el.offsetParent !== null && !group.includes(el));
+  return another ? null : input;
+}
+
+// Where a code that arrived late for `input` (then in `tree`, asking for
+// `length` digits) goes: `input` while it's still the choice; if the page
+// replaced it meanwhile, the only code field asking as many digits, in the
+// same tree — or in what replaced a component that's gone. Else null.
+function codeTarget(input, tree, length) {
+  if (stillTheCodeField(input)) return input;
+  if (input.isConnected) return null;
+  const next = soleCodeField();
+  if (!next || getExpectedOtpLength(next) !== length) return null;
+  return next.getRootNode() === tree || (tree !== document && !tree.host.isConnected) ? next : null;
+}
 
 async function fillOTP(accountIndexHint) {
   const { acc, idx } = await getActiveAccount(accountIndexHint);
@@ -471,7 +500,7 @@ async function fillOTP(accountIndexHint) {
   let code;
   try { code = await generateTOTP(acc.secret); }
   catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
-  if (!stillTheCodeField(input)) return { ok: false, msg: CHOICE_CHANGED };
+  if (!stillTheCodeField(input)) return { ok: false, msg: notFilled() };
 
   fillInputValue(input, code);
 
@@ -640,7 +669,7 @@ async function fillOTPWithAccount(acc) {
   let code;
   try { code = await generateTOTP(acc.secret); }
   catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
-  if (!stillTheCodeField(input)) return { ok: false, msg: CHOICE_CHANGED };
+  if (!stillTheCodeField(input)) return { ok: false, msg: notFilled() };
   fillInputValue(input, code);
   // Filling a code counts as activity for the vault's inactivity auto-lock.
   try { chrome.runtime.sendMessage({ action: 'vaultTouch' }, () => void chrome.runtime.lastError); } catch {}
@@ -1506,6 +1535,7 @@ async function runDetection() {
   // handled (filled, or banner shown/suppressed), false when none was found yet.
   async function attemptEmailOtp(input) {
     if (!chrome.runtime?.id) return false;
+    const tree = input.getRootNode(); // (before any wait: the field may go)
     const stored = await new Promise(r => chrome.storage.local.get('emailAutoFill', r));
     const emailAutoFill = stored.emailAutoFill ?? true;
     const expectedLength = getExpectedOtpLength(input);
@@ -1513,23 +1543,26 @@ async function runDetection() {
       chrome.runtime.sendMessage({ action: 'getEmailOtp', expectedLength }, r)
     ).catch(() => null);
     const code = resp?.code ?? null;
+    if (!code) return false;
     // (Checked right before filling: nothing is awaited from here on.)
-    if (!code || !stillTheCodeField(input)) return false;
-    if (input === _lastFilledInput) return true;
+    const target = codeTarget(input, tree, expectedLength);
+    // Nowhere sure to put it: shown, never lost (the feed gives it once).
+    if (!target) { showToast('📧 Email code: ' + code); return true; }
+    if (target === _lastFilledInput) return true;
     if (emailAutoFill) {
       console.debug('[OTPilot] attemptEmailOtp: filling email OTP', code);
-      _lastFilledInput = input;
-      fillInputValue(input, code);
+      _lastFilledInput = target;
+      fillInputValue(target, code);
       showToast('📧 Email code filled: ' + code);
     } else {
       // Same input the user already dismissed the banner for → don't re-show.
       // Different input (SPA navigated to a new step) → reset and re-show.
-      if (_emailBannerDismissed && input === _emailBannerDismissedFor) return true;
+      if (_emailBannerDismissed && target === _emailBannerDismissedFor) return true;
       _emailBannerDismissed = false;
       console.debug('[OTPilot] attemptEmailOtp: showing email OTP banner (auto-fill disabled)', code);
-      showEmailOtpBanner(code, input, () => {
+      showEmailOtpBanner(code, target, () => {
         _emailBannerDismissed = true;
-        _emailBannerDismissedFor = input;
+        _emailBannerDismissedFor = target;
       });
     }
     return true;
@@ -1538,21 +1571,32 @@ async function runDetection() {
   // Re-checks for an email OTP every 3s for up to 3 min (emails can take a
   // while; the background reads Gmail at most every 4s for every tab). Started
   // when we're on a passcode page but the code hasn't landed yet; stops on
-  // success, when the input goes away, or on timeout. Guards against stacking
+  // success, when the input goes away unreplaced or there are several, or on
+  // timeout (a hidden field only skips a round). Guards against stacking
   // multiple pollers.
   function startEmailOtpPoll(input) {
     if (_emailPollTimer && _emailPollFor === input) return;
     clearInterval(_emailPollTimer);
     _emailPollFor = input;
     const startedAt = Date.now();
+    const length = getExpectedOtpLength(input);
+    let field = input;
+    let tree = field.getRootNode();
     const stop = () => { clearInterval(_emailPollTimer); _emailPollTimer = null; _emailPollFor = null; };
     _emailPollTimer = setInterval(async () => {
       if (!chrome.runtime?.id) { clearInterval(_emailPollTimer); _emailPollTimer = null; return; }
-      if (Date.now() - startedAt > 180_000 || !stillTheCodeField(input) || input === _lastFilledInput) {
-        stop();
+      if (Date.now() - startedAt > 180_000 || field === _lastFilledInput) { stop(); return; }
+      if (!field.isConnected) {
+        const next = codeTarget(field, tree, length);
+        if (!next) { stop(); return; }
+        field = _emailPollFor = next;
+        tree = field.getRootNode();
+      } else if (OtpDom.roots().length && findOTPInput() !== field) {
+        if (_severalCodeFields) stop();
         return;
-      }
-      if (await attemptEmailOtp(input) && _emailPollFor === input) stop();
+      } else if (field.offsetParent === null) return;
+      const polled = field;
+      if (await attemptEmailOtp(polled) && _emailPollFor === polled) stop();
     }, 3000);
   }
 

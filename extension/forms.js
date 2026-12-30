@@ -105,7 +105,8 @@
   // After a change, only the trees it happened in are read again.
   const notePasswords = records => {
     const trees = Array.isArray(records) ? [...new Set(records.map(r => r.shadowRoot || r.target.getRootNode()))] : Dom.trees();
-    for (const el of trees.flatMap(t => [...t.querySelectorAll('input[type="password"]')])) _asPassword.set(el, identityOf(el));
+    // (A text node that already left the page is its own "tree": no fields.)
+    for (const el of trees.flatMap(t => [...(t.querySelectorAll?.('input[type="password"]') || [])])) _asPassword.set(el, identityOf(el));
   };
   // (A callback runs after all of a render's changes: a field renamed and
   // turned into text at once is no password by then, and keeps the old note.)
