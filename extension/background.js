@@ -2198,7 +2198,8 @@ async function vaultIconDomains() {
 // Evicts what's no longer in the account set. The caller's list may be older
 // than the vault (another window added accounts since it was read): the vault
 // as it is now has the last word, and only what existed before it was read can
-// go — never what a newer request queued meanwhile.
+// go — never what a newer request queued meanwhile. What was on its way then
+// may land while it's read: evicted as well.
 async function pruneIcons(domains) {
   const listed = new Set(domains);
   const { iconCache = {} } = await chrome.storage.local.get('iconCache');
@@ -2208,13 +2209,15 @@ async function pruneIcons(domains) {
   const current = await vaultIconDomains();
   if (!current) return;
   const keep = new Set(current);
+  // Asked before the next line cancels them, and still those jobs (not newer).
+  const wasOnItsWay = jobs.filter(([d, job]) => !keep.has(d) && (!_iconJobs.has(d) || _iconJobs.get(d) === job)).map(([d]) => d);
   const gone = new Set(jobs.filter(([d, job]) => !keep.has(d) && _iconJobs.get(d) === job).map(([d, job]) => {
     endIconJob(d, job);
     return d;
   }));
   _iconQueue = _iconQueue.filter(d => !gone.has(d));
   await updateIconCache(cache => {
-    const old = cached.filter(d => !keep.has(d) && d in cache);
+    const old = [...cached.filter(d => !keep.has(d)), ...wasOnItsWay].filter(d => d in cache);
     for (const d of old) delete cache[d];
     return old.length > 0;
   });

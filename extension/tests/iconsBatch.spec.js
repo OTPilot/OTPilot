@@ -145,21 +145,57 @@ test('closing the popup half way does not stop it, and reopening asks for nothin
   expect(server.requests.length).toBe(asked);
 });
 
-test('an account removed while its icon is on the way does not come back in the cache', async ({ context, extensionId }) => {
-  let release;
-  const held = new Promise(r => { release = r; });
-  const server = await iconServer(context, { before: () => held });
+// Its icon lands before the prune has read the vault, or after it's done.
+for (const when of ['while the prune reads the vault', 'after the prune']) {
+  test(`an account removed while its icon is on the way does not come back in the cache (lands ${when})`, async ({ context, extensionId }) => {
+    let release;
+    const held = new Promise(r => { release = r; });
+    const server = await iconServer(context, { before: () => held });
+    const page = await popup(context, extensionId);
+    await arrive(page, DOMAINS.slice(0, 2));
+    await expect.poll(() => server.requests.length).toBeGreaterThan(0);
+    await remove(page, domain(1));
+    const [worker] = context.serviceWorkers();
+    if (when === 'while the prune reads the vault') {
+      await worker.evaluate(() => {
+        const real = vaultIconDomains;
+        vaultIconDomains = async () => {
+          const out = await real();
+          globalThis.__read = true;
+          await new Promise(r => { globalThis.__go = r; });
+          return out;
+        };
+      });
+    }
+    const pruned = worker.evaluate(d => handleResolveIcons([d], {}, true), domain(0));
+    if (when === 'while the prune reads the vault') {
+      await expect.poll(() => worker.evaluate(() => !!globalThis.__read)).toBe(true);
+      release();
+      await expect.poll(() => cached(page)).toEqual(DOMAINS.slice(0, 2));
+      await worker.evaluate(() => globalThis.__go());
+    } else {
+      await expect.poll(() => worker.evaluate(d => _iconJobs.has(d), domain(1))).toBe(false);
+      release();
+    }
+    await pruned;
+    await expect.poll(() => cached(page)).toEqual([domain(0)]);
+    await page.waitForTimeout(500);
+    expect(await cached(page)).toEqual([domain(0)]);
+  });
+}
+
+test('the API down and then back: the open popup gets every icon on its own', async ({ context, extensionId }) => {
+  const server = await iconServer(context, { down: true });
   const page = await popup(context, extensionId);
-  await arrive(page, DOMAINS.slice(0, 2));
-  await expect.poll(() => server.requests.length).toBeGreaterThan(0);
-  await remove(page, domain(1));
   const [worker] = context.serviceWorkers();
-  const pruned = worker.evaluate(d => handleResolveIcons([d], {}, true), domain(0));
-  release();
-  await pruned;
-  await expect.poll(() => cached(page)).toEqual([domain(0)]);
-  await page.waitForTimeout(500);
-  expect(await cached(page)).toEqual([domain(0)]);
+  await worker.evaluate(() => Object.assign(ICON_TIMING, { downFor: 1000, retryAfter: [200, 200] }));
+  await page.evaluate(() => ICON_RESUME_AFTER.splice(0, ICON_RESUME_AFTER.length, 1500, 1500, 2000, 3000));
+  await arrive(page);
+  await expect.poll(() => server.requests.length).toBeGreaterThanOrEqual(3);
+  server.down = false;
+  // Nothing here asks again: only the popup's own resume.
+  await expect.poll(async () => (await cached(page)).length, { timeout: 30_000 }).toBe(120);
+  await expect(homeIcons(page)).toHaveCount(120);
 });
 
 // The server fetches one domain after another and keeps what it got: a request
