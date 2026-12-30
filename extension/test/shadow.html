@@ -1,0 +1,178 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Shadow sign-in</title></head>
+<body>
+<h1>Sign in</h1>
+<div id="host"></div>
+<script>
+// Sign-ins built with open shadow roots, one variant per ?v= (tests only).
+// What was sent is kept in window.__sent; a "SPA" sign-in then removes the form.
+const v = new URLSearchParams(location.search).get('v') || 'xtb';
+const host = document.getElementById('host');
+window.__sent = [];
+const root = (el, html) => { el.attachShadow({ mode: 'open' }).innerHTML = html; return el.shadowRoot; };
+const define = (name, html, after) => customElements.define(name, class extends HTMLElement {
+  connectedCallback() { if (this.shadowRoot) return; const r = root(this, typeof html === 'function' ? html(this) : html); after?.(this, r); }
+});
+// Sends what the fields hold (read where the component keeps them), once.
+const wire = (form, read, done) => form.addEventListener('submit', e => {
+  e.preventDefault();
+  window.__sent.push(read());
+  done?.();
+});
+const css = '<style>input,button{display:block;margin:8px 0;width:260px;height:32px}</style>';
+const signIn = `${css}<form>
+  <input id="login" name="login" autocomplete="username" formcontrolname="login" placeholder="Login">
+  <input id="password" type="password" autocomplete="current-password" placeholder="Password">
+  <button type="submit">Login</button></form>`;
+const values = r => [...r.querySelectorAll('input:not([type=hidden])')].map(i => i.value);
+const wireRoot = (el, r) => {
+  const form = r.querySelector('form');
+  if (form) wire(form, () => values(r), () => { el.remove(); document.body.insertAdjacentHTML('beforeend', '<p>Welcome</p>'); });
+};
+
+// XTB: the whole form in one root, a help widget with a hidden email inside.
+define('xs6-help-center_featurereportissue', '<form hidden><input type="email" name="email"></form>');
+define('xs6-login', signIn.replace('</form>', '</form><xs6-help-center_featurereportissue></xs6-help-center_featurereportissue>'), wireRoot);
+
+// Each input in its own component, the form in the page. The component keeps
+// its value from the events that reach it (composed).
+define('x-input', el => `${css}<input type="${el.getAttribute('type') || 'text'}" name="${el.getAttribute('name')}" autocomplete="${el.getAttribute('ac') || ''}">`,
+  (el, r) => { el.value = ''; el.addEventListener('input', e => { el.value = e.composedPath()[0].value; }); });
+
+define('x-app', '<div><x-panel></x-panel></div>');
+define('x-panel', '<section><xs6-login></xs6-login></section>');
+
+define('x-user-step', `${css}<form><input name="email" type="email" autocomplete="username"><button type="submit">Next</button></form>`, (el, r) => {
+  wire(r.querySelector('form'), () => values(r), () => { el.replaceWith(document.createElement('x-pass-step')); });
+});
+define('x-pass-step', `${css}<form><input type="password" autocomplete="current-password"><button type="submit">Sign in</button></form>`, wireRoot);
+
+define('x-code', `${css}<form><label>Verification code</label><input name="otp" autocomplete="one-time-code" inputmode="numeric" maxlength="6"><button type="submit">Verify</button></form>`, wireRoot);
+
+define('x-signup', `${css}<form><input type="email" name="email" autocomplete="username">
+  <input type="password" name="pw" autocomplete="new-password"><input type="password" name="pw2" autocomplete="new-password">
+  <button type="submit">Create account</button></form>`, wireRoot);
+
+// Negatives.
+define('x-search', `${css}<form role="search"><input type="search" name="q" placeholder="Search"><button type="submit">Go</button></form>
+  <form><input type="email" name="newsletter_email" placeholder="Your email"><button type="submit">Subscribe</button></form>`);
+// Two panels, no forms: an email + name box, then a password on its own.
+define('x-contact', `${css}<input type="email" name="contact_email"><input name="contact_name">`);
+define('x-pin', `${css}<input type="password" autocomplete="current-password"><button type="button">Sign in</button>`);
+define('x-hidden', `${css}<input type="email" name="email" autocomplete="username" style="display:none"><form>
+  <input type="password" autocomplete="current-password" style="visibility:hidden"><button type="submit">Login</button></form>`);
+
+define('x-modal', '<dialog style="padding:24px"><xs6-login></xs6-login></dialog>', (el, r) => r.querySelector('dialog').showModal());
+
+// A whole sign-in of its own: its values are only its own.
+define('x-half', `${css}<div><input name="user" autocomplete="username"><input type="password" autocomplete="current-password"><button type="button">Sign in</button></div>`,
+  (el, r) => r.querySelector('button').addEventListener('click', () => window.__sent.push(values(r))));
+// A component with a form and a "Sign in" of its own.
+// (Built with the DOM: parsed inside an outer form, its <form> would be dropped.)
+define('x-help', css, (el, r) => {
+  const button = r.appendChild(document.createElement('form')).appendChild(document.createElement('button'));
+  button.type = 'button';
+  button.textContent = 'Sign in';
+});
+// Another sign-in altogether, with values of its own.
+define('x-foreign', `${css}<form><input type="email" name="other_email" value="other@else.example"><input type="password" name="other_pw" value="foreign-pass"><button type="button">Sign in</button></form>`);
+// A form around a modal dialog, in one root: OTPilot's UI goes into the dialog.
+const inDialog = inner => `${css}<form><dialog style="padding:24px">${inner}</dialog></form>`;
+const dialogOf = (el, r) => {
+  wire(r.querySelector('form'), () => values(r));
+  r.querySelector('dialog').showModal();
+};
+define('x-formdialog', inDialog(`<input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button>`), dialogOf);
+define('x-questiondialog', inDialog(`<label for="a">What was your first pet's name?</label><input id="a" name="answer"><button type="submit">Continue</button>`), dialogOf);
+
+
+const put = html => { host.innerHTML = html; };
+const split = `<x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input>`;
+if (v === 'xtb') put('<xs6-login></xs6-login>');
+if (v === 'two-halves') put('<x-half></x-half><x-half></x-half>');
+// The document's own sign-in beside a component's.
+if (v === 'page-and-root') {
+  put('<form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><button>Sign in</button></form><x-half></x-half>');
+  wire(host.querySelector('form'), () => [...host.querySelectorAll('form input')].map(i => i.value));
+}
+// A registration form holding a component with a sign-in form of its own.
+if (v === 'signup-help') put('<form id="register"><input type="email" name="email"><input type="password" name="secret"><x-help></x-help><button>Go</button></form>');
+// A registration form with another form's component inside it.
+if (v === 'signup-foreign') {
+  put('<form><input type="email" name="email" autocomplete="username"><input type="password" name="pw" autocomplete="new-password"><input type="password" name="pw2" autocomplete="new-password"><x-foreign></x-foreign><button>Create account</button></form>');
+  const form = host.querySelector('form');
+  wire(form, () => [], () => form.remove());
+}
+// Two panels, each a component, inside one form.
+if (v === 'two-panels') {
+  put('<form><x-input name="email" type="email" ac="username"></x-input><x-input name="password" type="password" ac="current-password"></x-input><button>Sign in</button></form>');
+  wire(host.querySelector('form'), () => []);
+}
+// A code field of the page's own, no roots at all.
+if (v === 'light-code') put('<form><label>Verification code</label><input name="otp" autocomplete="one-time-code" maxlength="6"></form>');
+// Two code widgets and a sign-in form of the page's own.
+if (v === 'two-codes-login') {
+  put('<x-code></x-code><x-code></x-code><form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><button>Sign in</button></form>');
+  wire(host.querySelector('form'), () => ['sent']);
+}
+// Two code widgets that have nothing to do with each other.
+if (v === 'two-codes') put('<x-code></x-code><x-code></x-code>');
+if (v === 'form-dialog') put('<x-formdialog></x-formdialog>');
+if (v === 'question-dialog') put('<x-questiondialog></x-questiondialog>');
+if (v === 'light-dialog') {
+  put(`<form><dialog style="padding:24px"><input name="login" autocomplete="username"><input type="password" autocomplete="current-password"><button type="submit">Sign in</button></dialog></form>`);
+  wire(host.querySelector('form'), () => [...host.querySelectorAll('input')].map(i => i.value));
+  host.querySelector('dialog').showModal();
+}
+// The form's button is no submit button; a component before it has one.
+if (v === 'inner-form') {
+  put(`<form><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><x-help></x-help><button type="button" id="outer">Sign in</button></form>`);
+  host.querySelector('#outer').addEventListener('click', () => window.__sent.push('outer'));
+}
+// A script's "submit" on an element that is no form.
+if (v === 'custom-submit') {
+  put('<div id="box"><input name="email" autocomplete="username"><input type="password" autocomplete="current-password"><a href="#">Go</a></div>');
+  host.querySelector('a').addEventListener('click', e => { e.preventDefault(); const box = document.getElementById('box'); box.dispatchEvent(new Event('submit', { bubbles: true })); box.remove(); });
+}
+// Code boxes: nothing to add here (2fa). Many roots and elements, for the
+// discovery's budget: ?v=big is built by the test.
+if (v === 'split') {
+  put(`<form>${split}<button type="submit">Sign in</button></form>`);
+  const form = host.querySelector('form');
+  wire(form, () => [...form.querySelectorAll('x-input')].map(x => x.value), () => { form.remove(); });
+}
+if (v === 'split-noform') {
+  put(`<div>${split}<button type="button">Sign in</button></div>`);
+  host.querySelector('button').onclick = () => { window.__sent.push([...host.querySelectorAll('x-input')].map(x => x.value)); host.innerHTML = 'Welcome'; };
+}
+if (v === 'nested') put('<x-app></x-app>');
+if (v === 'late') setTimeout(() => put('<xs6-login></xs6-login>'), 1500);
+// attachShadow on an element already in the page: no mutation at all.
+if (v === 'attach') {
+  put('<x-later></x-later>');
+  setTimeout(() => customElements.define('x-later', class extends HTMLElement {
+    connectedCallback() { wireRoot(this, root(this, signIn)); }
+  }), 2500);
+}
+// The same on a plain div, long after load: found when the user gets there.
+if (v === 'attach-div') {
+  put('<div id="plain" style="min-height:200px"></div>');
+  setTimeout(() => { root(document.getElementById('plain'), signIn); window.__attached = true; }, 10000);
+}
+if (v === 'twostep') put('<x-user-step></x-user-step>');
+if (v === '2fa') put('<x-code></x-code>');
+if (v === 'signup') put('<x-signup></x-signup>');
+if (v === 'replaced') {
+  put('<xs6-login></xs6-login>');
+  setTimeout(() => {
+    const r = host.firstElementChild.shadowRoot;
+    for (const el of r.querySelectorAll('input')) el.replaceWith(el.cloneNode());
+    r.querySelector('input').dataset.replaced = '1';
+  }, 1500);
+}
+if (v === 'neg-search') put('<x-search></x-search>');
+if (v === 'neg-two') put('<x-contact></x-contact><x-pin></x-pin>');
+if (v === 'neg-hidden') put('<x-hidden></x-hidden>');
+if (v === 'modal') put('<x-modal></x-modal>');
+</script>
+</body></html>

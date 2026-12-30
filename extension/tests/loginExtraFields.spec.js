@@ -1,4 +1,4 @@
-import { test, expect, seedUnlocked, waitForVault, writeAccounts } from './fixtures.js';
+import { test, expect, seedUnlocked, waitForVault, writeAccounts, launchFromRow } from './fixtures.js';
 
 // Extra sign-in fields (a document type, a customer number): captured with a
 // sign-in, saved as the login's custom fields with the control they came from
@@ -163,11 +163,7 @@ test('BBVA live: Open & sign in while the fields are read-only fills each one an
   const popup = await vaultWith(context, extensionId, [{ ...bbvaLive, urls: `${SITE.replace('http://', '')}/login-bbva.html?live=1&ro=6000` }]);
   await popup.reload();
   await waitForVault(popup);
-  const item = popup.locator('#home-list .lc-item', { hasText: 'BBVA' });
-  await item.locator('.lc-row').focus();
-  const opened = context.waitForEvent('page');
-  await item.locator('.lc-launch').click();
-  const site = await opened;
+  const site = await launchFromRow(context, popup, 'BBVA');
   await expect(result(site)).toHaveText(/clave-1/);
   expect(JSON.parse(await result(site).textContent())).toEqual({ documentType: '0', username: 'user-77', password: 'clave-1' });
   await expect(docNumber(site)).toHaveValue('12345678');
@@ -631,11 +627,7 @@ for (const [name, page, values, expected] of [
     }]);
     await popup.reload();
     await waitForVault(popup);
-    const item = popup.locator('#home-list .lc-item', { hasText: 'Bank' });
-    await item.locator('.lc-row').focus();
-    const opened = context.waitForEvent('page');
-    await item.locator('.lc-launch').click();
-    const site = await opened;
+    const site = await launchFromRow(context, popup, 'Bank');
     await expect(site).toHaveURL(expected);
   });
 }

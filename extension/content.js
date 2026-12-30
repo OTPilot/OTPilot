@@ -105,15 +105,29 @@ const CODE_PAGE_HINTS = [
   'enter your code', 'authentication code', 'enter code',
 ];
 
+// The document's code field, else the one root's that has one (shadowDom.js).
+// With several roots showing one, none: independent widgets.
+let _severalCodeFields = false;
 function findOTPInput() {
+  _severalCodeFields = false;
+  const own = codeFieldIn(document);
+  if (own) return own;
+  const found = OtpDom.roots().map(codeFieldIn).filter(Boolean);
+  _severalCodeFields = found.length > 1;
+  return found.length === 1 ? found[0] : null;
+}
+
+// Within one tree.
+function codeFieldIn(tree) {
   for (const sel of OTP_SELECTORS) {
-    const el = document.querySelector(sel);
+    const el = tree.querySelector(sel);
     if (el && el.offsetParent !== null) return el;
   }
 
   // Context-aware fallback: on a code-entry page, pick the first visible
   // non-readonly text/number/tel input that is within or near the code prompt.
-  const pageText = (document.body.innerText || '').toLowerCase();
+  const pageText = (tree === document ? document.body.innerText || ''
+    : [...tree.children].filter(c => c.localName !== 'style').map(c => c.innerText || '').join('\n')).toLowerCase();
   if (CODE_PAGE_HINTS.some(h => pageText.includes(h))) {
     // Mirror the same exclusions used in OTP_SELECTORS so the fallback doesn't
     // pick up inputs that were explicitly excluded from the primary selectors.
@@ -122,7 +136,7 @@ function findOTPInput() {
       'verification', 'activation', 'invite', 'recovery',
       'csrf', 'reset', 'access', 'confirm', 'auth',
     ];
-    const inputs = [...document.querySelectorAll(
+    const inputs = [...tree.querySelectorAll(
       'input[type="text"], input[type="number"], input[type="tel"], input:not([type])'
     )].filter(el => {
       if (!el.offsetParent || el.readOnly || el.disabled) return false;
@@ -251,8 +265,9 @@ try {
 // reset. Used by the toasts and the API key card (apiKeyOffer.js).
 function activeModal() {
   try {
-    const modals = [...document.querySelectorAll('dialog')].filter(d => d.matches(':modal'));
-    return modals.find(d => d.contains(document.activeElement)) || modals.pop() || null;
+    const modals = OtpDom.trees().flatMap(t => [...t.querySelectorAll('dialog')]).filter(d => d.matches(':modal'));
+    // (A root's dialog holds the focus as its own tree sees it.)
+    return modals.find(d => d.contains(d.getRootNode().activeElement)) || modals.pop() || null;
   } catch { return null; }
 }
 function showOnTop(el, place = {}) {
@@ -320,7 +335,7 @@ function fillInputValue(input, code) {
   const setRaw = (el, val) => { if (nativeSetter) nativeSetter.call(el, val); else el.value = val; };
   function setVal(el, val) {
     setRaw(el, val);
-    el.dispatchEvent(new Event('input',  { bubbles: true }));
+    el.dispatchEvent(new Event('input',  { bubbles: true, composed: true }));
     el.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
@@ -343,10 +358,10 @@ function fillInputValue(input, code) {
   let acc = '';
   for (const ch of code) {
     acc += ch;
-    input.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }));
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true, composed: true }));
     setRaw(input, acc);
-    input.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }));
-    input.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }));
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, data: ch, inputType: 'insertText' }));
+    input.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true, composed: true }));
   }
   input.dispatchEvent(new Event('change', { bubbles: true }));
 }
@@ -355,7 +370,8 @@ function fillInputValue(input, code) {
 // fields), or [] when it's a normal single field.
 function findSplitGroup(input) {
   const container = input.closest('form, [role="group"], [role="dialog"]')
-    ?? input.parentElement?.parentElement?.parentElement;
+    ?? input.parentElement?.parentElement?.parentElement
+    ?? (input.getRootNode() === document ? null : input.getRootNode());
   return container
     ? [...container.querySelectorAll('input[autocomplete="one-time-code"]')]
         .filter(el => el.offsetParent !== null && !el.disabled && !el.readOnly)
@@ -386,6 +402,8 @@ function getExpectedOtpLength(input) {
 
 function showEmailOtpBanner(code, input, onClose) {
   if (document.getElementById('otpilot-email-banner')) return;
+  const tree = input.getRootNode();
+  const length = getExpectedOtpLength(input);
 
   // Run onClose at most once, however the banner is dismissed (Fill / ✕ / timeout),
   // so the caller can avoid re-showing it for the same input.
@@ -420,7 +438,9 @@ function showEmailOtpBanner(code, input, onClose) {
     fontWeight: '700', cursor: 'pointer', flexShrink: '0',
   });
   btn.addEventListener('click', () => {
-    fillInputValue(input, code);
+    const target = codeTarget(input, tree, length);
+    if (!target) { showToast(notFilled(), false); return; } // the code stays on screen
+    fillInputValue(target, code);
     dismiss();
     banner.remove();
   });
@@ -438,6 +458,37 @@ function showEmailOtpBanner(code, input, onClose) {
   setTimeout(() => { dismiss(); banner.remove(); }, 30000);
 }
 
+// After an await: is `input` still the field to fill? On a page with shadow
+// roots another code field may have shown meanwhile, and then none is.
+const stillTheCodeField = input => input.isConnected && (!OtpDom.roots().length || findOTPInput() === input);
+const CHOICE_CHANGED = 'More than one code field here: none was filled';
+const CODE_FIELD_GONE = 'The code field went away: nothing was filled';
+// Why a code wasn't filled into the field it was meant for.
+const notFilled = () => (findOTPInput(), _severalCodeFields ? CHOICE_CHANGED : CODE_FIELD_GONE);
+
+// The page's code field, when it's the only one in its tree (split boxes are
+// one field); else null.
+function soleCodeField() {
+  const input = findOTPInput();
+  if (!input) return null;
+  const group = findSplitGroup(input);
+  const another = [...input.getRootNode().querySelectorAll(OTP_SELECTORS.join(','))]
+    .some(el => el !== input && el.offsetParent !== null && !group.includes(el));
+  return another ? null : input;
+}
+
+// Where a code that arrived late for `input` (then in `tree`, asking for
+// `length` digits) goes: `input` while it's still the choice; if the page
+// replaced it meanwhile, the only code field asking as many digits, in the
+// same tree — or in what replaced a component that's gone. Else null.
+function codeTarget(input, tree, length) {
+  if (stillTheCodeField(input)) return input;
+  if (input.isConnected) return null;
+  const next = soleCodeField();
+  if (!next || getExpectedOtpLength(next) !== length) return null;
+  return next.getRootNode() === tree || (tree !== document && !tree.host.isConnected) ? next : null;
+}
+
 async function fillOTP(accountIndexHint) {
   const { acc, idx } = await getActiveAccount(accountIndexHint);
   if (!acc)         return { ok: false, msg: 'No account configured for this URL' };
@@ -449,6 +500,7 @@ async function fillOTP(accountIndexHint) {
   let code;
   try { code = await generateTOTP(acc.secret); }
   catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
+  if (!stillTheCodeField(input)) return { ok: false, msg: notFilled() };
 
   fillInputValue(input, code);
 
@@ -617,6 +669,7 @@ async function fillOTPWithAccount(acc) {
   let code;
   try { code = await generateTOTP(acc.secret); }
   catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
+  if (!stillTheCodeField(input)) return { ok: false, msg: notFilled() };
   fillInputValue(input, code);
   // Filling a code counts as activity for the vault's inactivity auto-lock.
   try { chrome.runtime.sendMessage({ action: 'vaultTouch' }, () => void chrome.runtime.lastError); } catch {}
@@ -655,6 +708,10 @@ function hasCodeFieldForPopup() {
   return !globalThis.__otpilotIsSignInUsername?.(input);
 }
 const NO_CODE_FIELD = { ok: false, noField: true, msg: 'No OTP field found on this page' };
+// Why the popup's code fill doesn't run, or null. Several code fields is no
+// `noField`: the popup mustn't go on to fill a sign-in instead.
+const codeFieldRefusal = () => (hasCodeFieldForPopup() ? null
+  : _severalCodeFields ? { ok: false, msg: CHOICE_CHANGED } : NO_CODE_FIELD);
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (OTPILOT_SUBFRAME) return;
   // From the popup, a login shared with the user (not in the page's own
@@ -663,7 +720,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
       if (!msg.account?.secret) { reply({ ok: false, msg: 'No 2FA code saved for this account' }); return; }
-      if (!hasCodeFieldForPopup()) { reply(NO_CODE_FIELD); return; }
+      const refusal = codeFieldRefusal();
+      if (refusal) { reply(refusal); return; }
       fillAndSubmitWithAccount({ name: String(msg.account.name || ''), secret: String(msg.account.secret), autoLogin: msg.account.autoLogin !== false })
         .then(r => reply({ ok: r.ok, code: r.code, msg: r.msg }));
     });
@@ -672,7 +730,8 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'fill') {
     isSessionLocked().then(locked => {
       if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
-      if (!hasCodeFieldForPopup()) { reply(NO_CODE_FIELD); return; }
+      const refusal = codeFieldRefusal();
+      if (refusal) { reply(refusal); return; }
       fillAndSubmit(msg.accountIndex, true).then(r => reply(r));
     });
     return true;
@@ -1024,7 +1083,7 @@ const OVERLAY_HEADER = `
       <circle cx="64" cy="68" r="3" style="fill:var(--accent-2, #38bdf8)"/>
     </svg>
     <span style="color:var(--ink-0, #f1f5f9);font-size:13px;font-weight:700;flex:1;">OTPilot</span>
-    <button class="otpilot-overlay-close" style="background:none;border:none;color:var(--ink-5, #475569);cursor:pointer;font-size:14px;padding:0;line-height:1;">✕</button>
+    <button type="button" class="otpilot-overlay-close" style="background:none;border:none;color:var(--ink-5, #475569);cursor:pointer;font-size:14px;padding:0;line-height:1;">✕</button>
   </div>`;
 
 function makeOverlay(id) {
@@ -1476,6 +1535,7 @@ async function runDetection() {
   // handled (filled, or banner shown/suppressed), false when none was found yet.
   async function attemptEmailOtp(input) {
     if (!chrome.runtime?.id) return false;
+    const tree = input.getRootNode(); // (before any wait: the field may go)
     const stored = await new Promise(r => chrome.storage.local.get('emailAutoFill', r));
     const emailAutoFill = stored.emailAutoFill ?? true;
     const expectedLength = getExpectedOtpLength(input);
@@ -1484,21 +1544,25 @@ async function runDetection() {
     ).catch(() => null);
     const code = resp?.code ?? null;
     if (!code) return false;
-    if (input === _lastFilledInput) return true;
+    // (Checked right before filling: nothing is awaited from here on.)
+    const target = codeTarget(input, tree, expectedLength);
+    // Nowhere sure to put it: shown, never lost (the feed gives it once).
+    if (!target) { showToast('📧 Email code: ' + code); return true; }
+    if (target === _lastFilledInput) return true;
     if (emailAutoFill) {
       console.debug('[OTPilot] attemptEmailOtp: filling email OTP', code);
-      _lastFilledInput = input;
-      fillInputValue(input, code);
+      _lastFilledInput = target;
+      fillInputValue(target, code);
       showToast('📧 Email code filled: ' + code);
     } else {
       // Same input the user already dismissed the banner for → don't re-show.
       // Different input (SPA navigated to a new step) → reset and re-show.
-      if (_emailBannerDismissed && input === _emailBannerDismissedFor) return true;
+      if (_emailBannerDismissed && target === _emailBannerDismissedFor) return true;
       _emailBannerDismissed = false;
       console.debug('[OTPilot] attemptEmailOtp: showing email OTP banner (auto-fill disabled)', code);
-      showEmailOtpBanner(code, input, () => {
+      showEmailOtpBanner(code, target, () => {
         _emailBannerDismissed = true;
-        _emailBannerDismissedFor = input;
+        _emailBannerDismissedFor = target;
       });
     }
     return true;
@@ -1507,21 +1571,32 @@ async function runDetection() {
   // Re-checks for an email OTP every 3s for up to 3 min (emails can take a
   // while; the background reads Gmail at most every 4s for every tab). Started
   // when we're on a passcode page but the code hasn't landed yet; stops on
-  // success, when the input goes away, or on timeout. Guards against stacking
+  // success, when the input goes away unreplaced or there are several, or on
+  // timeout (a hidden field only skips a round). Guards against stacking
   // multiple pollers.
   function startEmailOtpPoll(input) {
     if (_emailPollTimer && _emailPollFor === input) return;
     clearInterval(_emailPollTimer);
     _emailPollFor = input;
     const startedAt = Date.now();
+    const length = getExpectedOtpLength(input);
+    let field = input;
+    let tree = field.getRootNode();
     const stop = () => { clearInterval(_emailPollTimer); _emailPollTimer = null; _emailPollFor = null; };
     _emailPollTimer = setInterval(async () => {
       if (!chrome.runtime?.id) { clearInterval(_emailPollTimer); _emailPollTimer = null; return; }
-      if (Date.now() - startedAt > 180_000 || !input.isConnected || input === _lastFilledInput) {
-        stop();
+      if (Date.now() - startedAt > 180_000 || field === _lastFilledInput) { stop(); return; }
+      if (!field.isConnected) {
+        const next = codeTarget(field, tree, length);
+        if (!next) { stop(); return; }
+        field = _emailPollFor = next;
+        tree = field.getRootNode();
+      } else if (OtpDom.roots().length && findOTPInput() !== field) {
+        if (_severalCodeFields) stop();
         return;
-      }
-      if (await attemptEmailOtp(input)) stop();
+      } else if (field.offsetParent === null) return;
+      const polled = field;
+      if (await attemptEmailOtp(polled) && _emailPollFor === polled) stop();
     }, 3000);
   }
 
@@ -1610,8 +1685,7 @@ async function runDetection() {
   await new Promise(r => setTimeout(r, 400));
   await tryAutoFill();
 
-  const fillObserver = new MutationObserver(scheduleFill);
-  fillObserver.observe(document.body, { childList: true, subtree: true });
+  const fillObserver = OtpDom.observe(scheduleFill, { childList: true, subtree: true }, document.body);
   // Disconnect after 5 minutes to avoid indefinite storage polling on high-churn SPAs.
   setTimeout(() => fillObserver.disconnect(), 300_000);
 })();

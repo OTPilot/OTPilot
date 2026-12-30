@@ -149,7 +149,7 @@ const coversAll = (urls, ctx) => ctx.hosts.every(h => Vault.loginCoversHost(urls
 // A sub-frame asking for forms.js (frameForms.js): only a same-site frame of
 // a same-site page — every ancestor too (`ancestors`, location.ancestorOrigins
 // read in the extension's isolated world) — and once per document.
-const FRAME_FORMS_FILES = ['totp.js', 'emailCodes.js', 'content.js', 'generator.js', 'forms.js'];
+const FRAME_FORMS_FILES = ['totp.js', 'emailCodes.js', 'shadowDom.js', 'content.js', 'generator.js', 'forms.js'];
 async function injectFrameForms(sender, ancestors) {
   const ctx = formSender(sender);
   if (!ctx?.frame || !Array.isArray(ancestors) || !ancestors.length || ancestors.length > 8) return false;
@@ -1015,7 +1015,8 @@ async function storeCapture(sender, msg) {
   // Extra fields (forms.js `extras`): the username step's too, for the same
   // sign-in, the password page's winning field by field.
   let extras = cleanExtras(msg.extras, password);
-  const pending = await pendingUsernameFor(sender.tab.id, host);
+  let pending = await pendingUsernameFor(sender.tab.id, host);
+  if (pending && typedApart(pending, sender, msg)) pending = null;
   if (username) {
     if (pending && pending.username.toLowerCase() === username.toLowerCase()) {
       if (pending.url) { url = pending.url; usedUsernameStep = true; }
@@ -1067,9 +1068,17 @@ async function captureUsername(sender, msg) {
   await chrome.storage.session.set({ [pendingUsernameKey(sender.tab.id)]: {
     id: crypto.randomUUID(), host, username, at: Date.now(), ...(url ? { url } : {}), ...(extras.length ? { extras } : {}),
     ...(ctx.frame ? { frameId: sender.frameId } : {}),
+    ...(typeof msg.scope === 'string' ? { scope: msg.scope.slice(0, 64), from: sender.frameId } : {}),
     ...captureLoginTitle(msg, loginTitleOrigin(sender)),
   } });
 }
+
+// A username typed in one tree of a page (the document, a shadow root) is not
+// a password's typed in another while both are there: two components' own
+// fields. Once the username's tree is gone, or the page changed (new ids), it
+// is a two-step sign-in. (`live`: the trees still there, in that frame.)
+const typedApart = (pending, sender, msg) => !!pending.scope && pending.from === sender.frameId
+  && pending.scope !== msg.scope && Array.isArray(msg.live) && msg.live.includes(pending.scope);
 
 // Kept until it expires, a new username step or a form with its own username
 // replaces it, or the sign-in's save offer is settled: a rejected password

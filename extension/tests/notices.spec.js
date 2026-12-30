@@ -23,6 +23,11 @@ async function popupWith(context, extensionId, notices) {
   await seedUnlocked(page, { accounts: [] });
   await page.reload();
   await waitForVault(page);
+  // What the popup asks on opening (GET /teams…) is over before anything is
+  // counted. (loadMySharedCodes isn't part of _homeReady: one more run of it
+  // outlasts the one started on opening.)
+  await expect.poll(() => page.evaluate(async () => Array.isArray(await _homeReady))).toBe(true);
+  await page.evaluate(() => loadMySharedCodes());
   await page.evaluate(async notices => {
     window.__notices = notices;
     window.__calls = [];
