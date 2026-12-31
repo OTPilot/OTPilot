@@ -133,11 +133,11 @@ export default function AiAgents() {
   return (
     <div className="min-h-screen bg-[#0a0a0f]">
       <Seo
-        title="OTPilot for AI agents — agentic sign-in without seeing your passwords"
-        description="Let Claude Code, Codex, Cursor or any MCP agent sign in with your passwords and 2FA codes without ever seeing them. Approve each agent and each account. Free to start."
+        title="OTPilot for AI agents — agentic sign-in without handing over your passwords"
+        description="Let Claude Code, Codex, Cursor or any MCP agent sign in with your passwords and 2FA codes without handing them over. Approve each agent and each account. Free to start."
         path="/ai-agents"
         image="https://otpilot.app/og-agents-v2.png"
-        imageAlt="OTPilot for AI agents: an AI agent signs in through OTPilot while the extension asks to allow it, without the agent seeing the password"
+        imageAlt="OTPilot for AI agents: an AI agent signs in through OTPilot while the extension asks to allow it, without the agent being handed the password"
       />
       <Head>
         <script type="application/ld+json">{JSON.stringify({
@@ -168,7 +168,7 @@ export default function AiAgents() {
           </h1>
           <p className="text-lg md:text-xl text-zinc-400 max-w-2xl mx-auto mb-10 leading-relaxed">
             Claude Code, Codex and Cursor can sign in, pass the 2FA step and run commands with the accounts you allow.
-            OTPilot uses the secrets; the model only sees the result.
+            OTPilot uses the secrets; the model gets the result.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center items-center mb-16">
             <a

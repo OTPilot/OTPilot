@@ -17,7 +17,7 @@
 
 ## AI agents (new in 2.1)
 
-Let Claude Code, Codex, Cursor or any MCP agent sign in and run commands with the accounts you allow — passwords and 2FA codes — **without the agent ever seeing them**. See [`mcp/`](mcp/README.md).
+Let Claude Code, Codex, Cursor or any MCP agent sign in and run commands with the accounts you allow — passwords and 2FA codes — **without handing them to the agent** (a command it runs could still print what it receives). See [`mcp/`](mcp/README.md).
 
 ```bash
 npx -y @otpilot/mcp@latest connect
