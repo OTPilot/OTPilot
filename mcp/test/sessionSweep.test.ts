@@ -49,7 +49,8 @@ describe.skipIf(process.platform === 'win32')('sweeping every agent\'s folder', 
     expect(existsSync(other)).toBe(true)
   })
 
-  it('at startup, on the timer and before a write', () => {
+  // Before a write, through server.ts: loginJobs.test.ts.
+  it('at startup and on the timer', () => {
     const other = agentSessionDir('earlier', home)
     const first = expired(other)
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
@@ -59,10 +60,6 @@ describe.skipIf(process.platform === 'win32')('sweeping every agent\'s folder', 
     vi.advanceTimersByTime(SESSION_CLEANUP_INTERVAL_MS)
     expect(existsSync(second)).toBe(false)
     cleanup.stop()
-    // Before a write the server calls purgeExpired on its own folder.
-    const third = expired(other)
-    purgeExpired(mine)
-    expect(existsSync(third)).toBe(false)
   })
 
   it('leaves links, other folders and unknown names alone, and goes on to the rest', () => {
@@ -109,15 +106,23 @@ describe.skipIf(process.platform === 'win32')('sweeping every agent\'s folder', 
     afterEach(() => { store.storeConfig.dir = dir; store.storeConfig.keychain = true })
     const purge = (agentId: string) => purgeReplacedSessions(agentId, home)
 
-    it('removes the replaced agent\'s folder, live sessions too, and no other agent\'s', async () => {
+    it('removes the replaced agent\'s sessions, live ones too, and no other agent\'s', async () => {
       await store.save('default', creds('old'))
       const old = agentSessionDir('old', home)
-      writeSessionAtomic(old, {})
+      const live = writeSessionAtomic(old, {})
+      const orphan = aged(old, 120_000, 'staging')
+      const writing = aged(old, 1_000, 'staging')
       const kept = writeSessionAtomic(agentSessionDir('codex', home), {})
       await store.saveReplacing('default', creds('new'), purge)
-      expect(existsSync(old)).toBe(false)
-      expect(existsSync(kept)).toBe(true)
+      expect([live, orphan, writing, kept].map(f => existsSync(f))).toEqual([false, false, true, true])
       expect((await store.load('default'))?.agentId).toBe('new')
+    })
+
+    it('the replaced agent\'s server, about to write, still saves its session', async () => {
+      await store.save('default', creds('old'))
+      const old = agentSessionDir('old', home) // prepared for its sign-in
+      await store.saveReplacing('default', creds('new'), purge)
+      expect(existsSync(writeSessionAtomic(old, {}))).toBe(true)
     })
 
     it('removes nothing when the new credentials can\'t be saved', async () => {

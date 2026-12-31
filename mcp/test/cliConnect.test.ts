@@ -26,14 +26,14 @@ describe.skipIf(process.platform === 'win32')('connect', () => {
     store.storeConfig.keychain = false
     await store.save('default', { apiUrl: 'http://api.test', agentId: 'old-agent', name: 'Test', token: 't', publicKey: 'p', privateJwk: {} })
     const old = agentSessionDir('old-agent', home)
-    writeSessionAtomic(old, {})
+    const session = writeSessionAtomic(old, {})
     vi.stubGlobal('fetch', vi.fn(async (url: unknown) => Response.json(String(url).endsWith('/agents/pair')
       ? { id: 'new-agent', pair_secret: 's', connect_url: 'http://api.test/c', expires_in: 60 }
       : { status: 'active', token: 'otpa_test' })))
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true)
     process.argv = ['node', 'cli.js', 'connect', '--name', 'Test', '--profile', 'default', '--no-open', '--api', 'http://api.test']
     await import('../src/cli.js')
-    await vi.waitFor(() => expect(existsSync(old)).toBe(false), { timeout: 10_000 })
+    await vi.waitFor(() => expect(existsSync(session)).toBe(false), { timeout: 10_000 })
     expect((await store.load('default'))?.agentId).toBe('new-agent')
   }, 20_000)
 })

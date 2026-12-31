@@ -372,9 +372,26 @@ function agentDirPath(agentId: string, home: string): string {
   return join(root, '.otpilot', 'sessions', agentId)
 }
 
-/** Delete the sessions of an agent this computer no longer is (`connect` replaced it). */
-export function purgeReplacedSessions(agentId: string, home = homedir()): void {
-  if (AGENT_ID.test(agentId)) purgeAgentSessions(agentDirPath(agentId, home))
+/**
+ * Delete the sessions of an agent this computer no longer is (`connect`
+ * replaced it). Its server may still be running and about to save one: a
+ * recent staging file and the folder stay, for the age sweeps.
+ */
+export function purgeReplacedSessions(agentId: string, home = homedir(), now = Date.now()): void {
+  if (!AGENT_ID.test(agentId)) return
+  const dir = agentDirPath(agentId, home)
+  if (!validStoreChain(dir)) return
+
+  let entries: string[]
+  try { entries = readdirSync(dir) } catch { return }
+  for (const name of entries) {
+    const isSession = /^[0-9a-f-]{36}\.json$/.test(name)
+    if (!isSession && !/^[0-9a-f-]{36}\.staging$/.test(name)) continue
+    const path = join(dir, name)
+    try {
+      if (isSession || lstatSync(path).mtimeMs + STAGING_MIN_AGE_MS < now) unlinkSync(path)
+    } catch { /* already gone */ }
+  }
 }
 
 /**
