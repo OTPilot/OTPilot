@@ -1533,10 +1533,9 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
 // The list asked for again (numbered first, like a refresh's).
 function showAgentsAgain() {
   const seq = ++_agentsFetch;
-  return SupabaseAuth.getSession().then(async session => {
-    const data = await Agents.list();
-    await renderAgentsPanel({ data, seq, user: session?.user?.id });
-  }).catch(() => {});
+  // The account asked about first; the list at once, so the order holds.
+  return Promise.all([SupabaseAuth.getSession(), Agents.list()])
+    .then(([session, data]) => renderAgentsPanel({ data, seq, user: session?.user?.id }), () => {});
 }
 
 // While the Agents view is open, new requests and agents waiting show up on
