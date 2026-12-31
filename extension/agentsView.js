@@ -308,7 +308,11 @@ async function renderAgentsPanel(fresh = null) {
     if (!fresh) _agentsNewest = Math.max(_agentsNewest, asked);
     const [data, items] = await Promise.all([fresh ? fresh.data : Agents.list(), key ? Agents.vaultItems(key) : []]);
     await Agents.grantStates(data.agents, items);
-    data.help = await LoginActivity.sync(data, session.user.id);
+    // The list is this account's, or nothing is kept or drawn from it.
+    if ((fresh?.user && fresh.user !== session.user.id)
+      || (await SupabaseAuth.getSession().catch(() => null))?.user?.id !== session.user.id) return;
+    // A refresh already read the uses for this list.
+    data.help ||= await LoginActivity.sync(data, session.user.id);
     // A login shared to view only: its owner is who can change it.
     for (const c of data.help) {
       const item = items.find(i => i.id === c.item_id);
@@ -598,12 +602,12 @@ function mountHelpRows(detail, help, advices) {
     const agentPage = more => goAgents({ kind: 'agent', id: c.agent_id, ...more });
     if (button) {
       on(button.act, () => {
-        if (button.act === 'vault') return showView('accounts', { openItemId: c.item_id });
+        if (button.act === 'vault') return showView('accounts', { openItemId: button.itemId || c.item_id });
         if (button.act === 'separate') return openSeparate(c.item_id);
         if (button.act === 'add') return agentPage({ adding: true, search: button.search });
-        // Its permissions, with "Everything to sign in" and its "Also allow
-        // sign-in with" in sight: nothing is granted until Save.
-        if (button.act === 'allow') return agentPage({ editItem: button.itemId, signIn: true });
+        // Its permissions, with what's missing in sight: nothing is granted
+        // until Save.
+        if (button.act === 'allow') return agentPage({ editItem: button.itemId, pick: button.pick });
         if (button.act === 'access') return agentPage({ editItem: c.item_id });
         return agentPage({});
       });
@@ -1231,7 +1235,7 @@ function renderActiveAgent(detail, a) {
   // Opened from an item editor's "Edit": that account's permissions.
   const editing = _agentsSel.editItem && shownGrants.find(g => g.item_id === _agentsSel.editItem);
   _agentsSel.editItem = null;
-  if (editing) openGrantSheet(a, editing, { signIn: _agentsSel.signIn });
+  if (editing) openGrantSheet(a, editing, { pick: _agentsSel.pick });
 }
 
 // An agent that never used anything: one that tried points to why in Activity,
@@ -1458,9 +1462,9 @@ function openAddSheet(a, asks = [], search = '') {
 
 // An account the agent can use: its permissions, changed or removed here.
 // One that's expired opens to be renewed (an hour by default).
-// `signIn`: opened to allow a sign-in: "Everything to sign in" picked (not
-// saved until Save) and the providers in sight.
-function openGrantSheet(a, g, { signIn = false } = {}) {
+// `pick` (not saved until Save): 'login' picks "Everything to sign in", with
+// the providers in sight; 'totp' goes to that field's box.
+function openGrantSheet(a, g, { pick } = {}) {
   const item = itemById(g.item_id);
   const expired = agentExpiry(g.expires_at) === 'expired';
   // Listed twice for this agent: only removing it is offered.
@@ -1486,10 +1490,11 @@ function openGrantSheet(a, g, { signIn = false } = {}) {
   sheet.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
   sheet.querySelector('[data-act=remove]').addEventListener('click', () => agentAct(sheet, () => Agents.ungrant(a.id, g.item_id)));
   sheet.querySelector('[data-act=save]')?.addEventListener('click', () => agentAct(sheet, () => Agents.grant(a, item, readGrantForm(sheet, g))));
-  const login = signIn && sheet.querySelector('input.ag-scope[value="login"]:not(:disabled)');
+  const login = pick === 'login' && sheet.querySelector('input.ag-scope[value="login"]:not(:disabled)');
   if (login && !login.checked) { login.checked = true; login.dispatchEvent(new Event('change')); }
-  focusAgentsOverlay(sheet, sheet.querySelector('input.ag-scope:checked'));
-  if (signIn) sheet.querySelector('.ag-sso:not([hidden])')?.scrollIntoView({ block: 'center' });
+  const box = pick === 'totp' && sheet.querySelector('.ag-fields input[value="totp"]');
+  focusAgentsOverlay(sheet, box || sheet.querySelector('input.ag-scope:checked'));
+  (box || (pick === 'login' && sheet.querySelector('.ag-sso:not([hidden])')))?.scrollIntoView?.({ block: 'center' });
 }
 
 // ── Adding it to the agent app ──
@@ -1528,7 +1533,10 @@ if (AGENTS_WINDOW) chrome.runtime.onMessage.addListener(msg => {
 // The list asked for again (numbered first, like a refresh's).
 function showAgentsAgain() {
   const seq = ++_agentsFetch;
-  return Agents.list().then(data => renderAgentsPanel({ data, seq }), () => {});
+  return SupabaseAuth.getSession().then(async session => {
+    const data = await Agents.list();
+    await renderAgentsPanel({ data, seq, user: session?.user?.id });
+  }).catch(() => {});
 }
 
 // While the Agents view is open, new requests and agents waiting show up on
@@ -1563,12 +1571,14 @@ async function refreshAgentsView() {
   // Numbered before it's asked for: a refresh answered after a newer list
   // (another refresh's, or a render's) was asked for draws nothing.
   const seq = ++_agentsFetch;
-  let fresh;
+  let fresh, user;
   try {
+    user = (await SupabaseAuth.getSession())?.user.id;
     fresh = await Agents.list();
     if (seq !== _agentsFetch || seq < _agentsShown) return;
     await Agents.grantStates(fresh.agents, _agentsItems);
-    fresh.help = await LoginActivity.sync(fresh, (await SupabaseAuth.getSession())?.user.id);
+    if ((await SupabaseAuth.getSession())?.user.id !== user) return;
+    fresh.help = await LoginActivity.sync(fresh, user);
   } catch { return; }
   // Checked again: a newer list, or a form, may have come meanwhile.
   if (seq !== _agentsFetch || seq < _agentsShown) return;
@@ -1577,7 +1587,7 @@ async function refreshAgentsView() {
   // before it is dropped too).
   if (agentsShape(fresh) === agentsShape(_agentsData)) { _agentsShown = _agentsNewest = Math.max(_agentsNewest, seq); return; }
   if (agentsBusy(panel)) { countAgentsWaiting(fresh); return; }
-  return renderAgentsPanel({ data: fresh, seq });
+  return renderAgentsPanel({ data: fresh, seq, user });
 }
 setInterval(refreshAgentsView, 10_000);
 // Back to the popup (a window that lost the focus): at once.

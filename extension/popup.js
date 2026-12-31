@@ -4393,6 +4393,10 @@ document.addEventListener('click', e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeNotices();
 });
+// The count of sign-ins needing help arrives after the rest (background.js).
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.action === 'noticesChanged' && sender.id === chrome.runtime.id && !sender.tab) void renderNotices(msg.data);
+});
 // Signing in shows that account's notices; signing out drops them at once.
 // A token refresh rewrites the session too: only its appearing or going counts.
 chrome.storage.onChanged.addListener((changes, area) => {

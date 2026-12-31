@@ -117,7 +117,11 @@ const LoginActivity = (() => {
     }
     // No "try again" here: once sorted out the card says it.
     const lacks = (text, b, steps = []) => ({ what: text, steps, button: b, missing: true });
-    const allow = (itemId = c.item_id) => ({ act: 'allow', label: 'Allow it', itemId });
+    // `pick`: what its sheet puts in front of the user ('login': "Everything to
+    // sign in" picked; 'totp': that field's box). Never more than is missing: an
+    // expired or outdated access is only renewed as it is.
+    const allow = (g = grant, pick = 'login') => ({ act: 'allow', label: 'Allow it', itemId: g.item_id,
+      pick: expired(g) || g.stale ? undefined : pick });
     // Something the login itself lacks: saved by you, or by its owner.
     const missingInLogin = (text, task) => (item._viewOnly
       ? { what: text, steps: askOwner(task), button: inVault, missing: true } : lacks(text, inVault));
@@ -144,7 +148,12 @@ const LoginActivity = (() => {
         const given = check === 'password' ? gives('f:password') : check === 'totp' ? gives('totp')
           : (password && gives('f:password')) || (totp && gives('totp'));
         if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
-        if (!given) return lacks(`This agent isn’t allowed to use ${check === 'password' ? 'the password' : check === 'totp' ? 'the 2FA code' : 'what this login holds'}.`, allow());
+        // A way in that only lacks the 2FA code gets that box, not everything.
+        const pick = signsIn(grant.scope) && grant.scope.kind === 'fields' && totp && !gives('totp') ? 'totp' : 'login';
+        if (!given) return lacks(`This agent isn’t allowed to use ${check === 'password' ? 'the password' : check === 'totp' ? 'the 2FA code' : 'what this login holds'}.`, allow(grant, pick));
+        // Having the part isn't enough: the agent's OTPilot asks again for a
+        // login its scope doesn't sign in with.
+        if (!signsIn(grant.scope)) return lacks('This agent isn’t allowed to sign in with this login.', allow());
         if (grant.stale) return lacks('This agent still has an older copy of this login.', allow());
         return READY;
       }
@@ -159,7 +168,21 @@ const LoginActivity = (() => {
     const own = urls.map(u => Vault.providerOfPattern(u)).filter(Boolean);
     const asked = (provider, ids) => (changed(ids) ? READY : { what: `${provider} asked for something only you can do.`,
       steps: [...visibleWindow('finish it'), `Finish it in the window that opens on the agent’s computer${wait}. Never paste a code in the chat.`] });
-    if (own.length && own.length === urls.length) return asked(orList(names([...new Set(own)])));
+    const coversProvider = (login, p) => Vault.SIGN_IN_PROVIDERS[p].hosts.some(h => Vault.loginCoversHost(login.urls || [], h));
+    if (own.length && own.length === urls.length) {
+      const ids = [...new Set(own)];
+      // The agent's OTPilot fills the provider's sign-in page only for a login
+      // that covers it (ownProviderOf): Gmail or YouTube alone don't.
+      if (ids.length === 1 && !coversProvider(item, ids[0])) {
+        const text = `This login doesn’t cover ${Agents.SSO_LABELS[ids[0]]}’s sign-in page.`;
+        const host = Vault.SIGN_IN_PROVIDERS[ids[0]].hosts[0];
+        return item._viewOnly ? missingInLogin(text, `add ${host} to this login’s websites`)
+          : lacks(text, inVault, [`Add ${host} to its websites.`]);
+      }
+      if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
+      if (!signsIn(grant.scope)) return lacks('This agent isn’t allowed to sign in with this login.', allow());
+      return asked(orList(names(ids)));
+    }
     if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
     if (!allowed.length) return lacks(`This login doesn’t allow “Sign in with ${orList(names(Agents.ssoChoices(item)))}” yet.`, allow());
 
@@ -167,34 +190,44 @@ const LoginActivity = (() => {
     // exactly one account the agent can sign in with (ssoGrants in mcp/).
     const covers = (id, p) => {
       const other = items.find(i => i.id === id);
-      return !!other && other.id !== item.id && Vault.SIGN_IN_PROVIDERS[p].hosts.some(h => Vault.loginCoversHost(other.urls || [], h));
+      return !!other && other.id !== item.id && coversProvider(other, p);
     };
     const accounts = allowed.map(p => {
       const held = agent.grants.filter(g => covers(g.item_id, p));
-      return { p, held, usable: held.filter(g => !expired(g) && signsIn(g.scope)) };
+      const usable = held.filter(g => !expired(g) && signsIn(g.scope));
+      const one = usable.length === 1 ? items.find(i => i.id === usable[0].item_id) : null;
+      return { p, held, usable, one, password: !!one && !!String(Vault.getField(one, 'password')?.value ?? '') };
     });
-    const otherwise = p => {
-      const others = names(allowed.filter(x => x !== p));
-      return others.length ? [`If the site signs in with ${orList(others)} instead, ask the agent to open a visible window and finish there.`] : [];
-    };
+    const elsewhere = (p, todo) => `If the site signs in with ${Agents.SSO_LABELS[p]} instead, ${todo}.`;
+    const toFix = a => (!a.usable.length ? `give this agent your ${Agents.SSO_LABELS[a.p]} account`
+      : a.usable.length > 1 ? `leave it only one ${Agents.SSO_LABELS[a.p]} account` : `save your ${Agents.SSO_LABELS[a.p]} account’s password in Vault`);
+    // With an account ready, the agent's OTPilot signs in with that provider:
+    // it is the one that may have asked. The others stay an alternative.
+    const ready = accounts.filter(a => a.password);
+    if (ready.length) {
+      const r = asked(orList(names(ready.map(a => a.p))), ready.map(a => a.one.id));
+      return r === READY ? r : { ...r, steps: [...r.steps, ...accounts.filter(a => !a.password).map(a => elsewhere(a.p, toFix(a)))] };
+    }
+    const others = p => accounts.filter(a => a.p !== p).map(a => elsewhere(a.p, toFix(a)));
+    const bare = accounts.find(a => a.one);
+    if (bare) {
+      return lacks(`Your ${Agents.SSO_LABELS[bare.p]} account has no password saved.`, { ...inVault, itemId: bare.one.id }, others(bare.p));
+    }
     const none = accounts.find(a => !a.usable.length);
     if (none) {
       const name = Agents.SSO_LABELS[none.p];
-      if (none.held.length) return lacks(`This agent may not sign in with your ${name} account yet.`, allow(none.held[0].item_id), otherwise(none.p));
+      if (none.held.length) return lacks(`This agent may not sign in with your ${name} account yet.`, allow(none.held[0]), others(none.p));
       // A login it holds that this device can't open may be that account.
       if (agent.grants.some(g => signsIn(g.scope) && !items.some(i => i.id === g.item_id))) {
         return { what, steps: [`Check that the agent has your ${name} account.`, tryAgain], button: { act: 'review', label: 'Review its accounts' } };
       }
       const saved = items.some(i => covers(i.id, none.p));
       return lacks(`This agent doesn’t have your ${name} account.`, { act: 'add', label: `Give it ${name}`, search: none.p },
-        [...(saved ? [] : [`Save your ${name} login in Vault first.`]), ...otherwise(none.p)]);
+        [...(saved ? [] : [`Save your ${name} login in Vault first.`]), ...others(none.p)]);
     }
     const many = accounts.find(a => a.usable.length > 1);
-    if (many) {
-      return lacks(`This agent has more than one ${Agents.SSO_LABELS[many.p]} account, so OTPilot can’t tell which to use.`,
-        { act: 'review', label: 'Review its accounts' }, otherwise(many.p));
-    }
-    return asked(orList(names(allowed)), accounts.map(a => a.usable[0].item_id));
+    return lacks(`This agent has more than one ${Agents.SSO_LABELS[many.p]} account, so OTPilot can’t tell which to use.`,
+      { act: 'review', label: 'Review its accounts' }, others(many.p));
   }
   function reason(use) {
     if (use.action !== 'login_attempt' || typeof use.detail !== 'string') return '';
@@ -210,7 +243,7 @@ const LoginActivity = (() => {
   // `dismissed` stays for that day too, so an older list can't bring the case
   // back. A case's age compares the server's time with this computer's: a
   // clock far off shows cases for longer or not at all (accepted).
-  const KEY = 'agentHelp'; // local: { users: { id: { cases: { key: case }, read: { agent: time }, count } } }
+  const KEY = 'agentHelp'; // local: { users: { id: { cases: { key: case }, read: { agent: time }, wait, count } } }
   const DAY = 24 * 3600e3;
   const PAGES = 10; // activity requests in one sync, at most (100 uses each)
   const TIMEOUT = 10_000;
@@ -248,23 +281,26 @@ const LoginActivity = (() => {
   // The uses the latest 50 no longer hold, from each agent's own activity back
   // to what was last read (a day at most). Asked without the lock; an agent not
   // read whole (an error, out of requests) is asked again next time.
-  async function older(data, read, now) {
+  // After an error it waits longer each time (`wait`: { n, until }).
+  async function older(data, read, now, wait) {
     const listed = data.activity || [];
     const times = listed.map(u => Date.parse(u.created_at));
     const oldest = listed.length >= 50 ? Math.min(...times) : -Infinity;
     const newest = times.length ? Math.max(...times) : 0;
     const uses = [], done = {};
     const signal = AbortSignal.timeout(TIMEOUT);
-    let left = PAGES;
+    let left = PAGES, failed = false, asked = false;
     const agents = (data.agents || []).filter(a => a.status !== 'pending')
       .sort((a, b) => (read[a.id] || 0) - (read[b.id] || 0));
     for (const { id } of agents) {
       const floor = Math.max(read[id] || 0, now - DAY);
       if (floor >= oldest || oldest === -Infinity) { done[id] = newest; continue; }
+      if (wait?.until > now) continue;
       let before = null, page = { more: true };
       try {
         while (left && page.more) {
           left--;
+          asked = true;
           page = await Agents.activity(id, before, { limit: 100, signal });
           uses.push(...page.items.map(u => ({ ...u, agent_id: id })));
           const last = page.items.at(-1);
@@ -272,9 +308,10 @@ const LoginActivity = (() => {
           before = last?.id;
         }
         if (!page.more) done[id] = newest;
-      } catch { /* next time */ }
+      } catch { failed = true; break; }
     }
-    return { uses, done };
+    const n = (wait?.n || 0) + 1;
+    return { uses, done, wait: failed ? { n, until: now + Math.min(2 ** n, 30) * 60e3 } : asked ? null : wait };
   }
 
   // A request of that agent already waiting for that login is what the user
@@ -287,10 +324,12 @@ const LoginActivity = (() => {
   // newest first.
   async function sync(data, user, now = Date.now()) {
     if (!user) return [];
-    const more = data ? await older(data, (await load(user)).read, now) : { uses: [], done: {} };
+    const before = data && await load(user);
+    const more = data ? await older(data, before.read, now, before.wait) : { uses: [], done: {} };
     return update(user, mine => {
       const { cases } = mine;
       Object.assign(mine.read, more.done);
+      if (data) mine.wait = more.wait;
       const seen = new Set();
       const uses = [...(data?.activity || []), ...more.uses]
         .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)); // newest first
