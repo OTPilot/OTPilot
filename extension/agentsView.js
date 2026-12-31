@@ -309,6 +309,11 @@ async function renderAgentsPanel(fresh = null) {
     const [data, items] = await Promise.all([fresh ? fresh.data : Agents.list(), key ? Agents.vaultItems(key) : []]);
     await Agents.grantStates(data.agents, items);
     data.help = await LoginActivity.sync(data, session.user.id);
+    // A login shared to view only: its owner is who can change it.
+    for (const c of data.help) {
+      const item = items.find(i => i.id === c.item_id);
+      if (item?._shared) item._viewOnly = !(await Agents.editTarget(item).catch(() => true));
+    }
     if (seq !== _agentsRender) return;
     // A timer redraw: a form opened during those waits stays as it is.
     const panel = document.getElementById('agents-panel');
@@ -550,13 +555,14 @@ function renderAgentsRequests(detail) {
     }),
   ];
   const help = agentsHelp();
+  const advices = help.map(c => LoginActivity.advise(c, agentById(c.agent_id), _agentsItems));
   detail.innerHTML = `${rows.length || !help.length ? `<div class="ag-sec">Waiting for you</div>
     ${rows.length ? `<div class="ag-card">${rows.join('')}</div>
       <div class="ag-safe">${AG_I.pulse}<span>Unanswered requests expire in 10 minutes (90 seconds for npm recovery).</span></div>`
       : '<div class="ag-note">Nothing is waiting for you.</div>'}` : ''}
     ${help.length ? `<div class="ag-sec">Needs your help <span class="ag-count">${help.length}</span></div>
-      <div class="ag-card">${help.map(helpRowHTML).join('')}</div>` : ''}`;
-  mountHelpRows(detail);
+      <div class="ag-card">${help.map((c, i) => helpRowHTML(c, i, advices[i])).join('')}</div>` : ''}`;
+  mountHelpRows(detail, help, advices);
   detail.querySelectorAll('button.ag-row[data-kind]').forEach(b => b.addEventListener('click', () => goAgents({ kind: b.dataset.kind, id: b.dataset.id })));
   detail.querySelectorAll('.ag-row[data-req]').forEach(row => {
     const r = reqs.find(x => x.id === row.dataset.req);
@@ -565,42 +571,60 @@ function renderAgentsRequests(detail) {
   });
 }
 
-// A sign-in only the user can unblock: who, which login, when, what happened,
-// the steps, and the buttons for those done here.
-function helpRowHTML(c, i) {
+// A sign-in only the user can unblock: who, which login, when, and what's
+// still missing (LoginActivity.advise), with one button to it.
+function helpRowHTML(c, i, advice) {
   const agent = agentById(c.agent_id);
-  const { what, steps, actions } = LoginActivity.stuck(c.why);
-  const has = agent.grants.some(g => g.item_id === c.item_id);
-  const buttons = [
-    actions.includes('access') && has && ['access', AG_I.shield, 'Open access'],
-    actions.includes('vault') && itemById(c.item_id) && ['vault', AG_I.key, 'Open in Vault'],
-    (actions.includes('add') || (actions.includes('access') && !has)) && ['add', AG_I.plus, 'Add account'],
-  ].filter(Boolean);
+  const { what, steps, button } = advice;
+  const icon = { vault: AG_I.key, separate: AG_I.key, add: AG_I.plus, allow: AG_I.shield, access: AG_I.shield, review: AG_I.shield }[button?.act];
   return `<div class="ag-help" data-help="${i}">
     <div class="ag-help-h">${agentAv(false)}<span class="ag-grow"><span class="ag-t1 ag-wrap">${esc(agent.name)} couldn’t sign in to <b>${esc(itemTitle(c.item_id))}</b></span>
       <span class="ag-t2">${esc(noticeAgo(c.at))}</span></span>
-      <button type="button" class="ag-icbtn plain" data-act="dismiss" aria-label="Dismiss" title="Dismiss">${AG_I.x}</button></div>
+      <button type="button" class="ag-icbtn plain" data-act="dismiss" aria-label="${esc(`Dismiss: ${agent.name}, ${itemTitle(c.item_id)}`)}" title="Dismiss">${AG_I.x}</button></div>
     <div class="ag-help-what">${esc(what)}</div>
-    <ol class="ag-help-steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
-    ${buttons.length ? `<div class="ag-help-btns">${buttons.map(([act, icon, label]) => `<button type="button" class="ag-btn sm" data-act="${act}">${icon}${label}</button>`).join('')}</div>` : ''}
+    ${steps.length ? `<ol class="ag-help-steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
+    ${button ? `<div class="ag-help-btns"><button type="button" class="ag-btn sm primary" data-act="${button.act}">${icon}${esc(button.label)}</button></div>` : ''}
   </div>`;
 }
 
-function mountHelpRows(detail) {
+function mountHelpRows(detail, help, advices) {
   detail.querySelectorAll('.ag-help').forEach(row => {
-    const c = agentsHelp()[Number(row.dataset.help)];
-    const on = (act, fn) => row.querySelector(`[data-act=${act}]`)?.addEventListener('click', fn);
-    on('access', () => goAgents({ kind: 'agent', id: c.agent_id, editItem: c.item_id }));
-    on('add', () => goAgents({ kind: 'agent', id: c.agent_id, adding: true }));
-    on('vault', () => showView('accounts', { openItemId: c.item_id }));
+    const i = Number(row.dataset.help);
+    const c = help[i];
+    const { button, missing } = advices[i];
+    const on = (act, fn) => row.querySelector(`[data-act="${act}"]`)?.addEventListener('click', fn);
+    // Kept on the case: once sorted out it says to try again.
+    if (missing && !c.missing) void SupabaseAuth.getSession().then(s => s && LoginActivity.missing(s.user.id, c.key, c.at)).catch(() => {});
+    const agentPage = more => goAgents({ kind: 'agent', id: c.agent_id, ...more });
+    if (button) {
+      on(button.act, () => {
+        if (button.act === 'vault') return showView('accounts', { openItemId: c.item_id });
+        if (button.act === 'separate') return openSeparate(c.item_id);
+        if (button.act === 'add') return agentPage({ adding: true, search: button.search });
+        // Its permissions, with "Everything to sign in" and its "Also allow
+        // sign-in with" in sight: nothing is granted until Save.
+        if (button.act === 'allow') return agentPage({ editItem: button.itemId, signIn: true });
+        if (button.act === 'access') return agentPage({ editItem: c.item_id });
+        return agentPage({});
+      });
+    }
     on('dismiss', async () => {
       const session = await SupabaseAuth.getSession().catch(() => null);
       if (!session) return;
-      await LoginActivity.dismiss(session.user.id, c.key);
+      await LoginActivity.dismiss(session.user.id, c.key, c.at);
       await renderAgentsPanel();
+      // The redraw took the button: the next case's, else the tab.
+      const rest = [...document.querySelectorAll('#agents-detail .ag-help [data-act="dismiss"]')];
+      (rest[Math.min(i, rest.length - 1)] || document.querySelector('#agents-tabs .ag-tab[data-tab=requests]'))?.focus();
       renderNotices();
     });
   });
+}
+
+// The login in Vault, with its Separate… open.
+async function openSeparate(itemId) {
+  await showView('accounts', { openItemId: itemId });
+  document.querySelector('#acc-detail [data-act="split-provider"]')?.click();
 }
 
 // A new agent: its code, checked against the terminal's.
@@ -922,7 +946,12 @@ async function renderSiteRequest(detail, r, agent) {
     if (!left.isConnected) clearInterval(tick);
     else detail.querySelectorAll('.ag-left').forEach(el => { el.textContent = requestLeft(r); });
   }, 15_000);
-  detail.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(detail, () => Agents.decide(r, 'deny')));
+  detail.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(detail, async () => {
+    await Agents.decide(r, 'deny');
+    // The sign-in then ends on that host: no "Needs your help" for it.
+    const session = await SupabaseAuth.getSession().catch(() => null);
+    if (session) await LoginActivity.siteDenied(session.user.id, r);
+  }));
   // An own login written: stamped, shown and synced, also when answering the agent failed afterwards.
   const written = async () => { await stampLocalChange(); await reloadFromVault(await VaultKeys.getKey()); void silentPullSync(); };
   allow.addEventListener('click', () => agentAct(detail, async () => {
@@ -1198,11 +1227,11 @@ function renderActiveAgent(detail, a) {
     row.addEventListener('click', () => openGrantSheet(a, g));
   });
   detail.querySelector('[data-act=add]').addEventListener('click', () => openAddSheet(a, asks));
-  if (_agentsSel.adding && a.pinned) { _agentsSel.adding = false; openAddSheet(a, asks); }
+  if (_agentsSel.adding && a.pinned) { _agentsSel.adding = false; openAddSheet(a, asks, _agentsSel.search); }
   // Opened from an item editor's "Edit": that account's permissions.
   const editing = _agentsSel.editItem && shownGrants.find(g => g.item_id === _agentsSel.editItem);
   _agentsSel.editItem = null;
-  if (editing) openGrantSheet(a, editing);
+  if (editing) openGrantSheet(a, editing, { signIn: _agentsSel.signIn });
 }
 
 // An agent that never used anything: one that tried points to why in Activity,
@@ -1320,7 +1349,7 @@ function openRevokeDialog(a) {
 
 // Single-account adds stay one step. A batch previews a separate scope for
 // each item and never implicitly chooses an answer to a waiting request.
-function openAddSheet(a, asks = []) {
+function openAddSheet(a, asks = [], search = '') {
   const have = new Set(a.grants.map(g => g.item_id));
   const ask = asks[asks.length - 1];
   const sheet = openAgentsSheet('Add accounts', `
@@ -1422,12 +1451,16 @@ function openAddSheet(a, asks = []) {
       finished = true;
     });
   });
-  picker.querySelector('input').focus();
+  const input = picker.querySelector('input');
+  if (search) { input.value = search; refreshPicker(); }
+  input.focus();
 }
 
 // An account the agent can use: its permissions, changed or removed here.
 // One that's expired opens to be renewed (an hour by default).
-function openGrantSheet(a, g) {
+// `signIn`: opened to allow a sign-in: "Everything to sign in" picked (not
+// saved until Save) and the providers in sight.
+function openGrantSheet(a, g, { signIn = false } = {}) {
   const item = itemById(g.item_id);
   const expired = agentExpiry(g.expires_at) === 'expired';
   // Listed twice for this agent: only removing it is offered.
@@ -1453,7 +1486,10 @@ function openGrantSheet(a, g) {
   sheet.querySelector('[data-act=cancel]').addEventListener('click', closeAgentsOverlays);
   sheet.querySelector('[data-act=remove]').addEventListener('click', () => agentAct(sheet, () => Agents.ungrant(a.id, g.item_id)));
   sheet.querySelector('[data-act=save]')?.addEventListener('click', () => agentAct(sheet, () => Agents.grant(a, item, readGrantForm(sheet, g))));
+  const login = signIn && sheet.querySelector('input.ag-scope[value="login"]:not(:disabled)');
+  if (login && !login.checked) { login.checked = true; login.dispatchEvent(new Event('change')); }
   focusAgentsOverlay(sheet, sheet.querySelector('input.ag-scope:checked'));
+  if (signIn) sheet.querySelector('.ag-sso:not([hidden])')?.scrollIntoView({ block: 'center' });
 }
 
 // ── Adding it to the agent app ──

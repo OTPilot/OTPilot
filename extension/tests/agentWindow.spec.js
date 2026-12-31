@@ -105,7 +105,7 @@ test('a stuck sign-in gives a generic card once per case, counted, not an approv
   const use = { id: 'login-1', agent_id: 'ag1', item_id: 'private-item', action: 'login_attempt',
     detail: 'private.example · the site sent a code by email or SMS', created_at: new Date().toISOString() };
   const { worker, run } = await fakeWaiting(context, extensionId, {
-    agents: [{ id: 'ag1', status: 'active', name: 'Secret Bot', grants: [] }], requests: [], activity: [use],
+    agents: [{ id: 'ag1', status: 'active', name: 'Secret Bot', grants: [{ item_id: 'private-item' }, { item_id: 'other' }] }], requests: [], activity: [use],
   });
   const site = await context.newPage();
   await site.goto(`${SITE}/blank.html`);
@@ -130,12 +130,12 @@ test('a stuck sign-in gives a generic card once per case, counted, not an approv
   // The target URL is visible before Chrome finishes running the popup's
   // classic scripts. Evaluate in the Activity document once those ran.
   await page.waitForURL(`chrome-extension://${extensionId}/popup.html?view=agents&help=1`, { waitUntil: 'domcontentloaded' });
-  expect(await page.evaluate(use => LoginActivity.help(use), use)).toMatch(/complete the email or SMS step yourself/);
+  await expect(page.locator('.ag-tab[data-tab=requests]')).toHaveAttribute('aria-selected', 'true');
 });
 
 test('approval keeps priority over a stuck sign-in across polls; resolving it shows the help card once', async ({ context, extensionId }) => {
   const { worker, run } = await fakeWaiting(context, extensionId, {
-    agents: [{ id: 'ag1', status: 'active', grants: [] }],
+    agents: [{ id: 'ag1', status: 'active', grants: [{ item_id: 'item' }] }],
     requests: [{ id: 'rq1', agent_id: 'ag1', item_id: null }],
     activity: [{ id: 'use1', agent_id: 'ag1', item_id: 'item', action: 'login_attempt',
       detail: 'example.test · bot check', created_at: new Date().toISOString() }],

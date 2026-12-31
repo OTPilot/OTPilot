@@ -97,8 +97,8 @@ const Agents = (() => {
   // Everything the Agents view shows, each agent with its code and whether
   // its key was checked on this device (`pinned`; false when the server
   // reports a key other than the pinned one).
-  async function list() {
-    const data = await ok('/agents');
+  async function list({ signal } = {}) {
+    const data = await ok('/agents', signal ? { signal } : undefined);
     // Agents connected: the background checks for their requests every
     // minute (refreshNotices), not only at the 5-minute poll.
     chrome.storage.local.set({ agentsKnown: (data.agents || []).length > 0 }).catch(() => {});
@@ -125,8 +125,8 @@ const Agents = (() => {
 
   // One agent's activity, newest first, ten at a time ({ items, more });
   // `before`: the id of the last use already shown.
-  function activity(agentId, before = null) {
-    return ok(`/agents/${agentId}/activity?limit=10${before != null ? `&before=${before}` : ''}`);
+  function activity(agentId, before = null, { limit = 10, signal } = {}) {
+    return ok(`/agents/${agentId}/activity?limit=${limit}${before != null ? `&before=${before}` : ''}`, signal ? { signal } : undefined);
   }
 
   // Renames an agent (what the user calls it here and in its activity).
@@ -828,7 +828,7 @@ const Agents = (() => {
 
   return {
     code, list, approve, pin, remove, approvedScope, sameScope, grantStates, adopt, listedTwice, validScope, ssoChoices, labelOf, activity, rename, clientLabel, runtimeLabel, grant, ungrant, decide, answer, recoveryChoices, approveRecovery, candidates, syncCopies, siteCheck, addSite,
-    searchCandidates, hostOfQuery,
+    searchCandidates, hostOfQuery, editTarget,
     defaultScope, scopeSummary, partsOf, partsFor, copyOf, vaultItems, SCOPE_LABELS, SSO_LABELS,
   };
 })();

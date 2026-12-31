@@ -6,6 +6,7 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
+- 2.1.22: when an agent's sign-in stops on something only the user can sort out (a code by email or SMS, a captcha, a missing permission…), Agents → Requests shows what is missing and how to solve it.
 - 2.1.21: set up another computer with a one-time code: a computer where OTPilot works shows a 16-character code after the master password, and typing or pasting it on the new computer (signed in to the same account) restores the synced vault. The code stops working after 10 minutes.
 - 2.1.21: optional recovery with the master password, off by default: the account keeps a copy of the vault key encrypted with it, so a synced vault can be recovered after losing both the computer and the recovery key. Anyone who gets that copy (database breach or account access) can try passwords offline; the master password is never sent.
 - 2.1.21: a new install opens a short page on pinning OTPilot, and an empty vault offers three ways to add the first login (import from another password manager, sign in to a site as usual, or add it by hand), with restoring first when your account already has saved data. Fill Page in the popup also fills the username and password, not only the 2FA code. Saving the recovery key is checked: you paste your saved copy or type its last 6 characters (compared on the device only), or put it off and get reminded; OTPilot doesn't have the key and can't recover it.
