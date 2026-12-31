@@ -2,6 +2,10 @@
 
 ## Unreleased — v2.1.21
 
+### AI agents
+
+- A skills-only OTPilot plugin (`mcp/directory-plugin`) that guides the connection where the MCP server isn't set up yet, and clearer plugin descriptions.
+
 ### Extension
 
 <!-- Add extension changes here from now on. -->

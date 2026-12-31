@@ -1,7 +1,7 @@
 {
   "name": "otpilot",
   "version": "0.3.23",
-  "description": "Sign in to websites with the passwords and 2FA codes you allow in OTPilot, and run commands with secrets, without handing the agent the password or the code.",
+  "description": "Password manager and authenticator login for AI agents: sign in to websites with the passwords and 2FA/TOTP codes you allow in OTPilot, and run commands with secrets, without handing the agent the password or the code.",
   "author": {
     "name": "OTPilot",
     "url": "https://otpilot.app"
@@ -10,12 +10,18 @@
   "repository": "https://github.com/OTPilot/OTPilot",
   "license": "GPL-3.0-only",
   "keywords": [
-    "passwords",
+    "password-manager",
+    "authenticator",
+    "authentication",
+    "login",
+    "sign-in",
     "2fa",
     "totp",
-    "authenticator",
-    "login",
+    "two-factor-authentication",
+    "passwords",
     "secrets",
+    "api-keys",
+    "ai-agents",
     "automation"
   ]
 }

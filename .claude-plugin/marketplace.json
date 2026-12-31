@@ -1,6 +1,6 @@
 {
   "name": "otpilot",
-  "description": "OTPilot's Claude Code plugins: use the accounts you allow in OTPilot without the agent seeing passwords or 2FA codes.",
+  "description": "OTPilot's Claude Code plugins: password manager and 2FA authenticator logins for AI agents, without handing the agent the password or the code.",
   "owner": {
     "name": "OTPilot",
     "url": "https://otpilot.app"
@@ -9,7 +9,23 @@
     {
       "name": "otpilot",
       "source": "./mcp/plugin",
-      "description": "Sign in to websites and run commands with the accounts you allow in OTPilot (passwords and 2FA codes), without handing the agent the password or the code."
+      "description": "Password manager and authenticator login: sign in to websites and run commands with the accounts you allow in OTPilot (passwords and 2FA/TOTP codes), without handing the agent the password or the code.",
+      "category": "developer-tools",
+      "keywords": [
+        "password-manager",
+        "authenticator",
+        "authentication",
+        "login",
+        "sign-in",
+        "2fa",
+        "totp",
+        "two-factor-authentication",
+        "passwords",
+        "secrets",
+        "api-keys",
+        "ai-agents",
+        "automation"
+      ]
     }
   ]
 }

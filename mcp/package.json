@@ -2,7 +2,7 @@
   "name": "@otpilot/mcp",
   "version": "0.3.23",
   "mcpName": "io.github.OTPilot/otpilot",
-  "description": "OTPilot for AI agents: let Claude Code, Codex, Cursor or any MCP agent sign in and run commands with the accounts you allow — without ever seeing the passwords or 2FA codes.",
+  "description": "OTPilot for AI agents: let Claude Code, Codex, Cursor or any MCP agent sign in and run commands with the accounts you allow — without being handed the passwords or 2FA codes.",
   "license": "GPL-3.0-only",
   "homepage": "https://otpilot.app/ai-agents",
   "repository": {
@@ -39,6 +39,7 @@
     "pretest": "npm run vendor",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "plugin:zip": "node scripts/directoryZip.mjs",
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
