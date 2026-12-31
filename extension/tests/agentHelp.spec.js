@@ -150,8 +150,8 @@ test('Requests lists what needs the user, with the steps and buttons; it stays a
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   const open = async state => {
     // The popup's own startup is over (it chooses the view).
-    await page.waitForFunction(() => String(_homeReady.constructor.name) === 'Promise' && document.getElementById('lock-screen')?.offsetParent == null);
-    await page.waitForTimeout(500);
+    await expect(page.locator('#lock-overlay')).toBeHidden();
+    await page.waitForTimeout(800);
     await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
     await installFakeAgents(page);
     const saved = await page.evaluate(async state => {

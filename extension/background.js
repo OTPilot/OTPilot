@@ -2361,6 +2361,7 @@ function announceWaitingAgents(listed) {
     const known = st.account === account ? (st.ids || []).filter(id => ids.includes(id)) : [];
     if (!ids.length) { await dropAgentsCard(st); return; }
     // Keep approval priority on every poll until all approvals are resolved.
+    // (`activity`, content.js's name for it: the card about sign-ins.)
     // A sign-in that needs help gets one card (`carded`, kept with the case),
     // marked only once it actually reached a tab.
     const activity = approvals.length === 0;
