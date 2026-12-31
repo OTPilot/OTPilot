@@ -3,7 +3,7 @@
 // sign-in nobody follows ends without saving anything. Fake clock, the MCP
 // over InMemoryTransport, and a stand-in browser (the real one is in
 // cancellation.test.ts).
-import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -228,6 +228,19 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(r.structuredContent).toMatchObject({ status: 'signed_in', storage_state: expect.stringMatching(/\.json$/), expires_at: expect.any(String) })
     expect(t.files()).toHaveLength(1)
     expect(t.uses).toEqual([{ item_id: t.item.id, action: 'browser_login', detail: 'app.example' }])
+  })
+
+  it('before saving, sweeps another agent\'s expired session too', async () => {
+    const t = await setup()
+    const call = t.call('browser_login', { account: 'Acme' })
+    await t.started()
+    // Put there once the sign-in is under way: only the save's sweep can reach it.
+    const old = join(agentSessionDir('earlier', join(t.dir, '..', '..', '..')), `${crypto.randomUUID()}.json`)
+    writeFileSync(old, '{}', { mode: 0o600 })
+    utimesSync(old, 0, 0)
+    t.runs[0].finish()
+    expect((await call).structuredContent).toMatchObject({ status: 'signed_in' })
+    expect(existsSync(old)).toBe(false)
   })
 
   it('pending → check → the session path; a second check returns the same export', async () => {

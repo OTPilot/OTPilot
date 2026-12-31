@@ -114,6 +114,35 @@ describe.skipIf(process.platform !== 'win32')('Windows private session storage (
     expect(readdirSync(join(target, agentId))).toHaveLength(1)
   })
 
+  const expired = (dir: string) => {
+    const file = join(dir, `${randomUUID()}.json`)
+    writeFileSync(file, '{}')
+    const old = (Date.now() - SESSION_TTL_MS - 60_000) / 1_000
+    utimesSync(file, old, old)
+    return file
+  }
+
+  it("the sweep removes another agent's expired session and keeps its live one", () => {
+    const mine = agentSessionDir('mine', root)
+    const other = agentSessionDir('earlier', root)
+    const live = writeSessionAtomic(other, { cookies: [] })
+    const gone = expired(other)
+    purgeExpired(mine)
+    expect(existsSync(gone)).toBe(false)
+    expect(existsSync(live)).toBe(true)
+  })
+
+  it('the sweep skips a junction in place of an agent folder and goes on to the rest', () => {
+    const mine = agentSessionDir('mine', root)
+    const target = mkdtempSync(join(root, 'target-'))
+    const kept = expired(target)
+    symlinkSync(target, join(dirname(mine), 'a-junction'), 'junction')
+    const gone = expired(agentSessionDir('z-last', root))
+    purgeExpired(mine)
+    expect(existsSync(kept)).toBe(true)
+    expect(existsSync(gone)).toBe(false)
+  })
+
   /** The code a write fails with, and what it left in the session folder. */
   function failedWrite(dir: string) {
     try { writeSessionAtomic(dir, { cookies: [] }) } catch (e) {
