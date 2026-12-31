@@ -88,7 +88,7 @@ export type WaitResult<A> =
   /** Handed out by this process, but no longer known (never expected: kept apart from a restart). */
   | { kind: 'lost'; id: string }
 
-type Progress = (stage: LoginStage, step?: HumanStep) => void
+type Progress = (stage: LoginStage, step?: HumanStep, waiting?: string) => void
 type Attempt<A = unknown> = { signal: AbortSignal; deadline: number; promise: Promise<void>; /** The answer this attempt's own call delivered. */ delivered?: A }
 
 /**
@@ -110,6 +110,8 @@ export class LoginJob<A, R> {
   ready?: R
   stage: LoginStage = 'approval'
   step?: HumanStep
+  /** A request waiting for the user in the extension, in the words to relay. */
+  waiting?: string
   /** Browser closed; only the original credentials deadline applies while waiting. */
   site?: { host: string; title: string; reason?: string; requested: boolean }
   /** What the sign-in is for (the account asked for), to tell a repeat call from another one. */
@@ -158,10 +160,11 @@ export class LoginJob<A, R> {
   overdue(): boolean { return this.capAt > 0 && Date.now() >= this.capAt }
 
   /** The stage the sign-in is at, sent to whoever waits. */
-  progress(stage: LoginStage, step?: HumanStep): void {
+  progress(stage: LoginStage, step?: HumanStep, waiting?: string): void {
     this.stage = stage
     this.step = step
-    for (const w of this.watchers) w(stage, step)
+    this.waiting = waiting
+    for (const w of this.watchers) w(stage, step, waiting)
   }
 
   notify(): void { for (const f of [...this.changed]) f() }
@@ -262,7 +265,7 @@ export class LoginJobs<A, R> {
     let mine: Attempt<A> | undefined
     job.waiters++
     this.schedule(job)
-    if (watch) { job.watchers.add(watch); watch(job.stage, job.step) }
+    if (watch) { job.watchers.add(watch); watch(job.stage, job.step, job.waiting) }
     let timer: NodeJS.Timeout | undefined
     let wake = () => {}
     const changed = () => wake()

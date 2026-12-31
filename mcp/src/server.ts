@@ -11,9 +11,10 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { performance } from 'node:perf_hooks'
-import { diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
+import { TOLD, approvalWait, waitingFor, diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, unreachable, VERSION } from './api.js'
-import { browserLogin, loginUrl, NoBrowser, NoSessionDir, SignInRefused, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { signInHelp, tellTheUser, type MethodOption } from './loginOptions.js'
+import { browserLogin, screen, loginUrl, NoBrowser, NoSessionDir, SignInRefused, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, NotOpened, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
 import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publisher, type WaitResult } from './loginJobs.js'
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
@@ -35,7 +36,7 @@ export const PLATFORM = `${process.platform} ${process.arch} · Node ${process.v
 export const INSTRUCTIONS = `OTPilot lets you use the user's accounts (passwords, 2FA codes, other fields) without handing them to you: no tool returns one.
 - Never ask the user to paste a password, a 2FA code or a secret into the chat: use OTPilot instead.
 - list_accounts shows the accounts the user allowed you. To use another one, call request_access; the user approves it in the OTPilot browser extension. browser_login and run ask by themselves when an account isn't allowed yet, or doesn't allow what they need (its sign-in, its 2FA code, a field): the user sees the request in OTPilot.
-- browser_login may select the site's authenticator-app option when that account already allows its TOTP. If a site needs a person, relay the suggested action and stop. Never retry automatically, choose a different verification method yourself, attempt to use the user's mailbox or ask for a code or link in chat.
+- browser_login uses what the account allows before needing anyone: its password, its authenticator-app option (even when the page first offers a code by email or SMS), and the sign-in provider allowed for it; when something is missing it asks the user in OTPilot and goes on if they answer in time. If a person is needed, tell the user now, with the steps of the "Tell the user:" line, and don't carry on silently. Never retry automatically, choose a different verification method yourself, attempt to use the user's mailbox or ask for a code or link in chat.
 - For npm, set request_npm_recovery only when the user explicitly wants to use a recovery code. A second approval in the extension is required; the code is reserved even if npm does not confirm success. Never retry recovery automatically or ask for a code in chat.
 - To test or use a website, call browser_login: OTPilot signs in (password and 2FA included) and gives you a Playwright storageState file path. The session is a credential: it lasts until the site ends it. OTPilot deletes the file about an hour after creating it, while its server is running, or the next time it starts; deleting the file does not close the session on the site. Load it in your browser (e.g. browser.newContext({ storageState })) to continue signed in.
 - If a completed sign-in redirects to a new site, the user is asked to add it, with why you need it: browser_login's reason (shown as given when starting), else the reason you pass to check_browser_login when asked. The user must approve adding it in OTPilot. Only a check after approval can collect the session; waiting never extends the original 10-minute limit.
@@ -74,10 +75,12 @@ type Ctx = {
  * What one server remembers between calls: the account requests a tool made
  * (`asked`), the "ask every time" approvals still waiting (`waiting`) and the
  * requests whose wait is already in the activity log (`pendingReported`) and
- * when each failure that may repeat in a loop was last logged (`repeated`).
+ * when each failure that may repeat in a loop was last logged (`repeated`)
+ * and the sign-ins that stopped for lack of an account or password (`doomed`:
+ * the same one, with nothing changed, is answered without opening it again).
  * Never shared between servers.
  */
-type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number> }
+type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer }> }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
@@ -251,14 +254,44 @@ export function ssoScope(grant: Grant): SsoProvider[] {
 export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: SsoProvider; grant: Grant }[]> {
   const wanted = ssoScope(grant)
   if (!wanted.length) return []
-  const all = await loadGrants(ctx.api, ctx.creds.privateJwk)
-  const out: { provider: SsoProvider; grant: Grant }[] = []
-  for (const provider of wanted) {
-    const fits = all.filter(g => g.itemId !== grant.itemId && allows(g, { kind: 'signin' })
-      && SSO_PROVIDERS[provider].hosts.some(h => Vault.loginCoversHost(g.urls, h)))
-    if (fits.length === 1) out.push({ provider, grant: fits[0] })
+  return providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant)
+    .filter(c => c.grants.length === 1).map(c => ({ provider: c.provider, grant: c.grants[0] }))
+}
+
+/**
+ * A login without a password that signs in with a provider, and no usable
+ * account of it: the user is asked for one before anything is opened (no
+ * use). Several of one provider: OTPilot doesn't pick.
+ */
+async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: AbortSignal, asking: (what: string) => void): Promise<Awaited<ReturnType<typeof ssoGrants>>> {
+  const wanted = ssoScope(grant)
+  const key = `sso|${grant.itemId}`
+  let providers = await ssoGrants(ctx, grant)
+  if (grant.hasPassword !== false || !wanted.length || providers.length) {
+    if (providers.length) mem.asked.delete(key)
+    return providers
   }
-  return out
+  const names = wanted.map(p => SSO_PROVIDERS[p].name).join(' or ')
+  const several = async () => providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant).filter(c => c.grants.length > 1).map(c => SSO_PROVIDERS[c.provider].name)
+  const tooMany = (which: string[]) => new NotOpened('no_credentials', `"${grant.title}" has no password and signs in with ${names}, but this agent may use several ${which.join(' and ')} logins and OTPilot doesn't pick one. Nothing was opened (no use counted). Tell the user: leave this agent only one of them (OTPilot → Agents → this agent), then try again.`)
+  let which = await several()
+  if (which.length) throw tooMany(which)
+  const name = SSO_PROVIDERS[wanted[0]].name
+  asking(`your ${name} login for "${grant.title}"`)
+  const r = await askUser(ctx, mem.asked, key, name, `browser_login: "${grant.title}" has no password and signs in with ${names}; it needs your ${name} login.`, 'browser_login', wait.ms, signal)
+  if (r.answer === 'pending') throw new PendingApproval(r.id, `your ${name} login, to sign in to "${grant.title}"`)
+  if (r.answer === 'denied') throw new NotOpened('approval_denied', `The user didn't allow their ${name} login (or didn't answer in time). Nothing was opened. Don't ask again for it.`)
+  providers = await ssoGrants(ctx, grant)
+  if (providers.length) return providers
+  which = await several()
+  if (which.length) throw tooMany(which)
+  throw new NotOpened('no_credentials', `The user answered, but this agent still has no ${names} login it may sign in with. Nothing was opened. Tell the user: give this agent their ${name} login, with its sign-in allowed (OTPilot → Agents → this agent → + Add account).`)
+}
+
+/** Per provider the login allows, the agent's accounts that could sign in on it. */
+function providerCandidates(all: Grant[], grant: Grant): { provider: SsoProvider; grants: Grant[] }[] {
+  return ssoScope(grant).map(provider => ({ provider, grants: all.filter(g => g.itemId !== grant.itemId && allows(g, { kind: 'signin' })
+    && SSO_PROVIDERS[provider].hosts.some(h => Vault.loginCoversHost(g.urls, h))) }))
 }
 
 export async function guard<T>(fn: () => Promise<T>, onError?: (e: unknown) => ReturnType<typeof fail> | void) {
@@ -312,7 +345,7 @@ async function askUser(ctx: Ctx, asked: Map<string, string>, key: string, query:
  * asked in OTPilot (an account request: the extension lists the matching
  * accounts, the one already allowed too) and the call waits for the answer.
  */
-async function ensureGrant(ctx: Ctx, mem: Memory, ref: string, need: Need, tool: string, reason: string, cache: { grants?: Grant[] } = {}, signal?: AbortSignal): Promise<Grant> {
+async function ensureGrant(ctx: Ctx, mem: Memory, ref: string, need: Need, tool: string, reason: string, cache: { grants?: Grant[] } = {}, signal?: AbortSignal, asking?: (what: string) => void): Promise<Grant> {
   // One list per tool call (`cache`), reloaded only once the user answered.
   const grants = cache.grants ??= await loadGrants(ctx.api, ctx.creds.privateJwk)
   const found = matchGrant(grants, ref)
@@ -322,6 +355,7 @@ async function ensureGrant(ctx: Ctx, mem: Memory, ref: string, need: Need, tool:
     ? `${tool}: needs ${what} of "${found.title}"; it may only use ${scopeText(found)} now.`
     : `${tool}: needs ${need.kind === 'signin' ? 'to sign in to' : `${what.replace(/^its /, 'the ')} of`} "${ref.trim()}", which it isn't allowed to use.`
   const key = `${found?.itemId ?? ref.trim().toLowerCase()}|${what}`
+  asking?.(found ? `${what} of "${found.title}"` : `access to "${ref.trim()}"`)
   const r = await askUser(ctx, mem.asked, key, found?.title || ref.trim(), `${ask}${reason ? ` ${reason}` : ''}`, tool, wait.ms, signal)
   if (r.answer === 'pending') throw new PendingApproval(r.id, found ? `${what} of "${found.title}"` : `access to "${ref.trim()}"`)
   if (r.answer === 'denied') throw new NotOpened('approval_denied', found ? `The user didn't allow ${what} of "${found.title}" (or didn't answer in time). Don't ask again for it.` : `The user denied access to "${ref.trim()}" (or didn't answer in time). Don't ask again for it.`)
@@ -415,7 +449,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   const life: Lifecycle = { reports: new Set() }
   lifecycles.set(server, life)
-  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map() }
+  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map() }
   // Records a use (best effort, sent once), kept until done so a shutdown waits for it.
   const keep = (work: Promise<unknown>): Promise<void> => {
     const p: Promise<void> = work.then(() => {}, () => {}).finally(() => life.reports.delete(p))
@@ -667,14 +701,25 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       }
       if (signal.aborted) return cancelled().answer
       let grant: Grant, providers: Awaited<ReturnType<typeof ssoGrants>>, opened: Awaited<ReturnType<typeof openGrants>>
+      // The same sign-in as one that stopped for lack of an account or password.
+      let attemptKey: string | undefined
       // One use for the whole sign-in: the login and its providers, opened once.
       const useId = randomUUID()
       try {
-        grant = found = await ensureGrant(ctx, mem, account, { kind: 'signin' }, 'browser_login', reason || '', cache, signal)
+        const asking = (what: string) => job.progress('approval', undefined, approvalWait(what))
+        grant = found = await ensureGrant(ctx, mem, account, { kind: 'signin' }, 'browser_login', reason || '', cache, signal, asking)
         if (signal.aborted) return cancelled().answer
         // "Sign in with Google / GitHub": only providers this login's grant allows,
         // each with the one account of that provider this agent may sign in with.
-        providers = await ssoGrants(ctx, grant)
+        providers = await providerAccounts(ctx, mem, grant, signal, asking)
+        const versions = [grant, ...providers.map(p => p.grant)].map(g => [g.itemId, g.revision ?? null])
+        if (versions.every(([, revision]) => revision !== null)) attemptKey = JSON.stringify([versions, url ?? null, !!show_browser])
+        const before = attemptKey ? mem.doomed.get(attemptKey) : undefined
+        if (before && Date.now() - before.at < REPEAT_MS) {
+          const [first, ...rest] = before.answer.content
+          return { ...before.answer, content: [{ ...first, text: `${first.text}\nNothing changed in OTPilot since the last try, so the account wasn't opened again (no use counted).` }, ...rest] }
+        }
+        if ([grant, ...providers.map(p => p.grant)].some(g => g.askEveryTime)) asking('this use of the account')
         opened = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms, signal, mem.waiting)
       } catch (e) {
         endedUnopened(e)
@@ -712,6 +757,27 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         } catch { return null }
         finally { job.progress('authenticator') }
       } : undefined
+      // The authenticator code a copy lacks: asked while the sign-in waits. The
+      // same use id and accounts open again without counting another use.
+      const ids = [grant, ...providers.map(p => p.grant)]
+      const needTotp = async (provider: SsoProvider | null) => {
+        const target = provider ? providers.find(p => p.provider === provider)?.grant : grant
+        if (!target) return null
+        try {
+          const what = `the 2FA code of "${target.title}"`
+          job.progress('approval', undefined, approvalWait(what))
+          const r = await askUser(ctx, mem.asked, `${target.itemId}|its 2FA code`, target.title,
+            `browser_login: the ${provider ? `${SSO_PROVIDERS[provider].name} step` : 'site'} asks for an authenticator code; needs its 2FA code of "${target.title}".`, 'browser_login', wait.ms, signal)
+          if (r.answer !== 'allowed') return null
+          const again = await openGrants(ctx.api, ctx.creds.privateJwk, ids, 'browser_login', reason || '', useId, wait.ms, signal, mem.waiting)
+          const totp = again.items.get(target.itemId)?.totp
+          if (!totp?.secret) return null
+          // What the session is checked against at the save is this copy.
+          for (const [id, revision] of again.revisions) revisions.set(id, revision)
+          return totp
+        } catch { return null }
+        finally { if (!signal.aborted) job.progress('authenticator') }
+      }
       job.progress('open_page')
       failure = 'browser_error'
       let result
@@ -719,11 +785,12 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         // Returns the session in memory: nothing is written while the browser runs.
         // The providers this login signs in with (its scope), even without their account: never its own credentials there.
         const ssoAllowed = ssoScope(grant)
-        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, signal, progress: (next, step) => job.progress(next, step) })
+        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, needTotp, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
         const why = e instanceof SignInRefused ? e.why : e instanceof NoBrowser ? 'browser_missing' : unexpected(e) ? 'browser_error' : null
         if (why && job.claimReport()) void attempted(grant.itemId, caption, why, REPORT_MS)
+        if (why === 'no_credentials' && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer: status({ ...fail(safeMessage(e)), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }, 'failed') })
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
       // The browser is closed by now.
@@ -818,13 +885,30 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       }
       // A cancel stops the wait, not the report.
       if (job.claimReport()) await unlessAborted(result.why ? attempted(grant.itemId, caption, result.why, REPORT_MS) : record(grant.itemId, 'login_attempt', caption, REPORT_MS), signal)
+      // The account that lacks it: the login, or the provider's.
+      const lacking = (result.provider && providers.find(p => p.provider === result.provider)?.grant) || grant
       const more = result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
-        ? await reportMissing(ctx, mem, grant, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
+        ? await reportMissing(ctx, mem, lacking, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
       // The kind of step the page asks the person for, in fixed words.
       const asks = result.intervention ? `the page asks for ${humanStepName[result.intervention]}, which the user must complete themselves. ` : ''
       const head = result.still === 'site_unreachable' ? '' : 'Could not finish signing in: '
-      return status({ ...fail(redact(`${head}${asks}${result.note}${more}`, secrets)),
-        structuredContent: loginDiagnostic(finalStage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still) }, 'needs_user')
+      // What the user can do about it, and the methods the page offered.
+      const accounts = providers.map(p => p.provider)
+      const several = result.methods && ssoScope(grant).some(p => !accounts.includes(p))
+        ? providerCandidates(cache.grants ?? [], grant).filter(c => c.grants.length > 1).map(c => c.provider) : []
+      const help = result.methods ? signInHelp({
+        ...result.methods, why: result.why, intervention: result.intervention,
+        hasPassword: !!Vault.getValue(item, 'password'), hasTotp: !!item.totp?.secret,
+        allowed: ssoScope(grant), accounts, several,
+        shown: show_browser === true && screen.available(), screen: screen.available(),
+      }) : null
+      const tell = help ? tellTheUser(help) : ''
+      const diagnostic = loginDiagnostic(finalStage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still)
+      if (help?.steps.length) diagnostic.suggestion = TOLD
+      const answer = status({ ...fail(redact(`${head}${asks}${result.note}${more}`, secrets) + (tell ? `\n${tell}` : '')),
+        structuredContent: { ...diagnostic, ...(help ? { options: help.options satisfies MethodOption[] } : {}) } }, 'needs_user')
+      if (result.methods?.missing && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer })
+      return answer
     }
     return (async () => {
       const answer = await tool('browser_login', () => fail(job.stage === 'approval'
@@ -858,7 +942,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     if (r.kind === 'answer') return r.answer
     // The page needs the person (visible window): the agent tells them now, while the window waits.
     const action = job?.stage === 'intervention' ? (job.step ? humanStepName[job.step] : UNNAMED_STEP) : ''
-    const act = action ? ` The user must act in the open browser window now: ${action}. Tell them right away; OTPilot waits a short while and never fills that step.` : ''
+    const act = action ? ` ${job!.step ? waitingFor(job!.step) : `The user must act in the open browser window now: ${action}. Tell them right away; OTPilot waits a short while and never fills that step.`}`
+      : job?.waiting ? ` ${job.waiting}` : ''
     if (r.kind === 'pending' && job?.site) {
       const s = job.site
       const note = s.requested || s.reason ? `Waiting for the user to approve adding ${s.host} to ${s.title} in OTPilot; tell them why you need it.`
@@ -867,7 +952,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     }
     if (r.kind === 'pending') return {
       ...text(`Still signing in (login_id ${r.id}).${act} Call check_browser_login with this login_id to get the session; it waits up to ${Math.round(jobTimes.answerMs / 1000)} s each time. Call it again within ${Math.round(jobTimes.idleMs / 1000)} s or the sign-in is abandoned. Don't start another sign-in meanwhile.`),
-      structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(act && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true, user_action: action } : {}) },
+      structuredContent: { status: 'pending', login_id: r.id, note: 'call check_browser_login', ...(job ? { stage: job.stage } : {}), ...(action && job?.step ? { intervention: job.step } : {}), ...(act ? { user_action_needed: true, user_action: action || job!.waiting } : {}) },
     }
     if (r.kind === 'cancelled') return status({ ...fail('This sign-in was cancelled; no session was saved. Start a new one only if the user still needs it.'), structuredContent: loginDiagnostic(job?.stage ?? 'save_session', 'cancelled', 0) }, 'cancelled')
     if (r.kind === 'expired' && job?.site) return status({ ...fail(job.site.requested
@@ -887,7 +972,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     })
     const stop = () => updates?.stop()
     extra.signal.addEventListener('abort', stop, { once: true })
-    return { watch: updates ? (stage: LoginStage, step?: HumanStep) => updates.update(stage, step) : undefined,
+    return { watch: updates ? (stage: LoginStage, step?: HumanStep, waiting?: string) => updates.update(stage, step, waiting) : undefined,
       stop: () => { stop(); extra.signal.removeEventListener('abort', stop) } }
   }
 

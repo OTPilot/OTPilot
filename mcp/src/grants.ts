@@ -55,7 +55,7 @@ export class PendingApproval extends Error {
  */
 export class NotOpened extends Error {
   /** `repeats`: an agent can loop on it (a 429), so the log takes one every 10 min. */
-  constructor(public why: 'approval_denied' | 'approval_pending' | 'grant_changed', message: string, public repeats = false) { super(message) }
+  constructor(public why: 'approval_denied' | 'approval_pending' | 'grant_changed' | 'no_credentials', message: string, public repeats = false) { super(message) }
 }
 
 /** The grants (labels only: a listed copy is never opened) and the Free plan's uses. */
