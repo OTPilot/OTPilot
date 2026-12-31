@@ -36,7 +36,7 @@ export const jobTimes = {
   writeMs: process.platform === 'win32' ? 15_000 : 0,
 }
 
-/** Delay before publishing again after the server didn't answer. */
+/** Delay before publishing again after a passing failure. */
 const RETRY_MS = 2_000
 
 /** What the work ended with: a final answer (already sanitized), or a signed-in result still to publish. */
@@ -44,13 +44,18 @@ export type Outcome<A, R> = { answer: A } | { ready: R }
 
 export type JobState = 'running' | 'ready' | 'done' | 'cancelled' | 'expired'
 
-/** Thrown by a publisher when the server didn't answer: the result stays ready and is tried again. */
+/**
+ * Thrown by a publisher for a passing failure that left nothing written (the
+ * server didn't answer, or a save failed and was cleaned up): the result stays
+ * ready and is tried again.
+ */
 export class TryAgain extends Error {}
 
 /**
  * How a ready result is published, for one waiter. It throws TryAgain only for
- * a passing failure before anything was written; anything else ends in
- * `commit` (a final answer), never in a throw.
+ * a passing failure that leaves nothing written; anything else ends in
+ * `commit` (a final answer), never in a throw. A publisher that retries a
+ * failed write bounds the attempts itself.
  */
 export type Publisher<A, R> = (ready: R, signal: AbortSignal, step: {
   /**
@@ -126,7 +131,7 @@ export class LoginJob<A, R> {
   /** The publish attempt waiters join (its call's signal). */
   attempt?: Attempt<A>
   attempts = new Set<Promise<void>>()
-  /** After a failed publish (the server didn't answer), when to try again. */
+  /** After a passing failure to publish, when to try again. */
   retryAt = 0
   /** When the safety cap ends it (0 = credentials not open yet). */
   capAt = 0

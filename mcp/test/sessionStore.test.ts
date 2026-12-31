@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, lstatSync, symlinkSync, readdirSync, readFileSync, utimesSync, realpathSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -11,6 +11,8 @@ import {
   retireSession,
   SESSION_TTL_MS,
   NoSessionDir,
+  startSessionCleanup,
+  SESSION_CLEANUP_INTERVAL_MS,
 } from '../src/sessionStore.js'
 
 // Skip Windows-only tests gracefully.
@@ -254,5 +256,37 @@ describeSkipWin('the session directory chain', () => {
       expect(() => writeSessionAtomic(dir, {})).toThrow(NoSessionDir)
       expect(readdirSync(dirname(kept))).toEqual([basename(kept)])
     } finally { cleanup() }
+  })
+})
+
+describeSkipWin('startSessionCleanup', () => {
+  let fakeHome: string
+  beforeEach(() => { fakeHome = makeFakeHome() })
+  afterEach(() => { vi.useRealTimers(); rmSync(fakeHome, { recursive: true, force: true }) })
+  const unverified = () => { throw new NoSessionDir() }
+  const expired = (dir: string) => {
+    const file = join(dir, `${randomUUID()}.json`)
+    writeFileSync(file, '{}', { mode: 0o600 })
+    const old = (Date.now() - SESSION_TTL_MS - 60_000) / 1_000
+    utimesSync(file, old, old)
+    return file
+  }
+
+  it('a folder that can\'t be verified at startup is still swept, now and on the timer', () => {
+    const dir = agentSessionDir('late', fakeHome)
+    const first = expired(dir)
+    vi.useFakeTimers()
+    const cleanup = startSessionCleanup('late', fakeHome, unverified)
+    expect(existsSync(first)).toBe(false)
+    const second = expired(dir)
+    vi.advanceTimersByTime(SESSION_CLEANUP_INTERVAL_MS)
+    expect(existsSync(second)).toBe(false)
+    cleanup.stop()
+  })
+
+  it('an invalid agentId starts nothing', () => {
+    vi.useFakeTimers()
+    startSessionCleanup('../other', fakeHome, unverified)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
