@@ -149,6 +149,9 @@ test('Requests lists what needs the user, with the steps and buttons; it stays a
   await seedUnlocked(page, { accounts: [{ name: 'Acme Bank', secret: 'JBSWY3DPEHPK3PXP', urls: 'bank.example' }], userPlan: 'personal', cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   const open = async state => {
+    // The popup's own startup is over (it chooses the view).
+    await page.waitForFunction(() => String(_homeReady.constructor.name) === 'Promise' && document.getElementById('lock-screen')?.offsetParent == null);
+    await page.waitForTimeout(500);
     await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
     await installFakeAgents(page);
     const saved = await page.evaluate(async state => {
@@ -209,7 +212,7 @@ test('each reason’s buttons lead to what solves it', async ({ context, extensi
     const a = await fakeAgents.addAgent({ name: 'Codex' });
     const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme Bank');
     await Agents.approve((await Agents.list()).agents[0]);
-    await Agents.grant(a, item, { scope: { kind: '2fa' } });
+    await Agents.grant((await Agents.list()).agents[0], item, { scope: { kind: '2fa' } });
     fakeAgents.addUse(a.id, { item_id: item.id, action: 'login_attempt', detail: 'bank.example · only the 2FA code allowed' });
   });
   await show();
