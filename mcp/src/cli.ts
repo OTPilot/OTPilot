@@ -20,7 +20,7 @@ import { loadGrants } from './grants.js'
 import { connectSteps, setupLines, statusHeader, unreadableMessage } from './profiles.js'
 import { scrubError, serve, unexpected, VERSION } from './server.js'
 import * as store from './store.js'
-import { agentSessionDir, purgeAgentSessions, NoSessionDir } from './sessionStore.js'
+import { agentSessionDir, purgeAgentSessions, purgeReplacedSessions, NoSessionDir } from './sessionStore.js'
 
 function args() {
   const argv = process.argv.slice(2)
@@ -104,7 +104,7 @@ async function connect(flags: Record<string, string | boolean>) {
     if (r.body.token) {
       const creds = { apiUrl, agentId: pairing.id, name, token: r.body.token, publicKey: keys.publicKey, privateJwk: keys.privateJwk }
       const profile = asked ?? await store.pickProfile(name)
-      const where = await store.save(profile, creds)
+      const where = await store.saveReplacing(profile, creds, agentId => purgeReplacedSessions(agentId))
       say(`\n✓ Connected as "${name}" (profile ${profile}). Credentials saved ${where === 'keychain' ? 'in your keychain' : `to ${where}`}.\n`)
       say('Now allow it some accounts in the extension (Agents → + Add account), or let it ask with request_access.\n')
       for (const l of setupLines(profile, name)) say(l)

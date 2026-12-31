@@ -9,6 +9,11 @@
  * TTL is a fixed 1 h. Making it configurable (via agent settings in OTPilot,
  * not an env var) is left for a future release.
  *
+ * A sweep covers every agent's folder, not only this server's: each `connect`
+ * is a new agentId, so an earlier connection's files have no server of their
+ * own left to remove them. Age is the only reason to delete another agent's
+ * file (it may have a server running now).
+ *
  * Cleanup runs:
  *   - at serve() startup (initial sweep)
  *   - every SESSION_CLEANUP_INTERVAL_MS (10 min) while serve() runs
@@ -299,13 +304,8 @@ export function retireSession(file: string): void {
   discard(file)
 }
 
-/**
- * Delete all expired session files (mtime + TTL < now) and orphaned staging
- * files (older than STAGING_MIN_AGE_MS) in `dir`.
- * Revalidates the full chain from home before each sweep.
- * Does not read file contents. Only removes names that look like session files.
- */
-export function purgeExpired(dir: string, now = Date.now()): void {
+/** One folder's sweep, after validating the full chain from home. */
+function sweepFolder(dir: string, now: number): void {
   if (!validStoreChain(dir)) return
 
   let entries: string[]
@@ -330,6 +330,25 @@ export function purgeExpired(dir: string, now = Date.now()): void {
 }
 
 /**
+ * Delete all expired session files (mtime + TTL < now) and orphaned staging
+ * files (older than STAGING_MIN_AGE_MS) in `dir` and in every other agent's
+ * folder beside it. Each folder's chain is validated on its own, so one that
+ * fails is skipped and the rest are still swept.
+ * Does not read file contents. Only removes names that look like session files,
+ * and never a folder: an empty one may belong to a server about to write.
+ */
+export function purgeExpired(dir: string, now = Date.now()): void {
+  sweepFolder(dir, now)
+  const sessions = dirname(dir)
+  if (basename(sessions) !== 'sessions' || !validStoreChain(sessions)) return
+  let names: string[]
+  try { names = readdirSync(sessions) } catch { return }
+  for (const name of names) {
+    if (name !== basename(dir) && AGENT_ID.test(name)) sweepFolder(join(sessions, name), now)
+  }
+}
+
+/**
  * Delete all session files for an agent (used by `disconnect`).
  * Revalidates the chain before deleting.
  */
@@ -345,6 +364,17 @@ export function purgeAgentSessions(dir: string): void {
     try { unlinkSync(path) } catch { /* already gone */ }
   }
   try { rmdirSync(dir) } catch { /* non-fatal */ }
+}
+
+/** An agent's folder as agentSessionDir names it, without creating or verifying it. */
+function agentDirPath(agentId: string, home: string): string {
+  const root = process.platform === 'win32' ? resolve(home) : realpathSync(home)
+  return join(root, '.otpilot', 'sessions', agentId)
+}
+
+/** Delete the sessions of an agent this computer no longer is (`connect` replaced it). */
+export function purgeReplacedSessions(agentId: string, home = homedir()): void {
+  if (AGENT_ID.test(agentId)) purgeAgentSessions(agentDirPath(agentId, home))
 }
 
 /**
@@ -366,11 +396,7 @@ export function startSessionCleanup(agentId: string, home = homedir(), verify = 
   let dir: string
   try { dir = verify(agentId, home) } catch {
     if (!AGENT_ID.test(agentId)) return { stop: () => {} }
-    try {
-      // As agentSessionDir names it.
-      const root = process.platform === 'win32' ? resolve(home) : realpathSync(home)
-      dir = join(root, '.otpilot', 'sessions', agentId)
-    } catch { return { stop: () => {} } }
+    try { dir = agentDirPath(agentId, home) } catch { return { stop: () => {} } }
   }
   try { purgeExpired(dir) } catch { /* non-fatal */ }
   return startCleanupTimer(dir)

@@ -252,6 +252,20 @@ export async function save(profile: string, c: Credentials): Promise<'keychain' 
   return f
 }
 
+/**
+ * `save`, for connect: once the new credentials are saved, `purge` gets the
+ * agent they replaced in this profile, when it could be read. A purge that
+ * fails doesn't undo or fail the connection.
+ */
+export async function saveReplacing(profile: string, c: Credentials, purge: (agentId: string) => void): Promise<'keychain' | string> {
+  const old = await load(profile)
+  const where = await save(profile, c)
+  if (old && old.agentId !== c.agentId) {
+    try { purge(old.agentId) } catch { /* the age sweep still removes them */ }
+  }
+  return where
+}
+
 /** Forgets a profile. False when the keychain couldn't be changed (a copy may be left there). */
 export async function remove(profile: string): Promise<boolean> {
   const e = await entry(profile)
