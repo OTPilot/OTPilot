@@ -2299,6 +2299,7 @@ const noticesAccount = async () => (await SupabaseAuth.getSession().catch(() => 
 
 // Refreshes are numbered: one overtaken by a newer one sets no badge.
 let noticesSeq = 0;
+let popupUnanswered = false; // an overtaken refresh had nothing to give the popup
 // `early`: given the invitations and notices with the last count of sign-ins
 // needing help (null: keep what's shown), without waiting for the agents' list;
 // what it says is then sent to the popup (`noticesChanged`).
@@ -2332,7 +2333,11 @@ async function refreshNotices(checkActivity = false, early = null) {
   // for the agents' list. If that list fails, the last count stays.
   let help = hasAgents ? await LoginActivity.count(account) : 0;
   await badge(help);
-  early?.(latest() ? withHelp(help) : null);
+  const before = help;
+  if (early) {
+    if (!latest()) popupUnanswered = true;
+    early(latest() ? withHelp(help) : null);
+  }
   // Not known yet (an update, a new sign-in): asked once, so an account with
   // agents gets the faster check without opening the Agents view first.
   // One GET /agents and one reading of its uses per refresh, for all that follows.
@@ -2350,7 +2355,11 @@ async function refreshNotices(checkActivity = false, early = null) {
   }
   if ((await noticesAccount()) !== account) return null;
   await badge(help);
-  if (latest()) chrome.runtime.sendMessage({ action: 'noticesChanged', data: withHelp(help) }).catch(() => {});
+  // To an open popup, only what its own answer didn't say.
+  if (latest() && account && (popupUnanswered || help !== before)) {
+    popupUnanswered = false;
+    chrome.runtime.sendMessage({ action: 'noticesChanged', data: withHelp(help) }).catch(() => {});
+  }
   // An AI agent is waiting for an answer: check every 30 s (the shortest
   // alarm) instead of every poll, until nothing waits. With agents connected,
   // every minute (a request then shows its card soon, not at the next

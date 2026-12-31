@@ -416,6 +416,13 @@ test('after the cap the next refresh goes on; an error or a timeout waits longer
 test('a refresh: the popup is answered before the agents’ list, one reading per refresh, and none of another account', async ({ context, extensionId }) => {
   const use = { agent_id: 'ag1', item_id: 'bank-item', action: 'login_attempt', detail: 'bank.example · bot check', created_at: ago(60e3) };
   const { sw, badge } = await worker(context, extensionId, { agents: [{ id: 'ag1', status: 'active', grants: [{ item_id: 'bank-item' }] }], requests: [], activity: [use] });
+  // An open popup gets the count that arrives after its answer.
+  const popup = await context.newPage();
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await popup.evaluate(() => {
+    window.__pushed = [];
+    chrome.runtime.onMessage.addListener(m => { if (m.action === 'noticesChanged') __pushed.push(m.data.agents?.help); });
+  });
   const got = await sw.evaluate(async () => {
     await chrome.storage.local.set({ agentsKnown: true });
     const list = Agents.list, sync = LoginActivity.sync;
@@ -451,6 +458,7 @@ test('a refresh: the popup is answered before the agents’ list, one reading pe
   });
   expect(got).toEqual({ early: [], final: 1, syncs: 1, failed: [0, 0], changed: null, stored: ['fixture-user'] });
   expect(await badge()).toBe('1');
+  await expect.poll(() => popup.evaluate(() => __pushed)).toContain(1);
 });
 
 test('an overtaken refresh sets no badge', async ({ context, extensionId }) => {
