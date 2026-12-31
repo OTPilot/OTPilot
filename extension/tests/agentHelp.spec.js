@@ -90,6 +90,14 @@ test('a sign-in that worked and left the latest 50 uses still resolves the case'
   expect(got).toEqual({ before: 1, after: 0 });
 });
 
+// The popup's own startup is over: it chooses the view, and the seeded
+// account is in the vault.
+async function ready(page) {
+  await expect(page.locator('#lock-overlay')).toBeHidden();
+  await expect.poll(() => page.evaluate(async () => (await Agents.vaultItems(await VaultKeys.getKey())).map(i => i.title))).toContain('Acme Bank');
+  await page.waitForTimeout(800);
+}
+
 async function worker(context, extensionId, agents) {
   const setup = await context.newPage();
   await setup.goto(`chrome-extension://${extensionId}/popup.html`);
@@ -149,9 +157,7 @@ test('Requests lists what needs the user, with the steps and buttons; it stays a
   await seedUnlocked(page, { accounts: [{ name: 'Acme Bank', secret: 'JBSWY3DPEHPK3PXP', urls: 'bank.example' }], userPlan: 'personal', cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   const open = async state => {
-    // The popup's own startup is over (it chooses the view).
-    await expect(page.locator('#lock-overlay')).toBeHidden();
-    await page.waitForTimeout(800);
+    await ready(page);
     await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
     await installFakeAgents(page);
     const saved = await page.evaluate(async state => {
@@ -205,6 +211,7 @@ test('each reason’s buttons lead to what solves it', async ({ context, extensi
   await page.evaluate(() => Promise.all([chrome.storage.local.clear(), chrome.storage.session.clear()]));
   await seedUnlocked(page, { accounts: [{ name: 'Acme Bank', secret: 'JBSWY3DPEHPK3PXP', urls: 'bank.example' }], userPlan: 'personal', cloudSession: { user: { id: 'user-me' }, access_token: 't', expires_at: 4102444800000 } });
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  await ready(page);
   await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
   await installFakeAgents(page);
   const show = () => page.evaluate(async () => { await showView('agents'); _agentsSel = { kind: 'requests' }; await renderAgentsPanel(); });
