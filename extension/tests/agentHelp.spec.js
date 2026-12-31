@@ -173,7 +173,12 @@ test('Requests lists what needs the user, with the steps and buttons; it stays a
   await expect(row).toContainText('open a visible window, I’ll type the code');
   await expect(row).toContainText('Never paste it in the chat');
   await expect(page.locator('.ag-tab[data-tab=requests] .ag-count')).toHaveText('1');
-  await expect(page.locator('#nav-agents-dot')).toBeVisible();
+  // And on the bell, with what the background counts.
+  await page.evaluate(() => renderNotices({ agents: { pending: 0, requests: 0, help: 1 } }));
+  await expect(page.locator('#notices-count')).toHaveText('1');
+  await page.locator('#btn-notices').click();
+  await expect(page.locator('#notices-menu')).toContainText('An AI agent needs your help to sign in');
+  await page.keyboard.press('Escape');
 
   // Closed and opened again, and with the use gone from the list: still there.
   await page.reload();
@@ -201,9 +206,9 @@ test('each reason’s buttons lead to what solves it', async ({ context, extensi
   await installFakeAgents(page);
   const show = () => page.evaluate(async () => { await showView('agents'); _agentsSel = { kind: 'requests' }; await renderAgentsPanel(); });
   await page.evaluate(async () => {
-    const a = await fakeAgents.addAgent({ name: 'Codex', status: 'active' });
+    const a = await fakeAgents.addAgent({ name: 'Codex' });
     const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme Bank');
-    await Agents.approve(a);
+    await Agents.approve((await Agents.list()).agents[0]);
     await Agents.grant(a, item, { scope: { kind: '2fa' } });
     fakeAgents.addUse(a.id, { item_id: item.id, action: 'login_attempt', detail: 'bank.example · only the 2FA code allowed' });
   });

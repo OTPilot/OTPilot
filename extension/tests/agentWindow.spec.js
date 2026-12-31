@@ -287,7 +287,8 @@ test('an account whose agents are not known yet is asked once, then checked ever
       await chrome.storage.local.remove(['agentsKnown', 'cloudSession']);
     }
   });
-  expect(r).toEqual({ calls: 1, alarm: 1 });
+  // Once per refresh: the list also says which sign-ins need the user.
+  expect(r).toEqual({ calls: 2, alarm: 1 });
 });
 
 test('a new request while the Agents window shows another view brings it back to Agents', async ({ context, extensionId }) => {

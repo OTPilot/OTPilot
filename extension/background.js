@@ -2317,11 +2317,12 @@ async function refreshNotices(checkActivity = false) {
   let { agentsKnown } = await chrome.storage.local.get('agentsKnown');
   // Not known yet (an update, a new sign-in): asked once, so an account with
   // agents gets the faster check without opening the Agents view first.
+  let agents = null; // one GET /agents per refresh, for all that follows
   if (account && agentsKnown === undefined && !agentsWaiting) {
-    agentsKnown = await Agents.list().then(d => (d.agents || []).length > 0, () => undefined);
+    agentsKnown = await Agents.list().then(d => (agents = d, (d.agents || []).length > 0), () => undefined);
   }
   // Sign-ins that need the user (loginActivity.js) are counted too.
-  const agents = account && (agentsWaiting || agentsKnown) ? await Agents.list().catch(() => null) : null;
+  if (account && (agentsWaiting || agentsKnown)) agents ||= await Agents.list().catch(() => null);
   const help = account && (agentsWaiting || agentsKnown) ? (await LoginActivity.sync(agents, account)).length : 0;
   if ((await noticesAccount()) !== account) return null;
   if (help) data.agents = { pending: 0, requests: 0, ...data.agents, help };
