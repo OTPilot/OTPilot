@@ -130,7 +130,8 @@ test('a stuck sign-in gives a generic card once per case, counted, not an approv
   // The target URL is visible before Chrome finishes running the popup's
   // classic scripts. Evaluate in the Activity document once those ran.
   await page.waitForURL(`chrome-extension://${extensionId}/popup.html?view=agents&help=1`, { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('.ag-tab[data-tab=requests]')).toHaveAttribute('aria-selected', 'true');
+  // Signed out here, so no tabs are drawn: the view it chose.
+  await expect.poll(() => page.evaluate(() => _agentsSel?.kind)).toBe('requests');
 });
 
 test('approval keeps priority over a stuck sign-in across polls; resolving it shows the help card once', async ({ context, extensionId }) => {

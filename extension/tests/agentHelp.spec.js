@@ -224,8 +224,10 @@ test('Requests lists what needs the user, with the steps and buttons; it stays a
     const saved = await page.evaluate(async state => {
       if (state) fakeAgents.load(state);
       else {
-        const a = await fakeAgents.addAgent({ name: 'Codex', status: 'active' });
+        const a = await fakeAgents.addAgent({ name: 'Codex' });
         const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme Bank');
+        await Agents.approve((await Agents.list()).agents[0]);
+        await Agents.grant((await Agents.list()).agents[0], item, { scope: { kind: 'login' } });
         fakeAgents.addUse(a.id, { item_id: item.id, action: 'login_attempt', detail: 'bank.example · the site sent a code by email or SMS' });
       }
       await showView('agents');
@@ -353,13 +355,19 @@ async function stuckPopup(context, extensionId, { account = {}, why, scope = { k
   await ready(page);
   await page.evaluate(() => { SupabaseAuth.getSession = async () => ({ user: { id: 'user-me' } }); });
   await installFakeAgents(page);
-  await page.evaluate(async ({ why, scope, name }) => {
+  await page.evaluate(async ({ why, scope, name, password }) => {
+    // A 1.x account holds no password: set on the item.
+    if (password) {
+      const key = await VaultKeys.getKey();
+      const id = (await Agents.vaultItems(key)).find(i => i.title === 'Acme Bank').id;
+      await VaultAccounts.changeItem(id, key, item => { Vault.getField(item, 'password').value = password; return item; });
+    }
     const a = await fakeAgents.addAgent({ name });
     const item = (await Agents.vaultItems(await VaultKeys.getKey())).find(i => i.title === 'Acme Bank');
     await Agents.approve((await Agents.list()).agents[0]);
     await Agents.grant((await Agents.list()).agents[0], item, { scope });
     fakeAgents.addUse(a.id, { item_id: item.id, action: 'login_attempt', detail: `bank.example · ${why}` });
-  }, { why, scope, name });
+  }, { why, scope, name, password: account.password });
   const show = () => page.evaluate(async () => { await showView('agents'); _agentsSel = { kind: 'requests' }; await renderAgentsPanel(); });
   await show();
   return { page, show, row: page.locator('.ag-help') };
