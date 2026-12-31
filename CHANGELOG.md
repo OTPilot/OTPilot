@@ -50,6 +50,7 @@
 - **Accepting a team invitation** without OTPilot signed in to that account now says what's left (install it, sign in, or sign out of the other account) instead of jumping to the team page, and notices when you come back with it done. On a phone it points to otpilot.app/dashboard.
 - **Dashboard on a phone**: the menu no longer runs off the screen. The getting-started card says step 3 counts only logins synced to your account.
 - **Saved items**: the Overview tile that read "Accounts" counts every item saved in the cloud (it showed 0 for logins without a 2FA code).
+- Security: patched `ws` and `minimatch` in the website's build and lint dependencies (neither is in the code the browser gets).
 
 ### API
 
