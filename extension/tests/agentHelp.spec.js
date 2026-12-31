@@ -299,6 +299,7 @@ test('each case says only what is still missing, with one button', async ({ cont
       fixed: say(p, [g('app', sign(['google'])), g('g')], [app, google], { missing: true }),
       added: say(p, [g('app', sign(['google'])), g('g', sign(), { updated_at: new Date().toISOString() })], [app, google]),
       own: say(p, [g('g')], [google], { item: 'g' }),
+      unrelated: say(p, [g('app', sign(['google'])), g('g'), g('x', sign(), { updated_at: new Date().toISOString() })], [app, google]),
       noPassword: say('only the 2FA code allowed', [g('app', { kind: '2fa' })], [login('app', ['app.example'], { password: '' })]),
       notGiven: say('only the 2FA code allowed', [g('app', { kind: '2fa' })], [app]),
       ready: say('only the 2FA code allowed', [g('app')], [app]),
@@ -328,6 +329,7 @@ test('each case says only what is still missing, with one button', async ({ cont
   is('fixed', 'Ready: ask the agent to try again.');
   is('added', 'Ready: ask the agent to try again.');
   is('own', 'Google asked for something only you can do.');
+  is('unrelated', 'Google asked for something only you can do.');
   is('noPassword', 'This login has no password saved.', 'Open in Vault');
   is('notGiven', 'This agent isn’t allowed to use the password.', 'Allow it', 'app');
   is('ready', 'Ready: ask the agent to try again.');

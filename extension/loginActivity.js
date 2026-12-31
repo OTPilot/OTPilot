@@ -115,12 +115,17 @@ const LoginActivity = (() => {
       return { what: 'OTPilot couldn’t finish this sign-in.', steps: ['Check this login and what the agent may use.', tryAgain],
         button: { act: 'access', label: 'Open access' } };
     }
-    const lacks = (text, b, more = []) => ({ what: text, steps: [...more, tryAgain], button: b, missing: true });
+    // No "try again" here: once sorted out the card says it.
+    const lacks = (text, b, steps = []) => ({ what: text, steps, button: b, missing: true });
     const allow = (itemId = c.item_id) => ({ act: 'allow', label: 'Allow it', itemId });
     // Something the login itself lacks: saved by you, or by its owner.
     const missingInLogin = (text, task) => (item._viewOnly
       ? { what: text, steps: askOwner(task), button: inVault, missing: true } : lacks(text, inVault));
-    const changed = () => c.missing || [item.updatedAt, ...agent.grants.map(g => g.updated_at)].some(t => Date.parse(t) > c.at);
+    // Sorted out since the attempt: this login, or the access to it or to the
+    // accounts it signs in with (`ids`), changed; or it was seen missing.
+    const changed = (ids = []) => c.missing || [item.updatedAt,
+      ...agent.grants.filter(g => g.item_id === c.item_id || ids.includes(g.item_id)).map(g => g.updated_at)]
+      .some(t => Date.parse(t) > c.at);
 
     const names = ids => ids.map(p => Agents.SSO_LABELS[p]);
     const urls = item.urls || [];
@@ -152,7 +157,7 @@ const LoginActivity = (() => {
     }
     // The provider's own login: nothing to set up, the provider asked.
     const own = urls.map(u => Vault.providerOfPattern(u)).filter(Boolean);
-    const asked = provider => (changed() ? READY : { what: `${provider} asked for something only you can do.`,
+    const asked = (provider, ids) => (changed(ids) ? READY : { what: `${provider} asked for something only you can do.`,
       steps: [...visibleWindow('finish it'), `Finish it in the window that opens on the agent’s computer${wait}. Never paste a code in the chat.`] });
     if (own.length && own.length === urls.length) return asked(orList(names([...new Set(own)])));
     if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
@@ -189,7 +194,7 @@ const LoginActivity = (() => {
       return lacks(`This agent has more than one ${Agents.SSO_LABELS[many.p]} account, so OTPilot can’t tell which to use.`,
         { act: 'review', label: 'Review its accounts' }, otherwise(many.p));
     }
-    return asked(orList(names(allowed)));
+    return asked(orList(names(allowed)), accounts.map(a => a.usable[0].item_id));
   }
   function reason(use) {
     if (use.action !== 'login_attempt' || typeof use.detail !== 'string') return '';
