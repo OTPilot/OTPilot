@@ -290,7 +290,7 @@ async function renderAgentsPanel(fresh = null) {
     closeAgentsOverlays();
     detail.innerHTML = `<div class="ag-empty">${agentAv(false, true)}
       <div class="ag-empty-t">Let your AI agents sign in, safely</div>
-      <p>Claude Code, Codex, Cursor or any MCP agent can use the accounts you allow, passwords and 2FA codes included, <b>without ever seeing them</b>.</p>
+      <p>Claude Code, Codex, Cursor or any MCP agent can use the accounts you allow, passwords and 2FA codes included, <b>without being given them</b>.</p>
       <p>Sign in to OTPilot to connect one. A free account works.</p>
       <button class="ag-btn primary" id="agents-signin">Sign in</button></div>`;
     detail.querySelector('#agents-signin').addEventListener('click', () => showView('sync'));
@@ -377,7 +377,7 @@ const backLink = (label, route) => {
   b.addEventListener('click', () => goAgents(route));
   return b;
 };
-const SAFE_NOTE = `<div class="ag-safe">${AG_I.shield}<span>Agents never see these values: OTPilot signs in or runs the command and only returns the result.</span></div>`;
+const SAFE_NOTE = `<div class="ag-safe">${AG_I.shield}<span>Agents aren’t given these values: OTPilot signs in or runs the command and returns the result.</span></div>`;
 
 // ── Free plan: the monthly agent uses ──
 // A pill in the tab bar ("7/10 uses", amber from 8); once they're all used,
@@ -440,7 +440,7 @@ function mountAgentsLimitCard(root) {
 function renderAgentConnectHelp(detail) {
   detail.innerHTML = `<div class="ag-empty">${agentAv(false, true)}
     <div class="ag-empty-t">Let your AI agents sign in, safely</div>
-    <p>Claude Code, Codex, Cursor or any MCP agent can use the accounts you allow, passwords and 2FA codes included, <b>without ever seeing them</b>.</p>
+    <p>Claude Code, Codex, Cursor or any MCP agent can use the accounts you allow, passwords and 2FA codes included, <b>without being given them</b>.</p>
     <div class="ag-steps">
       <div class="ag-step"><i>1</i><span>Run this in your terminal:</span></div>
       <div class="ag-cmd"><code>${esc(AGENT_CONNECT_CMD)}</code><button type="button" class="ag-btn sm" id="agents-copy-cmd">${AG_I.copy}Copy</button></div>
@@ -1601,7 +1601,7 @@ async function mountAgentsSection(body) {
         ${withIt.length ? '<button type="button" class="ag-btn link sm" data-act="manage">Manage in Agents</button>' : '<span class="ag-note">No agents</span>'}
         ${!withIt.length || without.length ? `<button type="button" class="ag-icbtn" data-act="add" aria-label="Add agent access" aria-haspopup="dialog">${AG_I.plus}</button>` : ''}
       </div>
-      ${withIt.length ? '<div class="ag-note">Agents never see these values. Changes here apply now.</div>' : ''}`;
+      ${withIt.length ? '<div class="ag-note">Agents aren’t given these values. Changes here apply now.</div>' : ''}`;
     box.hidden = false;
     const act = async fn => {
       const unlock = lockControls(box, 'button, select');

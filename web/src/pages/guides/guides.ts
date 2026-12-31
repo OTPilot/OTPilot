@@ -316,7 +316,7 @@ export const GUIDES: Guide[] = [
           rows: [
             ['Built-in 2FA codes', 'Premium plan', 'Free, unlimited'],
             ['Email codes from your webmail', 'No', 'Yes'],
-            ['AI agents', 'MCP server: the agent can read vault items, passwords included', 'Agents use only the accounts you allow, without seeing the secrets'],
+            ['AI agents', 'MCP server: the agent can read vault items, passwords included', 'Agents use only the accounts you allow, without being handed the secrets'],
             ['Platforms', 'Desktop, mobile and browser apps', 'Chrome, Edge and other Chromium browsers'],
             ['End-to-end encrypted', 'Yes', 'Yes'],
           ],
@@ -491,7 +491,7 @@ export const GUIDES: Guide[] = [
           { title: 'Passwords and 2FA, filled together', text: 'Username and password first, then the 2FA code when the site asks for it.' },
           { title: 'Encrypted on your device', text: 'Every item is encrypted locally; sync sends only ciphertext, and the extension is open source.' },
           { title: 'A free plan without a device-type rule', text: 'Free is local to one browser; Personal syncs every browser you use.' },
-          { title: 'AI agents, safely', text: 'Let Claude Code or Codex use the accounts you allow, without seeing the passwords.' },
+          { title: 'AI agents, safely', text: 'Let Claude Code or Codex use the accounts you allow, without being handed the passwords.' },
         ],
       },
       {
@@ -724,11 +724,11 @@ export const GUIDES: Guide[] = [
     path: '/guides/claude-sign-in-2fa',
     kind: 'guide',
     nav: 'Let Claude sign in with 2FA',
-    title: 'Claude Code and 2FA: let Claude sign in without seeing your password | OTPilot',
-    description: 'Claude Code stops at the 2FA code, or you paste your password into the chat. Set it up once so it signs in by itself, without seeing the password or the code.',
+    title: 'Claude Code and 2FA: let Claude sign in without handing it your password | OTPilot',
+    description: 'Claude Code stops at the 2FA code, or you paste your password into the chat. Set it up once so it signs in by itself, without handing it the password or the code.',
     h1: 'How to let Claude Code sign in to sites with 2FA',
     intro: 'You ask Claude Code to check something on your staging site. It reaches the login page and stops: it needs a password, and then a 6-digit code from your phone.',
-    introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own and never sees either.'],
+    introMore: ['You can paste both into the chat. But then the password is in the conversation, and you\'re back for a new code at every sign-in. Here is how to set it up once, so Claude Code signs in on its own without being handed either.'],
     video: CLAUDE_2FA_VIDEO,
     sections: [
       {
@@ -796,17 +796,17 @@ export const GUIDES: Guide[] = [
         ],
       },
       {
-        h2: 'What Claude Code sees, and what it doesn\'t',
+        h2: 'What Claude Code gets, and what it doesn\'t',
         table: {
           head: ['It gets', 'It doesn\'t get'],
           rows: [
             ['The names and sites of the accounts you allowed', 'The password'],
-            ['A signed-in session for that site, in a file that expires in 1 hour', 'The 2FA code, or the key that makes them'],
+            ['A signed-in session for that site, in a file OTPilot deletes after about an hour', 'The 2FA code, or the key that makes them'],
             ['Why a sign-in didn\'t work', 'Any other account in your vault'],
           ],
         },
         after: [
-          '**The session matters too.** Whoever has it is signed in as you. OTPilot deletes the file after an hour (or the next time it starts, if Claude Code was closed by then), but that doesn\'t sign you out of the site. For anything sensitive, give Claude Code its own user with only the permissions it needs.',
+          '**The session matters too.** Whoever has it is signed in as you. OTPilot deletes the file about an hour after creating it, while its server is running, or the next time it starts, but that doesn\'t sign you out: the session lasts until the site ends it. For anything sensitive, give Claude Code its own user with only the permissions it needs.',
           '**So do the commands it runs.** A command Claude runs could print what it receives, and an agent with a shell on your machine could read the MCP server\'s stored key. Allow only what you would trust Claude with.',
         ],
       },
@@ -816,7 +816,7 @@ export const GUIDES: Guide[] = [
           { title: 'Codes sent by email or SMS', text: 'OTPilot doesn\'t generate those, so you finish the sign-in yourself, in a visible window: ask Claude Code to sign in again showing the browser, and type the code there. It waits up to 3 minutes.' },
           { title: 'Passkeys and security keys', text: 'If the site also accepts an authenticator app, OTPilot looks for that option. If not, it needs you.' },
           { title: 'Captchas and bot checks', text: 'Some sites block automated browsers. You may be able to clear the check in a window; some never let it through.' },
-          { title: 'Services with an API', text: 'For GitHub, AWS or Cloudflare, an API token is usually the better way. Claude Code can use one from OTPilot without seeing it.' },
+          { title: 'Services with an API', text: 'For GitHub, AWS or Cloudflare, an API token is usually the better way. Claude Code can use one from OTPilot without being handed it.' },
         ],
         after: ['When it can\'t finish, OTPilot stops and tells Claude Code why.', 'More on this: [why AI agents fail to log in](/guides/why-ai-agents-fail-to-log-in).'],
       },

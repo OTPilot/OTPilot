@@ -11,6 +11,7 @@
 ### AI agents
 
 - A skills-only OTPilot plugin (`mcp/directory-plugin`) that guides the connection where the MCP server isn't set up yet, and clearer plugin descriptions.
+- Clearer wording about sign-in session files (OTPilot deletes the file; the session lasts until the site ends it) and about what agents get (values aren't handed to them; a command they run could print one).
 
 ### Extension
 

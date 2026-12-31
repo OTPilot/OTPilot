@@ -1042,7 +1042,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(r.content[0].text).toBe([
       'Signed in to the website.',
       `Session: ${path}`,
-      'The session is a credential. It expires in 1 hour; deleting the file does not close the session on the site.',
+      'The session is a credential: it lasts until the site ends it. OTPilot deletes the file about an hour after creating it, while its server is running, or the next time it starts; deleting the file does not close the session.',
       `Load it with Playwright: browser.newContext({ storageState: ${JSON.stringify(path)} })`,
       'Note: [REDACTED] p[REDACTED]ge [REDACTED]sked [REDACTED]g[REDACTED]in.', // only the site's note is redacted
     ].join('\n'))

@@ -1,11 +1,11 @@
 {
   "/": {
-    "hash": "95846f50db3717ed",
-    "date": "2026-12-29"
+    "hash": "dab3ae9f7e1a7561",
+    "date": "2026-12-31"
   },
   "/ai-agents": {
-    "hash": "540677dae85886d4",
-    "date": "2026-12-29"
+    "hash": "c6af8d50dd34cca1",
+    "date": "2026-12-31"
   },
   "/2fa-for-ai-agents": {
     "hash": "74ee1ae39b39bc87",
@@ -28,8 +28,8 @@
     "date": "2026-12-29"
   },
   "/bitwarden-alternative": {
-    "hash": "0fc2105bf2470794",
-    "date": "2026-12-29"
+    "hash": "eb6cb048bf91bd5b",
+    "date": "2026-12-31"
   },
   "/authenticator-extension-chrome": {
     "hash": "da0405646153cc1a",
@@ -44,8 +44,8 @@
     "date": "2026-12-29"
   },
   "/lastpass-alternative": {
-    "hash": "9d2f2f3493ab0d00",
-    "date": "2026-12-29"
+    "hash": "307174352cc3d4a9",
+    "date": "2026-12-31"
   },
   "/guides/github-2fa": {
     "hash": "8539a6b4ed3c0740",
@@ -72,8 +72,8 @@
     "date": "2026-12-29"
   },
   "/guides/claude-sign-in-2fa": {
-    "hash": "9f7c9249d445d8c7",
-    "date": "2026-12-29"
+    "hash": "7a85baad1995a88a",
+    "date": "2026-12-31"
   },
   "/guides/why-ai-agents-fail-to-log-in": {
     "hash": "847c9eac67556f9f",
