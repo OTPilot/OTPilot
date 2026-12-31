@@ -1,5 +1,5 @@
 // Existing MCP activity sentences, not new telemetry. Unknown/old detail is
-// still displayed as text but never drives an intervention card.
+// still displayed as text but never asks the user for help.
 const LoginActivity = (() => {
   const help = Object.freeze({
     'the site didn\'t answer in time': 'Check whether the site answered before trying again.',
@@ -43,32 +43,137 @@ const LoginActivity = (() => {
   // Of those, the ones that leave the agent's "last used" as it was (the API's NOT_A_USE).
   const notAUse = new Set(['no private folder for the session', 'the user hasn\'t approved it yet', 'the user denied it',
     'OTPilot couldn\'t be reached', 'ended before it started']);
-  const actionable = new Set([
-    'bot check', '2FA step it can\'t fill', 'no 2FA code allowed', 'stopped at the sign-in provider',
-    'the site sent a code by email or SMS', 'the site asks for a recovery code',
-  ]);
+  // What the user can do something about: Agents → Requests → "Needs your
+  // help" says what happened and the steps. Every step must exist in this
+  // extension and in the agent's OTPilot (mcp/), older ones included.
+  // Actions: 'access' (the agent's permissions for this login), 'add' (give it
+  // another account), 'vault' (open the login).
+  const visibleWindow = task => `Tell the agent: “open a visible window, I’ll ${task}”.`;
+  const inWindow = what => `${what} in the window that opens on the agent’s computer (it waits up to 3 minutes). Never paste it in the chat.`;
+  const tryAgain = 'Then ask the agent to try again.';
+  const stuck = Object.freeze({
+    'the site sent a code by email or SMS': { what: 'The site sent a code by email or SMS.',
+      steps: [visibleWindow('type the code'), inWindow('Type the code')], actions: [] },
+    'the site asks for a recovery code': { what: 'The site asks for a recovery code.',
+      steps: [visibleWindow('type the recovery code'), inWindow('Type one of your recovery codes')], actions: ['vault'] },
+    'bot check': { what: 'The site showed a human check (captcha).',
+      steps: [visibleWindow('solve the check'), 'Solve it in the window that opens on the agent’s computer (it waits up to 3 minutes).'], actions: [] },
+    '2FA step it can\'t fill': { what: 'The site asks for a verification step OTPilot can’t fill.',
+      steps: [visibleWindow('finish the verification'), 'Finish it in the window that opens on the agent’s computer (it waits up to 3 minutes). Never paste a code in the chat.'], actions: [] },
+    'stopped at the sign-in provider': { what: 'It stopped at the sign-in provider (Google or GitHub).',
+      steps: ['Give the agent your Google or GitHub account with + Add account.',
+        'In this login’s access, tick Google or GitHub under “Also allow sign-in with”.',
+        'If Vault says this login mixes the site with Google or GitHub, choose Separate… there.',
+        'If the provider is asking for a permission or a check, ask the agent to open a visible window and finish it yourself.', tryAgain],
+      actions: ['add', 'access', 'vault'] },
+    'no 2FA code allowed': { what: 'The site asks for a 2FA code this agent doesn’t have.',
+      steps: ['Check the login has its authenticator secret saved in Vault.', 'In this login’s access, choose “Everything to sign in”.', tryAgain],
+      actions: ['access', 'vault'] },
+    'only the 2FA code allowed': { what: 'The site asks for a password this agent doesn’t have.',
+      steps: ['Check the login has its password saved in Vault.', 'In this login’s access, choose “Everything to sign in”.',
+        'If you sign in there with Google or GitHub, tick it under “Also allow sign-in with” and give the agent that account.', tryAgain],
+      actions: ['access', 'vault', 'add'] },
+    'nothing to sign in with': { what: 'This agent got no password, 2FA code or sign-in provider for the login.',
+      steps: ['Check what the login holds in Vault.', 'In this login’s access, choose “Everything to sign in”, or tick Google or GitHub under “Also allow sign-in with” and give the agent that account.', tryAgain],
+      actions: ['access', 'vault', 'add'] },
+    'no website it can sign in at': { what: 'The login has no website OTPilot can sign in at.',
+      steps: ['Add the sign-in page’s https address to the login’s websites in Vault (http only for the agent’s own computer).', tryAgain], actions: ['vault'] },
+    'still asking (wrong password?)': { what: 'The site kept showing its sign-in form.',
+      steps: ['Check the username and password saved in Vault.', 'If they’re right, ask the agent to open a visible window and check what the site says.', tryAgain], actions: ['vault'] },
+    'the site said the password is wrong': { what: 'The site said the password is wrong.',
+      steps: ['Sign in yourself to check the password, and save the right one in Vault.', tryAgain], actions: ['vault'] },
+    'sign-in ended on an uncovered host': { what: 'The sign-in ended on a site this login doesn’t cover.',
+      steps: ['If it’s part of the same app, add that address to the login’s websites in Vault.', tryAgain], actions: ['vault'] },
+  });
   function reason(use) {
     if (use.action !== 'login_attempt' || typeof use.detail !== 'string') return '';
     const index = use.detail.indexOf(' · ');
     const key = index < 0 ? '' : use.detail.slice(index + 3);
     return Object.hasOwn(help, key) ? key : '';
   }
-  function recentKeys(uses, now = Date.now()) {
-    // Coalesce identical intervention notices for the same login and agent
-    // within the recent activity window, including repeated tool calls.
-    const seen = new Set(), keys = new Set();
-    for (const use of uses) { // GET /agents is newest first
-      const age = now - Date.parse(use.created_at);
-      if (!(age >= -30_000 && age < 180_000)) continue;
-      const pair = JSON.stringify([use.agent_id, use.item_id]);
-      if (seen.has(pair)) continue;
-      if (use.action === 'browser_login') { seen.add(pair); continue; }
-      const why = reason(use);
-      if (actionable.has(why)) keys.add(`login:${pair}:${why}`);
-    }
-    return [...keys];
+  // One case per agent + login: its last stuck sign-in, kept on this device
+  // until that agent gets into that login, the user dismisses it or a day goes
+  // by. GET /agents only lists the latest uses of all agents, so the cases are
+  // stored as they're seen. An entry with no `why` (it got in) or `dismissed`
+  // stays for that day too, so an older list can't bring the case back.
+  const KEY = 'agentHelp'; // local: { user, cases: { key: case } }
+  const DAY = 24 * 3600e3;
+  const locked = fn => navigator.locks.request('otpilot-agent-help', fn);
+  const load = async user => {
+    const saved = (await chrome.storage.local.get(KEY))[KEY];
+    return saved?.user === user ? saved.cases : {};
+  };
+
+  function note(cases, use, why) {
+    const key = JSON.stringify([use.agent_id, use.item_id]);
+    const old = cases[key], at = Date.parse(use.created_at);
+    if (old && !(at > old.at)) return;
+    const open = !!why && !!old?.why && !old.dismissed && at - old.at < DAY;
+    cases[key] = { agent_id: use.agent_id, item_id: use.item_id, at, why,
+      since: open ? old.since : at, ...(open && old.carded ? { carded: true } : {}) };
   }
+
+  // A sign-in that worked may have left the latest uses before this device saw
+  // it: that agent's own activity is read back to what was last checked.
+  async function checkOlder(cases, listed) {
+    const oldest = Math.min(...listed.map(u => Date.parse(u.created_at)));
+    for (const c of Object.values(cases)) {
+      const from = Math.max(c.at, c.checked || 0);
+      if (!c.why || c.dismissed || from >= oldest) continue;
+      let before = null, page;
+      try {
+        do {
+          page = await Agents.activity(c.agent_id, before);
+          const ok = page.items.find(u => u.action === 'browser_login' && u.item_id === c.item_id && Date.parse(u.created_at) > c.at);
+          if (ok) { Object.assign(c, { why: '', at: Date.parse(ok.created_at) }); break; }
+          before = page.items.at(-1)?.id;
+        } while (page.more && before != null && Date.parse(page.items.at(-1).created_at) > from);
+        c.checked = oldest;
+      } catch { /* asked again next time */ }
+    }
+  }
+
+  // A request of that agent already waiting for that login is what the user
+  // answers: the case isn't shown or counted beside it. A missing 2FA code is
+  // also asked for as an account request (no item yet).
+  const asked = (c, requests) => requests.some(r => r.agent_id === c.agent_id && (r.item_id === c.item_id
+    || (!r.item_id && c.why === 'no 2FA code allowed' && r.tool === 'browser_login' && Date.parse(r.created_at) > c.since - 60e3)));
+
+  // Takes in a GET /agents answer (null: what's stored) and returns the cases
+  // waiting for the user, newest first.
+  function sync(data, user, now = Date.now()) {
+    if (!user) return Promise.resolve([]);
+    return locked(async () => {
+      const cases = await load(user);
+      const seen = new Set();
+      for (const use of data?.activity || []) { // newest first
+        const why = use.action === 'browser_login' ? '' : reason(use);
+        if (!use.item_id || (use.action !== 'browser_login' && !stuck[why])) continue;
+        const pair = JSON.stringify([use.agent_id, use.item_id]);
+        if (!seen.has(pair)) note(cases, use, why);
+        seen.add(pair);
+      }
+      if (data?.activity?.length >= 50) await checkOlder(cases, data.activity);
+      const agents = data && new Set((data.agents || []).map(a => a.id));
+      for (const [key, c] of Object.entries(cases)) {
+        if (now - c.at >= DAY || (agents && !agents.has(c.agent_id))) delete cases[key];
+      }
+      await chrome.storage.local.set({ [KEY]: { user, cases } });
+      return Object.entries(cases)
+        .filter(([, c]) => c.why && !c.dismissed && !asked(c, data?.requests || []))
+        .map(([key, c]) => ({ ...c, key, id: `login:${key}:${c.since}` }))
+        .sort((a, b) => b.at - a.at);
+    });
+  }
+
+  // `keys` of the cases: a flag set on the stored ones (dismissed, carded).
+  const mark = (user, keys, flag) => locked(async () => {
+    const cases = await load(user);
+    for (const key of keys) if (cases[key]) cases[key][flag] = true;
+    await chrome.storage.local.set({ [KEY]: { user, cases } });
+  });
   // What the entry says instead of "Tried to sign in to", or ''.
   const title = use => unused[reason(use)]?.[use.item_id ? 0 : 1] || '';
-  return { help: use => help[reason(use)] || '', title, counts: use => !notAUse.has(reason(use)), recentKeys };
+  return { help: use => help[reason(use)] || '', title, counts: use => !notAUse.has(reason(use)),
+    stuck: why => stuck[why], sync, dismiss: (user, key) => mark(user, [key], 'dismissed'), carded: (user, keys) => mark(user, keys, 'carded') };
 })();

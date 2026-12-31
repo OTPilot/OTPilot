@@ -2310,9 +2310,6 @@ async function refreshNotices(checkActivity = false) {
   } catch { return null; } // offline
   if ((await noticesAccount()) !== account) return null;
   const agentsWaiting = (data.agents?.pending || 0) + (data.agents?.requests || 0);
-  const n = (data.invites?.length || 0) + (data.notices?.length || 0) + agentsWaiting;
-  await chrome.action.setBadgeText({ text: n ? String(Math.min(n, 99)) : '' });
-  if (n) await chrome.action.setBadgeBackgroundColor({ color: '#0284c7' });
   // An AI agent is waiting for an answer: check every 30 s (the shortest
   // alarm) instead of every poll, until nothing waits. With agents connected,
   // every minute (a request then shows its card soon, not at the next
@@ -2323,10 +2320,18 @@ async function refreshNotices(checkActivity = false) {
   if (account && agentsKnown === undefined && !agentsWaiting) {
     agentsKnown = await Agents.list().then(d => (d.agents || []).length > 0, () => undefined);
   }
+  // Sign-ins that need the user (loginActivity.js) are counted too.
+  const agents = account && (agentsWaiting || agentsKnown) ? await Agents.list().catch(() => null) : null;
+  const help = account && (agentsWaiting || agentsKnown) ? (await LoginActivity.sync(agents, account)).length : 0;
+  if ((await noticesAccount()) !== account) return null;
+  if (help) data.agents = { pending: 0, requests: 0, ...data.agents, help };
+  const n = (data.invites?.length || 0) + (data.notices?.length || 0) + agentsWaiting + help;
+  await chrome.action.setBadgeText({ text: n ? String(Math.min(n, 99)) : '' });
+  if (n) await chrome.action.setBadgeBackgroundColor({ color: '#0284c7' });
   // (Signed out: neither — the next sign-in refreshes.)
   if (account && (agentsWaiting || agentsKnown)) chrome.alarms.create(AGENTS_ALARM, { periodInMinutes: agentsWaiting ? 0.5 : 1 });
   else chrome.alarms.clear(AGENTS_ALARM);
-  if (account && (agentsWaiting || (checkActivity && agentsKnown))) announceWaitingAgents();
+  if (account && (agentsWaiting || (checkActivity && agentsKnown))) announceWaitingAgents(agents);
   else if (!account || !agentsKnown) dropAgentsCard();
   return data;
 }
@@ -2339,26 +2344,28 @@ async function refreshNotices(checkActivity = false) {
 // The card names nothing (the page can read it). Closed, or once nothing
 // waits, only the toolbar badge stays.
 const AGENTS_CARD = 'agentsCard'; // session: { ids: [announced], tabId, pending }
-function announceWaitingAgents() {
+function announceWaitingAgents(listed) {
   return navigator.locks.request('otpilot-agents-announce', async () => {
     const account = await noticesAccount();
     if (!account) return;
-    let data;
-    try { data = await Agents.list(); } catch { return; }
+    let data = listed;
+    try { data ||= await Agents.list(); } catch { return; }
     if (await noticesAccount() !== account) return;
     const pending = (data.agents || []).filter(a => a.status === 'pending');
     const requests = data.requests || [];
     const approvals = [...pending.map(a => `a:${a.id}`), ...requests.map(r => `r:${r.id}`)];
-    const interventions = LoginActivity.recentKeys(data.activity || []);
-    const ids = [...approvals, ...interventions];
+    const help = await LoginActivity.sync(data, account);
+    const ids = [...approvals, ...help.map(c => c.id)];
     const { [AGENTS_CARD]: st = {} } = await chrome.storage.session.get(AGENTS_CARD);
     const known = st.account === account ? (st.ids || []).filter(id => ids.includes(id)) : [];
     if (!ids.length) { await dropAgentsCard(st); return; }
     // Keep approval priority on every poll until all approvals are resolved.
-    // Don't consume an Activity key until its card actually reached a tab.
+    // A sign-in that needs help gets one card (`carded`, kept with the case),
+    // marked only once it actually reached a tab.
     const activity = approvals.length === 0;
-    const eligible = activity ? interventions : approvals;
-    const fresh = eligible.filter(id => !known.includes(id));
+    const eligible = activity ? help.map(c => c.id) : approvals;
+    const carded = new Set(help.filter(c => c.carded).map(c => c.id));
+    const fresh = eligible.filter(id => !known.includes(id) && !carded.has(id));
     const previousTab = st.account === account && st.visible?.some(id => eligible.includes(id)) ? st.tabId : null;
     if (!fresh.length) {
       const tabId = previousTab;
@@ -2368,8 +2375,9 @@ function announceWaitingAgents() {
     }
     // An open Agents approval window shows the new request.
     if (!activity) chrome.runtime.sendMessage({ action: 'agentsShow' }).catch(() => {});
-    const text = activity ? 'An AI agent sign-in needs your attention. Check Activity in OTPilot.' : agentsCardText(pending.length, requests.length);
+    const text = activity ? 'An AI agent needs your help to sign in. See how in OTPilot.' : agentsCardText(pending.length, requests.length);
     const tabId = await showAgentsCard(text, activity);
+    if (activity && tabId != null) await LoginActivity.carded(account, help.filter(c => fresh.includes(c.id)).map(c => c.key));
     // One card at a time: the one on an earlier tab goes, so none is left
     // behind saying something waits once it's answered.
     if (st.tabId != null && (tabId == null ? previousTab == null : st.tabId !== tabId)) {
@@ -2425,12 +2433,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function openAgentsPopup(windowId, activity = false) {
-  await chrome.storage.session.set({ agentsOpen: Date.now(), agentsOpenActivity: activity });
+  await chrome.storage.session.set({ agentsOpen: Date.now(), agentsOpenHelp: activity });
   try {
     await chrome.action.openPopup(windowId != null ? { windowId } : undefined);
     return;
   } catch { /* fall back to a window */ }
-  await chrome.windows.create({ url: chrome.runtime.getURL(`popup.html?view=agents&${activity ? 'activity=1' : 'window=1'}`), type: 'popup', width: 620, height: 640, focused: true });
+  await chrome.windows.create({ url: chrome.runtime.getURL(`popup.html?view=agents&${activity ? 'help=1' : 'window=1'}`), type: 'popup', width: 620, height: 640, focused: true });
 }
 
 const AGENTS_ALARM = 'otpilot-agents-waiting';

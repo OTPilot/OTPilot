@@ -6,7 +6,8 @@
 //   (what it can use; tapping an account opens its permissions in a sheet,
 //   "+ Add account" another sheet) → its ⋯ menu (rename, add it to Claude
 //   Code / Codex / Cursor / Pi, its activity, revoke).
-// - Requests: what waits for an answer: a new agent (check its code), an
+// - Requests: "Needs your help" (sign-ins only the user can unblock, with the
+//   steps), and what waits for an answer: a new agent (check its code), an
 //   account request (which account, then what it can use), a use of an "ask
 //   every time" account (answered in its row).
 // - Activity: every agent's uses, or one agent's, ten at a time.
@@ -56,6 +57,8 @@ const ACTION_STYLE = { browser_login: ['in', AG_I.signin], login_attempt: ['bad'
 
 let _agentsData = null;     // last Agents.list()
 let _agentsItems = [];      // vault items (decrypted) for names and pickers
+// The stuck sign-ins of a list (loginActivity.js), kept on it as `help`.
+const agentsHelp = () => _agentsData?.help || [];
 // Where the view is: { kind: 'agents' | 'agent' | 'setup' | 'requests' |
 // 'request' | 'activity' | 'connect' | 'waiting', id?, agent? }. 'waiting'
 // (the bell's Review) opens the only thing waiting, else Requests.
@@ -305,6 +308,7 @@ async function renderAgentsPanel(fresh = null) {
     if (!fresh) _agentsNewest = Math.max(_agentsNewest, asked);
     const [data, items] = await Promise.all([fresh ? fresh.data : Agents.list(), key ? Agents.vaultItems(key) : []]);
     await Agents.grantStates(data.agents, items);
+    data.help = await LoginActivity.sync(data, session.user.id);
     if (seq !== _agentsRender) return;
     // A timer redraw: a form opened during those waits stays as it is.
     const panel = document.getElementById('agents-panel');
@@ -336,7 +340,8 @@ async function renderAgentsPanel(fresh = null) {
     if (waits || _agentsSel?.adding || (panel && agentsBusy(panel))) return;
     chrome.tabs.getCurrent(t => (t ? chrome.tabs.remove(t.id) : window.close()));
   }, 1200);
-  updateAgentsDot(waiting.length);
+  const needing = waiting.length + agentsHelp().length;
+  updateAgentsDot(needing);
 
   if (_agentsSel?.kind === 'waiting') _agentsSel = waiting.length === 1 ? waiting[0] : { kind: 'requests' };
   if (!agentsRouteValid(_agentsSel)) _agentsSel = agentsDefaultRoute(_agentsSel);
@@ -345,7 +350,7 @@ async function renderAgentsPanel(fresh = null) {
   const active = agents.filter(a => a.status === 'active');
   const count = (n, warn) => n ? `<span class="ag-count${warn ? ' warn' : ''}">${n}</span>` : '';
   const tabs = document.getElementById('agents-tabs');
-  tabs.innerHTML = [['agents', 'Agents', count(active.length)], ['requests', 'Requests', count(waiting.length, true)], ['activity', 'Activity', '']]
+  tabs.innerHTML = [['agents', 'Agents', count(active.length)], ['requests', 'Requests', count(needing, true)], ['activity', 'Activity', '']]
     .map(([k, label, c]) => `<button type="button" role="tab" class="ag-tab" data-tab="${k}" aria-selected="${tab === k}">${label}${c}</button>`).join('');
   tabs.querySelectorAll('.ag-tab').forEach(b => b.addEventListener('click', () => {
     _agentsSel = { kind: b.dataset.tab };
@@ -478,9 +483,11 @@ function renderAgentsList(detail) {
     reqs.filter(r => !r.item_id).length && plural(reqs.filter(r => !r.item_id).length, 'account request', 'account requests'),
     reqs.filter(r => r.item_id && r.tool !== 'add_site').length && plural(reqs.filter(r => r.item_id && r.tool !== 'add_site').length, 'use to approve', 'uses to approve'),
     reqs.filter(r => r.tool === 'add_site').length && plural(reqs.filter(r => r.tool === 'add_site').length, 'site to add', 'sites to add'),
+    agentsHelp().length && plural(agentsHelp().length, 'sign-in that needs your help', 'sign-ins that need your help'),
   ].filter(Boolean));
+  const needing = waiting.length + agentsHelp().length;
   detail.innerHTML = `${agentsLimitCardHTML()}
-    ${waiting.length ? `<div class="ag-banner"><i class="ag-dot"></i><div class="ag-grow"><div class="ag-t1">${waiting.length === 1 ? 'Something is waiting for you' : `${waiting.length} things are waiting for you`}</div>
+    ${needing ? `<div class="ag-banner"><i class="ag-dot"></i><div class="ag-grow"><div class="ag-t1">${needing === 1 ? 'Something is waiting for you' : `${needing} things are waiting for you`}</div>
       <div class="ag-t2">${esc(what[0].toUpperCase() + what.slice(1))}</div></div><button type="button" class="ag-btn sm primary" data-act="review-waiting">Review</button></div>` : ''}
     <div class="ag-sec">Your agents</div>
     ${active.length ? `<div class="ag-card">${active.map(a => `<button type="button" class="ag-row" data-agent="${esc(a.id)}">${agentAv(false, true)}
@@ -491,7 +498,7 @@ function renderAgentsList(detail) {
       : '<div class="ag-note">No agent connected yet. Waiting ones are in Requests.</div>'}
     ${SAFE_NOTE}`;
   mountAgentsLimitCard(detail);
-  detail.querySelector('[data-act=review-waiting]')?.addEventListener('click', () => goAgents({ kind: 'waiting' }));
+  detail.querySelector('[data-act=review-waiting]')?.addEventListener('click', () => goAgents({ kind: agentsHelp().length ? 'requests' : 'waiting' }));
   detail.querySelectorAll('.ag-row[data-agent]').forEach(b => b.addEventListener('click', () => goAgents({ kind: 'agent', id: b.dataset.agent })));
 }
 
@@ -542,15 +549,57 @@ function renderAgentsRequests(detail) {
             <span class="ag-t2">Account request · ${esc(noticeAgo(r.created_at))}</span></span><span class="ag-chev">${AG_I.chev}</span></button>`;
     }),
   ];
-  detail.innerHTML = `<div class="ag-sec">Waiting for you</div>
+  const help = agentsHelp();
+  detail.innerHTML = `${rows.length || !help.length ? `<div class="ag-sec">Waiting for you</div>
     ${rows.length ? `<div class="ag-card">${rows.join('')}</div>
       <div class="ag-safe">${AG_I.pulse}<span>Unanswered requests expire in 10 minutes (90 seconds for npm recovery).</span></div>`
-      : '<div class="ag-note">Nothing is waiting for you.</div>'}`;
+      : '<div class="ag-note">Nothing is waiting for you.</div>'}` : ''}
+    ${help.length ? `<div class="ag-sec">Needs your help <span class="ag-count">${help.length}</span></div>
+      <div class="ag-card">${help.map(helpRowHTML).join('')}</div>` : ''}`;
+  mountHelpRows(detail);
   detail.querySelectorAll('button.ag-row[data-kind]').forEach(b => b.addEventListener('click', () => goAgents({ kind: b.dataset.kind, id: b.dataset.id })));
   detail.querySelectorAll('.ag-row[data-req]').forEach(row => {
     const r = reqs.find(x => x.id === row.dataset.req);
     row.querySelector('[data-act=deny]').addEventListener('click', () => agentAct(row, () => Agents.decide(r, 'deny')));
     row.querySelector('[data-act=allow]').addEventListener('click', () => agentAct(row, () => Agents.decide(r, 'allow')));
+  });
+}
+
+// A sign-in only the user can unblock: who, which login, when, what happened,
+// the steps, and the buttons for those done here.
+function helpRowHTML(c, i) {
+  const agent = agentById(c.agent_id);
+  const { what, steps, actions } = LoginActivity.stuck(c.why);
+  const has = agent.grants.some(g => g.item_id === c.item_id);
+  const buttons = [
+    actions.includes('access') && has && ['access', AG_I.shield, 'Open access'],
+    actions.includes('vault') && itemById(c.item_id) && ['vault', AG_I.key, 'Open in Vault'],
+    (actions.includes('add') || (actions.includes('access') && !has)) && ['add', AG_I.plus, 'Add account'],
+  ].filter(Boolean);
+  return `<div class="ag-help" data-help="${i}">
+    <div class="ag-help-h">${agentAv(false)}<span class="ag-grow"><span class="ag-t1 ag-wrap">${esc(agent.name)} couldn’t sign in to <b>${esc(itemTitle(c.item_id))}</b></span>
+      <span class="ag-t2">${esc(noticeAgo(c.at))}</span></span>
+      <button type="button" class="ag-icbtn plain" data-act="dismiss" aria-label="Dismiss" title="Dismiss">${AG_I.x}</button></div>
+    <div class="ag-help-what">${esc(what)}</div>
+    <ol class="ag-help-steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+    ${buttons.length ? `<div class="ag-help-btns">${buttons.map(([act, icon, label]) => `<button type="button" class="ag-btn sm" data-act="${act}">${icon}${label}</button>`).join('')}</div>` : ''}
+  </div>`;
+}
+
+function mountHelpRows(detail) {
+  detail.querySelectorAll('.ag-help').forEach(row => {
+    const c = agentsHelp()[Number(row.dataset.help)];
+    const on = (act, fn) => row.querySelector(`[data-act=${act}]`)?.addEventListener('click', fn);
+    on('access', () => goAgents({ kind: 'agent', id: c.agent_id, editItem: c.item_id }));
+    on('add', () => goAgents({ kind: 'agent', id: c.agent_id, adding: true }));
+    on('vault', () => showView('accounts', { openItemId: c.item_id }));
+    on('dismiss', async () => {
+      const session = await SupabaseAuth.getSession().catch(() => null);
+      if (!session) return;
+      await LoginActivity.dismiss(session.user.id, c.key);
+      await renderAgentsPanel();
+      renderNotices();
+    });
   });
 }
 
@@ -1452,6 +1501,7 @@ function showAgentsAgain() {
 const agentsShape = d => JSON.stringify([
   (d?.agents || []).map(a => [a.id, a.status, a.name, a.client, a.mcp_version, a.mcp_outdated, a.grants.map(g => [g.item_id, g.revision, g.expires_at, g.ask_every_time, g.here, g.stale])]),
   (d?.requests || []).map(r => r.id),
+  (d?.help || []).map(c => [c.key, c.at, c.why]),
   d?.usage ? [d.usage.used, d.usage.limit, d.usage.trial_available, d.usage.resets_at] : null,
   d?.limits ? [d.limits.agents, d.limits.uses] : null,
   (d?.activity || []).slice(0, 8).map(u => u.id ?? u.created_at),
@@ -1463,7 +1513,7 @@ const agentsBusy = panel => panel.querySelector('#agents-layer > *, .ag-grant:no
 // Under an open form, what waits is still counted: the Requests tab and the
 // rail's dot show a new request, which the next redraw lists.
 function countAgentsWaiting(d) {
-  const n = (d.agents || []).filter(a => a.status === 'pending').length + (d.requests || []).length;
+  const n = (d.agents || []).filter(a => a.status === 'pending').length + (d.requests || []).length + (d.help || []).length;
   updateAgentsDot(n);
   const tab = document.querySelector('#agents-tabs .ag-tab[data-tab=requests]');
   if (!tab) return;
@@ -1482,6 +1532,7 @@ async function refreshAgentsView() {
     fresh = await Agents.list();
     if (seq !== _agentsFetch || seq < _agentsShown) return;
     await Agents.grantStates(fresh.agents, _agentsItems);
+    fresh.help = await LoginActivity.sync(fresh, (await SupabaseAuth.getSession())?.user.id);
   } catch { return; }
   // Checked again: a newer list, or a form, may have come meanwhile.
   if (seq !== _agentsFetch || seq < _agentsShown) return;
