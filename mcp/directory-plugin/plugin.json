@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "otpilot",
-  "version": "0.3.23",
+  "version": "0.3.24",
   "description": "Guides your agent to connect OTPilot, a password manager with a built-in authenticator, and use the logins you allow: sign in to websites with 2FA/TOTP codes and run commands with secrets, without being handed the password or code. Needs local execution.",
   "author": {
     "name": "OTPilot",

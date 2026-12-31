@@ -1,6 +1,6 @@
 {
   "name": "otpilot",
-  "version": "0.3.23",
+  "version": "0.3.24",
   "description": "Password manager and authenticator login for AI agents: sign in to websites with the passwords and 2FA/TOTP codes you allow in OTPilot, and run commands with secrets, without handing the agent the password or the code.",
   "author": {
     "name": "OTPilot",

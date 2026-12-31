@@ -19,7 +19,7 @@ It needs local execution on your computer, such as Claude Code. OTPilot's server
 
 1. Install the OTPilot extension for Chrome or Edge and sign in to an OTPilot account. You also need Node.js 20 or newer.
 2. Ask your agent to set up OTPilot. It explains each step and asks before running anything.
-3. Connect the agent with `npx -y @otpilot/mcp@0.3.23 connect`, check that the code matches, and approve it in the extension.
+3. Connect the agent with `npx -y @otpilot/mcp@0.3.24 connect`, check that the code matches, and approve it in the extension.
 4. Add the server to your agent (the skill gives the line for each one), restart it, and allow accounts one by one.
 
 If you installed OTPilot's Claude Code plugin from this repository's marketplace, you already have the server and don't need this one.
@@ -30,7 +30,7 @@ The plugin itself runs, stores and sends nothing. After you connect it, the serv
 
 - **Runs** `@otpilot/mcp` through `npx`, which downloads it from npm; for a sign-in, your installed Chrome or Edge (or Playwright's Chromium); for `run`, the command the agent asks for, limited to the programs you allowed for that account when you set any.
 - **Uses** your passwords and 2FA codes locally: it decrypts the copies you allowed, types them into the account's own site or sets them in one command's environment.
-- **Stores** the agent's key pair and token in your operating system's keychain (or a file only your user can read, under `~/.config/otpilot/`), sign-in session files under `~/.otpilot/sessions/` (OTPilot deletes each file about an hour after creating it, while its server is running, or the next time it starts; files from an earlier connection aren't deleted when you reconnect the agent, so delete those by hand) and, while a command uses a file, a temporary private copy of it.
+- **Stores** the agent's key pair and token in your operating system's keychain (or a file only your user can read, under `~/.config/otpilot/`), sign-in session files under `~/.otpilot/sessions/` (OTPilot deletes each file about an hour after creating it, while its server is running, or the next time it starts) and, while a command uses a file, a temporary private copy of it.
 - **Shows your agent**, and so its model provider, the names, sites and permissions of the accounts you allowed (`list_accounts`).
 - **Sends** to OTPilot's API (`https://api.otpilot.app`): the agent's public key, its name and the computer's name, requests for accounts (their text and reason, which can include an account's name), a record of each use (which account, which site or command, never a value), the client and server version, the operating system, and errors with names, sites, emails and paths removed. Allowed accounts are encrypted for this agent's key; OTPilot's servers can't read them. The command's output, with the secrets it knows replaced, goes to your agent, and so to its model provider.
 

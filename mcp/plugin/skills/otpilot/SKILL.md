@@ -78,4 +78,4 @@ A `run` with a wrong field name still counts as a use (it can only be checked on
 
 - Never print, echo, encode, write to a file or send a secret anywhere: the user trusted you with access, not with the values. (OTPilot scrubs what it returns, but don't try to get around it.)
 - Never chain other commands onto a command an account is limited to.
-- Session files are stored in `~/.otpilot/sessions/` (outside your project). OTPilot deletes each about an hour after creating it, while its server is running, or the next time it starts. The session lasts until the site ends it: deleting the file does not close it. Files from an earlier connection aren't deleted when the agent is reconnected: delete them by hand.
+- Session files are stored in `~/.otpilot/sessions/` (outside your project). OTPilot deletes each about an hour after creating it, while its server is running, or the next time it starts. The session lasts until the site ends it: deleting the file does not close it.
