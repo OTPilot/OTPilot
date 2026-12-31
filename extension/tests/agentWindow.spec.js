@@ -429,6 +429,19 @@ test("in the Agents window, an older empty list from agentsShow can't cancel a n
   await expect(page.locator('.ag-tab[data-tab=requests] .ag-count')).toHaveText('2');
 });
 
+test('a session folder or save failure has help that fits any cause', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  const help = await page.evaluate(() => ['no private folder for the session', 'the session couldn\'t be saved']
+    .map(why => LoginActivity.help({ action: 'login_attempt', detail: `private.example · ${why}` })));
+  for (const text of help) {
+    expect(text).toMatch(/Ask the agent why\..*free disk space.*antivirus or other program.*only then.*permissions.*try again/);
+    expect(text).not.toMatch(/owns/);
+  }
+  expect(help[0]).toMatch(/didn’t start signing in/);
+  expect(help[1]).toMatch(/signed in, but/);
+});
+
 test('a sign-in that never started reads as not started, has help and raises no page card', async ({ context, extensionId }) => {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — v2.1.22
+
+### Extension
+
+- **Agent session errors**: when a sign-in's session folder isn't ready or the session can't be saved, Agents → Activity no longer points only at who owns the folder. It says to ask the agent why, check disk space and antivirus or other programs using the folder, then permissions, and try again.
+
 ## Unreleased — v2.1.21
 
 ### AI agents
