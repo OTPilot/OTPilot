@@ -64,7 +64,7 @@
 - `POST /auth/sync-user` returns `saved_items` (items saved in the cloud, also 2.x logins without 2FA codes; `accounts_count` is unchanged). Deploy the API before or with the web.
 - **Trial emails**: the "trial ends in 3 days" email said only sync stops on Free. It now says AI agents are limited too and their activity is kept for less time, and no longer mentions how many items or devices the account has. The half-price offer and the dashboard's trial card say it as well.
 
-### MCP (`@otpilot/mcp`, next release)
+### MCP (`@otpilot/mcp` 0.3.24)
 
 - **A sign-in isn't lost when saving its session fails once** (seen on Windows): the save alone is tried again, up to 3 times, without signing in again or counting another use. When it can't be saved, the agent is told why (it took too long, the file was in use, the disk is full, access refused…) instead of always being told to check the folder's permissions, also when the folder can't be prepared before signing in. A failed attempt leaves no session file behind, and support gets the failure as a fixed code, never a path or a system message.
 - Fixed: **sessions from an earlier connection stayed on disk**. Each `connect` is a new agent, and only the current one's session folder was cleaned, so a session saved less than an hour before reconnecting was never deleted. Expired sessions are now removed from every agent's folder (never another agent's live one), and reconnecting a profile removes the replaced agent's sessions.
