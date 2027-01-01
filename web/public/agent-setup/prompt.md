@@ -17,7 +17,7 @@ Use the section for your agent. Each one names a profile; before adding the serv
 npx -y @otpilot/mcp@latest status --profile <profile>
 ```
 
-If it shows an agent with another name saved there (even one it can't read), choose another profile (`codex-2`, for example) and use it both in the server's entry and in `connect` (step 3): connecting over it would replace that agent. If it's this same agent, carry on. The Claude Code plugin always uses `claude-code`: if another agent is there, tell the user instead of connecting over it.
+If it shows an agent with another name saved there (even one it can't read), choose another profile (`codex-2`, for example) and use it both in the server's entry and in `connect` (step 3): connecting over it would replace that agent. If it's this same agent, carry on. Except with the Claude Code plugin, which always uses `claude-code`: don't connect over another agent there without asking — tell the user its name and ask whether to replace it. Only on a yes, run the same `connect`, which replaces it in that profile; they can revoke the old one in OTPilot → Agents if they no longer use it.
 
 ### Claude Code
 
