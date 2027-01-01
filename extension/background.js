@@ -2297,7 +2297,15 @@ async function handleResolveIcons(rawDomains, hints, prune) {
 // signed in is dropped instead of showing its count.
 const noticesAccount = async () => (await SupabaseAuth.getSession().catch(() => null))?.user?.id ?? null;
 
-async function refreshNotices(checkActivity = false) {
+// Refreshes are numbered: one overtaken by a newer one sets no badge.
+let noticesSeq = 0;
+let popupUnanswered = false; // an overtaken refresh had nothing to give the popup
+// `early`: given the invitations and notices with the last count of sign-ins
+// needing help (null: keep what's shown), without waiting for the agents' list;
+// what it says is then sent to the popup (`noticesChanged`).
+async function refreshNotices(checkActivity = false, early = null) {
+  const turn = ++noticesSeq;
+  const latest = () => turn === noticesSeq;
   const account = await noticesAccount();
   let data = { invites: [], notices: [] };
   try {
@@ -2310,25 +2318,58 @@ async function refreshNotices(checkActivity = false) {
   } catch { return null; } // offline
   if ((await noticesAccount()) !== account) return null;
   const agentsWaiting = (data.agents?.pending || 0) + (data.agents?.requests || 0);
-  const n = (data.invites?.length || 0) + (data.notices?.length || 0) + agentsWaiting;
-  await chrome.action.setBadgeText({ text: n ? String(Math.min(n, 99)) : '' });
-  if (n) await chrome.action.setBadgeBackgroundColor({ color: '#0284c7' });
+  const notices = (data.invites?.length || 0) + (data.notices?.length || 0) + agentsWaiting;
+  const withHelp = help => (help ? { ...data, agents: { pending: 0, requests: 0, ...data.agents, help } } : data);
+  const badge = async help => {
+    if (!latest()) return;
+    const n = notices + help;
+    await chrome.action.setBadgeText({ text: n ? String(Math.min(n, 99)) : '' });
+    if (n) await chrome.action.setBadgeBackgroundColor({ color: '#0284c7' });
+  };
+  let { agentsKnown } = await chrome.storage.local.get('agentsKnown');
+  const hasAgents = !!account && (agentsWaiting > 0 || agentsKnown !== false);
+  // Sign-ins that need the user (loginActivity.js) are counted too. The badge
+  // and the popup first, with the last count of those: invitations don't wait
+  // for the agents' list. If that list fails, the last count stays.
+  let help = hasAgents ? await LoginActivity.count(account) : 0;
+  await badge(help);
+  const before = help;
+  if (early) {
+    if (!latest()) popupUnanswered = true;
+    early(latest() ? withHelp(help) : null);
+  }
+  // Not known yet (an update, a new sign-in): asked once, so an account with
+  // agents gets the faster check without opening the Agents view first.
+  // One GET /agents and one reading of its uses per refresh, for all that follows.
+  let listed = null;
+  if (hasAgents) {
+    const seq = ++agentsSeq;
+    const list = await Agents.list({ signal: AbortSignal.timeout(10_000) }).catch(() => null);
+    if ((await noticesAccount()) !== account) return null;
+    if (list) {
+      if (agentsKnown === undefined) agentsKnown = (list.agents || []).length > 0;
+      const cases = await LoginActivity.sync(list, account);
+      listed = { account, seq, data: list, help: cases };
+      help = cases.length;
+    }
+  }
+  if ((await noticesAccount()) !== account) return null;
+  await badge(help);
+  // To an open popup, only what its own answer didn't say.
+  if (latest() && account && (popupUnanswered || help !== before)) {
+    popupUnanswered = false;
+    chrome.runtime.sendMessage({ action: 'noticesChanged', data: withHelp(help) }).catch(() => {});
+  }
   // An AI agent is waiting for an answer: check every 30 s (the shortest
   // alarm) instead of every poll, until nothing waits. With agents connected,
   // every minute (a request then shows its card soon, not at the next
-  // 5-minute poll).
-  let { agentsKnown } = await chrome.storage.local.get('agentsKnown');
-  // Not known yet (an update, a new sign-in): asked once, so an account with
-  // agents gets the faster check without opening the Agents view first.
-  if (account && agentsKnown === undefined && !agentsWaiting) {
-    agentsKnown = await Agents.list().then(d => (d.agents || []).length > 0, () => undefined);
-  }
-  // (Signed out: neither — the next sign-in refreshes.)
+  // 5-minute poll). (Signed out: neither — the next sign-in refreshes.)
   if (account && (agentsWaiting || agentsKnown)) chrome.alarms.create(AGENTS_ALARM, { periodInMinutes: agentsWaiting ? 0.5 : 1 });
   else chrome.alarms.clear(AGENTS_ALARM);
-  if (account && (agentsWaiting || (checkActivity && agentsKnown))) announceWaitingAgents();
+  // A list that failed announces nothing (and takes no card away).
+  if (listed && (agentsWaiting || (checkActivity && agentsKnown))) announceWaitingAgents(listed);
   else if (!account || !agentsKnown) dropAgentsCard();
-  return data;
+  return withHelp(help);
 }
 
 // An agent waiting for the user (one to approve, or a request): a card on
@@ -2339,26 +2380,37 @@ async function refreshNotices(checkActivity = false) {
 // The card names nothing (the page can read it). Closed, or once nothing
 // waits, only the toolbar badge stays.
 const AGENTS_CARD = 'agentsCard'; // session: { ids: [announced], tabId, pending }
-function announceWaitingAgents() {
+// Each list asked for is numbered: one asked for before the last one
+// announced from is dropped (it could forget a request already announced).
+// `listed`: { account, seq, data, help } a refresh already has.
+let agentsSeq = 0, announcedSeq = 0;
+function announceWaitingAgents(listed) {
   return navigator.locks.request('otpilot-agents-announce', async () => {
     const account = await noticesAccount();
     if (!account) return;
-    let data;
-    try { data = await Agents.list(); } catch { return; }
+    if (listed && listed.account !== account) return;
+    const seq = listed ? listed.seq : ++agentsSeq;
+    let data = listed?.data;
+    try { data ||= await Agents.list({ signal: AbortSignal.timeout(10_000) }); } catch { return; }
+    if (seq < announcedSeq) return;
+    announcedSeq = seq;
     if (await noticesAccount() !== account) return;
     const pending = (data.agents || []).filter(a => a.status === 'pending');
     const requests = data.requests || [];
     const approvals = [...pending.map(a => `a:${a.id}`), ...requests.map(r => `r:${r.id}`)];
-    const interventions = LoginActivity.recentKeys(data.activity || []);
-    const ids = [...approvals, ...interventions];
+    const help = listed ? listed.help : await LoginActivity.sync(data, account);
+    const ids = [...approvals, ...help.map(c => c.id)];
     const { [AGENTS_CARD]: st = {} } = await chrome.storage.session.get(AGENTS_CARD);
     const known = st.account === account ? (st.ids || []).filter(id => ids.includes(id)) : [];
     if (!ids.length) { await dropAgentsCard(st); return; }
     // Keep approval priority on every poll until all approvals are resolved.
-    // Don't consume an Activity key until its card actually reached a tab.
+    // (`activity`, content.js's name for it: the card about sign-ins.)
+    // A sign-in that needs help gets one card (`carded`, kept with the case),
+    // marked only once it actually reached a tab.
     const activity = approvals.length === 0;
-    const eligible = activity ? interventions : approvals;
-    const fresh = eligible.filter(id => !known.includes(id));
+    const eligible = activity ? help.map(c => c.id) : approvals;
+    const carded = new Set(help.filter(c => c.carded).map(c => c.id));
+    const fresh = eligible.filter(id => !known.includes(id) && !carded.has(id));
     const previousTab = st.account === account && st.visible?.some(id => eligible.includes(id)) ? st.tabId : null;
     if (!fresh.length) {
       const tabId = previousTab;
@@ -2368,8 +2420,9 @@ function announceWaitingAgents() {
     }
     // An open Agents approval window shows the new request.
     if (!activity) chrome.runtime.sendMessage({ action: 'agentsShow' }).catch(() => {});
-    const text = activity ? 'An AI agent sign-in needs your attention. Check Activity in OTPilot.' : agentsCardText(pending.length, requests.length);
+    const text = activity ? 'An AI agent needs your help to sign in. See how in OTPilot.' : agentsCardText(pending.length, requests.length);
     const tabId = await showAgentsCard(text, activity);
+    if (activity && tabId != null) await LoginActivity.carded(account, help.filter(c => fresh.includes(c.id)).map(c => c.key));
     // One card at a time: the one on an earlier tab goes, so none is left
     // behind saying something waits once it's answered.
     if (st.tabId != null && (tabId == null ? previousTab == null : st.tabId !== tabId)) {
@@ -2425,12 +2478,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function openAgentsPopup(windowId, activity = false) {
-  await chrome.storage.session.set({ agentsOpen: Date.now(), agentsOpenActivity: activity });
+  await chrome.storage.session.set({ agentsOpen: Date.now(), agentsOpenHelp: activity });
   try {
     await chrome.action.openPopup(windowId != null ? { windowId } : undefined);
     return;
   } catch { /* fall back to a window */ }
-  await chrome.windows.create({ url: chrome.runtime.getURL(`popup.html?view=agents&${activity ? 'activity=1' : 'window=1'}`), type: 'popup', width: 620, height: 640, focused: true });
+  await chrome.windows.create({ url: chrome.runtime.getURL(`popup.html?view=agents&${activity ? 'help=1' : 'window=1'}`), type: 'popup', width: 620, height: 640, focused: true });
 }
 
 const AGENTS_ALARM = 'otpilot-agents-waiting';
@@ -2452,7 +2505,9 @@ async function refreshAgentCopies() {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action !== 'refreshNotices') return;
   if (!fromExtensionPage(sender)) { sendResponse(null); return; }
-  refreshNotices().then(sendResponse);
+  let answered = false;
+  const answer = data => { if (!answered) { answered = true; sendResponse(data); } };
+  refreshNotices(false, answer).then(() => answer(null), () => answer(null));
   return true;
 });
 

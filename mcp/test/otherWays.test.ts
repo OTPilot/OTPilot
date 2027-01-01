@@ -887,6 +887,15 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(again.content[0].text).toContain("didn't allow their Google login")
   })
 
+  it.each([
+    ['the provider\'s account', { provider: 'google' as const }, 'app.example · stopped at the sign-in provider'],
+    ['the login itself', {}, 'app.example · no 2FA code allowed'],
+  ])('no 2FA code for %s: what Activity and "Needs your help" are told', async (_, who, detail) => {
+    const t = await setup({ googles: 1, signIn: async () => ({ why: 'no_2fa_code', needs: '2fa' as const, note: 'No code.', ...who }) })
+    await t.call()
+    expect(t.uses.map(u => u.detail)).toEqual([detail])
+  })
+
   it('a machine with a screen is offered the window; one without is not', async () => {
     const result = async () => ({ why: 'code_sent' as const, intervention: 'email' as const, methods: { offered: [], tried: ['password' as const], halted: false } })
     const shows = vi.spyOn(screen, 'available').mockReturnValue(true)

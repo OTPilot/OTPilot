@@ -104,8 +104,8 @@ export function signInHelp(c: HelpContext): { options: MethodOption[]; steps: st
     else if (o.state === 'not_allowed') steps.push(`Ask the user to open ${allowPath(name)}, and give this agent their ${name} login (${UI.add}).`)
     else if (o.state === 'needs_account') steps.push(`Ask the user to give this agent their ${name} login (OTPilot → Agents → this agent → ${UI.add}).`)
   }
-  if (c.why === 'wrong_password') steps.push('Ask the user to check the password saved in this login in OTPilot (Vault → this login → Edit).')
-  else if (!c.hasPassword && (offered.has('password') || c.why === 'password_not_allowed')) steps.push('Ask the user to save the site\'s password in this login in OTPilot (Vault → this login → Edit).')
+  if (c.why === 'wrong_password') steps.push('Ask the user to check the password saved in this login in OTPilot (Vault → this login).')
+  else if (!c.hasPassword && (offered.has('password') || c.why === 'password_not_allowed')) steps.push('Ask the user to save the site\'s password in this login in OTPilot (Vault → this login).')
   if (code) {
     if (!c.hasTotp) steps.push(c.codeAt
       ? `If the user turns on an authenticator app for ${NAMES[c.codeAt]}, saving its key in their ${NAMES[c.codeAt]} login in OTPilot may avoid a code each time.`

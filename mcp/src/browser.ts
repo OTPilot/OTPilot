@@ -1652,7 +1652,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     return undefined
   }
   opts.progress?.('open_page')
-  if (!way.providerOnly && !Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new SignInRefused('no_credentials', `This login gives the agent nothing to sign in with. Tell the user: 1. save the site\'s password in this login in OTPilot (Vault → this login → Edit), or 2. if the site has "Sign in with Google" or "Sign in with GitHub", open ${allowPath('that provider')}, and give this agent that Google or GitHub login. Also review this login\'s sign-in permission for this agent.`)
+  if (!way.providerOnly && !Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new SignInRefused('no_credentials', `This login gives the agent nothing to sign in with. Tell the user: 1. save the site\'s password in this login in OTPilot (Vault → this login), or 2. if the site has "Sign in with Google" or "Sign in with GitHub", open ${allowPath('that provider')}, and give this agent that Google or GitHub login. Also review this login\'s sign-in permission for this agent.`)
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
   // Check if already aborted before launching.
@@ -2598,7 +2598,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         note = 'The site says it has temporarily limited sign-ins (too many attempts). Don\'t call browser_login again for now: retrying makes it last longer. Tell the user to try later.'
       } else if (said === 'wrong_password') {
         why = 'wrong_password'
-        note = 'The site says the username or password is wrong. Ask the user to check that login in OTPilot (Edit).'
+        note = 'The site says the username or password is wrong. Ask the user to check that login in OTPilot (Vault).'
       }
       // What the page still shows, when nothing more specific is known.
       const still: StillShowing | undefined = filledSomething && !note && !slow ? (checked ? 'bot_check' : await stillShowing()) : undefined

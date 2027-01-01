@@ -763,7 +763,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         // each with the one account of that provider this agent may sign in with.
         // Chosen fields without the password (none saved) or the 2FA code: known without opening.
         if (grant.hasPassword === false && grant.scope.kind === 'fields' && !grant.scope.parts?.includes('totp')) {
-          throw new NotOpened('no_credentials', `"${grant.title}" has no password saved and this agent may not use its 2FA code, so there is nothing to sign in with. Nothing was opened (no use counted). Tell the user: save the site's password in this login in OTPilot (Vault → this login → Edit), or allow this agent its whole sign-in (OTPilot → Agents → this agent → this login).`)
+          throw new NotOpened('no_credentials', `"${grant.title}" has no password saved and this agent may not use its 2FA code, so there is nothing to sign in with. Nothing was opened (no use counted). Tell the user: save the site's password in this login in OTPilot (Vault → this login), or allow this agent its whole sign-in (OTPilot → Agents → this agent → this login).`)
         }
         providers = await providerAccounts(ctx, mem, grant, signal, asking, note => { providerWaiting = note })
         // A visible window isn't remembered: the person may be ready now. Every account
@@ -1004,7 +1004,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         return { ready: { session: result.session, note: result.note, secrets, caption, outDir, used, itemId: grant.itemId, save } }
       }
       // A cancel stops the wait, not the report.
-      if (job.claimReport()) await unlessAborted(result.why ? attempted(grant.itemId, caption, result.why, REPORT_MS) : record(grant.itemId, 'login_attempt', caption, REPORT_MS), signal)
+      // The extension's help for "no 2FA code" is about this login's own code: a
+      // provider's account lacking it is a stop at the provider.
+      const logged = result.why === 'no_2fa_code' && result.provider ? 'sso_step' : result.why
+      if (job.claimReport()) await unlessAborted(logged ? attempted(grant.itemId, caption, logged, REPORT_MS) : record(grant.itemId, 'login_attempt', caption, REPORT_MS), signal)
       // The account that lacks it: the login, or the provider's.
       const lacking = (result.provider && providers.find(p => p.provider === result.provider)?.grant) || grant
       // Already asked in this sign-in: what came of it, never a second request.
@@ -1012,7 +1015,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const more = answered ? ({
         pending: ` OTPilot's request for the 2FA code of "${lacking.title}" is still waiting (OTPilot → Agents → Requests). Once the user approves it, they can ask you to sign in again.`,
         denied: ` The user didn't allow the 2FA code of "${lacking.title}" (or didn't answer in time). Don't ask again for it.`,
-        none_saved: ` "${lacking.title}" has no 2FA code saved in OTPilot. Tell the user: save the authenticator app's key in that login (Vault → that login → Edit).`,
+        none_saved: ` "${lacking.title}" has no 2FA code saved in OTPilot. Tell the user: save the authenticator app's key in that login (Vault → that login).`,
         no_uses: ` The 2FA code was allowed, but "${lacking.title}" asks every time and this month's Free uses are used up, so OTPilot couldn't ask for this use again. No use was counted for it. Tell the user; don't sign in again before the uses renew.`,
         not_ticked: ` The user answered without allowing its 2FA code. Tell the user: tick "${UI.code}" under "${UI.fields}" for "${lacking.title}" (OTPilot → Agents → this agent → that login), then sign in again.`,
         not_approved: ` The 2FA code was allowed, but the second approval for this use ("ask every time") wasn't given. Tell the user to approve it, then try again.`,
