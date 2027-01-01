@@ -37,7 +37,7 @@ Or add the server to your agent yourself (`connect` prints these for you):
 { "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] } } }
 ```
 
-**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). In the app: Settings → MCP servers → Add server, name `otpilot`, **STDIO**, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. If connect says another profile than codex (profile codex-2, for example), use that one here. ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer. Or add it to `~/.codex/config.toml` yourself (the same applies: if connect says another profile than codex (profile codex-2, for example), use that one here):
+**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). In the app: Settings → MCP servers → Add server, name `otpilot`, **STDIO**, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet. If connect says another profile than codex (profile codex-2, for example), use that one here. ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer. Or add it to `~/.codex/config.toml` yourself (the same applies: if connect says another profile than codex (profile codex-2, for example), use that one here):
 
 ```toml
 [mcp_servers.otpilot]

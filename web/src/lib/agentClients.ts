@@ -15,6 +15,9 @@ export const AGENT_APPS = 'Claude Code, Claude Desktop, the ChatGPT desktop app,
 // said next to every server command that names one, here, in the README and for VPS.
 export const profileRule = (p: string) => `If connect says another profile than ${p} (profile ${p}-2, for example), use that one here.`
 
+// Shown with the ChatGPT desktop app's steps until someone tries them there.
+export const CHATGPT_UNTESTED = 'These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet.'
+
 export const AGENT_CLIENTS: AgentClient[] = [
   {
     id: 'claude',
@@ -40,7 +43,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     label: 'ChatGPT & Codex',
     steps: [
       { text: 'The ChatGPT desktop app, Codex CLI and the IDE extension share one configuration, so one connection serves all three. In a terminal (Node 20+), connect it, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name Codex' },
-      { text: `In the ChatGPT desktop app: Settings → MCP servers → Add server. Name it otpilot, choose STDIO, give it this command, save, then select Restart. ${profileRule('codex')}`, code: 'npx -y @otpilot/mcp@latest --profile codex' },
+      { text: `In the ChatGPT desktop app: Settings → MCP servers → Add server. Name it otpilot, choose STDIO, give it this command, save, then select Restart. ${CHATGPT_UNTESTED} ${profileRule('codex')}`, code: 'npx -y @otpilot/mcp@latest --profile codex' },
       { text: `Or, without the app, add it to ~/.codex/config.toml yourself. ${profileRule('codex')}`, code: '[mcp_servers.otpilot]\ncommand = "npx"\nargs = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]' },
     ],
     note: 'ChatGPT on the web or on your phone can’t use OTPilot by itself: the server is a program that runs on your computer.',

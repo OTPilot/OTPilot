@@ -5,7 +5,7 @@ import readme from '../../../mcp/README.md?raw'
 import { chooseProfile, connectProfile, type Saved } from '../../../mcp/src/profiles'
 import extension from '../../../extension/agentsView.js?raw'
 import pkg from '../../../mcp/package.json?raw'
-import { AGENT_APPS, AGENT_CLIENTS, profileRule } from './agentClients'
+import { AGENT_APPS, AGENT_CLIENTS, CHATGPT_UNTESTED, profileRule } from './agentClients'
 
 const docs = { 'mcp/README.md': readme, 'web/public/agent-setup/prompt.md': prompt, 'web/public/llms.txt': llms }
 const client = (id: string) => AGENT_CLIENTS.find(c => c.id === id)!
@@ -114,6 +114,15 @@ describe('agent setup', () => {
     for (const [start, id] of [['**Claude Desktop:**', 'claude-desktop'], ['**ChatGPT desktop app', 'codex'], ['**Pi Roam:**', 'pi-roam'], ['### On a server or VPS', 'vps']]) {
       expect(inReadme(start)).toContain(profileRule(id))
     }
+  })
+
+  it('says the ChatGPT desktop app steps follow the docs and are untested', () => {
+    const note = 'These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet.'
+    expect(CHATGPT_UNTESTED).toBe(note)
+    const app = client('codex').steps.filter(step => step.text.includes(note))
+    expect(app.map(step => step.text.startsWith('In the ChatGPT desktop app'))).toEqual([true])
+    expect(inReadme('**ChatGPT desktop app')).toContain(note)
+    expect(inPrompt('ChatGPT desktop app and Codex')).toContain(note)
   })
 
   it('has the setup prompt check the profile is free before using it', () => {

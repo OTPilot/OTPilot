@@ -40,7 +40,7 @@ Add this under `"mcpServers"` in `claude_desktop_config.json`, keeping what's th
 
 The ChatGPT desktop app, Codex CLI and the IDE extension share one configuration. ChatGPT on the web or on the phone can't use OTPilot by itself: the server is a program that runs on the user's computer.
 
-In the ChatGPT desktop app the user can add it in Settings → MCP servers → Add server: name `otpilot`, STDIO, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. Or add to `~/.codex/config.toml`, keeping what's there. Use the profile name `codex` below.
+In the ChatGPT desktop app the user can add it in Settings → MCP servers → Add server: name `otpilot`, STDIO, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet. Or add to `~/.codex/config.toml`, keeping what's there. Use the profile name `codex` below.
 
 ```toml
 [mcp_servers.otpilot]
