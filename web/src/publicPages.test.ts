@@ -22,6 +22,12 @@ describe('robots.txt', () => {
 })
 
 describe('pageText', () => {
+  it('ignores the footer\'s year, so 1 January changes no page', () => {
+    const page = (year: number) => `<div id="root"><p>Since 2025</p><p>© <!-- -->${year}<!-- --> OTPilot</p></div></body>`
+    expect(pageText(page(2027))).toBe(pageText(page(2026)))
+    expect(pageText(page(2027))).toBe('Since 2025 © OTPilot')
+  })
+
   it('is what the page shows, not its scripts or asset names', () => {
     const a = '<html><head><script src="/assets/a-123.js"></script></head><body><div id="root"><h1>Hi</h1><p>there</p><script>window.__data={"x":1}</script></div></body></html>'
     const b = a.replace('a-123', 'a-456').replace('"x":1', '"x":2')
