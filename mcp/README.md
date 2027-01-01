@@ -31,13 +31,13 @@ Or add the server to your agent yourself (`connect` prints these for you):
 | Cursor | `~/.cursor/mcp.json` (if it already has `mcpServers`, add only the `"otpilot"` entry inside it): `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }` |
 | [Pi](https://pi.dev) | `pi mcp add otpilot -- npx -y @otpilot/mcp@latest` |
 
-**Claude Desktop:** connect it (`npx -y @otpilot/mcp@latest connect --name "Claude Desktop"`, in a terminal), then open Settings → Developer → Edit Config, which opens `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`). Add the server, keeping what's there (if the file already has `mcpServers`, add only the "otpilot" entry inside it), then quit Claude Desktop completely and open it again. On macOS, if it doesn't start (the app may not see your terminal's `PATH`), use the full path `which npx` prints as `command`, and add `env` to the same entry: `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
+**Claude Desktop:** connect it (`npx -y @otpilot/mcp@latest connect --name "Claude Desktop"`, in a terminal), then open Settings → Developer → Edit Config, which opens `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`). Add the server, keeping what's there (if the file already has `mcpServers`, add only the "otpilot" entry inside it), then quit Claude Desktop completely and open it again. If connect says another profile than claude-desktop (profile claude-desktop-2, for example), use that one here. On macOS, if it doesn't start (the app may not see your terminal's `PATH`), use the full path `which npx` prints as `command`, and add `env` to the same entry: `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
 
 ```json
 { "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] } } }
 ```
 
-**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). In the app: Settings → MCP servers → Add server, name `otpilot`, **STDIO**, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer. Or add it to `~/.codex/config.toml` yourself:
+**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). In the app: Settings → MCP servers → Add server, name `otpilot`, **STDIO**, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. If connect says another profile than codex (profile codex-2, for example), use that one here. ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer. Or add it to `~/.codex/config.toml` yourself (the same applies: if connect says another profile than codex (profile codex-2, for example), use that one here):
 
 ```toml
 [mcp_servers.otpilot]
@@ -45,7 +45,7 @@ command = "npx"
 args = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]
 ```
 
-**Pi Roam:** on the computer Pi Roam runs on, `npx -y @otpilot/mcp@latest connect --name "Pi Roam"`. Make the session that will use it Private (Share → Private); then, in its Settings: + New → MCP server → Connects through **Program on This device**, command `npx -y @otpilot/mcp@latest --profile pi-roam`; if Pi Roam can't find `npx`, restart it from a terminal (`pi-roam restart`) ([Pi Roam's MCP docs](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/mcp/README.md)).
+**Pi Roam:** on the computer Pi Roam runs on, `npx -y @otpilot/mcp@latest connect --name "Pi Roam"`. Make the session that will use it Private (Share → Private); then, in its Settings: + New → MCP server → Connects through **Program on This device**, command `npx -y @otpilot/mcp@latest --profile pi-roam`. If connect says another profile than pi-roam (profile pi-roam-2, for example), use that one here. Also: if Pi Roam can't find `npx`, restart it from a terminal (`pi-roam restart`) ([Pi Roam's MCP docs](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/mcp/README.md)).
 
 > Pi Roam is alpha and can be shared: whoever can message a session's agents can have them use these accounts. Sessions are shared by default, so a Participant or higher on the project or Pi above can message them. Add the server to one session made Private first (Share → Private), with nobody else added; Admins from above can still get in. Don't add it in Global, in the Pi's own `~/.config/pi/server/<name>/mcp.json` (Global too), or in `~/.config/pi/mcp.json`, which sessions working on that computer read unless it's switched off.
 
@@ -58,6 +58,8 @@ Each agent is its own identity, approved on its own: connect Claude Code and Cod
 ### On a server or VPS
 
 Run it where the agent runs — your laptop, a VPS, a container. On a server without a browser, skip the opener and open the printed link on any device signed in to OTPilot, then approve it in the extension if the codes match:
+
+If connect says another profile than vps (profile vps-2, for example), use that one here.
 
 ```bash
 npx -y @otpilot/mcp@latest connect --name VPS --no-open

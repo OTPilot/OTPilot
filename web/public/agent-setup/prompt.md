@@ -11,7 +11,13 @@ If the user doesn't have the extension yet, give them the link and wait until th
 
 ## 2. Add the OTPilot MCP server to this agent
 
-Use the section for your agent.
+Use the section for your agent. Each one names a profile; before adding the server or connecting, check that it's free:
+
+```
+npx -y @otpilot/mcp@latest status --profile <profile>
+```
+
+If it shows an agent with another name saved there (even one it can't read), choose another profile (`codex-2`, for example) and use it both in the server's entry and in `connect` (step 3): connecting over it would replace that agent. If it's this same agent, carry on. The Claude Code plugin always uses `claude-code`: if another agent is there, tell the user instead of connecting over it.
 
 ### Claude Code
 
