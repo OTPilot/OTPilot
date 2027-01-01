@@ -285,7 +285,7 @@ test('each case says only what is still missing, with one button', async ({ cont
     const login = (id, urls, { password = 'p', totp = false, recovery = false, ...more } = {}) => ({
       id, type: 'login', title: id, urls, updatedAt: '2020-01-01T00:00:00Z',
       fields: [{ id: 'username', value: 'ana', label: 'Username' }, ...(password ? [{ id: 'password', value: password, label: 'Password' }] : []),
-        ...(recovery ? [{ id: 'rc', label: 'Recovery code', value: 'aaaa-bbbb', kind: 'hidden', format: 'recovery', custom: true }] : [])],
+        ...(recovery ? [{ id: 'rc', label: 'Recovery code', value: 'aaaa-bbbb', kind: 'hidden', format: 'recovery-code', custom: true }] : [])],
       ...(totp ? { totp: { secret: 'JBSWY3DPEHPK3PXP' } } : {}), ...more });
     const app = login('app', ['app.example']);
     const google = login('g', ['accounts.google.com']);
@@ -648,7 +648,7 @@ test('chosen fields stay chosen fields: the missing one is pointed at, and whatâ
   await page.evaluate(async () => {
     const key = await VaultKeys.getKey();
     const id = (await Agents.vaultItems(key)).find(i => i.title === 'Acme Bank').id;
-    await VaultAccounts.changeItem(id, key, item => { item.fields.push({ id: 'rc1', label: 'Recovery code', value: 'aaaa-bbbb', kind: 'hidden', format: 'recovery', custom: true }); return item; });
+    await VaultAccounts.changeItem(id, key, item => { item.fields.push({ id: 'rc1', label: 'Recovery code', value: 'aaaa-bbbb', kind: 'hidden', format: 'recovery-code', custom: true }); return item; });
     await renderAgentsPanel();
   });
   await row.getByRole('button', { name: 'Allow it' }).click();
