@@ -8,6 +8,9 @@ export type AgentClient = {
   noPrompt?: boolean // it can't run commands, so it can't set itself up
 }
 
+// The apps OTPilot names as supported: the same list everywhere (a test checks).
+export const AGENT_APPS = 'Claude Code, Claude Desktop, the ChatGPT desktop app, Codex, Cursor, Pi, Pi Roam'
+
 export const AGENT_CLIENTS: AgentClient[] = [
   {
     id: 'claude',
@@ -23,9 +26,9 @@ export const AGENT_CLIENTS: AgentClient[] = [
     noPrompt: true,
     steps: [
       { text: 'In a terminal (Node 20+), connect it, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name "Claude Desktop"' },
-      { text: 'In Claude Desktop, open Settings → Developer → Edit Config. It opens claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\). Add the server, keeping what’s there:', code: '{\n  "mcpServers": {\n    "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }\n  }\n}' },
+      { text: 'In Claude Desktop, open Settings → Developer → Edit Config. It opens claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\). Add the server, keeping what’s there. If the file already has "mcpServers", add only the "otpilot" entry inside it.', code: '{\n  "mcpServers": {\n    "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }\n  }\n}' },
       { text: 'Quit Claude Desktop completely (closing the window isn’t enough) and open it again.' },
-      { text: 'On macOS, if it doesn’t start (the app may not see your terminal’s PATH), run “which npx” and use that full path as "command", with the folder it’s in added to PATH:', code: '"env": { "PATH": "/folder/of/npx:/usr/bin:/bin" }' },
+      { text: 'On macOS, if it doesn’t start (the app may not see your terminal’s PATH), run “which npx” and use that full path as "command", with the folder it’s in added to PATH. The "otpilot" entry then reads:', code: '"otpilot": {\n  "command": "/folder/of/npx/npx",\n  "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"],\n  "env": { "PATH": "/folder/of/npx:/usr/bin:/bin" }\n}' },
     ],
   },
   {
@@ -43,7 +46,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
     label: 'Cursor',
     steps: [
       { text: 'Connect it, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name Cursor' },
-      { text: 'Add the server to ~/.cursor/mcp.json:', code: '{\n  "mcpServers": {\n    "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "cursor"] }\n  }\n}' },
+      { text: 'Add the server to ~/.cursor/mcp.json. If the file already has "mcpServers", add only the "otpilot" entry inside it.', code: '{\n  "mcpServers": {\n    "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "cursor"] }\n  }\n}' },
     ],
   },
   {
@@ -59,9 +62,9 @@ export const AGENT_CLIENTS: AgentClient[] = [
     label: 'Pi Roam',
     steps: [
       { text: 'On the computer Pi Roam runs on, connect it, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name "Pi Roam"' },
-      { text: 'Open the Settings of the session that will use it: + New → MCP server → Connects through: Program on This device, with this command (if Pi Roam can’t find npx, restart it from a terminal: pi-roam restart):', code: 'npx -y @otpilot/mcp@latest --profile pi-roam' },
+      { text: 'Make the session that will use it Private (Share → Private). Then, in its Settings: + New → MCP server → Connects through: Program on This device, with this command (if Pi Roam can’t find npx, restart it from a terminal: pi-roam restart):', code: 'npx -y @otpilot/mcp@latest --profile pi-roam' },
     ],
-    note: 'Pi Roam is alpha and can be shared. The server’s tools reach the place you add it to and everything below it, and anyone who can message the agents there, people you invite included, can have them use the accounts you allowed. Add it to one session you don’t share: not in Global, and not in ~/.config/pi/mcp.json, whose servers any session working on that computer gets unless that file is switched off. A server in the Pi’s own ~/.config/pi/server/<name>/mcp.json is Global too.',
+    note: 'Pi Roam is alpha and can be shared: whoever can message a session’s agents can have them use these accounts. Sessions are shared by default, so a Participant or higher on the project or Pi above can message them. Add the server to one session made Private first (Share → Private), with nobody else added; Admins from above can still get in. Don’t add it in Global, in the Pi’s own ~/.config/pi/server/<name>/mcp.json (Global too), or in ~/.config/pi/mcp.json, which sessions working on that computer read unless it’s switched off.',
   },
   {
     id: 'server',

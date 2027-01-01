@@ -1,14 +1,14 @@
 {
   "/": {
-    "hash": "0a26c0d12a096443",
-    "date": "2026-12-31"
+    "hash": "ad8984423117758b",
+    "date": "2027-01-01"
   },
   "/ai-agents": {
-    "hash": "3cc9240978aee7be",
+    "hash": "88c346cd87775cc9",
     "date": "2027-01-01"
   },
   "/2fa-for-ai-agents": {
-    "hash": "a94d34bab69cdae5",
+    "hash": "57dcc7d1618d76cc",
     "date": "2027-01-01"
   },
   "/google-authenticator-for-chrome": {
@@ -36,8 +36,8 @@
     "date": "2026-12-29"
   },
   "/ai-agent-password-manager": {
-    "hash": "37f11ee4ff9c135e",
-    "date": "2026-12-29"
+    "hash": "cdfca53a72ecc0ee",
+    "date": "2027-01-01"
   },
   "/1password-alternative": {
     "hash": "3e6e0a02cda97028",

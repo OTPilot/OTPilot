@@ -34,7 +34,8 @@ export default function AgentSetup() {
           </button>
         ))}
       </div>
-      <ol className="p-5 space-y-4" id="setup-panel" role="tabpanel" aria-labelledby={`setup-tab-${tab}`}>
+      <div id="setup-panel" role="tabpanel" tabIndex={0} aria-labelledby={`setup-tab-${tab}`}>
+      <ol className="p-5 space-y-4">
         {client.steps.map((s, i) => (
           <li key={i} className="flex gap-3">
             <span className="w-6 h-6 shrink-0 rounded-full bg-violet-400/15 text-violet-300 text-xs font-bold flex items-center justify-center">{i + 1}</span>
@@ -50,6 +51,7 @@ export default function AgentSetup() {
         </li>
       </ol>
       {client.note && <p className="mx-5 mb-5 text-sm text-amber-200 bg-amber-400/10 border border-amber-400/20 rounded-lg p-3 break-words">{client.note}</p>}
+      </div>
       {!client.noPrompt && <div className="px-5 pb-5">
         <p className="text-sm text-zinc-400 mb-2">Or let your agent set itself up: paste this into it.</p>
         <pre className="text-[12.5px] font-mono text-zinc-200 bg-black/40 border border-white/10 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap">Set up OTPilot by following https://otpilot.app/agent-setup/prompt.md</pre>

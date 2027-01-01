@@ -2,6 +2,7 @@
 // sitemap and the footer). Every claim here must match what the extension
 // does today: check before adding one. Claims about other products are dated
 // (AS_OF): re-check them before changing that date.
+import { AGENT_APPS } from '../../lib/agentClients'
 import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 
 const AS_OF = 'October 2026'
@@ -428,7 +429,7 @@ export const GUIDES: Guide[] = [
       },
     ],
     faq: [
-      { q: 'Which agents does OTPilot work with?', a: 'Agents that can run a local MCP server on your computer: Claude Code, Codex, Cursor, Claude Desktop and others. A website sign-in comes back as a session file for Playwright, so the agent needs a browser tool that can load it.' },
+      { q: 'Which agents does OTPilot work with?', a: 'Agents that can run a local MCP server on your computer: ' + AGENT_APPS + ' and others. A website sign-in comes back as a session file for Playwright, so the agent needs a browser tool that can load it.' },
       { q: 'Does the agent use the browser extension?', a: 'No. You manage agents and accounts in the extension; the agent only talks to the OTPilot MCP server on your computer.' },
       { q: 'I already use 1Password or Bitwarden. Do I have to move?', a: 'No. Keep your passwords where they are, and put in OTPilot only the accounts your agents need. You can import them from a CSV file.' },
       { q: 'Can it use passkeys, or get past a captcha?', a: 'No. If the site also accepts an authenticator app, OTPilot uses that. For the rest it stops and tells you: [why agents fail to log in](/guides/why-ai-agents-fail-to-log-in).' },

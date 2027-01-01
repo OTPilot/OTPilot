@@ -967,7 +967,9 @@ test('a connected agent shows how to add it to Claude Code, Claude Desktop, Chat
   await expect(detail).toContainText('claude_desktop_config.json');
   await expect(detail).toContainText('ChatGPT & Codex');
   await expect(detail).toContainText('Program on This device');
-  await expect(detail).toContainText('not in Global');
+  await expect(detail).toContainText('Share → Private');
+  await expect(detail).toContainText('Admins from above can still get in');
+  await expect(detail).toContainText('add only the "otpilot" entry inside it');
   await expect(detail).toContainText('~/.cursor/mcp.json');
   await expect(detail).toContainText('pi mcp add otpilot -- npx -y @otpilot/mcp@latest');
   // Also from its ⋯ menu, once it's been used.

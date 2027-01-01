@@ -4,6 +4,7 @@ import Navbar from '../components/Navbar'
 import Footer from '../components/Footer'
 import AgentTerminal from '../components/AgentTerminal'
 import AgentSetup from '../components/AgentSetup'
+import { AGENT_APPS } from '../lib/agentClients'
 import { CHROME_STORE_URL } from '../lib/browser'
 import { FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
 import { track } from '../lib/analytics'
@@ -73,7 +74,7 @@ const faq = [
   },
   {
     q: 'Which agents and tools does it work with?',
-    a: 'Agents that can run a local MCP server (stdio): Claude Code, Claude Desktop, Codex, Cursor and others. Your job calls the OTPilot MCP server: browser_login to start from a signed-in Playwright session (a storageState file), or run to inject a fresh code or a secret into a command that signs in itself.',
+    a: 'Agents that can run a local MCP server (stdio): ' + AGENT_APPS + ' and others. Your job calls the OTPilot MCP server: browser_login to start from a signed-in Playwright session (a storageState file), or run to inject a fresh code or a secret into a command that signs in itself.',
   },
   {
     q: 'Can the agent see the password or the 2FA code?',
@@ -160,7 +161,7 @@ export default function AgentAutomation() {
           <div className="max-w-3xl mx-auto">
             <AgentTerminal />
           </div>
-          <p className="mt-5 text-xs text-zinc-400">Claude Code · Claude Desktop · Codex · Cursor · agents that run a local MCP server</p>
+          <p className="mt-5 text-xs text-zinc-400">{AGENT_APPS} and other agents that run a local MCP server</p>
         </div>
       </section>
 
