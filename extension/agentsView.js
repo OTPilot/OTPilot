@@ -1415,7 +1415,7 @@ function renderAgentSetup(detail, a) {
   detail.innerHTML = `<div><div class="ag-t1 ag-lg">Add it to your agent</div>
       <div class="ag-t2 ag-wrap">${esc(a.name)} is connected on <b>${esc(a.machine || 'its computer')}</b>. Add OTPilot to the app you use there:</div></div>
     <div class="ag-card">${AGENT_SETUP.map(([name, where, cmd, note], i) => `<div class="ag-setup-row">
-      <div class="ag-grow"><div class="ag-t1">${esc(name)} <span class="ag-t2 ag-inline">${esc(where)}</span></div><pre class="ag-mono">${esc(cmd)}</pre>${note ? `<div class="ag-t2 ag-wrap">${esc(note)}</div>` : ''}</div>
+      <div class="ag-grow"><div class="ag-t1 ag-wrap">${esc(name)} <span class="ag-t2 ag-inline ag-wrap">${esc(where)}</span></div><pre class="ag-mono">${esc(cmd)}</pre>${note ? `<div class="ag-t2 ag-wrap">${esc(note)}</div>` : ''}</div>
       <button type="button" class="ag-btn sm" data-copy="${i}">${AG_I.copy}Copy</button></div>`).join('')}</div>
     <div class="ag-safe">${AG_I.terminal}<span>A second agent on that computer, or connected with <code>--profile</code>? Add <code>--profile &lt;name&gt;</code> after <code>@otpilot/mcp@latest</code>, as <code>connect</code> printed.</span></div>`;
   detail.prepend(backLink(a.name, { kind: 'agent', id: a.id }));
