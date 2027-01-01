@@ -643,7 +643,7 @@ test('a login shared to view only asks its owner', async ({ context, extensionId
 });
 
 test('chosen fields stay chosen fields: the missing one is pointed at, and what’s saved is only that', async ({ context, extensionId }) => {
-  const { page, row } = await stuckPopup(context, extensionId, { account: { password: 'hunter2' }, why: 'only the 2FA code allowed',
+  const { page, row } = await stuckPopup(context, extensionId, { account: { password: 'hunter2', email: 'ana@acme.io' }, why: 'only the 2FA code allowed',
     scope: { kind: 'fields', parts: ['f:username', 'f:password'] } });
   await page.evaluate(async () => {
     const key = await VaultKeys.getKey();
@@ -719,7 +719,8 @@ test('a case the popup finds first reaches the bell', async ({ context, extensio
   const use = { agent_id: 'ag1', item_id: 'bank-item', action: 'login_attempt', detail: 'bank.example · bot check', created_at: ago(60e3) };
   const data = { agents: [{ id: 'ag1', name: 'Codex', status: 'active', public_key: '', grants: [{ item_id: 'bank-item', scope: { kind: 'login' }, commands: [] }] }], requests: [], activity: [use] };
   const { sw, badge } = await worker(context, extensionId, data);
-  await sw.evaluate(() => chrome.storage.local.set({ agentsKnown: true }));
+  // Not known to have agents yet: the popup's own start counts nothing.
+  await sw.evaluate(() => chrome.storage.local.set({ agentsKnown: false }));
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   await expect(page.locator('#lock-overlay')).toBeHidden();
@@ -728,6 +729,7 @@ test('a case the popup finds first reaches the bell', async ({ context, extensio
   await page.evaluate(async data => {
     SupabaseAuth.getSession = async () => ({ user: { id: 'fixture-user' } });
     Agents.list = async () => structuredClone(data);
+    await chrome.storage.local.set({ agentsKnown: true });
     await showView('agents');
     await renderAgentsPanel();
   }, data);
