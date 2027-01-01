@@ -13,6 +13,9 @@ describe('the extension\'s names', () => {
     expect(view).toContain(`>${UI.sso}</div>`)
     expect(view).toContain(UI.add)
     expect(view).toContain(`choose ${UI.separate}`)
+    expect(view).toContain(`'${UI.everything}'`)
+    expect(view).toContain(`'${UI.fields}'`)
+    expect(read('extension/vaultShares.js')).toContain(`key: 'totp', label: '${UI.code}'`)
   })
 
   it('are used wherever a text sends the user to allow a provider', () => {

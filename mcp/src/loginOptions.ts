@@ -10,9 +10,9 @@ export type MethodOption = { method: Method; state: MethodState }
  * The extension's own names for what the user is sent to (test/uiNames.test.ts
  * checks them against extension/agentsView.js).
  */
-export const UI = { sso: 'Also allow sign-in with', add: '+ Add account', separate: 'Separate…' } as const
+export const UI = { sso: 'Also allow sign-in with', add: '+ Add account', separate: 'Separate…', everything: 'Everything to sign in', fields: 'Choose fields', code: '2FA code' } as const
 /** Where "Sign in with …" is allowed for one login. */
-export const allowPath = (name: string) => `OTPilot → Agents → this agent → this login → ${UI.sso} → ${name}`
+export const allowPath = (name: string) => `OTPilot → Agents → this agent → this login → ${UI.everything} → ${UI.sso} → ${name}`
 
 /** What `browserLogin` saw: methods the pages showed, the ones it used, and whether anything says to stop trying. */
 export type SignInMethods = {

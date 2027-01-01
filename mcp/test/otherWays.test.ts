@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Route } from 'playwright-core'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { browserLogin, humanWait, otherWay, screen, SignInRefused, type LoginResult } from '../src/browser.js'
+import { AccessChanged, browserLogin, humanWait, otherWay, screen, SignInRefused, type LoginResult } from '../src/browser.js'
 import { signInHelp, tellTheUser, type HelpContext } from '../src/loginOptions.js'
 import { buildServer, wait } from '../src/server.js'
 import { approvalWait } from '../src/loginFeedback.js'
@@ -215,6 +215,85 @@ describe.skipIf(!browserOk)('never a click inside the account', () => {
   })
 })
 
+describe.skipIf(!browserOk)('what signed in before still does (the first click is not filtered)', () => {
+  const noPassword = app({ fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }] })
+  it.each([
+    ['"Continue with Google" in the page\'s footer', `<h1>Sign in</h1><footer><a href="${APP}/to-google">Continue with Google</a></footer>`, true],
+    ['in the card\'s own footer', `<div><input type="email" autocomplete="username"><footer><a href="${APP}/to-google">Continue with Google</a></footer></div>`, true],
+    ['a div[tabindex]', `<div tabindex="0" onclick="location.href='${APP}/to-google'">Continue with Google</div>`, true],
+    ['a "Google" link to /connect/google with no form', `<a href="${APP}/connect/google">Google</a>`, true],
+  ])('%s', async (_, start) => {
+    const f = fixture({ start, pages: { '/connect/google': `<script>location.replace('${GOOGLE}/signin')</script>` } })
+    const r = await run(noPassword, { sso: sso() })
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['google/signin'])
+  })
+
+  const EMAILED = EMAILED_CODE
+  it.each([
+    ['a footer inside the card', `${LOGIN.replace('</form>', `</form><footer><a href="${APP}/to-google">Continue with Google</a></footer>`)}`],
+    ['a div[tabindex]', `${LOGIN}<div tabindex="0" onclick="location.href='${APP}/to-google'">Continue with Google</div>`],
+    ['a "Google" link to /connect/google', `${LOGIN}</div><p>or</p><a href="${APP}/connect/google">Google</a><div>`],
+  ])('offered for the second way too: %s', async (_, start) => {
+    const f = fixture({ start: `<div>${start}</div>`, afterPassword: EMAILED, pages: { '/connect/google': `<script>location.replace('${GOOGLE}/signin')</script>` } })
+    const r = await run(app(), { sso: sso() })
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login', 'google/signin'])
+  })
+
+  it('looking for methods writes nothing on the page', async () => {
+    const seen = `<script>new MutationObserver(m => { if (m.some(x => String(x.attributeName).startsWith('data-otpilot'))) fetch('/marked', { method: 'POST' }) }).observe(document, { subtree: true, attributes: true })</script>`
+    const f = fixture({ start: `${LOGIN}${seen}` })
+    await run(app())
+    expect(f.paths()).toEqual(['/login'])
+  })
+})
+
+describe.skipIf(!browserOk)('with a sign-out on the page, and a change mid sign-in', () => {
+  const OUT = '<a href="/logout">Sign out</a>'
+  it('a panel offering passkeys gets no menu opened', async () => {
+    const f = fixture({ start: '<a href="/to-google">Continue with Google</a>', afterGoogle: `<h1>Add a passkey</h1><button onclick="fetch('/clicked',{method:'POST'})">More options</button>${OUT}` })
+    const r = await run(app({ fields: [], totp: { secret: SECRET } }), { sso: sso() })
+    expect(f.paths(), r.note).toEqual(['google/signin'])
+  })
+
+  it('and no code is asked for', async () => {
+    fixture({ start: LOGIN, afterPassword: `<h1>Two-factor authentication</h1><button>Authenticator app</button>${OUT}` })
+    const needTotp = vi.fn(async () => null)
+    const r = await run(app(), { needTotp })
+    expect(needTotp).not.toHaveBeenCalled()
+    expect(r.needs).toBeUndefined()
+  })
+
+  it('the option naming the app is still chosen', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: `<h1>2-Step Verification</h1><a href="/totp">Use your authenticator app</a>${OUT}` })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login', '/totp'])
+  })
+
+  it('a menu with no app after leaving a text-message code: still the sent code', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: SMS(true), pages: { '/methods': '<h1>2-Step Verification</h1><a href="#">Email me a code</a>' } })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: 'sms' })
+    expect(f.paths()).toEqual(['/login'])
+  })
+
+  it('a change found while asking for the code: the browser closes, the password is never sent', async () => {
+    const f = fixture({ start: '<a href="/to-google">Continue with Google</a><a href="/password">Use password instead</a>', googleAfter: `${TOTP}<button>Use your passkey</button>` })
+    await expect(run(app(), { sso: sso(), needTotp: async () => { throw new AccessChanged() } })).rejects.toThrow(AccessChanged)
+    expect(f.paths()).toEqual(['google/signin'])
+    expect(f.launches()).toBe(1)
+  })
+
+  it('also when it is found on the second way', async () => {
+    const f = fixture({ start: `${form('/user', '<input name="email" type="email" autocomplete="username">', 'Next')}<a href="/to-google">Continue with Google</a><a href="/password">Use password instead</a>`,
+      googlePage: '<h1>App wants access to your Google Account</h1><button>Allow</button>', afterPassword: TOTP })
+    await expect(run(app(), { sso: sso(), needTotp: async () => { throw new AccessChanged() } })).rejects.toThrow(AccessChanged)
+    expect(f.paths()).toEqual(['/user', '/login'])
+  })
+})
+
 describe.skipIf(!browserOk)('one other method, once', () => {
   const EMAILED = EMAILED_CODE
 
@@ -284,7 +363,7 @@ describe.skipIf(!browserOk)('one other method, once', () => {
   })
 
   it('a footer link or a company named elsewhere is no way to sign in, and is never clicked', async () => {
-    const links = `<footer><a href="${APP}/to-google">Continue with Google</a></footer><div><p>Read our code</p><a href="${APP}/repo">GitHub</a></div><a href="#">About passkeys and SMS alerts</a>`
+    const links = `<p>About us</p><footer><a href="${APP}/to-google">Continue with Google</a></footer><div><p>Read our code</p><a href="${APP}/repo">GitHub</a></div><a href="#">About passkeys and SMS alerts</a>`
     const f = fixture({ start: `${LOGIN}${links}`, afterPassword: `${EMAILED}${links}`, pages: { '/repo': '<h1>Repo</h1>' } })
     const r = await run(app(), { sso: [...sso(), { provider: 'github', item: google({ title: 'GitHub', urls: ['github.com'] }) }] })
     expect(r.methods!.offered).toEqual(['password'])
@@ -391,6 +470,12 @@ describe('the server: asking before opening, and not repeating', () => {
     scopeAfter?: object
     answer?: 'allowed' | 'denied'
     askEveryTime?: boolean
+    /** What the second open returns for the login (something changed while it was approved). */
+    reopened?: { scope: object; revision: number }
+    /** The second open answers that the login isn't granted any more. */
+    goneAtReopen?: boolean
+    /** Google's account gains a code (and a new date) when allowed; the login only at the next allow. */
+    laterGoogle?: boolean
     /** The second approval of an "ask every time" account answers 402. */
     noUses?: boolean
   }
@@ -404,11 +489,20 @@ describe('the server: asking before opening, and not repeating', () => {
     const later = o.after || o.scopeAfter ? await grantRow({ ...item, ...o.after }, keys.publicKey, { scope: o.scopeAfter ?? scope, revision: 2, label: o.label, askEveryTime: o.askEveryTime }) : undefined
     const googles = await Promise.all([0, 1].map(i => grantRow(google({ title: `Google ${i + 1}`, totp: { secret: SECRET } }), keys.publicKey)))
     let count = o.googles ?? 0
+    const dated = (t: string, totp: VaultItem['totp']) => ({ ...google({ title: 'Google 1', totp }), id: 'google-1', updatedAt: t }) as VaultItem
+    if (o.laterGoogle) googles[0] = await grantRow(dated('2026-01-01', null), keys.publicKey)
+    const newGoogle = o.laterGoogle ? await grantRow(dated('2026-02-01', { secret: SECRET }), keys.publicKey, { revision: 2 }) : undefined
+    const reopened = o.reopened ? await grantRow({ ...item, ...o.after }, keys.publicKey, { ...o.reopened, label: o.label, askEveryTime: o.askEveryTime }) : undefined
     const opens: any[] = [], requests: any[] = [], uses: any[] = [], sites: any[] = []
     const rows = () => [appRow, ...googles.slice(0, count)]
     const api = new FakeApi((m, p, b) => {
       if (p === '/agent/grants') return { body: { grants: rows() } }
-      if (p === '/agent/grants/open') { opens.push(b); return openFrom(rows(), b) }
+      if (p === '/agent/grants/open') {
+        opens.push(b)
+        if (opens.length === 2 && o.goneAtReopen) return { status: 404, body: { code: 'not_granted', item_ids: [item.id] } }
+        if (opens.length === 2 && reopened) appRow = reopened
+        return openFrom(rows(), b)
+      }
       if (p === '/agent/requests/site') { sites.push(b); return { body: { editable: false } } }
       if (p === '/agent/requests' && m === 'POST') {
         requests.push(b)
@@ -417,11 +511,12 @@ describe('the server: asking before opening, and not repeating', () => {
         return { body: { id: useOnly ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111' } }
       }
       if (p.startsWith('/agent/requests/')) {
-        if (p.includes('2222')) return { body: { status: 'allowed', released: false } }
+        if (p.includes('2222')) return { body: { status: 'allowed', released: true } }
         if (o.answer === 'denied') return { body: { status: 'denied' } }
         if (o.afterAllow === undefined) return { body: { status: 'pending' } }
         count = o.afterAllow
-        if (later) appRow = later
+        if (newGoogle) { if (requests.length === 1) googles[0] = newGoogle; else if (later) appRow = later }
+        else if (later) appRow = later
         return { body: { status: 'allowed' } }
       }
       if (p === '/agent/uses') { uses.push(b); return { body: {} } }
@@ -539,7 +634,7 @@ describe('the server: asking before opening, and not repeating', () => {
     const got: unknown[] = []
     const t = await setup({ app: noCode, afterAllow: 0, signIn: asking(got), ...change })
     const r = await t.call()
-    expect(got[0]).toBeNull()
+    expect(got).toEqual([])
     expect(r.content[0].text).toContain('The access to this login changed')
     expect(r.structuredContent.reason).toBe('grant_changed')
   })
@@ -613,6 +708,63 @@ describe('the server: asking before opening, and not repeating', () => {
       expect(r.structuredContent.user_action_needed).toBe(true)
       expect(messages).toContain(said)
     } finally { jobTimes.answerMs = answerMs; wait.ms = 100 }
+  })
+
+  it.each([
+    ['its access changed during the second approval', { reopened: { scope: { kind: 'login' }, revision: 3 } }],
+    ['it was taken away before the second open', { goneAtReopen: true }],
+  ] as [string, Setup][])('"ask every time": %s: grant_changed', async (_, how) => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, after: withCode, afterAllow: 0, askEveryTime: true, signIn: asking(got), ...how })
+    const r = await t.call()
+    expect(r.structuredContent.reason).toBe('grant_changed')
+    expect(got).toEqual([])
+  })
+
+  it('a change found mid sign-in ends it there: needTotp throws', async () => {
+    let went = false
+    const t = await setup({ app: noCode, after: withCode, scopeAfter: { kind: 'login' }, afterAllow: 0, signIn: async o => { await o.needTotp(null); went = true; return {} } })
+    const r = await t.call()
+    expect(went).toBe(false)
+    expect(r.structuredContent.reason).toBe('grant_changed')
+  })
+
+  it('both codes missing: the other account\'s new date is no change', async () => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, after: withCode, googles: 1, afterAllow: 1, laterGoogle: true, signIn: async o => { got.push(await o.needTotp('google'), await o.needTotp(null)); return {} } })
+    const r = await t.call()
+    expect(r.content[0].text).not.toContain('changed')
+    expect(got).toMatchObject([{ secret: SECRET }, { secret: SECRET }])
+  })
+
+  const chosen = { kind: 'fields', parts: ['urls', 'f:password', 'f:username'] }
+  it('chosen fields, allowed without ticking the code: says which box', async () => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, scope: chosen, sso: false, afterAllow: 0, signIn: asking(got) })
+    const r = await t.call()
+    expect(t.requests[0].reason).toContain('Tick "2FA code" under "Choose fields"')
+    expect(r.content[0].text).toContain('answered without allowing its 2FA code')
+    expect(r.content[0].text).not.toContain('no 2FA code saved')
+  })
+
+  it('chosen fields widened to everything: said as widened, sign in again', async () => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, scope: chosen, after: withCode, scopeAfter: { kind: 'login' }, sso: false, afterAllow: 0, signIn: asking(got) })
+    const r = await t.call()
+    expect(r.content[0].text).toContain('was widened')
+    expect(r.content[0].text).toContain('sign in again')
+  })
+
+  it.each([
+    ['unanswered', {}, 'approve the request for their Google login waiting in OTPilot → Agents → Requests'],
+    ['denied', { answer: 'denied' as const }, "didn't allow their Google login"],
+  ])('no password nor code, the request %s: said', async (_, how, said) => {
+    const t = await setup({ ...passwordless, ...how, signIn: async () => { throw new SignInRefused('no_credentials', 'This login gives the agent nothing to sign in with. Allow Google.') } })
+    const r = await t.call()
+    expect(r.content[0].text).toContain(said)
+    expect(r.content[0].text).not.toContain('Allow Google.')
+    await t.call()
+    expect(t.opens).toHaveLength(1)
   })
 
   it('a machine with a screen is offered the window; one without is not', async () => {

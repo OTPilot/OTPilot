@@ -742,6 +742,8 @@ async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () =
   }
 }
 
+/** The access to an account changed in OTPilot during the sign-in: it stops there, nothing more goes in. */
+export class AccessChanged extends Error { constructor() { super('The access to this login changed during the sign-in.'); this.name = 'AccessChanged' } }
 /** The same page kept drawing the field again: nothing went in. */
 export class FieldRedrawn extends Error { constructor() { super('The sign-in field kept changing before OTPilot could fill it.'); this.name = 'FieldRedrawn' } }
 /** The sign-in kept sending the browser around the same pages. */
@@ -785,7 +787,7 @@ const CHALLENGE_PATH = /(^|[/_.-])(two[-_]?factor|2fa|mfa|otp|totp|webauthn|pass
 const CHALLENGE_TEXT = /two[- ]factor|2-step|two[- ]step|2fa|multi[- ]factor|verify (it'?s|that it'?s|your identity)|authentication code|verification code|passkey|security key|authenticator/i
 export const challenge = (page: Page) => page.evaluate(([path, text]) => {
   if (new RegExp(path, 'i').test(location.pathname)) return true
-  const heads = [...document.querySelectorAll('h1, h2, legend, [role=heading]')].map(h => (h as HTMLElement).innerText || '').join(' ')
+  const heads = [...document.querySelectorAll('h1, h2, legend, [role=heading]')].filter(h => h.getClientRects().length > 0 && getComputedStyle(h).visibility !== 'hidden').map(h => (h as HTMLElement).innerText || '').join(' ')
   return new RegExp(text, 'i').test(`${document.title} ${heads}`)
 }, [CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
 
@@ -810,8 +812,9 @@ const appOptionVisible = async (page: Page) => (await page.getByRole('button', {
 
 /** Finds the shortest visible matching control, marking it only for an immediate click. */
 async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false, notFull: RegExp | null = null, offersOnly = false): Promise<boolean> {
-  if (offersOnly) await markOffers(page)
-  return page.evaluate(([src, notSrc, mark, notFullSrc, offersOnly]) => {
+  const only = offersOnly ? await offerable(page).catch(() => null) : null
+  if (offersOnly && !only) return false
+  return page.evaluate(([src, notSrc, mark, notFullSrc, only]) => {
     if (mark) document.querySelectorAll('[data-otpilot-pick]').forEach(el => el.removeAttribute('data-otpilot-pick'))
     const want = new RegExp(src, 'i')
     const skip = notSrc ? new RegExp(notSrc, 'i') : null
@@ -828,7 +831,7 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
         return [el, t, visible, aria] as const
       })
       .filter(([el, t, visible, aria]) => {
-        if (offersOnly && !el.hasAttribute('data-otpilot-offer')) return false
+        if (only && !only.includes(el)) return false
         if (!t || t.length > 140 || !want.test(t)) return false
         if (skip && skip.test(`${t} ${aria}`)) return false
         if (!shown(el)) return false
@@ -848,7 +851,7 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
     if (!all.length) return false
     if (mark) all[0][0].setAttribute('data-otpilot-pick', '')
     return true
-  }, [re.source, not?.source ?? null, mark, notFull?.source ?? null, offersOnly] as const).catch(() => false)
+  }, [re.source, not?.source ?? null, mark, notFull?.source ?? null, only] as const).catch(() => false)
 }
 
 async function clickOption(page: Page, re: RegExp, not: RegExp | null, notFull: RegExp | null = null, offersOnly = false): Promise<boolean> {
@@ -1186,13 +1189,16 @@ const OFFERS: [Method, RegExp][] = [
 // A bare name ("GitHub", "Google Workspace") is as often a link about something else.
 const BARE_NAME = /^(google|github|apple|microsoft)( workspace| enterprise)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i
 
+/** What a click or an offer may be: shared by findOption and offerable. */
+const CLICKABLE = 'a, button, summary, [role=button], [role=link], [role=menuitem], [role=option], [role=radio], [role=tab], li[tabindex], div[tabindex], input[type=submit], input[type=button]'
+
 /**
- * Marks (data-otpilot-offer) the controls that may be a sign-in method: never
- * one in a footer or navigation; a link that only names a company counts only
- * beside the sign-in form or when it leads to a sign-in.
+ * The controls that may be a sign-in method, as references (nothing is written
+ * on the page): one in a footer or navigation only when it says what it does
+ * and sits with the sign-in; a link that only names a company only beside the
+ * sign-in form or when it leads to a sign-in.
  */
-const markOffers = (page: Page) => page.evaluate(bare => {
-  document.querySelectorAll('[data-otpilot-offer]').forEach(el => el.removeAttribute('data-otpilot-offer'))
+const offerable = (page: Page) => page.evaluateHandle(([bare, clickable]) => {
   const FIELDS = 'input[type="password"], input[type="email"], input[autocomplete~="username"]'
   const nearForm = (el: Element) => {
     // Inside it, or right beside it (a gateway's buttons above its email form).
@@ -1201,28 +1207,30 @@ const markOffers = (page: Page) => page.evaluate(bare => {
       if (n.querySelector(FIELDS)) return true
     return false
   }
-  const toSignIn = (el: Element) => { const href = el.getAttribute('href'); return !!href && /auth|oauth|sso|log-?in|sign-?in|session|saml/i.test(href) }
-  for (const el of document.querySelectorAll('a, button, [role=button], [role=link], input[type=submit], input[type=button]')) {
-    if (el.closest('footer, nav, [role=contentinfo], [role=navigation]')) continue
+  const toSignIn = (el: Element) => { const href = el.getAttribute('href'); return !!href && /auth|connect|sso|log-?in|sign-?in|session|saml/i.test(href) }
+  return [...document.querySelectorAll(clickable)].filter(el => {
     const label = ((el as HTMLElement).innerText || el.getAttribute('value') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()
-    const link = el.matches('a, [role=link]')
-    if (link && new RegExp(bare, 'i').test(label) && !nearForm(el) && !toSignIn(el)) continue
-    el.setAttribute('data-otpilot-offer', '')
-  }
-}, BARE_NAME.source).catch(() => {})
+    const named = new RegExp(bare, 'i').test(label)
+    // The card's own footer is part of the sign-in; the page's isn't.
+    const chrome = el.closest('footer, nav, [role=contentinfo], [role=navigation]')
+    if (chrome && (named || !nearForm(chrome))) return false
+    return !(named && el.matches('a, [role=link]') && !nearForm(el) && !toSignIn(el))
+  })
+}, [BARE_NAME.source, CLICKABLE] as const)
 
 async function offeredOn(page: Page, into: Set<Method>): Promise<void> {
-  await markOffers(page)
-  const found = await page.evaluate(([offers, password]) => {
+  const controls = await offerable(page).catch(() => null)
+  if (!controls) return
+  const found = await page.evaluate(([offers, password, controls]) => {
     const shown = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
-    const labels = [...document.querySelectorAll('[data-otpilot-offer]')]
-      .filter(shown).slice(0, 80)
+    const labels = controls.filter(shown).slice(0, 80)
       .map(el => ((el as HTMLElement).innerText || el.getAttribute('value') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim())
       .filter(l => l && l.length <= 80)
     const out = offers.filter(([, src]) => labels.some(l => new RegExp(src, 'i').test(l))).map(([m]) => m)
     if ([...document.querySelectorAll(password)].some(shown)) out.push('password')
     return out
-  }, [OFFERS.map(([m, re]) => [m, re.source] as const), PASSWORD] as const).catch(() => [] as Method[])
+  }, [OFFERS.map(([m, re]) => [m, re.source] as const), PASSWORD, controls] as const).catch(() => [] as Method[])
+  await controls.dispose().catch(() => {})
   for (const m of found) into.add(m)
 }
 
@@ -1288,7 +1296,7 @@ export async function otherWay(item: VaultItem, opts: BrowserOptions, first: Log
       provider ? { providerOnly: true } : { usernameSent: seen.usernameSent })
   } catch (e) {
     // A failure of the second try never hides what the first one found.
-    if (opts.signal?.aborted) throw e
+    if (opts.signal?.aborted || e instanceof AccessChanged) throw e
     debug('the other way failed')
     return { ...first, note: `${first.note} OTPilot also tried ${label} once; that didn't finish either.` }
   }
@@ -1767,6 +1775,8 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       menuPending?: boolean
       /** It left a sent code: only an option naming the app is chosen. */
       fromDelivery?: boolean
+      /** The kind of code left for the app's way, until that way is found. */
+      delivered?: HumanStep
     }
     const stepsBy = new Map<VaultItem, AccountSteps>()
     const stepsFor = (acct: VaultItem) => {
@@ -1830,7 +1840,8 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const useProvider = async (pg: Page): Promise<boolean> => {
       for (const sso of ssoAccounts) {
         const before = pg.url()
-        if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null, null, true))) continue
+        // The first try clicks as it always did; only the other way (a second try) is held to what counts as offered.
+        if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null, null, !!way.providerOnly))) continue
         opts.progress?.('provider')
         ssoUsed = sso
         methodsUsed.add(sso.provider)
@@ -1848,8 +1859,11 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     }
     // One click towards the authenticator app (the option, or the menu that holds it).
     const toApp = async (steps: AccountSteps, acct: VaultItem, stepUrl: string, passkey: boolean) => {
-      const changed = await switchToApp(page, !steps.appMenuOpened, steps.fromDelivery)
+      // A sign-out on the page: it may be the account itself. No menu is opened, only an option naming the app.
+      const signedIn = await showsSignOut(page)
+      const changed = await switchToApp(page, !steps.appMenuOpened && !signedIn, steps.fromDelivery || signedIn)
       if (!changed) return false
+      if (changed === 'app') steps.delivered = undefined
       debug(`switchToApp: selected ${changed} at ${debugPage(stepUrl)}`)
       resetLoop()
       steps.appSwitches++
@@ -1871,16 +1885,17 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     }
     // From a sent code to the app's: only with a code to give there, after a step already sent.
     // Never from inside the account: only a verification screen, and in doubt nothing is clicked.
-    const leaveDelivery = async (steps: AccountSteps, acct: VaultItem, stepUrl: string) => {
+    const leaveDelivery = async (steps: AccountSteps, acct: VaultItem, stepUrl: string, sent: HumanStep) => {
       if (!acct.totp?.secret || steps.tried.has('otp') || steps.appSwitches >= 2 || (!steps.tried.size && !onSiteAfterProvider(acct))) return false
       if (await showsSignOut(page) || !(await challenge(page)) || page.url() !== stepUrl || accountAt(stepUrl) !== acct) return false
       steps.fromDelivery = true
+      steps.delivered ??= sent
       return toApp(steps, acct, stepUrl, false)
     }
     // Asked once per account: its copy, widened, is the same account.
     const totpAsked = new Set<VaultItem>()
     const askTotp = async (acct: VaultItem) => {
-      if (!opts.needTotp || totpAsked.has(acct) || (acct !== item && acct !== ssoUsed?.item)) return false
+      if (!opts.needTotp || totpAsked.has(acct) || (acct !== item && acct !== ssoUsed?.item) || await showsSignOut(page)) return false
       totpAsked.add(acct)
       const totp = await opts.needTotp(acct === item ? null : ssoUsed!.provider)
       if (!totp?.secret) return false
@@ -1936,12 +1951,12 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       const maskedOtp = await firstVisible(page, MASKED_OTP)
       if (maskedOtp) {
         const human = await humanStep(page, ssoCovers(page.url()), false, maskedOtp)
-        if (human && DELIVERED.has(human) && (await leaveDelivery(stepsFor(acct), acct, page.url()))) continue
+        if (human && DELIVERED.has(human) && (await leaveDelivery(stepsFor(acct), acct, page.url(), human))) continue
         if (human) { await stopForHuman(human); break }
       }
       const pass = await firstVisible(page, PASSWORD)
       const maskedDelivery = pass && await fieldDelivery(pass, false)
-      if (maskedDelivery && (await leaveDelivery(stepsFor(acct), acct, page.url()))) continue
+      if (maskedDelivery && (await leaveDelivery(stepsFor(acct), acct, page.url(), maskedDelivery))) continue
       if (maskedDelivery) { await stopForHuman(maskedDelivery); break }
       const steps = stepsFor(acct)
       const { tried, lastStep } = steps
@@ -1984,7 +1999,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       // Only after ruling out explicit recovery does a masked one-time-code
       // fall back to manual verification. It must not reach either fill path.
       if (maskedOtp) {
-        if (await leaveDelivery(steps, acct, page.url())) continue
+        if (await leaveDelivery(steps, acct, page.url(), 'delivered_code')) continue
         await stopForHuman('delivered_code'); break
       }
       // Signing in through the provider only: the site gets neither.
@@ -2018,7 +2033,9 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       }
       // A code sent by email or SMS, with this account's authenticator code at
       // hand: the app's way is looked for. That field never gets the code.
-      if (human && DELIVERED.has(human) && (await leaveDelivery(steps, acct, stepUrl))) continue
+      if (human && DELIVERED.has(human) && (await leaveDelivery(steps, acct, stepUrl, human))) continue
+      // The menu had no app after all: still the code that was sent.
+      if (steps.delivered && !codeInput) { await stopForHuman(human ?? steps.delivered); break }
       // An authenticator step this copy has no code for: the user is asked, and
       // the sign-in goes on if they answer in time.
       if (!acct.totp?.secret && (tried.has('password') || onSiteAfterProvider(acct)) && !tried.has('otp') && (!human || human === 'passkey')
@@ -2209,7 +2226,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         }).catch(() => 'unknown')
         if (fieldChannel !== 'ok') {
           if (fieldChannel === 'sms' || fieldChannel === 'email' || fieldChannel === 'delivered_code') {
-            if (await leaveDelivery(steps, acct, stepUrl)) continue
+            if (await leaveDelivery(steps, acct, stepUrl, fieldChannel)) continue
             await stopForHuman('delivered_code')
           }
           else if (fieldChannel === 'recovery') { why = 'recovery_code_required'; note = recoveryNote(page.url()) }
@@ -2462,7 +2479,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       const human = await manualStep(page)
       offeredAuthenticator = why !== 'recovery_code_required' && (!human || human === 'passkey')
         && accountAt(page.url()) === item && !item.totp?.secret
-        && (stepsFor(item).lastStep === 'password' || onSiteAfterProvider(item)) && await challenge(page)
+        && (stepsFor(item).lastStep === 'password' || onSiteAfterProvider(item)) && await challenge(page) && !(await showsSignOut(page))
         && !(await codeField(page)) && !(await firstVisible(page, `${PASSWORD}, ${USER}`)) && await appOptionVisible(page)
       if (offeredAuthenticator) appVisible = true
       else if (human) await stopForHuman(human)
@@ -2474,7 +2491,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const stuckAt2fa = stillAsking && !intervention && why !== 'recovery_code_required' && (await secondStep())
     const eligibleAuthenticator = stuckAt2fa && accountAt(page.url()) === item && !item.totp?.secret ? await codeField(page) : null
     const needsAuthenticator = offeredAuthenticator
-      || (!!eligibleAuthenticator && await authenticatorField(eligibleAuthenticator) && !(await manualStep(page)))
+      || (!!eligibleAuthenticator && await authenticatorField(eligibleAuthenticator) && !(await manualStep(page)) && !(await showsSignOut(page)))
     debug(`done: ${debugPage(completionUrl)}, still asking ${stillAsking}, last step ${lastStepAt(completionUrl)}${stuckAt2fa ? ', at a 2FA step' : ''}`)
     if (stuckAt2fa && !note) {
       why = needsAuthenticator ? 'no_2fa_code' : '2fa_step'

@@ -14,7 +14,7 @@ import { performance } from 'node:perf_hooks'
 import { TOLD, approvalWait, waitingFor, diagnosticLine, humanStepName, loginDiagnostic, loginProgress, type DiagnosticReason, type HumanStep, type LoginStage } from './loginFeedback.js'
 import { Api, ApiError, unreachable, VERSION } from './api.js'
 import { allowPath, signInHelp, tellTheUser, UI, type MethodOption } from './loginOptions.js'
-import { browserLogin, screen, loginUrl, NoBrowser, NoSessionDir, SignInRefused, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
+import { AccessChanged, browserLogin, screen, loginUrl, NoBrowser, NoSessionDir, SignInRefused, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
 import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, NotOpened, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
 import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publisher, type WaitResult } from './loginJobs.js'
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
@@ -267,7 +267,7 @@ export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: Sso
  * with its authenticator code instead, which its label doesn't say: until a
  * copy has shown it holds none, an unanswered request doesn't stop it.
  */
-async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: AbortSignal, asking: (what: string) => void): Promise<Awaited<ReturnType<typeof ssoGrants>>> {
+async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: AbortSignal, asking: (what: string) => void, unanswered: (note: string) => void): Promise<Awaited<ReturnType<typeof ssoGrants>>> {
   const wanted = ssoScope(grant)
   const key = `sso|${grant.itemId}`
   let providers = await ssoGrants(ctx, grant)
@@ -285,7 +285,12 @@ async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: Abo
   const name = SSO_PROVIDERS[wanted[0]].name
   asking(`your ${name} login for "${grant.title}"`)
   const r = await askUser(ctx, mem.asked, key, name, `browser_login: "${grant.title}" has no password and signs in with ${names}; it needs your ${name} login.`, 'browser_login', wait.ms, signal)
-  if (r.answer !== 'allowed' && mayHaveCode && !signal.aborted) return []
+  if (r.answer !== 'allowed' && mayHaveCode && !signal.aborted) {
+    unanswered(r.answer === 'pending'
+      ? `Tell the user: approve the request for their ${name} login waiting in OTPilot → Agents → Requests, then try again.`
+      : `The user didn't allow their ${name} login (or didn't answer in time). Don't ask again for it.`)
+    return []
+  }
   if (r.answer === 'pending') throw new PendingApproval(r.id, `your ${name} login, to sign in to "${grant.title}"`)
   if (r.answer === 'denied') throw new NotOpened('approval_denied', `The user didn't allow their ${name} login (or didn't answer in time). Nothing was opened. Don't ask again for it.`)
   providers = await ssoGrants(ctx, grant)
@@ -305,6 +310,13 @@ function accessOf({ revision: _, hasPassword: __, scope, ...rest }: Grant) {
 }
 /** A copy without what granting its 2FA code changes. */
 const copyButCode = ({ totp: _, updatedAt: __, ...rest }: VaultItem & { updatedAt?: unknown }) => rest
+/** A copy without its date (another account's: its revision is compared too). */
+const undated = ({ updatedAt: _, ...rest }: VaultItem & { updatedAt?: unknown }) => rest
+/** A "Choose fields" access that became the whole sign-in, and nothing else. */
+function widened(now: Grant, was: Grant): boolean {
+  const rest = ({ scope: _, ...g }: ReturnType<typeof accessOf>) => g
+  return was.scope.kind === 'fields' && now.scope.kind === 'login' && isDeepStrictEqual(rest(accessOf(now)), rest(accessOf(was)))
+}
 
 /** Per provider the login allows, the agent's accounts that could sign in on it. */
 function providerCandidates(all: Grant[], grant: Grant): { provider: SsoProvider; grants: Grant[] }[] {
@@ -721,6 +733,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       let grant: Grant, providers: Awaited<ReturnType<typeof ssoGrants>>, opened: Awaited<ReturnType<typeof openGrants>>
       // The same sign-in as one that stopped for lack of an account or password.
       let attemptKey: string | undefined
+      // The provider account asked for and not given: said if the login turns out to need it.
+      let providerWaiting: string | undefined
       // One use for the whole sign-in: the login and its providers, opened once.
       const useId = randomUUID()
       try {
@@ -733,7 +747,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         if (grant.hasPassword === false && grant.scope.kind === 'fields' && !grant.scope.parts?.includes('totp')) {
           throw new NotOpened('no_credentials', `"${grant.title}" has no password saved and this agent may not use its 2FA code, so there is nothing to sign in with. Nothing was opened (no use counted). Tell the user: save the site's password in this login in OTPilot (Vault → this login → Edit), or allow this agent its whole sign-in (OTPilot → Agents → this agent → this login).`)
         }
-        providers = await providerAccounts(ctx, mem, grant, signal, asking)
+        providers = await providerAccounts(ctx, mem, grant, signal, asking, note => { providerWaiting = note })
         // A visible window isn't remembered: the person may be ready now. Every account
         // of the providers counts: giving or taking one away is a change.
         const wanted = ssoScope(grant).length ? providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant) : []
@@ -786,8 +800,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // The authenticator code a copy lacks: asked while the sign-in waits, once
       // per account. The same use id and accounts open again without counting
       // another use; anything but that code having changed ends the sign-in.
-      const codeAnswers = new Map<string, 'pending' | 'denied' | 'none_saved' | 'no_uses' | 'not_approved'>()
-      let accessChanged = false
+      const codeAnswers = new Map<string, 'pending' | 'denied' | 'none_saved' | 'not_ticked' | 'no_uses' | 'not_approved'>()
+      let accessChanged: 'changed' | 'widened' | undefined
+      // Stops the sign-in there: the browser closes, nothing more goes in.
+      const stop = (how: 'changed' | 'widened' = 'changed'): never => { accessChanged = how; throw new AccessChanged() }
       const needTotp = async (provider: SsoProvider | null) => {
         const used = () => [grant, ...providers.map(p => p.grant)]
         const target = provider ? providers.find(p => p.provider === provider)?.grant : grant
@@ -797,31 +813,52 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         const again_ = used().some(g => g.askEveryTime) ? ', and then this use of the account once more (it asks every time)' : ''
         try {
           job.progress('approval', undefined, approvalWait(`the 2FA code of "${target.title}"${again_}`))
+          // A "Choose fields" access has to gain the code itself: said which box.
+          const tick = target.scope.kind === 'fields' && !target.scope.parts?.includes('totp') ? ` Tick "${UI.code}" under "${UI.fields}".` : ''
           const r = await askUser(ctx, mem.asked, `${itemId}|its 2FA code`, target.title,
-            `browser_login: the ${provider ? `${SSO_PROVIDERS[provider].name} step` : 'site'} asks for an authenticator code; needs its 2FA code of "${target.title}".`, 'browser_login', wait.ms, signal)
+            `browser_login: the ${provider ? `${SSO_PROVIDERS[provider].name} step` : 'site'} asks for an authenticator code; needs its 2FA code of "${target.title}".${tick}`, 'browser_login', wait.ms, signal)
           if (r.answer !== 'allowed') { codeAnswers.set(itemId, r.answer); return null }
           const listed = (await listGrants(ctx.api, ctx.creds.privateJwk, signal)).grants
           const now = used().map(g => listed.find(x => x.itemId === g.itemId))
-          if (used().some((g, i) => !now[i] || !isDeepStrictEqual(accessOf(now[i]!), accessOf(g))
-            || (g.itemId !== itemId && now[i]!.revision !== revisions.get(g.itemId)))) { accessChanged = true; return null }
+          const differs = used().filter((g, i) => !now[i] || !isDeepStrictEqual(accessOf(now[i]!), accessOf(g))
+            || (g.itemId !== itemId && now[i]!.revision !== revisions.get(g.itemId)))
+          if (differs.length) {
+            const at = now[used().findIndex(g => g.itemId === itemId)]
+            stop(differs.length === 1 && differs[0].itemId === itemId && at && widened(at, differs[0]) ? 'widened' : 'changed')
+          }
+          const listedNow = now[used().findIndex(g => g.itemId === itemId)]!
           if (used().some(g => g.askEveryTime)) job.progress('approval', undefined, approvalWait('this use of the account once more'))
           const again = await openGrants(ctx.api, ctx.creds.privateJwk, used(), 'browser_login', reason || '', useId, wait.ms, signal, mem.waiting)
+          // The copy opened is the one just listed: the second approval may have taken a while.
           if (used().some(g => g.itemId === itemId
-            ? !isDeepStrictEqual(copyButCode(again.items.get(g.itemId)!), copyButCode(items.get(g.itemId)!))
-            : again.revisions.get(g.itemId) !== revisions.get(g.itemId) || !isDeepStrictEqual(again.items.get(g.itemId), items.get(g.itemId)))) { accessChanged = true; return null }
+            ? again.revisions.get(g.itemId) !== listedNow.revision || !isDeepStrictEqual(copyButCode(again.items.get(g.itemId)!), copyButCode(items.get(g.itemId)!))
+            : again.revisions.get(g.itemId) !== revisions.get(g.itemId) || !isDeepStrictEqual(undated(again.items.get(g.itemId)!), undated(items.get(g.itemId)!)))) stop()
           const totp = again.items.get(itemId)?.totp
-          if (!totp?.secret) { codeAnswers.set(itemId, 'none_saved'); return null }
+          if (!totp?.secret) {
+            codeAnswers.set(itemId, listedNow.scope.kind === 'fields' && !listedNow.scope.parts?.includes('totp') ? 'not_ticked' : 'none_saved')
+            return null
+          }
           // What the session is checked against at the save (and a new site asked with) is this copy.
           revisions.set(itemId, again.revisions.get(itemId))
-          const fresh = { ...now[used().findIndex(g => g.itemId === itemId)]!, revision: again.revisions.get(itemId) }
+          items.get(itemId)!.totp = totp
+          const fresh = listedNow
           if (provider) providers = providers.map(p => p.provider === provider ? { provider, grant: fresh } : p)
           else grant = found = fresh
           return totp
         } catch (e) {
+          if (e instanceof AccessChanged) throw e
+          if (e instanceof NotOpened && e.why === 'grant_changed') stop()
           if (e instanceof ApiError && e.status === 402) codeAnswers.set(itemId, 'no_uses')
           else if (e instanceof PendingApproval || e instanceof NotOpened) codeAnswers.set(itemId, 'not_approved')
           return null
         } finally { if (!signal.aborted) job.progress('authenticator') }
+      }
+      const changedAnswer = () => {
+        if (job.claimReport()) void attempted(grant.itemId, caption, 'grant_changed', REPORT_MS)
+        return status({ ...fail(accessChanged === 'widened'
+          ? 'This agent\'s access to this login was widened in OTPilot during the sign-in, so no session was saved. If the user still needs it, sign in again: it uses the new access.'
+          : 'The access to this login changed in OTPilot during the sign-in (removed, edited or expired), so the session was not saved. Check it with the user in OTPilot before signing in again.'),
+        structuredContent: loginDiagnostic(job.stage, 'grant_changed', duration()) }, 'failed')
       }
       job.progress('open_page')
       failure = 'browser_error'
@@ -833,18 +870,19 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, needTotp, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
+        if (accessChanged) return changedAnswer()
         const why = e instanceof SignInRefused ? e.why : e instanceof NoBrowser ? 'browser_missing' : unexpected(e) ? 'browser_error' : null
         if (why && job.claimReport()) void attempted(grant.itemId, caption, why, REPORT_MS)
-        if (why === 'no_credentials' && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer: status({ ...fail(safeMessage(e)), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }, 'failed') })
+        // No password or code after all: what's missing is the account already asked for.
+        const needed = why === 'no_credentials' && providerWaiting
+          ? `This login has no password or 2FA code for OTPilot to use: it signs in with its provider. ${providerWaiting}` : undefined
+        if (why === 'no_credentials' && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer: status({ ...fail(needed ?? safeMessage(e)), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }, 'failed') })
+        if (needed) return { ...fail(needed), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
       // The browser is closed by now.
       if (result.cancelled || signal.aborted) return cancelled().answer
-      if (accessChanged) {
-        if (job.claimReport()) void attempted(grant.itemId, caption, 'grant_changed', REPORT_MS)
-        return status({ ...fail('The access to this login changed in OTPilot during the sign-in (removed, edited or expired), so the session was not saved. Check it with the user in OTPilot before signing in again.'),
-          structuredContent: loginDiagnostic(job.stage, 'grant_changed', duration()) }, 'failed')
-      }
+      if (accessChanged) return changedAnswer()
       const howLong = duration()
       // The browser is closed: a pending answer from now on never asks to act in it.
       const finalStage = job.stage
@@ -944,9 +982,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         denied: ` The user didn't allow the 2FA code of "${lacking.title}" (or didn't answer in time). Don't ask again for it.`,
         none_saved: ` "${lacking.title}" has no 2FA code saved in OTPilot. Tell the user: save the authenticator app's key in that login (Vault → that login → Edit).`,
         no_uses: ` The 2FA code was allowed, but "${lacking.title}" asks every time and this month's Free uses are used up, so OTPilot couldn't ask for this use again. No use was counted for it. Tell the user; don't sign in again before the uses renew.`,
+        not_ticked: ` The user answered without allowing its 2FA code. Tell the user: tick "${UI.code}" under "${UI.fields}" for "${lacking.title}" (OTPilot → Agents → this agent → that login), then sign in again.`,
         not_approved: ` The 2FA code was allowed, but the second approval for this use ("ask every time") wasn't given. Tell the user to approve it, then try again.`,
       })[answered] : result.status === 'needs_user' && result.why === 'no_2fa_code' && result.needs === '2fa' && !result.intervention
         ? await reportMissing(ctx, mem, lacking, { kind: 'field', field: 'totp' }, 'browser_login', '') : ''
+      const pending = result.methods?.missing && providerWaiting ? ` ${providerWaiting}` : ''
       // The kind of step the page asks the person for, in fixed words.
       const asks = result.intervention ? `the page asks for ${humanStepName[result.intervention]}, which the user must complete themselves. ` : ''
       const head = result.still === 'site_unreachable' ? '' : 'Could not finish signing in: '
@@ -967,7 +1007,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const tell = help ? tellTheUser(help) : ''
       const diagnostic = loginDiagnostic(finalStage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still)
       if (help?.steps.length) diagnostic.suggestion = TOLD
-      const answer = status({ ...fail(redact(`${head}${asks}${result.note}${more}`, secrets) + (tell ? `\n${tell}` : '')),
+      const answer = status({ ...fail(redact(`${head}${asks}${result.note}${more}${pending}`, secrets) + (tell ? `\n${tell}` : '')),
         structuredContent: { ...diagnostic, ...(help ? { options: help.options satisfies MethodOption[] } : {}) } }, 'needs_user')
       if (result.methods?.missing && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer })
       return answer
