@@ -282,9 +282,10 @@ test('each case says only what is still missing, with one button', async ({ cont
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   const got = await page.evaluate(() => {
     const at = Date.now() - 60e3;
-    const login = (id, urls, { password = 'p', totp = false, ...more } = {}) => ({
+    const login = (id, urls, { password = 'p', totp = false, recovery = false, ...more } = {}) => ({
       id, type: 'login', title: id, urls, updatedAt: '2020-01-01T00:00:00Z',
-      fields: [{ id: 'username', value: 'ana' }, ...(password ? [{ id: 'password', value: password }] : [])],
+      fields: [{ id: 'username', value: 'ana', label: 'Username' }, ...(password ? [{ id: 'password', value: password, label: 'Password' }] : []),
+        ...(recovery ? [{ id: 'rc', label: 'Recovery code', value: 'aaaa-bbbb', kind: 'hidden', format: 'recovery', custom: true }] : [])],
       ...(totp ? { totp: { secret: 'JBSWY3DPEHPK3PXP' } } : {}), ...more });
     const app = login('app', ['app.example']);
     const google = login('g', ['accounts.google.com']);
@@ -294,7 +295,7 @@ test('each case says only what is still missing, with one button', async ({ cont
     const g = (item_id, scope = sign(), more = {}) => ({ item_id, scope, here: true, ...more });
     const say = (why, grants, items, { item = 'app', agent = {}, ...c } = {}) => {
       const r = LoginActivity.advise({ why, item_id: item, at, ...c }, { grants, mcp_version: '0.3.24', ...agent }, items);
-      return [r.what, r.button?.label || '', r.button?.search || r.button?.itemId || '', r.steps.join(' '), r.button?.pick || ''];
+      return [r.what, r.button?.label || '', r.button?.search || r.button?.itemId || '', r.steps.join(' '), r.button?.pick || r.button?.parts?.join() || ''];
     };
     const p = 'stopped at the sign-in provider';
     return {
@@ -316,7 +317,16 @@ test('each case says only what is still missing, with one button', async ({ cont
       fixed: say(p, [g('app', sign(['google'])), g('g')], [app, google], { missing: true }),
       added: say(p, [g('app', sign(['google'])), g('g', sign(), { updated_at: new Date().toISOString() })], [app, google]),
       own: say(p, [g('g')], [google], { item: 'g' }),
-      unrelated: say(p, [g('app', sign(['google'])), g('g'), g('x', sign(), { updated_at: new Date().toISOString() })], [app, google]),
+      unrelated: say(p, [g('app', sign(['google'])), g('g'), g('x', sign(), { updated_at: new Date().toISOString() })], [app, google, login('x', ['other.example'])]),
+      // Another account this device can't open: nothing about which there are.
+      unseen: say(p, [g('app', sign(['google'])), g('g'), g('elsewhere')], [app, google], { missing: true }),
+      staleMain: say(p, [g('app', sign(['google']), { here: false, stale: true }), g('g')], [app, google], { missing: true }),
+      staleAccount: say(p, [g('app', sign(['google'])), g('g', sign(), { here: false, stale: true })], [app, google], { missing: true }),
+      staleOwn: say(p, [g('g', sign(), { here: false, stale: true })], [google], { item: 'g', missing: true }),
+      // Recovery codes it wasn't given: "Everything to sign in" isn't picked for it.
+      twoFaRecovery: say('only the 2FA code allowed', [g('app', { kind: '2fa' })], [login('app', ['app.example'], { totp: true, recovery: true })]),
+      fieldsNoSites: say('only the 2FA code allowed', [g('app', { kind: 'fields', parts: ['f:username', 'f:password'] })], [login('app', ['app.example'], { totp: true, recovery: true })]),
+      fieldsProvider: say(p, [g('app', { kind: 'fields', parts: ['urls', 'f:password'] })], [app, google]),
       noPassword: say('only the 2FA code allowed', [g('app', { kind: '2fa' })], [login('app', ['app.example'], { password: '' })]),
       notGiven: say('only the 2FA code allowed', [g('app', { kind: '2fa' })], [app]),
       ready: say('only the 2FA code allowed', [g('app')], [app]),
@@ -349,6 +359,7 @@ test('each case says only what is still missing, with one button', async ({ cont
   // What "Allow it" puts in front: never more than what's missing.
   expect([got.notAllowed[4], got.twoFaOnly[4], got.onlyTotp[4], got.expiredFields[4], got.staleFields[4]])
     .toEqual(['login', 'login', 'totp', '', '']);
+  expect(got.noSites[4]).toBe('urls');
   is('asked', 'Google asked for something only you can do.');
   expect(got.asked[3]).toMatch(/visible window.*up to 3 minutes/);
   is('fixed', 'Ready: ask the agent to try again.');
@@ -358,7 +369,14 @@ test('each case says only what is still missing, with one button', async ({ cont
   is('noPassword', 'This login has no password saved.', 'Open in Vault');
   is('notGiven', 'This agent isn’t allowed to use the password.', 'Allow it', 'app');
   is('ready', 'Ready: ask the agent to try again.');
-  is('oldCopy', 'This agent still has an older copy of this login.', 'Allow it', 'app');
+  is('oldCopy', 'This agent still has an older copy of this login.', 'Allow here', 'app');
+  is('unseen', 'It stopped at the sign-in provider (Google or GitHub).', 'Review its accounts');
+  is('staleMain', 'This agent still has an older copy of this login.', 'Allow here', 'app');
+  is('staleAccount', 'This agent still has an older copy of your Google account.', 'Allow here', 'g');
+  is('staleOwn', 'This agent still has an older copy of this login.', 'Allow here', 'g');
+  expect([got.twoFaRecovery[4], got.fieldsNoSites[4], got.fieldsProvider[4]]).toEqual(['', 'urls', '']);
+  expect(got.fieldsNoSites[3]).toMatch(/tick Websites\b/i);
+  expect(got.fieldsProvider[3]).toMatch(/also gives its 2FA code and recovery codes/);
   is('noTotp', 'This login has no authenticator code saved.', 'Open in Vault');
   is('totpNotGiven', 'This agent isn’t allowed to use the 2FA code.', 'Allow it', 'app');
   is('nothing', 'This login has no password or 2FA code saved.', 'Open in Vault');
@@ -622,4 +640,120 @@ test('a login shared to view only asks its owner', async ({ context, extensionId
   });
   await show();
   await expect(row.filter({ hasText: 'Team Portal' })).toContainText('Ask its owner to check the password and save the right one.');
+});
+
+test('chosen fields stay chosen fields: the missing one is pointed at, and what’s saved is only that', async ({ context, extensionId }) => {
+  const { page, row } = await stuckPopup(context, extensionId, { account: { password: 'hunter2' }, why: 'only the 2FA code allowed',
+    scope: { kind: 'fields', parts: ['f:username', 'f:password'] } });
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const id = (await Agents.vaultItems(key)).find(i => i.title === 'Acme Bank').id;
+    await VaultAccounts.changeItem(id, key, item => { item.fields.push({ id: 'rc1', label: 'Recovery code', value: 'aaaa-bbbb', kind: 'hidden', format: 'recovery', custom: true }); return item; });
+    await renderAgentsPanel();
+  });
+  await row.getByRole('button', { name: 'Allow it' }).click();
+  const sheet = page.getByRole('dialog', { name: 'Acme Bank' });
+  await expect(sheet.locator('input.ag-scope[value=fields]')).toBeChecked();
+  const sites = sheet.locator('.ag-fields input[value=urls]');
+  await expect(sheet.locator('.ag-fields label.ag-missing')).toHaveCount(1);
+  await expect(sites).not.toBeChecked();
+  await sites.check();
+  await sheet.getByRole('button', { name: 'Save' }).click();
+  await expect(sheet).toHaveCount(0);
+  const scope = await page.evaluate(() => [...[...fakeAgents.agents.values()][0].grants.values()][0].scope);
+  expect({ ...scope, parts: [...scope.parts].sort() }).toEqual({ kind: 'fields', parts: ['f:password', 'f:username', 'urls'] });
+});
+
+test('two devices: a copy allowed elsewhere and then out of date is allowed here before anything says “Ready”', async ({ context, extensionId }) => {
+  const { page, show, row } = await stuckPopup(context, extensionId, { account: { password: 'x', urls: 'mail.google.com' }, why: 'stopped at the sign-in provider' });
+  await expect(row).toContainText('doesn’t cover Google’s sign-in page');
+  // Allowed on another device: none of it is recorded here. Then the site is added here.
+  await page.evaluate(async () => {
+    await chrome.storage.local.remove(['agentsApproved', 'agentsPublished']);
+    for (const g of [...fakeAgents.agents.values()][0].grants.values()) g.updated_at = new Date(Date.now() - 3600e3).toISOString();
+    const key = await VaultKeys.getKey();
+    const id = (await Agents.vaultItems(key)).find(i => i.title === 'Acme Bank').id;
+    await VaultAccounts.changeItem(id, key, item => { item.urls = [...item.urls, 'accounts.google.com']; return item; });
+  });
+  await show();
+  await expect(row).toContainText('This agent still has an older copy of this login.');
+  await row.getByRole('button', { name: 'Allow here' }).click();
+  const allow = page.locator('.ag-adopt [data-act=adopt]');
+  await expect(allow).toBeFocused();
+  await allow.click();
+  await expect(page.locator('.ag-adopt')).toHaveCount(0);
+  await show();
+  await expect(row).toContainText('Ready: ask the agent to try again.');
+});
+
+test('a list asked for before the last one applied removes nothing, also when it lands after', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  const got = await page.evaluate(async () => {
+    await chrome.storage.local.remove('agentHelp');
+    const now = Date.now(), iso = t => new Date(t).toISOString();
+    const use = { agent_id: 'a1', item_id: 'i1', action: 'login_attempt', detail: 'x.example · bot check', created_at: iso(now - 1000) };
+    const others = Array.from({ length: 50 }, () => ({ agent_id: 'a1', item_id: 'i9', action: 'run', detail: 'x', created_at: iso(now - 5000) }));
+    // The older list (before the access was there) waits on an agent's activity.
+    let release, reached;
+    const waiting = new Promise(r => { reached = r; });
+    Agents.activity = () => { reached(); return new Promise(r => { release = () => r({ items: [], more: false }); }); };
+    const older = LoginActivity.sync({ askedAt: 1, agents: [{ id: 'a1', grants: [] }], requests: [], activity: others }, 'me');
+    await waiting;
+    await LoginActivity.sync({ askedAt: 2, agents: [{ id: 'a1', grants: [{ item_id: 'i1' }] }], requests: [], activity: [use] }, 'me');
+    release();
+    await older;
+    const newer = { askedAt: 3, agents: [{ id: 'a1', grants: [{ item_id: 'i1' }] }], requests: [], activity: [use] };
+    const kept = (await LoginActivity.sync(newer, 'me')).length;
+    await LoginActivity.sync({ askedAt: 2.5, agents: [], requests: [], activity: [] }, 'me');
+    const count = await LoginActivity.count('me');
+    // Agents.list stamps when it asked.
+    CloudSync.api = async () => new Response(JSON.stringify({ agents: [], requests: [] }));
+    const a = (await Agents.list()).askedAt, b = (await Agents.list()).askedAt;
+    return { kept, count, stamped: b > a && a > 1e12 };
+  });
+  expect(got).toEqual({ kept: 1, count: 1, stamped: true });
+});
+
+test('a case the popup finds first reaches the bell', async ({ context, extensionId }) => {
+  const use = { agent_id: 'ag1', item_id: 'bank-item', action: 'login_attempt', detail: 'bank.example · bot check', created_at: ago(60e3) };
+  const data = { agents: [{ id: 'ag1', name: 'Codex', status: 'active', public_key: '', grants: [{ item_id: 'bank-item', scope: { kind: 'login' }, commands: [] }] }], requests: [], activity: [use] };
+  const { sw, badge } = await worker(context, extensionId, data);
+  await sw.evaluate(() => chrome.storage.local.set({ agentsKnown: true }));
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(page.locator('#lock-overlay')).toBeHidden();
+  await page.waitForTimeout(800);
+  await expect(page.locator('#notices-wrap')).toBeHidden();
+  await page.evaluate(async data => {
+    SupabaseAuth.getSession = async () => ({ user: { id: 'fixture-user' } });
+    Agents.list = async () => structuredClone(data);
+    await showView('agents');
+    await renderAgentsPanel();
+  }, data);
+  await expect(page.locator('#notices-count')).toHaveText('1');
+  await expect.poll(badge).toBe('1');
+});
+
+test('several cases in one collection ask for the collections once, and don’t wait long for them', async ({ context, extensionId }) => {
+  const page = await context.newPage();
+  await page.goto(`chrome-extension://${extensionId}/popup.html`);
+  const got = await page.evaluate(async () => {
+    const item = id => ({ id, type: 'login', title: id, urls: ['x.example'], fields: [], _shared: { collection: 'c1' } });
+    const items = [item('i1'), item('i2')];
+    const help = ['a1', 'a2', 'a3', 'a4'].map((a, n) => ({ agent_id: a, item_id: n % 2 ? 'i2' : 'i1' }));
+    let calls = 0;
+    VaultCollections.list = async () => { calls++; return [{ id: 'c1', role: 'view' }]; };
+    await markViewOnly(help, items);
+    const out = { calls, view: items.map(i => i._viewOnly) };
+    VaultCollections.list = () => new Promise(() => {});
+    const started = Date.now();
+    await markViewOnly(help, items);
+    out.waited = Date.now() - started < 5000;
+    out.unknown = items.map(i => i._viewOnly);
+    out.text = LoginActivity.advise({ why: 'the site said the password is wrong', item_id: 'i1' }, { grants: [] }, items).steps[0];
+    return out;
+  });
+  expect(got).toEqual({ calls: 1, view: [true, true], waited: true, unknown: ['unknown', 'unknown'],
+    text: 'If you can’t edit it, ask its owner to check the password and save the right one.' });
 });

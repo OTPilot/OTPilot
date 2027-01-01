@@ -313,11 +313,7 @@ async function renderAgentsPanel(fresh = null) {
       || (await SupabaseAuth.getSession().catch(() => null))?.user?.id !== session.user.id) return;
     // A refresh already read the uses for this list.
     data.help ||= await LoginActivity.sync(data, session.user.id);
-    // A login shared to view only: its owner is who can change it.
-    for (const c of data.help) {
-      const item = items.find(i => i.id === c.item_id);
-      if (item?._shared) item._viewOnly = !(await Agents.editTarget(item).catch(() => true));
-    }
+    await markViewOnly(data.help, items);
     if (seq !== _agentsRender) return;
     // A timer redraw: a form opened during those waits stays as it is.
     const panel = document.getElementById('agents-panel');
@@ -351,6 +347,7 @@ async function renderAgentsPanel(fresh = null) {
   }, 1200);
   const needing = waiting.length + agentsHelp().length;
   updateAgentsDot(needing);
+  tellBell(agentsHelp());
 
   if (_agentsSel?.kind === 'waiting') _agentsSel = waiting.length === 1 ? waiting[0] : { kind: 'requests' };
   if (!agentsRouteValid(_agentsSel)) _agentsSel = agentsDefaultRoute(_agentsSel);
@@ -575,12 +572,40 @@ function renderAgentsRequests(detail) {
   });
 }
 
+// The bell and the toolbar badge when this view knows of a sign-in needing help
+// (or of one less) first: the background is asked again.
+function tellBell(help) {
+  if (help.length !== (_notices.agents?.help || 0)) void renderNotices();
+}
+
+// Which of the shared logins with a case can't be edited here. The collections
+// are asked for once, and not waited for long: 'unknown' then.
+const ROLES_WAIT_MS = 3000;
+async function markViewOnly(help, items) {
+  const shared = items.filter(i => i._shared && help.some(c => c.item_id === i.id));
+  if (!shared.length) return;
+  let collections;
+  const all = Promise.all(shared.map(async item => {
+    item._viewOnly = 'unknown';
+    try {
+      if (item._shared.share) item._viewOnly = !(await Agents.editTarget(item));
+      else {
+        const c = (await (collections ||= VaultCollections.list())).find(x => x.id === item._shared.collection);
+        if (c) item._viewOnly = !['edit', 'manage'].includes(c.role);
+      }
+    } catch { /* unknown */ }
+  }));
+  let timer;
+  await Promise.race([all, new Promise(done => { timer = setTimeout(done, ROLES_WAIT_MS); })]);
+  clearTimeout(timer);
+}
+
 // A sign-in only the user can unblock: who, which login, when, and what's
 // still missing (LoginActivity.advise), with one button to it.
 function helpRowHTML(c, i, advice) {
   const agent = agentById(c.agent_id);
   const { what, steps, button } = advice;
-  const icon = { vault: AG_I.key, separate: AG_I.key, add: AG_I.plus, allow: AG_I.shield, access: AG_I.shield, review: AG_I.shield }[button?.act];
+  const icon = { vault: AG_I.key, separate: AG_I.key, add: AG_I.plus, allow: AG_I.shield, adopt: AG_I.check, access: AG_I.shield, review: AG_I.shield }[button?.act];
   return `<div class="ag-help" data-help="${i}">
     <div class="ag-help-h">${agentAv(false)}<span class="ag-grow"><span class="ag-t1 ag-wrap">${esc(agent.name)} couldn’t sign in to <b>${esc(itemTitle(c.item_id))}</b></span>
       <span class="ag-t2">${esc(noticeAgo(c.at))}</span></span>
@@ -607,7 +632,9 @@ function mountHelpRows(detail, help, advices) {
         if (button.act === 'add') return agentPage({ adding: true, search: button.search });
         // Its permissions, with what's missing in sight: nothing is granted
         // until Save.
-        if (button.act === 'allow') return agentPage({ editItem: button.itemId, pick: button.pick });
+        if (button.act === 'allow') return agentPage({ editItem: button.itemId, pick: button.pick, parts: button.parts });
+        // The agent's page, on that account's "Allow here" (its scope as it is).
+        if (button.act === 'adopt') return agentPage({ allowHere: button.itemId });
         if (button.act === 'access') return agentPage({ editItem: c.item_id });
         return agentPage({});
       });
@@ -1235,7 +1262,13 @@ function renderActiveAgent(detail, a) {
   // Opened from an item editor's "Edit": that account's permissions.
   const editing = _agentsSel.editItem && shownGrants.find(g => g.item_id === _agentsSel.editItem);
   _agentsSel.editItem = null;
-  if (editing) openGrantSheet(a, editing, { pick: _agentsSel.pick });
+  if (editing) openGrantSheet(a, editing, { pick: _agentsSel.pick, parts: _agentsSel.parts });
+  if (_agentsSel.allowHere) {
+    const row = detail.querySelector(`.ag-adopt-row[data-item="${CSS.escape(_agentsSel.allowHere)}"]`);
+    _agentsSel.allowHere = null;
+    row?.scrollIntoView({ block: 'center' });
+    (row?.querySelector('[data-act=adopt]:not(:disabled)') || detail.querySelector('.ag-adopt [data-act=pin]'))?.focus();
+  }
 }
 
 // An agent that never used anything: one that tried points to why in Activity,
@@ -1463,8 +1496,9 @@ function openAddSheet(a, asks = [], search = '') {
 // An account the agent can use: its permissions, changed or removed here.
 // One that's expired opens to be renewed (an hour by default).
 // `pick` (not saved until Save): 'login' picks "Everything to sign in", with
-// the providers in sight; 'totp' goes to that field's box.
-function openGrantSheet(a, g, { pick } = {}) {
+// the providers in sight. `parts`: chosen fields still missing, pointed at and
+// left unticked.
+function openGrantSheet(a, g, { pick, parts = [] } = {}) {
   const item = itemById(g.item_id);
   const expired = agentExpiry(g.expires_at) === 'expired';
   // Listed twice for this agent: only removing it is offered.
@@ -1492,7 +1526,9 @@ function openGrantSheet(a, g, { pick } = {}) {
   sheet.querySelector('[data-act=save]')?.addEventListener('click', () => agentAct(sheet, () => Agents.grant(a, item, readGrantForm(sheet, g))));
   const login = pick === 'login' && sheet.querySelector('input.ag-scope[value="login"]:not(:disabled)');
   if (login && !login.checked) { login.checked = true; login.dispatchEvent(new Event('change')); }
-  const box = pick === 'totp' && sheet.querySelector('.ag-fields input[value="totp"]');
+  const boxes = parts.map(k => sheet.querySelector(`.ag-fields input[value="${CSS.escape(k)}"]`)).filter(Boolean);
+  boxes.forEach(b => b.closest('label').classList.add('ag-missing'));
+  const box = boxes[0];
   focusAgentsOverlay(sheet, box || sheet.querySelector('input.ag-scope:checked'));
   (box || (pick === 'login' && sheet.querySelector('.ag-sso:not([hidden])')))?.scrollIntoView?.({ block: 'center' });
 }
@@ -1585,7 +1621,7 @@ async function refreshAgentsView() {
   // The same as on screen: that list is now this one (an older one asked for
   // before it is dropped too).
   if (agentsShape(fresh) === agentsShape(_agentsData)) { _agentsShown = _agentsNewest = Math.max(_agentsNewest, seq); return; }
-  if (agentsBusy(panel)) { countAgentsWaiting(fresh); return; }
+  if (agentsBusy(panel)) { countAgentsWaiting(fresh); tellBell(fresh.help); return; }
   return renderAgentsPanel({ data: fresh, seq, user });
 }
 setInterval(refreshAgentsView, 10_000);

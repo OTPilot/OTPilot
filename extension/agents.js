@@ -98,7 +98,10 @@ const Agents = (() => {
   // its key was checked on this device (`pinned`; false when the server
   // reports a key other than the pinned one).
   async function list({ signal } = {}) {
+    // When it was asked for, comparable between the popup and the background.
+    const askedAt = performance.timeOrigin + performance.now();
     const data = await ok('/agents', signal ? { signal } : undefined);
+    data.askedAt = askedAt;
     // Agents connected: the background checks for their requests every
     // minute (refreshNotices), not only at the 5-minute poll.
     chrome.storage.local.set({ agentsKnown: (data.agents || []).length > 0 }).catch(() => {});

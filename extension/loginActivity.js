@@ -102,7 +102,8 @@ const LoginActivity = (() => {
   function advise(c, agent, items) {
     const { what, steps, button, check, owner } = stuck[c.why];
     const item = items.find(i => i.id === c.item_id);
-    const askOwner = task => [`Ask its owner to ${task}.`, tryAgain];
+    // `_viewOnly`: true, or 'unknown' when the role couldn't be asked.
+    const askOwner = task => [`${item._viewOnly === 'unknown' ? 'If you can’t edit it, ask' : 'Ask'} its owner to ${task}.`, tryAgain];
     const wait = waits(agent);
     if (!check) {
       return { what, steps: item?._viewOnly && owner ? askOwner(owner) : typeof steps === 'function' ? steps(wait) : steps,
@@ -117,11 +118,29 @@ const LoginActivity = (() => {
     }
     // No "try again" here: once sorted out the card says it.
     const lacks = (text, b, steps = []) => ({ what: text, steps, button: b, missing: true });
-    // `pick`: what its sheet puts in front of the user ('login': "Everything to
-    // sign in" picked; 'totp': that field's box). Never more than is missing: an
-    // expired or outdated access is only renewed as it is.
-    const allow = (g = grant, pick = 'login') => ({ act: 'allow', label: 'Allow it', itemId: g.item_id,
-      pick: expired(g) || g.stale ? undefined : pick });
+    // → lacks() for an access to change. Never more than is missing is put in
+    // front: an expired or outdated access is only renewed as it is; chosen
+    // fields stay chosen fields, the missing ones pointed at (`parts`);
+    // "Everything to sign in" is picked (`pick`) only when it adds no more than
+    // the way in (no recovery codes).
+    const allow = (text, g = grant, { totp = false, steps = [] } = {}) => {
+      const button = { act: 'allow', label: 'Allow it', itemId: g.item_id };
+      const of = items.find(i => i.id === g.item_id);
+      if (expired(g) || g.stale || !of) return lacks(text, button, steps);
+      const everything = 'only “Everything to sign in”, which also gives its 2FA code and recovery codes';
+      const recovery = (of.fields || []).some(f => Vault.isRecoveryCode(f) && String(f.value ?? ''));
+      if (g.scope.kind === 'fields') {
+        const offered = new Map(Agents.partsFor(of).map(p => [p.key, p.label]));
+        const missing = ['urls', 'f:password', ...(totp ? ['totp'] : [])].filter(k => !partsIn(g.scope).includes(k));
+        const parts = missing.filter(k => offered.has(k));
+        return lacks(text, { ...button, parts }, [...steps, ...(parts.length === missing.length && parts.length
+          ? [`In its access, tick ${parts.map(k => offered.get(k)).join(' and ')}.`] : [`In its access, choose what it needs.`])]);
+      }
+      if (g.scope.kind === '2fa' && recovery) return lacks(text, button, [...steps, `In its access, choose what it needs (${everything}).`]);
+      return lacks(text, { ...button, pick: 'login' }, steps);
+    };
+    // A copy this device can't keep current (allowed elsewhere, changed since).
+    const outdated = (g, what) => lacks(`This agent still has an older copy of ${what}.`, { act: 'adopt', label: 'Allow here', itemId: g.item_id });
     // Something the login itself lacks: saved by you, or by its owner.
     const missingInLogin = (text, task) => (item._viewOnly
       ? { what: text, steps: askOwner(task), button: inVault, missing: true } : lacks(text, inVault));
@@ -147,14 +166,13 @@ const LoginActivity = (() => {
         if (check === 'any' && !password && !totp) return missingInLogin('This login has no password or 2FA code saved.', 'save the password or 2FA code in this login');
         const given = check === 'password' ? gives('f:password') : check === 'totp' ? gives('totp')
           : (password && gives('f:password')) || (totp && gives('totp'));
-        if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
-        // A way in that only lacks the 2FA code gets that box, not everything.
-        const pick = signsIn(grant.scope) && grant.scope.kind === 'fields' && totp && !gives('totp') ? 'totp' : 'login';
-        if (!given) return lacks(`This agent isn’t allowed to use ${check === 'password' ? 'the password' : check === 'totp' ? 'the 2FA code' : 'what this login holds'}.`, allow(grant, pick));
+        const wants = { totp: check === 'totp' || (check === 'any' && !password) };
+        if (expired(grant)) return allow('This agent’s access to this login expired.');
+        if (!given) return allow(`This agent isn’t allowed to use ${check === 'password' ? 'the password' : check === 'totp' ? 'the 2FA code' : 'what this login holds'}.`, grant, wants);
         // Having the part isn't enough: the agent's OTPilot asks again for a
         // login its scope doesn't sign in with.
-        if (!signsIn(grant.scope)) return lacks('This agent isn’t allowed to sign in with this login.', allow());
-        if (grant.stale) return lacks('This agent still has an older copy of this login.', allow());
+        if (!signsIn(grant.scope)) return allow('This agent isn’t allowed to sign in with this login.', grant, wants);
+        if (grant.stale) return outdated(grant, 'this login');
         return READY;
       }
     }
@@ -179,12 +197,27 @@ const LoginActivity = (() => {
         return item._viewOnly ? missingInLogin(text, `add ${host} to this login’s websites`)
           : lacks(text, inVault, [`Add ${host} to its websites.`]);
       }
-      if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
-      if (!signsIn(grant.scope)) return lacks('This agent isn’t allowed to sign in with this login.', allow());
+      if (expired(grant)) return allow('This agent’s access to this login expired.');
+      if (!signsIn(grant.scope)) return allow('This agent isn’t allowed to sign in with this login.');
+      if (grant.stale) return outdated(grant, 'this login');
       return asked(orList(names(ids)));
     }
-    if (expired(grant)) return lacks('This agent’s access to this login expired.', allow());
-    if (!allowed.length) return lacks(`This login doesn’t allow “Sign in with ${orList(names(Agents.ssoChoices(item)))}” yet.`, allow());
+    if (expired(grant)) return allow('This agent’s access to this login expired.');
+    if (!allowed.length) {
+      const text = `This login doesn’t allow “Sign in with ${orList(names(Agents.ssoChoices(item)))}” yet.`;
+      // Only "Everything to sign in" can allow a provider.
+      return grant.scope.kind === 'fields'
+        ? lacks(text, { act: 'allow', label: 'Allow it', itemId: c.item_id },
+          ['Only “Everything to sign in” can allow it, which also gives its 2FA code and recovery codes.'])
+        : allow(text);
+    }
+    if (grant.stale) return outdated(grant, 'this login');
+    // A login it holds that this device can't open may be one of those accounts:
+    // nothing is said about which there are.
+    if (agent.grants.some(g => g.item_id !== c.item_id && !expired(g) && signsIn(g.scope) && !items.some(i => i.id === g.item_id))) {
+      return { what, steps: [`Check that the agent has exactly one ${orList(names(allowed))} account.`, tryAgain],
+        button: { act: 'review', label: 'Review its accounts' } };
+    }
 
     // Which of the allowed providers the site uses isn't known: each needs
     // exactly one account the agent can sign in with (ssoGrants in mcp/).
@@ -204,6 +237,8 @@ const LoginActivity = (() => {
     // With an account ready, the agent's OTPilot signs in with that provider:
     // it is the one that may have asked. The others stay an alternative.
     const ready = accounts.filter(a => a.password);
+    const old = ready.find(a => a.usable[0].stale);
+    if (old) return outdated(old.usable[0], `your ${Agents.SSO_LABELS[old.p]} account`);
     if (ready.length) {
       const r = asked(orList(names(ready.map(a => a.p))), ready.map(a => a.one.id));
       return r === READY ? r : { ...r, steps: [...r.steps, ...accounts.filter(a => !a.password).map(a => elsewhere(a.p, toFix(a)))] };
@@ -216,11 +251,7 @@ const LoginActivity = (() => {
     const none = accounts.find(a => !a.usable.length);
     if (none) {
       const name = Agents.SSO_LABELS[none.p];
-      if (none.held.length) return lacks(`This agent may not sign in with your ${name} account yet.`, allow(none.held[0]), others(none.p));
-      // A login it holds that this device can't open may be that account.
-      if (agent.grants.some(g => signsIn(g.scope) && !items.some(i => i.id === g.item_id))) {
-        return { what, steps: [`Check that the agent has your ${name} account.`, tryAgain], button: { act: 'review', label: 'Review its accounts' } };
-      }
+      if (none.held.length) return allow(`This agent may not sign in with your ${name} account yet.`, none.held[0], { steps: others(none.p) });
       const saved = items.some(i => covers(i.id, none.p));
       return lacks(`This agent doesn’t have your ${name} account.`, { act: 'add', label: `Give it ${name}`, search: none.p },
         [...(saved ? [] : [`Save your ${name} login in Vault first.`]), ...others(none.p)]);
@@ -328,6 +359,8 @@ const LoginActivity = (() => {
     const more = data ? await older(data, before.read, now, before.wait) : { uses: [], done: {} };
     return update(user, mine => {
       const { cases } = mine;
+      const overtaken = data?.askedAt < mine.applied;
+      if (data?.askedAt && !overtaken) mine.applied = data.askedAt;
       Object.assign(mine.read, more.done);
       if (data) mine.wait = more.wait;
       const seen = new Set();
@@ -340,7 +373,7 @@ const LoginActivity = (() => {
         if (!seen.has(pair)) note(cases, use, why);
         seen.add(pair);
       }
-      for (const [key, c] of Object.entries(data ? cases : {})) {
+      for (const [key, c] of Object.entries(data && !overtaken ? cases : {})) {
         const agent = (data.agents || []).find(a => a.id === c.agent_id);
         if (!agent) delete cases[key];
         // Its access to the login removed (or the login deleted): dealt with.
@@ -351,7 +384,7 @@ const LoginActivity = (() => {
         .filter(([, c]) => c.why && !c.dismissed && now - c.at < DAY && !asked(c, data?.requests || []))
         .map(([key, c]) => ({ ...c, key, id: `login:${key}:${c.since}` }))
         .sort((a, b) => b.at - a.at);
-      if (data) mine.count = open.length;
+      if (data && !overtaken) mine.count = open.length;
       return open;
     }, now);
   }
