@@ -4264,8 +4264,9 @@ async function renderNotices(data) {
   const invitesBefore = JSON.stringify(_notices.invites.map(i => [i.token, i.team_name, i.inviter]));
   if (data) _notices = { invites: data.invites || [], notices: data.notices || [], agents: data.agents || { pending: 0, requests: 0 } };
   const agentsWaiting = (_notices.agents?.pending || 0) + (_notices.agents?.requests || 0);
-  updateAgentsDot(agentsWaiting);
-  const n = _notices.invites.length + _notices.notices.length + agentsWaiting;
+  const help = _notices.agents?.help || 0;
+  updateAgentsDot(agentsWaiting + help);
+  const n = _notices.invites.length + _notices.notices.length + agentsWaiting + help;
   document.getElementById('notices-wrap').hidden = !n;
   document.getElementById('notices-count').textContent = n > 99 ? '99+' : String(n);
   if (!n) closeNotices();
@@ -4317,6 +4318,10 @@ function fillNotices() {
   if (ag.requests) {
     row(ag.requests === 1 ? '<b>An AI agent</b> is asking to use an account' : `<b>AI agents</b> are asking to use ${ag.requests} accounts`,
       'Waiting for your answer', [['Review', 'primary', async () => { closeNotices(); _agentsSel = { kind: 'waiting' }; showView('agents'); }]]);
+  }
+  if (ag.help) {
+    row(ag.help === 1 ? '<b>An AI agent</b> needs your help to sign in' : `<b>AI agents</b> need your help with ${ag.help} sign-ins`,
+      'See what to do', [['Review', 'primary', async () => { closeNotices(); _agentsSel = { kind: 'requests' }; showView('agents'); }]]);
   }
   for (const inv of _notices.invites) {
     const hours = Math.max(1, Math.round((new Date(inv.expires_at).getTime() - Date.now()) / 3600000));
@@ -4387,6 +4392,10 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') closeNotices();
+});
+// The count of sign-ins needing help arrives after the rest (background.js).
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.action === 'noticesChanged' && sender.id === chrome.runtime.id && !sender.tab) void renderNotices(msg.data);
 });
 // Signing in shows that account's notices; signing out drops them at once.
 // A token refresh rewrites the session too: only its appearing or going counts.
@@ -6913,15 +6922,16 @@ async function silentPullSync() {
   // Opened for an AI agent waiting: by the card on a page (`agentsOpen`, set
   // by the background a moment ago) or in its own window (?view=agents).
   // Read before the unlock, which can take its time.
-  const { agentsOpen, agentsOpenActivity } = await chrome.storage.session.get(['agentsOpen', 'agentsOpenActivity']);
-  if (agentsOpen) chrome.storage.session.remove(['agentsOpen', 'agentsOpenActivity']);
+  const { agentsOpen, agentsOpenHelp } = await chrome.storage.session.get(['agentsOpen', 'agentsOpenHelp']);
+  if (agentsOpen) chrome.storage.session.remove(['agentsOpen', 'agentsOpenHelp']);
   const fromAgentsCard = Date.now() - (agentsOpen || 0) < 30_000;
   const params = new URLSearchParams(location.search);
   const forAgents = params.get('view') === 'agents' || fromAgentsCard;
   const justAuthenticated = await initLock();
   await loadState();
   if (forAgents) {
-    if (params.get('activity') === '1' || (fromAgentsCard && agentsOpenActivity)) _agentsSel = { kind: 'activity' };
+    // "Needs your help" is in Requests.
+    if (params.get('help') === '1' || (fromAgentsCard && agentsOpenHelp)) _agentsSel = { kind: 'requests' };
     else if (fromAgentsCard) _agentsSel = { kind: 'waiting' };
     showView('agents');
   }

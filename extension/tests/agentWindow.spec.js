@@ -101,24 +101,24 @@ test("the card names nothing, and its Review opens OTPilot on what waits (a wind
   await worker.evaluate(() => chrome.action.setBadgeText({ text: '' }));
 });
 
-test('recent login intervention gives a generic, deduped Activity card, not an approval', async ({ context, extensionId }) => {
+test('a stuck sign-in gives a generic card once per case, counted, not an approval', async ({ context, extensionId }) => {
   const use = { id: 'login-1', agent_id: 'ag1', item_id: 'private-item', action: 'login_attempt',
     detail: 'private.example · the site sent a code by email or SMS', created_at: new Date().toISOString() };
   const { worker, run } = await fakeWaiting(context, extensionId, {
-    agents: [{ id: 'ag1', status: 'active', name: 'Secret Bot', grants: [] }], requests: [], activity: [use],
+    agents: [{ id: 'ag1', status: 'active', name: 'Secret Bot', grants: [{ item_id: 'private-item' }, { item_id: 'other' }] }], requests: [], activity: [use],
   });
   const site = await context.newPage();
   await site.goto(`${SITE}/blank.html`);
   await site.bringToFront();
   await run();
-  await expect(card(site)).toContainText('An AI agent sign-in needs your attention. Check Activity in OTPilot.');
+  await expect(card(site)).toContainText('An AI agent needs your help to sign in. See how in OTPilot.');
   await expect(card(site)).not.toContainText(/private|Secret Bot|email or SMS/);
-  expect(await worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('');
+  expect(await worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('1');
   await card(site).locator('.otpilot-overlay-close').click();
   await worker.evaluate(() => { __agents.activity.unshift({ ...__agents.activity[0], id: 'login-2' }); });
   await run();
   await expect(card(site)).toHaveCount(0);
-  // Another login needs attention: Review goes to Activity, not Requests.
+  // Another login needs help: Review goes to Requests.
   await worker.evaluate(() => {
     chrome.action.openPopup = async () => { throw new Error('test popup fallback'); };
     __agents.activity.unshift({ ...__agents.activity[0], id: 'login-3', item_id: 'other' });
@@ -129,13 +129,14 @@ test('recent login intervention gives a generic, deduped Activity card, not an a
   const page = await opened;
   // The target URL is visible before Chrome finishes running the popup's
   // classic scripts. Evaluate in the Activity document once those ran.
-  await page.waitForURL(`chrome-extension://${extensionId}/popup.html?view=agents&activity=1`, { waitUntil: 'domcontentloaded' });
-  expect(await page.evaluate(use => LoginActivity.help(use), use)).toMatch(/complete the email or SMS step yourself/);
+  await page.waitForURL(`chrome-extension://${extensionId}/popup.html?view=agents&help=1`, { waitUntil: 'domcontentloaded' });
+  // Signed out here, so no tabs are drawn: the view it chose.
+  await expect.poll(() => page.evaluate(() => _agentsSel?.kind)).toBe('requests');
 });
 
-test('approval keeps priority over recent Activity across polls; resolving it shows Activity once', async ({ context, extensionId }) => {
+test('approval keeps priority over a stuck sign-in across polls; resolving it shows the help card once', async ({ context, extensionId }) => {
   const { worker, run } = await fakeWaiting(context, extensionId, {
-    agents: [{ id: 'ag1', status: 'active', grants: [] }],
+    agents: [{ id: 'ag1', status: 'active', grants: [{ item_id: 'item' }] }],
     requests: [{ id: 'rq1', agent_id: 'ag1', item_id: null }],
     activity: [{ id: 'use1', agent_id: 'ag1', item_id: 'item', action: 'login_attempt',
       detail: 'example.test · bot check', created_at: new Date().toISOString() }],
@@ -150,7 +151,7 @@ test('approval keeps priority over recent Activity across polls; resolving it sh
   await expect(card(site)).toHaveCount(0);
   await worker.evaluate(() => { __agents.requests = []; });
   await run();
-  await expect(card(site)).toContainText('Check Activity in OTPilot');
+  await expect(card(site)).toContainText('needs your help to sign in');
   await card(site).locator('.otpilot-overlay-close').click();
   await run();
   await expect(card(site)).toHaveCount(0);
@@ -287,7 +288,8 @@ test('an account whose agents are not known yet is asked once, then checked ever
       await chrome.storage.local.remove(['agentsKnown', 'cloudSession']);
     }
   });
-  expect(r).toEqual({ calls: 1, alarm: 1 });
+  // Once per refresh: the list also says which sign-ins need the user.
+  expect(r).toEqual({ calls: 2, alarm: 1 });
 });
 
 test('a new request while the Agents window shows another view brings it back to Agents', async ({ context, extensionId }) => {
@@ -323,7 +325,7 @@ test('a new request never takes the Agents window away from the vault editor', a
   await worker.evaluate(() => chrome.action.setBadgeText({ text: '' }));
 });
 
-test('each newer sign-in reason has Activity help; only a step the person must take raises a page card', async ({ context, extensionId }) => {
+test('each newer sign-in reason has Activity help; only a step the person can take asks for help', async ({ context, extensionId }) => {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   const got = await page.evaluate(() => {
@@ -334,7 +336,7 @@ test('each newer sign-in reason has Activity help; only a step the person must t
     const uses = reasons.map(use);
     return {
       help: uses.map(u => LoginActivity.help(u)),
-      keys: LoginActivity.recentKeys(uses),
+      helped: reasons.filter(why => LoginActivity.stuck(why)),
       unknown: LoginActivity.help(use('cancelled', 9)),
     };
   });
@@ -346,7 +348,7 @@ test('each newer sign-in reason has Activity help; only a step the person must t
   // Never names the site, the agent or the account.
   for (const h of got.help) expect(h).not.toMatch(/private\.example|ag1|item/);
   // The agent stopping or its access changing needs nothing on the site: no card.
-  expect(got.keys).toEqual(['login:["ag1","item0"]:the site asks for a recovery code']);
+  expect(got.helped).toEqual(['the site asks for a recovery code', 'sign-in ended on an uncovered host']);
   expect(got.unknown).toBe('');
 });
 
@@ -442,7 +444,7 @@ test('a session folder or save failure has help that fits any cause', async ({ c
   expect(help[1]).toMatch(/signed in, but/);
 });
 
-test('a sign-in that never started reads as not started, has help and raises no page card', async ({ context, extensionId }) => {
+test('a sign-in that never started reads as not started, has help and asks for no help', async ({ context, extensionId }) => {
   const page = await context.newPage();
   await page.goto(`chrome-extension://${extensionId}/popup.html`);
   const got = await page.evaluate(() => {
@@ -455,7 +457,7 @@ test('a sign-in that never started reads as not started, has help and raises no 
       verbs: uses.map(u => activityVerb(u)),
       counts: uses.map(u => LoginActivity.counts(u)),
       noItem: activityVerb({ ...uses[3], item_id: null }),
-      keys: LoginActivity.recentKeys(uses),
+      helped: reasons.filter(why => LoginActivity.stuck(why)),
       rows: activityRowsHTML([uses[3]], false),
     };
   });
@@ -466,5 +468,5 @@ test('a sign-in that never started reads as not started, has help and raises no 
   expect(got.noItem).toBe('Didn’t start a sign-in');
   expect(got.rows).toContain(notStarted);
   expect(got.rows).not.toContain('Tried to sign in');
-  expect(got.keys).toEqual([]);
+  expect(got.helped).toEqual([]);
 });
