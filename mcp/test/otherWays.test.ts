@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Route } from 'playwright-core'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { browserLogin, humanWait, screen, SignInRefused, type LoginResult } from '../src/browser.js'
+import { browserLogin, humanWait, otherWay, screen, SignInRefused, type LoginResult } from '../src/browser.js'
 import { signInHelp, tellTheUser, type HelpContext } from '../src/loginOptions.js'
 import { buildServer, wait } from '../src/server.js'
 import { approvalWait } from '../src/loginFeedback.js'
@@ -51,6 +51,10 @@ type Site = {
   /** What Google's password POST answers (else back to the app, signed in). */
   googleAfter?: string
   status?: number
+  /** Extra app pages, by path. */
+  pages?: Record<string, string>
+  /** The second browser fails to start. */
+  secondFails?: boolean
 }
 
 function fixture(site: Site = {}) {
@@ -59,6 +63,7 @@ function fixture(site: Site = {}) {
   let launches = 0
   vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
     launches++
+    if (site.secondFails && launches > 1) throw new Error('browserType.launch: no more')
     const browser = await launch({ ...opts, headless: true })
     const newContext = browser.newContext.bind(browser)
     vi.spyOn(browser, 'newContext').mockImplementation(async o => {
@@ -68,16 +73,20 @@ function fixture(site: Site = {}) {
         const send = (body: string, status = 200, cookie?: string) => route.fulfill({ status, contentType: 'text/html', body: page(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
         const home = () => send(HOME, 200, 'session=ok; Path=/; Secure')
         if (method === 'POST') posts.push({ path: url.origin === GOOGLE ? `google${url.pathname}` : url.pathname, body: route.request().postData() || '' })
+        if (url.pathname === '/tracker') return route.fulfill({ status: 429, body: '' })
         if (url.origin === APP) {
+          if (site.pages?.[url.pathname] && method === 'GET') return send(site.pages[url.pathname])
           if (url.pathname === '/login' && method === 'GET') return send(site.start ?? WITH_GOOGLE)
           if (url.pathname === '/login') return send(site.afterPassword ?? HOME, site.status ?? 200, 'session=ok; Path=/; Secure')
           if (url.pathname === '/to-google') return send(`<script>location.replace('${GOOGLE}/signin')</script>`)
           if (url.pathname === '/callback') return site.afterGoogle ? send(site.afterGoogle) : home()
           if (url.pathname === '/password' || url.pathname === '/user') return send(LOGIN)
           if (url.pathname === '/username') return send(EMAILED_CODE)
+          if (url.pathname === '/name') return send(TOTP)
           if (url.pathname === '/methods') return send(METHODS)
           if (url.pathname === '/totp' && method === 'GET') return send(TOTP)
-          if (url.pathname === '/totp' || url.pathname === '/sms') return home()
+          if (url.pathname === '/totp' || url.pathname === '/sms') return send(`<script>location.replace('${APP}/home')</script>`, 200, 'session=ok; Path=/; Secure')
+          if (url.pathname === '/home') return home()
         }
         if (url.origin === GOOGLE) {
           if (url.pathname === '/signin' && method === 'GET') return send(site.googlePage ?? form('/signin', '<input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password">', 'Next'))
@@ -156,6 +165,56 @@ describe.skipIf(!browserOk)('what the agent already has comes first', () => {
   })
 })
 
+describe.skipIf(!browserOk)('never a click inside the account', () => {
+  const PANEL = `<h1>Dashboard</h1><p>Ana sent a notification. Approve the request in the app. Tap 3 items.</p><a href="/setup">Set up authenticator app</a><a href="/setup">More options</a>`
+
+  it('a dashboard that talks about notifications is signed in, not a phone approval', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: `${PANEL}<a href="/logout">Sign out</a>`, pages: { '/setup': '<h1>Setup</h1>' } })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login'])
+  })
+
+  it('without a heading that verifies, that text is no phone approval', async () => {
+    fixture({ start: LOGIN, afterPassword: PANEL })
+    const r = await run(app())
+    expect(r.intervention).not.toBe('phone_approval')
+  })
+
+  it.each([
+    ['a sign-out on the page', '<h1>2-Step Verification</h1>', '<a href="/methods">Try another way</a><a href="/logout">Sign out</a>'],
+    ['only "Use a verification code"', '<h1>2-Step Verification</h1>', '<a href="/methods">Use a verification code</a>'],
+  ])('a sent code is not left with %s', async (_, head, links) => {
+    const f = fixture({ start: LOGIN, afterPassword: `${head}<p>We sent a text message with a code to your phone.</p>${form('/sms', '<label>SMS code <input name="smsCode" autocomplete="one-time-code"></label>', 'Verify')}${links}` })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status).toBe('needs_user')
+    expect(f.paths()).toEqual(['/login'])
+  })
+
+  it.each(['autocomplete="one-time-code"', ''])('a masked text-message field with an app behind the menu: the app (%s)', async masked => {
+    const f = fixture({ start: LOGIN, afterPassword: `<h1>2-Step Verification</h1><p>We sent a text message with a code to your phone.</p>${form('/sms', '<label>SMS code <input type="password" name="smsCode" ${masked}></label>', 'Verify')}<a href="/methods">Try another way</a>` })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login', '/totp'])
+  })
+
+  it('in through the provider, the site asks for its app: asked for during the sign-in', async () => {
+    const f = fixture({ start: '<a href="/to-google">Continue with Google</a>', afterGoogle: TOTP })
+    const needTotp = vi.fn(async () => ({ secret: SECRET }))
+    const r = await run(app({ fields: [] }), { sso: sso(), needTotp })
+    expect(r.status, r.note).toBe('signed_in')
+    expect(needTotp.mock.calls).toEqual([[null]])
+    expect(f.paths()).toEqual(['google/signin', '/totp'])
+  })
+
+  it('no password, an authenticator code, Google allowed with no account: the username and code still sign in', async () => {
+    const f = fixture({ start: `${form('/name', '<input name="email" type="email" autocomplete="username">', 'Next')}<a href="/to-google">Continue with Google</a>` })
+    const r = await run(app({ fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }], totp: { secret: SECRET } }), { ssoAllowed: ['google'] })
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/name', '/totp'])
+  })
+})
+
 describe.skipIf(!browserOk)('one other method, once', () => {
   const EMAILED = EMAILED_CODE
 
@@ -198,6 +257,51 @@ describe.skipIf(!browserOk)('one other method, once', () => {
     expect(f.launches()).toBe(1)
   })
 
+  const stopped = (methods: object): LoginResult => ({ status: 'needs_user', url: '', title: '', why: 'code_sent', intervention: 'email', note: 'x',
+    methods: { offered: ['password', 'google'], tried: ['password'], halted: false, ...methods } })
+
+  it('halted alone stops another way', async () => {
+    const f = fixture()
+    const first = stopped({ halted: true })
+    expect(await otherWay(app(), { url: `${APP}/login`, sso: sso() }, first)).toBe(first)
+    expect(f.launches()).toBe(0)
+  })
+
+  it('a second try that fails keeps the first answer', async () => {
+    const f = fixture({ afterPassword: EMAILED, secondFails: true })
+    const r = await run(app(), { sso: sso() })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(r.note).toContain('also tried Google once')
+    expect(f.launches()).toBeGreaterThan(1)
+  })
+
+  it('a tracker\'s 429 and an invisible reCAPTCHA\'s empty field stop nothing', async () => {
+    const noise = '<img src="https://tracker.example/tracker"><textarea name="g-recaptcha-response" style="display:none"></textarea>'
+    const f = fixture({ afterPassword: `${EMAILED}${noise}` })
+    const r = await run(app(), { sso: sso() })
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login', 'google/signin'])
+  })
+
+  it('a footer link or a company named elsewhere is no way to sign in, and is never clicked', async () => {
+    const links = `<footer><a href="${APP}/to-google">Continue with Google</a></footer><div><p>Read our code</p><a href="${APP}/repo">GitHub</a></div><a href="#">About passkeys and SMS alerts</a>`
+    const f = fixture({ start: `${LOGIN}${links}`, afterPassword: `${EMAILED}${links}`, pages: { '/repo': '<h1>Repo</h1>' } })
+    const r = await run(app(), { sso: [...sso(), { provider: 'github', item: google({ title: 'GitHub', urls: ['github.com'] }) }] })
+    expect(r.methods!.offered).toEqual(['password'])
+    expect(f.launches()).toBe(1)
+  })
+
+  it('the provider\'s code sent, the site\'s own is still there for the password', async () => {
+    const f = fixture({ start: `${form('/user', '<input name="email" type="email" autocomplete="username">', 'Next')}<a href="/to-google">Continue with Google</a><a href="/password">Use password instead</a>`,
+      afterPassword: TOTP })
+    const first = stopped({ offered: ['password', 'google'], tried: ['google', 'authenticator'], atProvider: true })
+    first.why = 'sso_step'
+    // The code page is the fixture's own app field.
+    const r = await otherWay(app({ totp: { secret: SECRET } }), { url: `${APP}/password` }, first)
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login', '/totp'])
+  })
+
   it('a method the login does not allow is never used', async () => {
     const f = fixture({ afterPassword: EMAILED })
     const r = await run(app())
@@ -235,10 +339,23 @@ describe('what the user is told', () => {
     expect(help.steps).toHaveLength(3)
     expect(help.steps[0]).toContain('show_browser: true')
     expect(help.steps[0]).toContain('3 minutes')
-    expect(help.steps[1]).toContain('More options')
+    expect(help.steps[1]).toContain('Also allow sign-in with')
     expect(help.steps[2]).toContain('authenticator')
     expect(tellTheUser(help)).toMatch(/^A person is needed: tell the user now.*Tell the user: 1\. /)
     expect(tellTheUser(help)).toContain('Apple isn\'t supported')
+  })
+
+  it('what is there and untried is available; a mixed login is separated; an unrecognized provider page gets no window', () => {
+    expect(signInHelp({ ...context, offered: ['password', 'google'], tried: [], allowed: ['google'], accounts: ['google'] })!.options)
+      .toEqual(expect.arrayContaining([{ method: 'password', state: 'available' }, { method: 'google', state: 'available' }]))
+    const mixed = tellTheUser(signInHelp({ ...context, mixed: ['google'] })!)
+    expect(mixed).toContain('choose Separate…')
+    expect(mixed).not.toContain('More options')
+    expect(signInHelp({ ...context, own: 'google' })!.options.map(o => o.method)).not.toContain('google')
+    const provider = { ...context, why: 'sso_step', intervention: undefined, tried: ['google' as const], allowed: ['google' as const], accounts: ['google' as const] }
+    expect(tellTheUser(signInHelp(provider)!)).not.toContain('show_browser')
+    expect(tellTheUser(signInHelp({ ...provider, intervention: 'oauth_consent' })!)).toContain('show_browser')
+    expect(tellTheUser(signInHelp({ ...context, codeAt: 'google' })!)).toContain('their Google login')
   })
 
   it('no screen, no window; a window already tried says so', () => {
@@ -247,7 +364,8 @@ describe('what the user is told', () => {
   })
 
   it('a limit: nothing to retry; a missing account or password: how to add it', () => {
-    expect(signInHelp({ ...context, halted: true })!.steps).toEqual([])
+    expect(signInHelp({ ...context, halted: true, limited: true })!.steps).toEqual([])
+    expect(signInHelp({ ...context, halted: true })!.steps).toHaveLength(3)
     expect(signInHelp({ ...context, why: 'limited' })).toBeNull()
     expect(signInHelp({ ...context, why: 'sso_step', intervention: undefined, tried: [], missing: true, allowed: ['google'] })!.steps[0]).toContain('their Google login')
     expect(signInHelp({ ...context, why: 'password_not_allowed', intervention: undefined, tried: [], hasPassword: false, offered: ['password'] })!.steps[0]).toContain('save the site\'s password')
@@ -267,24 +385,43 @@ describe('the server: asking before opening, and not repeating', () => {
     googles?: number
     afterAllow?: number
     signIn?: (o: any) => Promise<Partial<LoginResult>>
+    /** The login's copy once its request is allowed (revision 2), and its grant's scope. */
+    after?: Partial<VaultItem>
+    scope?: object
+    scopeAfter?: object
+    answer?: 'allowed' | 'denied'
+    askEveryTime?: boolean
+    /** The second approval of an "ask every time" account answers 402. */
+    noUses?: boolean
   }
   async function setup(o: Setup = {}) {
     const home = mkdtempSync(join(tmpdir(), 'otpilot-ways-'))
     homes.push(home)
     const keys = await generateKeyPair()
     const item = app(o.app)
-    const appRow = await grantRow(item, keys.publicKey, { scope: { kind: 'login', ...(o.sso === false ? {} : { sso: ['google'] }) }, label: o.label })
+    const scope = o.scope ?? { kind: 'login', ...(o.sso === false ? {} : { sso: ['google'] }) }
+    let appRow = await grantRow(item, keys.publicKey, { scope, label: o.label, askEveryTime: o.askEveryTime })
+    const later = o.after || o.scopeAfter ? await grantRow({ ...item, ...o.after }, keys.publicKey, { scope: o.scopeAfter ?? scope, revision: 2, label: o.label, askEveryTime: o.askEveryTime }) : undefined
     const googles = await Promise.all([0, 1].map(i => grantRow(google({ title: `Google ${i + 1}`, totp: { secret: SECRET } }), keys.publicKey)))
     let count = o.googles ?? 0
-    const opens: any[] = [], requests: any[] = [], uses: any[] = []
+    const opens: any[] = [], requests: any[] = [], uses: any[] = [], sites: any[] = []
     const rows = () => [appRow, ...googles.slice(0, count)]
     const api = new FakeApi((m, p, b) => {
       if (p === '/agent/grants') return { body: { grants: rows() } }
       if (p === '/agent/grants/open') { opens.push(b); return openFrom(rows(), b) }
-      if (p === '/agent/requests' && m === 'POST') { requests.push(b); return { body: { id: '11111111-1111-4111-8111-111111111111' } } }
+      if (p === '/agent/requests/site') { sites.push(b); return { body: { editable: false } } }
+      if (p === '/agent/requests' && m === 'POST') {
+        requests.push(b)
+        const useOnly = (b as { item_id?: string }).item_id
+        if (useOnly && o.noUses && opens.length) return { status: 402, body: { error: 'No uses left.' } }
+        return { body: { id: useOnly ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111' } }
+      }
       if (p.startsWith('/agent/requests/')) {
+        if (p.includes('2222')) return { body: { status: 'allowed', released: false } }
+        if (o.answer === 'denied') return { body: { status: 'denied' } }
         if (o.afterAllow === undefined) return { body: { status: 'pending' } }
         count = o.afterAllow
+        if (later) appRow = later
         return { body: { status: 'allowed' } }
       }
       if (p === '/agent/uses') { uses.push(b); return { body: {} } }
@@ -296,19 +433,41 @@ describe('the server: asking before opening, and not repeating', () => {
     const [a, b] = InMemoryTransport.createLinkedPair()
     const client = new Client({ name: 'test', version: '1' })
     await Promise.all([server.connect(a), client.connect(b)])
-    const call = (progress?: (message: string) => void) => client.callTool({ name: 'browser_login', arguments: { account: 'App' } }, undefined,
+    const call = (progress?: (message: string) => void, args: object = {}) => client.callTool({ name: 'browser_login', arguments: { account: 'App', ...args } }, undefined,
       progress ? { onprogress: p => progress(p.message ?? '') } : undefined) as Promise<{ isError?: boolean; content: { text: string }[]; structuredContent?: any }>
-    return { call, opens, requests, uses, signIns }
+    return { call, opens, requests, uses, signIns, sites, give: (n: number) => { count = n } }
   }
   const passwordless = { app: { fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }] }, label: { hasPassword: false } }
 
-  it('a login with no password and no Google account: asked before anything opens, once', async () => {
+  const fieldsOnly = { ...passwordless, scope: { kind: 'fields', parts: ['urls', 'f:password', 'f:username'] } }
+
+  it('a login with no password and no Google account: asked before anything opens', async () => {
     const t = await setup(passwordless)
-    const first = await t.call()
-    expect(first.content[0].text).toContain('your Google login')
     await t.call()
-    expect(t.requests).toHaveLength(1)
     expect(t.requests[0]).toMatchObject({ query: 'Google', tool: 'browser_login' })
+    // Unanswered, it may still sign in with its authenticator code: opened alone.
+    expect(t.opens[0].item_ids).toHaveLength(1)
+  })
+
+  it('once a copy showed no authenticator code, it waits for the account without opening', async () => {
+    const t = await setup({ ...passwordless, app: { ...passwordless.app, totp: null } })
+    await t.call()
+    const again = await t.call()
+    expect(again.content[0].text).toContain('your Google login')
+    expect(t.opens).toHaveLength(1)
+    expect(t.requests).toHaveLength(1)
+  })
+
+  it('a denied request doesn\'t stop a login with an authenticator code', async () => {
+    const t = await setup({ ...passwordless, answer: 'denied' })
+    await t.call()
+    expect(t.opens).toHaveLength(1)
+  })
+
+  it('chosen fields with no password and no 2FA code: refused before anything opens', async () => {
+    const t = await setup({ ...fieldsOnly, sso: false })
+    const r = await t.call()
+    expect(r.content[0].text).toContain('Nothing was opened')
     expect(t.opens).toHaveLength(0)
   })
 
@@ -352,14 +511,84 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(t.opens).toHaveLength(2)
   })
 
+  const noCode = { totp: null }
+  const withCode = { totp: { secret: SECRET } }
+  /** A sign-in that asks for the site's code, then ends as the real one would. */
+  const asking = (got: unknown[]) => async (o: any) => {
+    got.push(await o.needTotp(null))
+    if (!got[0]) got.push(await o.needTotp(null))
+    return got[0] ? {} : { why: 'no_2fa_code' as const, needs: '2fa' as const, note: 'No code.' }
+  }
+
   it('the code a copy lacks is asked mid sign-in and opened again with the same use id', async () => {
-    let got: unknown
-    const t = await setup({ googles: 1, afterAllow: 1, signIn: async o => { got = await o.needTotp('google'); return {} } })
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, after: withCode, afterAllow: 0, signIn: asking(got) })
     await t.call()
-    expect(got).toMatchObject({ secret: SECRET })
-    expect(t.requests[0].reason).toContain('Google 1')
+    expect(got[0]).toMatchObject({ secret: SECRET })
     expect(t.opens).toHaveLength(2)
     expect(t.opens[1]).toEqual(t.opens[0])
+    expect(t.requests).toHaveLength(1)
+  })
+
+  it.each([
+    ['Google was taken off the login', { after: withCode, scopeAfter: { kind: 'login' } }],
+    ['a site was removed', { after: { ...withCode, urls: [] } }],
+    ['the password changed', { after: { ...withCode, fields: [{ id: 'password', label: 'Password', value: 'other-pass-9' }] } }],
+    ['it was cut to the 2FA code only', { after: withCode, scopeAfter: { kind: '2fa' } }],
+  ] as [string, Setup][])('meanwhile %s: grant_changed', async (_, change) => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, afterAllow: 0, signIn: asking(got), ...change })
+    const r = await t.call()
+    expect(got[0]).toBeNull()
+    expect(r.content[0].text).toContain('The access to this login changed')
+    expect(r.structuredContent.reason).toBe('grant_changed')
+  })
+
+  it.each([
+    ['denied', { answer: 'denied' as const }, "didn't allow"],
+    ['allowed with no 2FA code saved', { afterAllow: 0 }, 'has no 2FA code saved'],
+  ])('%s: said, and never asked again', async (_, how, said) => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, signIn: asking(got), ...how })
+    const r = await t.call()
+    expect(r.content[0].text).toContain(said)
+    expect(t.requests).toHaveLength(1)
+  })
+
+  it('"ask every time": two approvals are said; no uses left for the second is explained, not thrown', async () => {
+    const got: unknown[] = []
+    const messages: string[] = []
+    const t = await setup({ app: noCode, after: withCode, afterAllow: 0, askEveryTime: true, noUses: true, signIn: asking(got) })
+    // The first use is approved at once.
+    const r = await t.call(m => messages.push(m))
+    expect(messages.join(' ')).toContain('once more (it asks every time)')
+    expect(r.content[0].text).toContain('Free uses are used up')
+    expect(r.structuredContent.status).toBe('needs_user')
+  })
+
+  it('after an approved code, adding a site still asks with the new copy', async () => {
+    const got: unknown[] = []
+    const t = await setup({ app: noCode, after: withCode, afterAllow: 0, signIn: async o => {
+      got.push(await o.needTotp(null))
+      return { why: 'export_refused' as const, note: 'Ended elsewhere.', addSite: { from: 'app.example', host: 'app2.example', same: false, state: { cookies: [], origins: [] } } }
+    } })
+    await t.call()
+    expect(t.sites[0]).toMatchObject({ revision: 2, check_only: true })
+  })
+
+  it('a visible window isn\'t remembered', async () => {
+    const t = await setup({ signIn: async () => ({ why: 'sso_step', note: 'x', methods: { offered: [], tried: [], halted: false, missing: true } }) })
+    await t.call(undefined, { show_browser: true })
+    await t.call(undefined, { show_browser: true })
+    expect(t.opens).toHaveLength(2)
+  })
+
+  it('a change in the provider accounts, even to two, is a change', async () => {
+    const t = await setup({ signIn: async () => ({ why: 'sso_step', note: 'x', methods: { offered: [], tried: [], halted: false, missing: true } }) })
+    await t.call()
+    t.give(2)
+    await t.call()
+    expect(t.opens).toHaveLength(2)
   })
 
   it('nothing to sign in with: how to add it, and the same try isn\'t opened twice', async () => {

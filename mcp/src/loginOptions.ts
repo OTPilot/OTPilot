@@ -3,15 +3,27 @@
 // from the page or the account goes into any of it.
 
 export type Method = 'password' | 'google' | 'github' | 'apple' | 'microsoft' | 'email_code' | 'sms_code' | 'authenticator' | 'passkey'
-export type MethodState = 'tried' | 'not_allowed' | 'needs_account' | 'needs_password' | 'needs_person' | 'unsupported'
+export type MethodState = 'tried' | 'available' | 'not_allowed' | 'needs_account' | 'needs_password' | 'needs_person' | 'unsupported'
 export type MethodOption = { method: Method; state: MethodState }
+
+/**
+ * The extension's own names for what the user is sent to (test/uiNames.test.ts
+ * checks them against extension/agentsView.js).
+ */
+export const UI = { sso: 'Also allow sign-in with', add: '+ Add account', separate: 'Separate…' } as const
+/** Where "Sign in with …" is allowed for one login. */
+export const allowPath = (name: string) => `OTPilot → Agents → this agent → this login → ${UI.sso} → ${name}`
 
 /** What `browserLogin` saw: methods the pages showed, the ones it used, and whether anything says to stop trying. */
 export type SignInMethods = {
   offered: Method[]
   tried: Method[]
-  /** A captcha or a limit on sign-ins: nothing else is tried or suggested to retry. */
+  /** A captcha or a limit on sign-ins: no other method is tried. */
   halted: boolean
+  /** The site limited sign-ins: nothing is suggested either. */
+  limited?: boolean
+  /** The authenticator code of the site's own account was sent. */
+  siteCodeSent?: boolean
   /** It stopped on the provider's own pages. */
   atProvider?: boolean
   /** A username was submitted on its own (never submitted again by this call). */
@@ -35,6 +47,12 @@ export type HelpContext = SignInMethods & {
   accounts: Provider[]
   /** Providers with several usable accounts: OTPilot never picks one. */
   several: Provider[]
+  /** Providers whose own sites this login also holds: the extension offers no "Sign in with" until it is separated. */
+  mixed?: Provider[]
+  /** The login is this provider's own: there is no "Sign in with" it. */
+  own?: Provider
+  /** The code is asked by this provider, not the site (`hasTotp` is then that account's). */
+  codeAt?: Provider
   /** This call already showed a window; this machine can show one. */
   shown: boolean
   screen: boolean
@@ -56,16 +74,16 @@ export function signInHelp(c: HelpContext): { options: MethodOption[]; steps: st
   if (!c.why || !HELPED.has(c.why)) return null
   const stop = c.intervention
   const code = stop === 'email' || stop === 'sms' || stop === 'delivered_code'
-  const offered = new Set<Method>([...c.offered, ...c.tried])
+  const offered = new Set<Method>([...c.offered, ...c.tried].filter(m => m !== c.own))
   if (code) offered.add(stop === 'sms' ? 'sms_code' : 'email_code')
   if (stop === 'passkey') offered.add('passkey')
   const state = (m: Method): MethodState => {
     if (m === 'apple' || m === 'microsoft') return 'unsupported'
     if (m === 'email_code' || m === 'sms_code' || m === 'passkey') return 'needs_person'
     if (c.tried.includes(m)) return 'tried'
-    if (m === 'password') return c.hasPassword ? 'needs_person' : 'needs_password'
-    if (m === 'authenticator') return c.hasTotp ? 'needs_person' : 'not_allowed'
-    return !c.allowed.includes(m) ? 'not_allowed' : !c.accounts.includes(m) ? 'needs_account' : 'needs_person'
+    if (m === 'password') return c.hasPassword ? 'available' : 'needs_password'
+    if (m === 'authenticator') return c.hasTotp ? 'available' : 'not_allowed'
+    return !c.allowed.includes(m) ? 'not_allowed' : !c.accounts.includes(m) ? 'needs_account' : 'available'
   }
   const options = [...offered].map(method => ({ method, state: state(method) }))
 
@@ -73,7 +91,8 @@ export function signInHelp(c: HelpContext): { options: MethodOption[]; steps: st
   const remarks: string[] = []
   // A step in a window OTPilot opens. A limit on sign-ins: waiting is all there is.
   const kind = code ? 'code' : stop === 'phone_approval' ? 'phone' : stop === 'passkey' ? 'passkey' : stop === 'captcha' || c.why === 'bot_check' ? 'captcha'
-    : c.why === 'sso_step' && !c.missing && (stop === 'oauth_consent' || c.tried.some(m => m === 'google' || m === 'github')) ? 'provider' : null
+    // Only a step the window really waits at: an unrecognized page of the provider closes at once.
+    : stop === 'oauth_consent' ? 'provider' : null
   if (kind && c.screen && !c.shown) steps.push(windowStep(kind))
   else if (kind && c.screen) steps.push(`The window OTPilot opened waited and the step wasn't completed. If the user is ready now, call browser_login again with show_browser: true${AGAIN}.`)
   else if (kind) remarks.push('This machine has no screen, so nobody can complete that step in OTPilot\'s browser.')
@@ -81,18 +100,21 @@ export function signInHelp(c: HelpContext): { options: MethodOption[]; steps: st
     if (o.method !== 'google' && o.method !== 'github') continue
     const name = NAMES[o.method]
     if (c.several.includes(o.method)) steps.push(`Ask the user to leave this agent only one ${name} login (OTPilot → Agents → this agent): it may use several and OTPilot doesn't pick one.`)
-    else if (o.state === 'not_allowed') steps.push(`Ask the user to open OTPilot → Agents → this agent → this login → More options, allow "Sign in with ${name}", and give this agent their ${name} login (+ Add account).`)
-    else if (o.state === 'needs_account') steps.push(`Ask the user to give this agent their ${name} login (OTPilot → Agents → this agent → + Add account).`)
+    else if (o.state === 'not_allowed' && c.mixed?.includes(o.method)) steps.push(`Ask the user to open this login in OTPilot's Vault and choose ${UI.separate}, so this agent can sign in with ${name}.`)
+    else if (o.state === 'not_allowed') steps.push(`Ask the user to open ${allowPath(name)}, and give this agent their ${name} login (${UI.add}).`)
+    else if (o.state === 'needs_account') steps.push(`Ask the user to give this agent their ${name} login (OTPilot → Agents → this agent → ${UI.add}).`)
   }
   if (c.why === 'wrong_password') steps.push('Ask the user to check the password saved in this login in OTPilot (Vault → this login → Edit).')
   else if (!c.hasPassword && (offered.has('password') || c.why === 'password_not_allowed')) steps.push('Ask the user to save the site\'s password in this login in OTPilot (Vault → this login → Edit).')
   if (code) {
-    if (!c.hasTotp) steps.push('If the site lets the user turn on an authenticator app, saving its key in this login in OTPilot may avoid a code each time.')
+    if (!c.hasTotp) steps.push(c.codeAt
+      ? `If the user turns on an authenticator app for ${NAMES[c.codeAt]}, saving its key in their ${NAMES[c.codeAt]} login in OTPilot may avoid a code each time.`
+      : 'If the site lets the user turn on an authenticator app, saving its key in this login in OTPilot may avoid a code each time.')
     remarks.push('Each sign-in starts in a clean browser, so the site may ask for a code again.')
   }
   if (offered.has('apple')) remarks.push('Sign in with Apple isn\'t supported yet.')
   if (offered.has('microsoft')) remarks.push('Sign in with Microsoft isn\'t supported yet.')
-  return { options, steps: c.halted && c.why !== 'bot_check' ? [] : steps.slice(0, 3), remarks }
+  return { options, steps: c.limited ? [] : steps.slice(0, 3), remarks }
 }
 
 /** The line the agent relays. */
