@@ -15,7 +15,7 @@ import { TOLD, approvalWait, waitingFor, diagnosticLine, humanStepName, loginDia
 import { Api, ApiError, unreachable, VERSION } from './api.js'
 import { allowPath, signInHelp, tellTheUser, UI, type MethodOption } from './loginOptions.js'
 import { AccessChanged, browserLogin, screen, loginUrl, NoBrowser, NoSessionDir, SignInRefused, NPM_RECOVERY_ORIGIN, ownProviderOf, SSO_PROVIDERS, type LoginWhy, type SsoProvider } from './browser.js'
-import { allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, NotOpened, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
+import { openRetry, allows, outdated, fieldValue, fileField, listGrants, loadGrants, matchGrant, MissingField, needText, NotOpened, openGrants, PendingApproval, scopeText, waitForAnswer, type Approvals, type Grant, type Need } from './grants.js'
 import { jobTimes, LoginJobs, TryAgain, type LoginJob, type Outcome, type Publisher, type WaitResult } from './loginJobs.js'
 import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/protocol.js'
 import type { ServerNotification, ServerRequest } from '@modelcontextprotocol/sdk/types.js'
@@ -318,11 +318,22 @@ function accessOf({ revision: _, hasPassword: __, scope, ...rest }: Grant) {
  * opened. Every grant it uses still listed, with that revision and access.
  * Asked after every wait, before anything is opened or a browser starts.
  */
-async function stillListed(ctx: Ctx, used: Grant[], signal?: AbortSignal): Promise<boolean> {
-  const listed = (await listGrants(ctx.api, ctx.creds.privateJwk, signal)).grants
+async function stillListed(ctx: Ctx, used: Grant[], signal?: AbortSignal, unopened = false): Promise<boolean> {
+  let listed: Grant[]
+  // A passing failure (no answer, 5xx, 429) is tried again, as the open is.
+  for (let attempt = 0; ; attempt++) {
+    try { listed = (await listGrants(ctx.api, ctx.creds.privateJwk, signal)).grants; break } catch (e) {
+      const passing = !(e instanceof ApiError) || e.status >= 500 || e.status === 429
+      if (signal?.aborted || !passing || attempt >= 2) throw e
+      await pause(openRetry.ms * (attempt + 1))
+    }
+  }
   return used.every(g => {
     const now = listed.find(x => x.itemId === g.itemId)
-    return !!now && now.revision === g.revision && isDeepStrictEqual(accessOf(now), accessOf(g))
+    if (!now || !isDeepStrictEqual(accessOf(now), accessOf(g))) return false
+    // Nothing opened yet and only the revision moved (the copy was republished): that one is used.
+    if (unopened) Object.assign(g, now)
+    return now.revision === g.revision
   })
 }
 const CHANGED_UNOPENED = 'The access to this login changed in OTPilot while the sign-in waited (removed, edited or expired), so nothing was opened. Check it with the user in OTPilot before signing in again.'
@@ -779,7 +790,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         const chosen = [grant, ...providers.map(p => p.grant)]
         if (chosen.some(g => g.askEveryTime)) asking('this use of the account')
         opened = await openGrants(ctx.api, ctx.creds.privateJwk, chosen, 'browser_login', reason || '', useId, wait.ms, signal, mem.waiting,
-          async () => { if (!(await stillListed(ctx, chosen, signal))) throw new NotOpened('grant_changed', CHANGED_UNOPENED) })
+          async () => { if (!(await stillListed(ctx, chosen, signal, true))) throw new NotOpened('grant_changed', CHANGED_UNOPENED) })
       } catch (e) {
         if (e instanceof NotOpened && e.why === 'grant_changed') failure = 'grant_changed'
         endedUnopened(e)
@@ -816,6 +827,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // npm recovery: one request per sign-in. An approved code is reserved
       // even if the sign-in is then cancelled; it is never asked again here.
       let recoveryAsked = false
+      // A code the user allowed is reserved from then on, used or not.
+      let codeReserved = false
       const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
         if (recoveryAsked) return null
         recoveryAsked = true
@@ -825,6 +838,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
             tool: 'npm_recovery', item_id: grant.itemId, query: 'www.npmjs.com', reason: reason || '', recovery_use_id: useId,
           }, signal)
           if (await waitForAnswer(ctx.api, req.id, wait.ms, signal) !== 'allowed') return null
+          codeReserved = true
           const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {}, signal)
           const key = VaultCrypto.b64e(await unwrap(payload.wrapped_key, ctx.creds.privateJwk))
           const opened = await VaultCrypto.decryptItem(payload.record, key) as VaultItem & { item_id?: string; origin?: string }
@@ -833,6 +847,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           if (!code || code.length > 256 || /\s/.test(code)) return null
           noteSecrets(code)
           await stillAllowed()
+          codeReserved = false
           return code
         } catch (e) {
           if (e instanceof AccessChanged) throw e
@@ -915,6 +930,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // The browser is closed by now.
       if (result.cancelled || signal.aborted) return cancelled().answer
       if (accessChanged) return changedAnswer()
+      if (codeReserved) result.note = 'The npm recovery code you allowed was reserved, but OTPilot couldn\'t get or check it (no answer from OTPilot), so it was not used. Tell the user: check their codes in Vault before allowing another one. Do not retry automatically.'
       const howLong = duration()
       // The browser is closed: a pending answer from now on never asks to act in it.
       const finalStage = job.stage

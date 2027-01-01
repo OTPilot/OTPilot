@@ -20,7 +20,7 @@ describe('the extension\'s names', () => {
   })
 
   it('the Vault opens a login in its editor: no text asks for an Edit there', () => {
-    for (const f of ['mcp/src/browser.ts', 'mcp/src/server.ts', 'mcp/src/loginOptions.ts']) expect(read(f), f).not.toMatch(/→ (this|that) login → Edit|OTPilot \(Edit\)/)
+    for (const f of ['mcp/src/browser.ts', 'mcp/src/server.ts', 'mcp/src/loginOptions.ts']) expect(read(f), f).not.toMatch(/→ (this|that) login → Edit|OTPilot \(Edit\)|Vault → Edit/)
   })
 
   it('are used wherever a text sends the user to allow a provider', () => {

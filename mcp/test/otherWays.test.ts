@@ -12,6 +12,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { AccessChanged, browserLogin, fillHooks, humanWait, otherWay, screen, SignInRefused, type LoginResult } from '../src/browser.js'
 import { signInHelp, tellTheUser, type HelpContext } from '../src/loginOptions.js'
 import { buildServer, wait } from '../src/server.js'
+import { openRetry } from '../src/grants.js'
 import { approvalWait } from '../src/loginFeedback.js'
 import { jobTimes } from '../src/loginJobs.js'
 import { VaultCrypto, type VaultItem } from '../src/extension.js'
@@ -22,6 +23,7 @@ import { extensionTeamKeys, FakeApi, grantRow, loginItem, openFrom } from './hel
 const browserOk = await browserAvailable()
 humanWait.ms = 2_000
 wait.ms = 100
+openRetry.ms = 5
 const APP = 'https://app.example', GOOGLE = 'https://accounts.google.com'
 const SECRET = 'JBSWY3DPEHPK3PXP'
 const google = (over: Partial<VaultItem> = {}) => loginItem({ title: 'Google', urls: ['accounts.google.com'], totp: null,
@@ -53,6 +55,8 @@ type Site = {
   status?: number
   /** Extra app pages, by path. */
   pages?: Record<string, string>
+  /** What the username form answers. */
+  userPage?: string
   /** The second browser fails to start. */
   secondFails?: boolean
 }
@@ -75,6 +79,8 @@ function fixture(site: Site = {}) {
         const home = () => send(HOME, 200, 'session=ok; Path=/; Secure')
         visited.push(url.pathname)
         if (method === 'POST') posts.push({ path: url.origin === GOOGLE ? `google${url.pathname}` : url.pathname, body: route.request().postData() || '' })
+        if (url.pathname === '/api/limited') return route.fulfill({ status: 429, body: '' })
+        if (url.pathname === '/user' && method === 'POST' && site.userPage) return send(site.userPage)
         if (url.pathname === '/tracker') return route.fulfill({ status: 429, body: '' })
         if (url.origin === APP) {
           if (site.pages?.[url.pathname] && method === 'GET') return send(site.pages[url.pathname])
@@ -351,6 +357,88 @@ describe.skipIf(!browserOk)('a limit stops everything that would follow', () => 
   })
 })
 
+describe.skipIf(!browserOk)('in doubt, the sign-in goes on as before', () => {
+  const call = (path: string, method = 'GET') => `<script>fetch('${APP}${path}', { method: '${method}' })</script>`
+  const signedIn = async (how: Site) => {
+    const f = fixture(how)
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status, r.note).toBe('signed_in')
+    return f
+  }
+  const userFirst = { start: form('/user', '<input name="email" type="email" autocomplete="username">', 'Next') }
+
+  it.each([
+    'After 5 failed attempts your account will be temporarily locked.',
+    'If you make too many attempts, your account is temporarily locked.',
+    'To avoid being rate limited, do not refresh.',
+    'Too many failed attempts may leave your account locked.',
+    'Something went wrong? Try again later.',
+  ])('a warning that appears after the username ("%s"): the password is typed', async warning => {
+    await signedIn({ ...userFirst, pages: {}, userPage: `${LOGIN}<p>${warning}</p>`, afterPassword: TOTP })
+  })
+
+  it('a warning that appears only at the 2FA step: the code is sent', async () => {
+    await signedIn({ start: LOGIN, afterPassword: `${TOTP}<p>After 5 failed attempts your account will be temporarily locked.</p>` })
+  })
+
+  it('but "Too many attempts, try again later" after the username stops it', async () => {
+    const f = fixture({ ...userFirst, userPage: `${LOGIN}<p>Too many attempts, try again later.</p>` })
+    const r = await run(app())
+    expect(r).toMatchObject({ status: 'needs_user', why: 'limited' })
+    expect(f.paths()).toEqual(['/user'])
+  })
+
+  it('the sign-in page\'s own 429s before anything is sent', async () => {
+    await signedIn({ start: `${LOGIN}${call('/api/limited')}${call('/api/limited', 'POST')}`, afterPassword: TOTP })
+  })
+
+  it('a side call\'s 429 on the 2FA step', async () => {
+    await signedIn({ start: LOGIN, afterPassword: `${TOTP}${call('/api/limited', 'POST')}${call('/api/limited')}` })
+  })
+
+  it('a bot protection\'s 429 page that resolves itself', async () => {
+    await signedIn({ start: LOGIN, status: 429, afterPassword: `<script>setTimeout(() => location.replace('/again'), 100)</script>`, pages: { '/again': TOTP } })
+  })
+
+  it('a 429 answering the sign-in\'s own call (no navigation) is a limit', async () => {
+    const script = `<script>document.querySelector('form').addEventListener('submit', async e => { e.preventDefault()
+      await fetch('${APP}/api/limited', { method: 'POST' }); document.body.innerHTML = ${JSON.stringify(SMS(true))} })</script>`
+    const f = fixture({ start: `${LOGIN}${script}`, pages: { '/methods': METHODS } })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r).toMatchObject({ status: 'needs_user', why: 'limited' })
+    expect(f.visited()).not.toContain('/methods')
+  })
+
+  it('a limit that shows once the code is typed: not sent, and said as one', async () => {
+    const limit = `<script>document.querySelector('input').addEventListener('input', e => { if (e.target.value.length === 6) document.body.insertAdjacentHTML('beforeend', '<p>Too many attempts, try again later.</p>') })</script>`
+    const f = fixture({ start: LOGIN, afterPassword: `${TOTP}${limit}` })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.why).toBe('limited')
+    expect(r.note).toContain('stopped there')
+    expect(f.paths()).toEqual(['/login'])
+  })
+
+  it('no answer when checking the access before the second browser: the first answer stands', async () => {
+    const f = fixture({ afterPassword: EMAILED_CODE + '<a href="' + APP + '/to-google">Continue with Google</a>' })
+    const r = await run(app(), { sso: sso(), stillAllowed: async () => { throw new Error('fetch failed') } })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(f.launches()).toBe(1)
+  })
+
+  it('no answer when checking after the person\'s step: tried again, the window stays', async () => {
+    fixture({ start: LOGIN, afterPassword: EMAILED_CODE, pages: { '/again': TOTP } })
+    let moved = false, asked = 0
+    fillHooks.whileWaiting = async pg => { if (!moved) { moved = true; await pg.goto(`${APP}/again`) } }
+    vi.stubEnv('DISPLAY', ':fixture')
+    humanWait.ms = 20_000
+    try {
+      const r = await run(app({ totp: { secret: SECRET } }), { show: true, stillAllowed: async () => { if (!asked++) throw new Error('fetch failed') } })
+      expect(r.status, r.note).toBe('signed_in')
+      expect(asked).toBeGreaterThan(1)
+    } finally { humanWait.ms = 2_000 }
+  })
+})
+
 describe.skipIf(!browserOk)('one other method, once', () => {
   const EMAILED = EMAILED_CODE
 
@@ -529,7 +617,11 @@ describe('the server: asking before opening, and not repeating', () => {
     askEveryTime?: boolean
     /** What the second open returns for the login (something changed while it was approved). */
     reopened?: { scope: object; revision: number }
-    /** npm recovery: a code is released, and the login's access changes meanwhile. */
+    /** The access list stops answering (500) after `after` good answers, `times` times. */
+    listFails?: { after: number; times: number }
+    /** The login's copy is republished (a new revision, the same access) while the provider account is asked for. */
+    revisionOnly?: boolean
+    /** npm recovery: a code is released, and the login's access changes meanwhile (unless the list fails). */
     npm?: boolean
     /** The login's scope changes while its "ask every time" approval is polled, or as the open is answered. */
     changeAtApproval?: object
@@ -566,8 +658,14 @@ describe('the server: asking before opening, and not repeating', () => {
       record: await VaultCrypto.encryptItem({ id: '22222222-2222-4222-8222-222222222222', item_id: item.id, origin: 'https://www.npmjs.com', type: 'login', title: 'npm', urls: [], fields: [{ id: 'recovery', label: 'Recovery', value: 'abcd1234efgh' }], totp: null, notes: '' } as VaultItem, VaultCrypto.b64e(recoveryKey)),
       wrapped_key: await extensionTeamKeys().wrapUserShare(recoveryKey, keys.publicKey),
     } : undefined
+    let lists = 0
+    const republished = o.revisionOnly ? await grantRow(item, keys.publicKey, { scope, revision: 5, label: o.label }) : undefined
     const api = new FakeApi((m, p, b) => {
-      if (p === '/agent/grants') return { body: { grants: rows() } }
+      if (p === '/agent/grants') {
+        const f = o.listFails
+        if (f && ++lists > f.after && lists <= f.after + f.times) return { status: 500, body: {} }
+        return { body: { grants: rows() } }
+      }
       if (p === '/agent/grants/open') {
         if (changedAtOpen) appRow = changedAtOpen
         opens.push(b)
@@ -575,7 +673,7 @@ describe('the server: asking before opening, and not repeating', () => {
         if (opens.length === 2 && reopened) appRow = reopened
         return openFrom(rows(), b)
       }
-      if (npm && m === 'POST' && p === '/agent/requests/22222222-2222-4222-8222-222222222222') { appRow = spare; return { body: npm } }
+      if (npm && m === 'POST' && p === '/agent/requests/22222222-2222-4222-8222-222222222222') { if (!o.listFails) appRow = spare; return { body: npm } }
       if (npm && p.startsWith('/agent/requests/')) return { body: { status: 'allowed' } }
       if (p === '/agent/requests/site') { sites.push(b); return { body: { editable: false } } }
       if (p === '/agent/requests' && m === 'POST') {
@@ -589,6 +687,7 @@ describe('the server: asking before opening, and not repeating', () => {
         if (o.answer === 'denied') return { body: { status: 'denied' } }
         if (o.afterAllow === undefined) return { body: { status: 'pending' } }
         count = o.afterAllow
+        if (republished) appRow = republished
         if (newGoogle) { if (requests.length === 1) googles[0] = newGoogle; else if (later) appRow = later }
         else if (later) appRow = later
         return { body: { status: 'allowed' } }
@@ -894,6 +993,35 @@ describe('the server: asking before opening, and not repeating', () => {
     const t = await setup({ googles: 1, signIn: async () => ({ why: 'no_2fa_code', needs: '2fa' as const, note: 'No code.', ...who }) })
     await t.call()
     expect(t.uses.map(u => u.detail)).toEqual([detail])
+  })
+
+  it.each([
+    ['while "ask every time" waits', { askEveryTime: true, changeAtApproval: { kind: 'login', sso: ['google'] } }],
+    ['before the open', { afterAllow: 1, ...passwordless, revisionOnly: true }],
+  ] as [string, Setup][])('only the copy republished %s: the new one is opened and used', async (_, how) => {
+    const t = await setup(how)
+    const r = await t.call()
+    expect(r.structuredContent.reason).not.toBe('grant_changed')
+    expect(t.opens).toHaveLength(1)
+    expect(t.signIns).toHaveLength(1)
+  })
+
+  it.each([
+    [1, 1],
+    [3, 0],
+  ])('listing the access fails %i time(s) before the open', async (failures, signIns) => {
+    const t = await setup({ sso: false, listFails: { after: 1, times: failures } })
+    await t.call()
+    expect(t.signIns).toHaveLength(signIns)
+  })
+
+  it('a reserved npm code whose access can\'t be checked is said as reserved', async () => {
+    let used: unknown = 'none'
+    const t = await setup({ app: noCode, sso: false, npm: true, listFails: { after: 2, times: 99 }, signIn: async o => { used = await o.npmRecovery(); return { why: 'recovery_code_required' as const, note: 'No npm recovery code was released.' } } })
+    const r = await t.call(undefined, { request_npm_recovery: true })
+    expect(used).toBeNull()
+    expect(r.content[0].text).toContain('was reserved')
+    expect(r.content[0].text).not.toContain('No npm recovery code was released')
   })
 
   it('a machine with a screen is offered the window; one without is not', async () => {

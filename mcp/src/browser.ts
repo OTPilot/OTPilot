@@ -217,7 +217,7 @@ async function mayFill(field: Locator): Promise<boolean> {
 function recoveryNote(url: string): string {
   const manual = 'This site asks for a recovery code, not an authenticator code. Ask the user to enter it directly in a visible browser (show_browser: true), never in chat.'
   if (new URL(url).origin !== NPM_RECOVERY_ORIGIN) return manual
-  return 'npm wants a recovery code, not a 6-digit authenticator code. In OTPilot, open the npm login in Vault → Edit → Custom fields → + Recovery code, add one unused code per field, and Save. Then, only if the user explicitly wants to use a code, call browser_login with request_npm_recovery: true and have them choose a code in Agents → Requests → Allow once. Do not retry automatically or ask for a code in chat.'
+  return 'npm wants a recovery code, not a 6-digit authenticator code. In OTPilot, open the npm login in Vault → Custom fields → + Recovery code, add one unused code per field, and Save. Then, only if the user explicitly wants to use a code, call browser_login with request_npm_recovery: true and have them choose a code in Agents → Requests → Allow once. Do not retry automatically or ask for a code in chat.'
 }
 const SENT_CODE_NOTE = 'OTPilot\'s browser is its own: completing this in another browser doesn\'t sign you in. Never ask for the code in chat, and do not save it in the vault.'
 
@@ -497,7 +497,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
       // Everything looked at once more, right before it's sent.
       const quiet = async () => navigations() > before || own.sent() || page.url() !== url || (await busyNow())
       // Sent like the password. Anything but 'held' is the end of it, sent or not.
-      if ((await activate(page, h, g, quiet).catch(() => 'failed' as const)) !== 'held') return
+      if ((await activate(page, h, g, quiet).catch(e => { if (e instanceof RateLimited) throw e; return 'failed' as const })) !== 'held') return
       calmSince = 0
     }
     if (Date.now() >= until) return
@@ -753,12 +753,16 @@ export class RateLimited extends Error { constructor() { super('The site limited
 const gates = new WeakMap<Page, () => Promise<void>>()
 const gate = async (page: Page) => gates.get(page)?.()
 /**
- * A page saying so once something was sent: only unmistakable words (a resend
- * countdown or "report suspicious activity" aren't), and only ones the sign-in
- * page didn't already show ("after 5 tries the account is temporarily locked").
+ * A page saying sign-ins are limited NOW, once something was sent: whole
+ * sentences that assert it, never a warning or a condition ("after 5 failed
+ * attempts your account will be locked"), and only ones the sign-in page
+ * didn't already show. In doubt, nothing is stopped.
  */
-const STOPPED = /temporarily (limited|locked|blocked|disabled)|too many (attempts|tries|requests|sign-?in|log-?in|failed)|try again later|rate.?limit(ed| exceeded| reached)|account (is |has been )?(temporarily )?locked/i
-const stoppedWords = (page: Page) => page.evaluate(src => [...new Set(((document.body?.innerText || '').slice(0, 5000).match(new RegExp(src, 'gi')) || []).map(m => m.toLowerCase()))], STOPPED.source).catch(() => [] as string[])
+const STOPPED = /temporarily (limited|locked|blocked)|account (is |has been )?(temporarily )?(locked|disabled)|too many (attempts|tries|requests|sign-?in|log-?in|failed)|rate.?limit(ed| exceeded| reached)/i
+const HEDGED = /\b(if|will|would|may|might|could|can be|avoid|prevent|protect|otherwise|before|more than|unless|whenever)\b|\bafter (\d+|one|two|three|four|five|six|several|multiple|a few|repeated)\b|^\W*(after|when|once)\b/i
+const stoppedWords = (page: Page) => page.evaluate(([stopped, hedged]) => [...new Set((document.body?.innerText || '').slice(0, 5000).split(/[.!?;\n]+/)
+  .map(x => x.trim().toLowerCase()).filter(x => new RegExp(stopped, 'i').test(x) && !new RegExp(hedged, 'i').test(x)))], [STOPPED.source, HEDGED.source]).catch(() => [] as string[])
+
 /** The access to an account changed in OTPilot during the sign-in: it stops there, nothing more goes in. */
 export class AccessChanged extends Error { constructor() { super('The access to this login changed during the sign-in.'); this.name = 'AccessChanged' } }
 /** The same page kept drawing the field again: nothing went in. */
@@ -1309,10 +1313,10 @@ export async function otherWay(item: VaultItem, opts: BrowserOptions, first: Log
   const sso = provider ? [provider] : []
   const ssoAllowed = [...(opts.ssoAllowed || []), ...(opts.sso || []).map(s => s.provider)]
   const label = method === 'password' ? 'the password' : SSO_PROVIDERS[method as SsoProvider].name
-  // The first try may have waited (a code asked for): the access again, before a second browser.
-  await opts.stillAllowed?.()
   let second: LoginResult
   try {
+    // The first try may have waited (a code asked for): the access again, before a second browser.
+    await opts.stillAllowed?.()
     // (nor asked for: the account has it)
     second = await attempt(same, { ...opts, sso, ssoAllowed, ...(same === item ? {} : { needTotp: undefined }) }, true,
       provider ? { providerOnly: true } : { usernameSent: seen.usernameSent })
@@ -1372,7 +1376,13 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
   const methodsUsed = new Set<Method>()
   // A username submitted on its own, a limit (HTTP 429) and a lack the user can fix.
   let usernameSent = false
+  // A limit: the answer to something this sign-in sent (`limitedPage`: the
+  // page showing now answered it; a check that resolves itself clears it).
   let limited = false
+  let limitedPage = false
+  /** A submit under way: the calls it sets off are `ours`. */
+  let submitting = false
+  const ours = new WeakSet<import('playwright-core').Request>()
   let missing = false
   let sawPage: Page | undefined
   const canRequestRecovery = (page: Page) => !!opts.npmRecovery && !requestedRecovery && new URL(page.url()).origin === NPM_RECOVERY_ORIGIN
@@ -1414,6 +1424,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       // Unread here is the page leaving: moveOn sees that itself.
       && (!!(await manualStep(page).catch(unread)) || !!(await siteSays(page)) || await unsolvedCheck(page)) }
     const moved = await moveOn(page, field, next, submitWait.ms, sub)
+    submitting = false
     await settled(page)
     return moved
   }
@@ -1542,6 +1553,10 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
   }
   // What the page already said before the first send.
   let saidBefore: Set<string> | undefined
+  const clearLimit = async (pg: Page) => {
+    if (!limited && saidBefore && (await stoppedWords(pg)).some(w => !saidBefore!.has(w))) limited = true
+    return limited || limitedPage
+  }
   const markSent = async (pg: Page, h: ElementHandle | null) => {
     saidBefore ??= new Set(await stoppedWords(pg))
     lastSent = { url: pg.url(), field: h, stored: await storedNow(pg) }
@@ -1565,7 +1580,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const before = navsStarted
     let carried = false
     const forms = [value, encodeURIComponent(value), new URLSearchParams({ v: value }).toString().slice(2), JSON.stringify(value).slice(1, -1)]
-    const watch = (r: import('playwright-core').Request) => { if (secret && r.method() !== 'GET') { const d = r.postData() ?? ''; if (forms.some(f => d.includes(f))) carried = true } }
+    const watch = (r: import('playwright-core').Request) => { if (secret && r.method() !== 'GET') { const d = r.postData() ?? ''; if (forms.some(f => d.includes(f))) { carried = true; ours.add(r) } } }
     const sentItself = () => enter && value.length > 3 && (carried || navsStarted > before)
     if (enter) pg.on('request', watch)
     try {
@@ -1588,6 +1603,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
             await pg.waitForTimeout(150) // a request the last key set off is seen by now
             if (sentItself()) { resetLoop(); return }
             if (lastSent) lastSent = { ...lastSent, accepted: false } // what typing set off (a check of the username) says nothing
+            submitting = true
             // The control OTPilot chose (Enter could send another: a provider's first submit, or nothing); Enter only for a login sent by Enter alone.
             await activate(pg, h, g)
           }
@@ -1676,13 +1692,18 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const page = await context.newPage()
     sawPage = page
     // Something went to the site: from then on its own words count too, not only its 429.
-    gates.set(page, async () => {
-      if (!limited && saidBefore && (await stoppedWords(page)).some(w => !saidBefore!.has(w))) limited = true
-      if (limited) throw new RateLimited()
-    })
+    gates.set(page, async () => { if (await clearLimit(page)) throw new RateLimited() })
     page.on('close', () => { closed = true })
     // Only the site's or the provider's own pages and calls: a tracker's limit says nothing.
-    page.on('response', r => { if (r.status() === 429 && ['document', 'fetch', 'xhr'].includes(r.request().resourceType()) && (covers(r.url()) || providerAt(r.url()))) limited = true })
+    page.on('request', r => { if (submitting && ['fetch', 'xhr'].includes(r.resourceType()) && r.method() !== 'GET') ours.add(r) })
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) submitting = false })
+    // Only a 429 to what was sent: never one before the first submit, nor a page's own calls.
+    page.on('response', response => {
+      const r = response.request()
+      const site = () => covers(response.url()) || !!providerAt(response.url())
+      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) limitedPage = response.status() === 429 && !!lastSent && site()
+      else if (response.status() === 429 && ours.has(r) && site()) limited = true
+    })
     // Track visited main-frame navigations that covers() approves:
     // - visitedHosts: hostnames for cookie matching (domain-match rules)
     // - visitedOrigins: exact URL.origin for localStorage origin matching
@@ -1763,6 +1784,15 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     await settle(page)
     await offeredOn(page, offered)
     opts.progress?.('find_form')
+    // Whether the access could be checked again; no answer isn't a change (and nothing is filled meanwhile).
+    const allowedNow = async () => {
+      try { await opts.stillAllowed?.(); return true } catch (e) {
+        if (e instanceof AccessChanged) throw e
+        debug('the access could not be checked')
+        await page.waitForTimeout(1000)
+        return false
+      }
+    }
     const formShown = async () => !!((await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}, ${USER}`)) || (item.totp?.secret && (await codeField(page))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
@@ -1770,7 +1800,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       opts.progress?.('intervention', 'captcha')
       // A visible window: the check often passes by itself, or the person clears it.
       while (humanLeft() > 0 && !(await formShown())) await page.waitForTimeout(400)
-      await opts.stillAllowed?.()
+      while (!(await allowedNow())) if (humanLeft() <= 0) return { status: 'needs_user', url: bare(page.url()), title: '', why: 'site_error', note: 'OTPilot couldn\'t check the access to this login after the wait (no answer from OTPilot), so nothing was filled. Try again in a few minutes.' }
       if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: '', note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in.`, why: 'bot_check', intervention: 'captcha' }
       opts.progress?.('find_form')
     }
@@ -1942,7 +1972,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     // A person was waited for in the window: the access again before going on.
     let personWaited = false
     const drive = async () => {
-      if (personWaited) await opts.stillAllowed?.()
+      if (personWaited && !(await allowedNow())) return
       await lookAgain(driveSteps, again)
     }
     const again = async () => {
@@ -2282,6 +2312,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         noteSecrets(code)
         await markSent(page, await otp.elementHandle({ timeout: 2000 }).catch(() => null))
         await fillHooks.beforeCode?.(page)
+        submitting = true
         await typeCode(page, otp, code, () => navsStarted, sameDocument, acct.urls, asked)
         resetLoop()
         filledSomething = true
@@ -2723,7 +2754,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       try {
         if (accountAt(page.url()) === item) await offeredOn(page, offered)
         if (providerAt(page.url())) facts.atProvider = true
-        if (limited || (await siteSays(page)) === 'limited') facts.limited = true
+        if (await clearLimit(page)) facts.limited = true
         facts.halted = !!facts.limited || (await botCheck(page))
       } catch { facts.halted = true }
     }
