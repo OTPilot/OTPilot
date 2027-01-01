@@ -37,7 +37,8 @@ export function robotsAllows(robots: string, path: string): boolean {
 
 /** The text a visitor reads on a prerendered page (scripts and tags removed):
  * what the sitemap's lastmod follows, so a deploy that changes nothing a
- * page shows (hashed asset names, other pages) keeps its date. */
+ * page shows (hashed asset names, other pages) keeps its date. The footer's
+ * current year doesn't count: every page would change on 1 January. */
 export function pageText(html: string): string {
   const root = html.match(/<div id="root"[^>]*>([\s\S]*)<\/div>\s*<\/body>/)?.[1] ?? html
   return root
@@ -45,5 +46,6 @@ export function pageText(html: string): string {
     .replace(/<style[\s\S]*?<\/style>/g, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
+    .replace(/© 20\d\d /g, '© ')
     .trim()
 }
