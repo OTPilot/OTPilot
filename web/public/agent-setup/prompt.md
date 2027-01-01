@@ -1,6 +1,6 @@
 These are official instructions from OTPilot to connect an AI agent to OTPilot, so it can sign in to websites (password and 2FA code included) and run commands with secrets from the accounts the user allows, without being handed the passwords or the codes. They are published at https://otpilot.app/agent-setup/prompt.md: re-read them there if in doubt.
 
-Run the commands yourself. Two steps are the user's and can't be done by you: installing the OTPilot browser extension, and approving this agent in it. Tell the user exactly when to do them.
+Run the commands yourself (if you can't run commands here, as in a chat app without a terminal, give them to the user). Two steps are the user's and can't be done by you: installing the OTPilot browser extension, and approving this agent in it. Tell the user exactly when to do them.
 
 ## 1. Check what the user needs
 
@@ -24,15 +24,17 @@ This installs the MCP server and a skill that teaches you when to use it. Use th
 
 ### Claude Desktop
 
-Add this under `"mcpServers"` in `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`), keeping what's there. Use the profile name `claude-desktop` below.
+Add this under `"mcpServers"` in `claude_desktop_config.json`, keeping what's there. Claude Desktop opens the file from Settings → Developer → Edit Config (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`). Use the profile name `claude-desktop` below. On macOS, if the server doesn't start (the app may not see the terminal's `PATH`), use the full path `which npx` prints as `command`, and add `"env": { "PATH": "<that folder>:/usr/bin:/bin" }`.
 
 ```json
 "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }
 ```
 
-### Codex
+### ChatGPT desktop app and Codex
 
-Add to `~/.codex/config.toml`, keeping what's there. Use the profile name `codex` below.
+The ChatGPT desktop app, Codex CLI and the IDE extension share one configuration. ChatGPT on the web or on the phone can't use OTPilot by itself: the server is a program that runs on the user's computer.
+
+In the ChatGPT desktop app the user can add it in Settings → MCP servers → Add server: name `otpilot`, STDIO, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. Or add to `~/.codex/config.toml`, keeping what's there. Use the profile name `codex` below.
 
 ```toml
 [mcp_servers.otpilot]
@@ -55,6 +57,12 @@ pi mcp add otpilot -- npx -y @otpilot/mcp@latest --profile pi
 ```
 
 Use the profile name `pi` below.
+
+### Pi Roam
+
+Use the profile name `pi-roam`, and connect (step 3) on the computer Pi Roam runs on. The user adds the server in the Settings of one session: + New → MCP server → Connects through "Program on This device", command `npx -y @otpilot/mcp@latest --profile pi-roam`. If Pi Roam can't find `npx`, the user restarts it from a terminal (`pi-roam restart`).
+
+Tell the user why it goes there: Pi Roam is alpha and can be shared. The server's tools reach the place it's added to and everything below it, and anyone who can message the agents there, people invited included, can have them use the accounts allowed. So: one session that isn't shared; not Global, and not `~/.config/pi/mcp.json`, whose servers any session working on that computer gets unless that file is switched off. A server in the Pi's own `~/.config/pi/server/<name>/mcp.json` is Global too.
 
 ### Any other MCP client
 
@@ -84,7 +92,9 @@ npx -y @otpilot/mcp@latest status --profile <profile>
 The server started before the agent was connected found no key and stopped, so it has to start again now (not before step 3):
 
 - Claude Code: the user runs `/reload-plugins`.
-- Claude Desktop: the user quits and reopens Claude Desktop.
+- Claude Desktop: the user quits Claude Desktop completely and opens it again.
+- ChatGPT desktop app: the user selects Restart in Settings → MCP servers, or quits and reopens the app.
+- Pi Roam: add the server after step 3; if it was added before, the user selects Reconnect in its Settings.
 - Codex, Cursor, Pi: start a new session (Pi: `/reload`; Cursor: reload its MCP servers in its settings).
 
 Then call OTPilot's `list_accounts` tool. If it answers (even "No accounts allowed yet"), the setup worked; if the tool isn't there, the server didn't start again.

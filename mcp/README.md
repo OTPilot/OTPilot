@@ -2,7 +2,7 @@
 
 [![skills.sh](https://skills.sh/b/OTPilot/OTPilot)](https://skills.sh/OTPilot/OTPilot)
 
-Let **Claude Code, Codex, Cursor** or any MCP agent sign in to websites and run commands with your passwords and 2FA codes — **without the agent being handed them**. You choose which accounts each agent may use, in the [OTPilot](https://otpilot.app) browser extension.
+Let **Claude Code, Claude Desktop, ChatGPT, Codex, Cursor, Pi** or any MCP agent sign in to websites and run commands with your passwords and 2FA codes — **without the agent being handed them**. You choose which accounts each agent may use, in the [OTPilot](https://otpilot.app) browser extension.
 
 ```bash
 npx -y @otpilot/mcp@latest connect
@@ -30,6 +30,18 @@ Or add the server to your agent yourself (`connect` prints these for you):
 | Codex | `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@latest"]` |
 | Cursor | `~/.cursor/mcp.json`: `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }` |
 | [Pi](https://pi.dev) | `pi mcp add otpilot -- npx -y @otpilot/mcp@latest` |
+
+**Claude Desktop:** connect it (`npx -y @otpilot/mcp@latest connect --name "Claude Desktop"`, in a terminal), then open Settings → Developer → Edit Config, which opens `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`). Add the server, keeping what's there, then quit Claude Desktop completely and open it again. On macOS, if it doesn't start (the app may not see your terminal's `PATH`), use the full path `which npx` prints as `command`, and add `"env": { "PATH": "<that folder>:/usr/bin:/bin" }`.
+
+```json
+{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] } } }
+```
+
+**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). In the app: Settings → MCP servers → Add server, name `otpilot`, **STDIO**, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. Or add the Codex lines above to `~/.codex/config.toml`. ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer.
+
+**Pi Roam:** on the computer Pi Roam runs on, `npx -y @otpilot/mcp@latest connect --name "Pi Roam"`. Then, in the Settings of the session that will use it: + New → MCP server → Connects through **Program on This device**, command `npx -y @otpilot/mcp@latest --profile pi-roam`; if Pi Roam can't find `npx`, restart it from a terminal (`pi-roam restart`) ([Pi Roam's MCP docs](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/mcp/README.md)).
+
+> Pi Roam is alpha and can be shared. The server's tools reach the place you add it to and everything below it, and anyone who can message the agents there, people you invite included, can have them use the accounts you allowed. Add it to one session you don't share: not in Global, and not in `~/.config/pi/mcp.json`, whose servers any session working on that computer gets unless that file is switched off. A server in the Pi's own `~/.config/pi/server/<name>/mcp.json` is Global too.
 
 **Skill for any agent:** [`plugin/skills/otpilot/SKILL.md`](https://github.com/OTPilot/OTPilot/blob/main/mcp/plugin/skills/otpilot/SKILL.md) teaches an agent when and how to use these tools (and how to set them up). Install it with `npx skills add OTPilot/OTPilot` (it asks which agents), or copy it to your agent's skills folder. This repository is its only official source.
 

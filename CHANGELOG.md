@@ -2,7 +2,13 @@
 
 ## Unreleased — v2.1.22
 
+### Web and docs
+
+- Setup steps for **Claude Desktop**, the **ChatGPT desktop app** (it shares its configuration with Codex) and **Pi Roam**, on the website, in the README and in the agent setup prompt. ChatGPT on the web or on a phone can't use OTPilot by itself.
+
 ### Extension
+
+- Agents → an agent → **Add it to your agent app** also shows Claude Desktop, ChatGPT & Codex and Pi Roam.
 
 - **Agent session errors**: when a sign-in's session folder isn't ready or the session can't be saved, Agents → Activity no longer points only at who owns the folder. It says to ask the agent why, check disk space and antivirus or other programs using the folder, then permissions, and try again.
 

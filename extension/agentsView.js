@@ -19,9 +19,12 @@ const AGENT_CONNECT_CMD = 'npx -y @otpilot/mcp@latest connect';
 // How to add the MCP server to each agent (what `connect` prints, mcp/src/cli.ts).
 const AGENT_SETUP = [
   ['Claude Code', 'In a terminal', 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest'],
-  ['Codex', 'In ~/.codex/config.toml', '[mcp_servers.otpilot]\ncommand = "npx"\nargs = ["-y", "@otpilot/mcp@latest"]'],
+  ['Claude Desktop', 'In claude_desktop_config.json (Settings → Developer → Edit Config)', '{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }'],
+  ['ChatGPT & Codex', 'In ~/.codex/config.toml, shared with the ChatGPT desktop app', '[mcp_servers.otpilot]\ncommand = "npx"\nargs = ["-y", "@otpilot/mcp@latest"]'],
   ['Cursor', 'In ~/.cursor/mcp.json', '{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }'],
   ['Pi', 'In a terminal', 'pi mcp add otpilot -- npx -y @otpilot/mcp@latest'],
+  ['Pi Roam', 'In one session’s Settings: + New → MCP server → Program on This device', 'npx -y @otpilot/mcp@latest',
+    'Pi Roam is alpha and can be shared: anyone who can message the agents where you add it, or below, can have them use these accounts. Pick a session you don’t share, not in Global or ~/.config/pi/mcp.json.'],
 ];
 const AGENT_DURATIONS = [
   ['', 'Until I revoke'],
@@ -447,7 +450,7 @@ function renderAgentConnectHelp(detail) {
       <div class="ag-step"><i>2</i><span>Check the code it shows matches the one here, and connect.</span></div>
       <div class="ag-step"><i>3</i><span>Pick the accounts it can use. Revoke anytime.</span></div>
     </div>
-    <div class="ag-works">Works with Claude Code · Codex · Cursor · Pi · any MCP client · <a target="_blank" rel="noopener" href="${esc(CONFIG.DASHBOARD_URL)}/ai-agents">How it works</a></div>
+    <div class="ag-works">Works with Claude Code · Claude Desktop · ChatGPT & Codex · Cursor · Pi · any MCP client · <a target="_blank" rel="noopener" href="${esc(CONFIG.DASHBOARD_URL)}/ai-agents">How it works</a></div>
   </div>`;
   detail.querySelector('#agents-copy-cmd').addEventListener('click', async () => {
     await clipboardWrite(AGENT_CONNECT_CMD).catch(() => {});
@@ -1411,8 +1414,8 @@ function openGrantSheet(a, g) {
 function renderAgentSetup(detail, a) {
   detail.innerHTML = `<div><div class="ag-t1 ag-lg">Add it to your agent</div>
       <div class="ag-t2 ag-wrap">${esc(a.name)} is connected on <b>${esc(a.machine || 'its computer')}</b>. Add OTPilot to the app you use there:</div></div>
-    <div class="ag-card">${AGENT_SETUP.map(([name, where, cmd], i) => `<div class="ag-setup-row">
-      <div class="ag-grow"><div class="ag-t1">${esc(name)} <span class="ag-t2 ag-inline">${esc(where)}</span></div><pre class="ag-mono">${esc(cmd)}</pre></div>
+    <div class="ag-card">${AGENT_SETUP.map(([name, where, cmd, note], i) => `<div class="ag-setup-row">
+      <div class="ag-grow"><div class="ag-t1">${esc(name)} <span class="ag-t2 ag-inline">${esc(where)}</span></div><pre class="ag-mono">${esc(cmd)}</pre>${note ? `<div class="ag-t2 ag-wrap">${esc(note)}</div>` : ''}</div>
       <button type="button" class="ag-btn sm" data-copy="${i}">${AG_I.copy}Copy</button></div>`).join('')}</div>
     <div class="ag-safe">${AG_I.terminal}<span>A second agent on that computer, or connected with <code>--profile</code>? Add <code>--profile &lt;name&gt;</code> after <code>@otpilot/mcp@latest</code>, as <code>connect</code> printed.</span></div>`;
   detail.prepend(backLink(a.name, { kind: 'agent', id: a.id }));

@@ -93,7 +93,7 @@ const security = [
 const faq = [
   {
     q: 'Which agents work with OTPilot?',
-    a: 'Any agent that supports the Model Context Protocol (MCP): Claude Code, Codex, Cursor, Claude Desktop and others. Each one is connected and approved separately.',
+    a: 'Any agent that can run a local Model Context Protocol (MCP) server: Claude Code, Claude Desktop, the ChatGPT desktop app and Codex, Cursor, Pi, Pi Roam and others. Each connection is approved separately. ChatGPT on the web or on your phone can’t use OTPilot by itself: the server runs on your computer.',
   },
   {
     q: 'Does my agent use the browser extension?',
