@@ -380,8 +380,11 @@ const LoginActivity = (() => {
         // Kept, or the same old attempt would open it again with the access back.
         else if (!(agent.grants || []).some(g => g.item_id === c.item_id)) c.dismissed = true;
       }
+      // A case an older list kept (it removes nothing) isn't given for it: the
+      // view has no agent or access to draw it with.
+      const listed = c => !data || (data.agents || []).some(a => a.id === c.agent_id && (a.grants || []).some(g => g.item_id === c.item_id));
       const open = Object.entries(cases)
-        .filter(([, c]) => c.why && !c.dismissed && now - c.at < DAY && !asked(c, data?.requests || []))
+        .filter(([, c]) => c.why && !c.dismissed && now - c.at < DAY && listed(c) && !asked(c, data?.requests || []))
         .map(([key, c]) => ({ ...c, key, id: `login:${key}:${c.since}` }))
         .sort((a, b) => b.at - a.at);
       if (data && !overtaken) mine.count = open.length;

@@ -759,3 +759,62 @@ test('several cases in one collection ask for the collections once, and don’t 
   expect(got).toEqual({ calls: 1, view: [true, true], waited: true, unknown: ['unknown', 'unknown'],
     text: 'If you can’t edit it, ask its owner to check the password and save the right one.' });
 });
+
+test('an older list without the access or the agent of a kept case still draws Requests', async ({ context, extensionId }) => {
+  const { page, show, row } = await stuckPopup(context, extensionId, { why: 'only the 2FA code allowed' });
+  await expect(row).toHaveCount(1);
+  for (const without of ['grant', 'agent']) {
+    await page.evaluate(async without => {
+      const data = await Agents.list();
+      data.askedAt = 1;
+      data.activity = [];
+      if (without === 'grant') data.agents[0].grants = [];
+      else data.agents = [{ ...data.agents[0], id: 'another', grants: [] }];
+      _agentsSel = { kind: 'requests' };
+      await renderAgentsPanel({ data, seq: ++_agentsFetch });
+    }, without);
+    await expect(page.locator('#agents-detail')).toContainText('Nothing is waiting for you.');
+    await expect(row).toHaveCount(0);
+  }
+  // The case was kept.
+  await show();
+  await expect(row).toHaveCount(1);
+});
+
+test('Requests with several collection cases asks for the collections once, and is drawn when they don’t answer', async ({ context, extensionId }) => {
+  const { page, row } = await stuckPopup(context, extensionId, { why: 'the site said the password is wrong' });
+  const calls = await page.evaluate(async () => {
+    const cid = crypto.randomUUID(), collectionKey = VaultCrypto.generateKey();
+    const [a] = (await Agents.list()).agents;
+    const grants = fakeAgents.agents.get(a.id).grants;
+    const [grant] = grants.values();
+    for (const title of ['Team Portal', 'Team Wiki']) {
+      const item = Vault.newItem('login', { title, urls: ['portal.example'] });
+      await chrome.storage.local.set({ [`cr:${cid}:${item.id}`]: await VaultCrypto.encryptItem(item, collectionKey) });
+      grants.set(item.id, { ...grant });
+      fakeAgents.addUse(a.id, { item_id: item.id, action: 'login_attempt', detail: 'portal.example · the site said the password is wrong' });
+    }
+    CloudSync.sharedKeyMaps = async () => ({ collectionKeys: { [cid]: collectionKey }, shareKeys: {} });
+    window.__collections = { calls: 0, answer: true };
+    const api = CloudSync.api;
+    CloudSync.api = async (path, opts) => {
+      if (path !== '/collections') return api(path, opts);
+      __collections.calls++;
+      if (!__collections.answer) return new Promise(() => {});
+      return new Response(JSON.stringify({ collections: [{ id: cid, role: 'view', encrypted_name: '', members: 2 }] }));
+    };
+    _agentsSel = { kind: 'requests' };
+    await renderAgentsPanel();
+    return __collections.calls;
+  });
+  expect(calls).toBe(1);
+  const shared = row.filter({ hasText: /Team (Portal|Wiki)/ });
+  await expect(shared).toHaveCount(2);
+  for (const card of await shared.all()) await expect(card).toContainText('Ask its owner to check the password');
+  await page.evaluate(async () => {
+    __collections.answer = false;
+    await renderAgentsPanel();
+  });
+  await expect(shared).toHaveCount(2);
+  await expect(shared.first()).toContainText('If you can’t edit it, ask its owner to check the password');
+});
