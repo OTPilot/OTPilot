@@ -1,0 +1,11 @@
+[
+  { "scope": { "kind": "login" }, "signsIn": true },
+  { "scope": { "kind": "login", "sso": ["google"] }, "signsIn": true },
+  { "scope": { "kind": "2fa" }, "signsIn": false },
+  { "scope": { "kind": "fields", "parts": ["urls", "f:password"] }, "signsIn": true },
+  { "scope": { "kind": "fields", "parts": ["urls", "f:password", "totp"] }, "signsIn": true },
+  { "scope": { "kind": "fields", "parts": ["f:password", "totp"] }, "signsIn": false, "missing": ["urls"] },
+  { "scope": { "kind": "fields", "parts": ["urls", "totp"] }, "signsIn": false, "missing": ["f:password"] },
+  { "scope": { "kind": "fields", "parts": ["f:username", "f:password"] }, "signsIn": false, "missing": ["urls"] },
+  { "scope": { "kind": "fields", "parts": [] }, "signsIn": false, "missing": ["urls", "f:password"] }
+]

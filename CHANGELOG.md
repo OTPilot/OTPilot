@@ -4,6 +4,7 @@
 
 ### Extension
 
+- **Agents that need your help**: when a sign-in stops on something only you can sort out (a code by email or SMS, a captcha, a missing permission, a wrong password…), Agents → Requests shows it under **Needs your help** with what happened, the steps and a button to the right place. It counts on the bell and the toolbar icon, and stays until the agent gets in, you dismiss it or a day goes by. The card on the page names nothing and takes you there.
 - **Agent session errors**: when a sign-in's session folder isn't ready or the session can't be saved, Agents → Activity no longer points only at who owns the folder. It says to ask the agent why, check disk space and antivirus or other programs using the folder, then permissions, and try again.
 
 ## Unreleased — v2.1.21
