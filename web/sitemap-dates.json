@@ -1,83 +1,83 @@
 {
   "/": {
-    "hash": "dab3ae9f7e1a7561",
-    "date": "2026-12-31"
+    "hash": "7148aae6180c0b9b",
+    "date": "2027-01-01"
   },
   "/ai-agents": {
-    "hash": "c6af8d50dd34cca1",
-    "date": "2026-12-31"
+    "hash": "0a4c0d3e57eb658d",
+    "date": "2027-01-01"
   },
   "/2fa-for-ai-agents": {
-    "hash": "74ee1ae39b39bc87",
-    "date": "2026-12-29"
+    "hash": "ee044b12301d3ba3",
+    "date": "2027-01-01"
   },
   "/google-authenticator-for-chrome": {
-    "hash": "d4d1a03a648d7bc7",
-    "date": "2026-12-29"
+    "hash": "dbf1aee2d322ccc2",
+    "date": "2027-01-01"
   },
   "/authy-alternative": {
-    "hash": "a9a8012f7eb44dcb",
-    "date": "2026-12-29"
+    "hash": "2431feced0ee1c13",
+    "date": "2027-01-01"
   },
   "/autofill-2fa-codes-chrome": {
-    "hash": "53eccb6bc62a280b",
-    "date": "2026-12-29"
+    "hash": "057735150c7ac8c1",
+    "date": "2027-01-01"
   },
   "/microsoft-authenticator-alternative": {
-    "hash": "5574a38a5ad6d289",
-    "date": "2026-12-29"
+    "hash": "68cf70c8e6e23e1f",
+    "date": "2027-01-01"
   },
   "/bitwarden-alternative": {
-    "hash": "eb6cb048bf91bd5b",
-    "date": "2026-12-31"
+    "hash": "c8101471aa685112",
+    "date": "2027-01-01"
   },
   "/authenticator-extension-chrome": {
-    "hash": "da0405646153cc1a",
-    "date": "2026-12-29"
+    "hash": "76ebc86fb9adb282",
+    "date": "2027-01-01"
   },
   "/ai-agent-password-manager": {
-    "hash": "6494b03ac6212f90",
-    "date": "2026-12-29"
+    "hash": "11771651a665c48a",
+    "date": "2027-01-01"
   },
   "/1password-alternative": {
-    "hash": "0553c7c926090be6",
-    "date": "2026-12-29"
+    "hash": "0edeb18fb9a37af5",
+    "date": "2027-01-01"
   },
   "/lastpass-alternative": {
-    "hash": "307174352cc3d4a9",
-    "date": "2026-12-31"
+    "hash": "7f9c6d6b8945f260",
+    "date": "2027-01-01"
   },
   "/guides/github-2fa": {
-    "hash": "8539a6b4ed3c0740",
-    "date": "2026-12-29"
+    "hash": "a448cb004c07e1ed",
+    "date": "2027-01-01"
   },
   "/guides/google-account-2fa": {
-    "hash": "c00c70c421747b4e",
-    "date": "2026-12-29"
+    "hash": "afbbe0f99855e078",
+    "date": "2027-01-01"
   },
   "/guides/aws-mfa": {
-    "hash": "0457180b3c4ec92e",
-    "date": "2026-12-29"
+    "hash": "5d3c56f2a7b1db40",
+    "date": "2027-01-01"
   },
   "/guides/cloudflare-2fa": {
-    "hash": "e3774b5570d0d30f",
-    "date": "2026-12-29"
+    "hash": "31616fdeacf6e5d1",
+    "date": "2027-01-01"
   },
   "/guides/stripe-2fa": {
-    "hash": "deee8523009e4089",
-    "date": "2026-12-29"
+    "hash": "5106bdd1bd448dd4",
+    "date": "2027-01-01"
   },
   "/guides/playwright-2fa-login": {
-    "hash": "18a2d5660383d33c",
-    "date": "2026-12-29"
+    "hash": "7135b737d70c3e82",
+    "date": "2027-01-01"
   },
   "/guides/claude-sign-in-2fa": {
-    "hash": "7a85baad1995a88a",
-    "date": "2026-12-31"
+    "hash": "41f183e41ca68e8c",
+    "date": "2027-01-01"
   },
   "/guides/why-ai-agents-fail-to-log-in": {
-    "hash": "847c9eac67556f9f",
-    "date": "2026-12-29"
+    "hash": "45678eec6326561e",
+    "date": "2027-01-01"
   },
   "/security": {
     "hash": "beb60e4c088a69ef",
