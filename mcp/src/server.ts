@@ -82,7 +82,7 @@ type Ctx = {
  * item and revision: its label doesn't say).
  * Never shared between servers.
  */
-type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer }>; authenticator: Map<string, boolean> }
+type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer }>; authenticator: Map<string, boolean>; denied: Map<string, number> }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
@@ -283,8 +283,13 @@ async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: Abo
   let which = await several()
   if (which.length) throw tooMany(which)
   const name = SSO_PROVIDERS[wanted[0]].name
-  asking(`your ${name} login for "${grant.title}"`)
-  const r = await askUser(ctx, mem.asked, key, name, `browser_login: "${grant.title}" has no password and signs in with ${names}; it needs your ${name} login.`, 'browser_login', wait.ms, signal)
+  // Denied, and nothing changed since (this login and every account that could serve): not asked again.
+  const state = JSON.stringify([grant, ...providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant).flatMap(c => c.grants)].map(g => [g.itemId, g.revision ?? null]))
+  const refused = Date.now() - (mem.denied.get(state) ?? -Infinity) < REPEAT_MS
+  if (!refused) asking(`your ${name} login for "${grant.title}"`)
+  const r = refused ? { id: '', answer: 'denied' as const }
+    : await askUser(ctx, mem.asked, key, name, `browser_login: "${grant.title}" has no password and signs in with ${names}; it needs your ${name} login.`, 'browser_login', wait.ms, signal)
+  if (r.answer === 'denied' && !refused) mem.denied.set(state, Date.now())
   if (r.answer !== 'allowed' && mayHaveCode && !signal.aborted) {
     unanswered(r.answer === 'pending'
       ? `Tell the user: approve the request for their ${name} login waiting in OTPilot → Agents → Requests, then try again.`
@@ -308,6 +313,19 @@ async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: Abo
 function accessOf({ revision: _, hasPassword: __, scope, ...rest }: Grant) {
   return { ...rest, scope: scope.kind === 'fields' ? { ...scope, parts: (scope.parts || []).filter(p => p !== 'totp').sort() } : scope }
 }
+/**
+ * The one rule: what a sign-in may do is what the grant says whose revision was
+ * opened. Every grant it uses still listed, with that revision and access.
+ * Asked after every wait, before anything is opened or a browser starts.
+ */
+async function stillListed(ctx: Ctx, used: Grant[], signal?: AbortSignal): Promise<boolean> {
+  const listed = (await listGrants(ctx.api, ctx.creds.privateJwk, signal)).grants
+  return used.every(g => {
+    const now = listed.find(x => x.itemId === g.itemId)
+    return !!now && now.revision === g.revision && isDeepStrictEqual(accessOf(now), accessOf(g))
+  })
+}
+const CHANGED_UNOPENED = 'The access to this login changed in OTPilot while the sign-in waited (removed, edited or expired), so nothing was opened. Check it with the user in OTPilot before signing in again.'
 /** A copy without what granting its 2FA code changes. */
 const copyButCode = ({ totp: _, updatedAt: __, ...rest }: VaultItem & { updatedAt?: unknown }) => rest
 /** A copy without its date (another account's: its revision is compared too). */
@@ -479,7 +497,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   const life: Lifecycle = { reports: new Set() }
   lifecycles.set(server, life)
-  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map(), authenticator: new Map() }
+  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map(), authenticator: new Map(), denied: new Map() }
   // Records a use (best effort, sent once), kept until done so a shutdown waits for it.
   const keep = (work: Promise<unknown>): Promise<void> => {
     const p: Promise<void> = work.then(() => {}, () => {}).finally(() => life.reports.delete(p))
@@ -758,9 +776,12 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           const [first, ...rest] = before.answer.content
           return { ...before.answer, content: [{ ...first, text: `${first.text}\nNothing changed in OTPilot since the last try, so the account wasn't opened again (no use counted).` }, ...rest] }
         }
-        if ([grant, ...providers.map(p => p.grant)].some(g => g.askEveryTime)) asking('this use of the account')
-        opened = await openGrants(ctx.api, ctx.creds.privateJwk, [grant, ...providers.map(p => p.grant)], 'browser_login', reason || '', useId, wait.ms, signal, mem.waiting)
+        const chosen = [grant, ...providers.map(p => p.grant)]
+        if (chosen.some(g => g.askEveryTime)) asking('this use of the account')
+        opened = await openGrants(ctx.api, ctx.creds.privateJwk, chosen, 'browser_login', reason || '', useId, wait.ms, signal, mem.waiting,
+          async () => { if (!(await stillListed(ctx, chosen, signal))) throw new NotOpened('grant_changed', CHANGED_UNOPENED) })
       } catch (e) {
+        if (e instanceof NotOpened && e.why === 'grant_changed') failure = 'grant_changed'
         endedUnopened(e)
         throw e
       }
@@ -774,6 +795,24 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       if (signal.aborted) return cancelled().answer
       const item = items.get(grant.itemId)!
       const sso = providers.map(p => ({ provider: p.provider, item: items.get(p.grant.itemId)! }))
+      let accessChanged: 'changed' | 'widened' | undefined
+      // Stops the sign-in there: the browser closes, nothing more goes in.
+      const stop = (how: 'changed' | 'widened' = 'changed'): never => { accessChanged = how; throw new AccessChanged() }
+      const used = () => [grant, ...providers.map(p => p.grant)]
+      // The same rule, for whatever waits once the browser is open.
+      const stillAllowed = async () => { if (!(await stillListed(ctx, used(), signal))) stop() }
+      const changedAnswer = () => {
+        if (job.claimReport()) void attempted(grant.itemId, caption, 'grant_changed', REPORT_MS)
+        return status({ ...fail(accessChanged === 'widened'
+          ? 'This agent\'s access to this login was widened in OTPilot during the sign-in, so no session was saved. If the user still needs it, sign in again: it uses the new access.'
+          : 'The access to this login changed in OTPilot during the sign-in (removed, edited or expired), so the session was not saved. Check it with the user in OTPilot before signing in again.'),
+        structuredContent: loginDiagnostic(job.stage, 'grant_changed', duration()) }, 'failed')
+      }
+      // Opened at another revision than the one whose permissions would be used.
+      if (used().some(g => g.revision !== undefined && revisions.get(g.itemId) !== undefined && revisions.get(g.itemId) !== g.revision)) {
+        accessChanged = 'changed'
+        return changedAnswer()
+      }
       // npm recovery: one request per sign-in. An approved code is reserved
       // even if the sign-in is then cancelled; it is never asked again here.
       let recoveryAsked = false
@@ -793,19 +832,19 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           const code = opened.fields?.length === 1 && opened.fields[0].id === 'recovery' ? opened.fields[0].value : null
           if (!code || code.length > 256 || /\s/.test(code)) return null
           noteSecrets(code)
+          await stillAllowed()
           return code
-        } catch { return null }
+        } catch (e) {
+          if (e instanceof AccessChanged) throw e
+          return null
+        }
         finally { job.progress('authenticator') }
       } : undefined
       // The authenticator code a copy lacks: asked while the sign-in waits, once
       // per account. The same use id and accounts open again without counting
       // another use; anything but that code having changed ends the sign-in.
       const codeAnswers = new Map<string, 'pending' | 'denied' | 'none_saved' | 'not_ticked' | 'no_uses' | 'not_approved'>()
-      let accessChanged: 'changed' | 'widened' | undefined
-      // Stops the sign-in there: the browser closes, nothing more goes in.
-      const stop = (how: 'changed' | 'widened' = 'changed'): never => { accessChanged = how; throw new AccessChanged() }
       const needTotp = async (provider: SsoProvider | null) => {
-        const used = () => [grant, ...providers.map(p => p.grant)]
         const target = provider ? providers.find(p => p.provider === provider)?.grant : grant
         if (!target || codeAnswers.has(target.itemId) || accessChanged) return null
         const itemId = target.itemId
@@ -853,13 +892,6 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           return null
         } finally { if (!signal.aborted) job.progress('authenticator') }
       }
-      const changedAnswer = () => {
-        if (job.claimReport()) void attempted(grant.itemId, caption, 'grant_changed', REPORT_MS)
-        return status({ ...fail(accessChanged === 'widened'
-          ? 'This agent\'s access to this login was widened in OTPilot during the sign-in, so no session was saved. If the user still needs it, sign in again: it uses the new access.'
-          : 'The access to this login changed in OTPilot during the sign-in (removed, edited or expired), so the session was not saved. Check it with the user in OTPilot before signing in again.'),
-        structuredContent: loginDiagnostic(job.stage, 'grant_changed', duration()) }, 'failed')
-      }
       job.progress('open_page')
       failure = 'browser_error'
       let result
@@ -867,7 +899,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         // Returns the session in memory: nothing is written while the browser runs.
         // The providers this login signs in with (its scope), even without their account: never its own credentials there.
         const ssoAllowed = ssoScope(grant)
-        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, needTotp, signal, progress: (next, step) => job.progress(next, step) })
+        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, needTotp, stillAllowed, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
         if (accessChanged) return changedAnswer()

@@ -366,6 +366,8 @@ async function postOpen(api: Api, body: { use_id: string; tool: string; item_ids
 export async function openGrants(
   api: Api, privateJwk: JsonWebKey, grants: Grant[], tool: 'browser_login' | 'run', reason: string,
   useId: string = randomUUID(), waitMs = 90_000, signal?: AbortSignal, waiting: Approvals = new Map(),
+  /** Runs after every wait, right before the open: it throws when what is about to be used changed meanwhile. */
+  beforeOpen?: () => Promise<void>,
 ): Promise<{ items: Map<string, VaultItem>; usage: Usage | null; revisions: Map<string, number | undefined> }> {
   const unique = [...new Map(grants.map(g => [g.itemId, g])).values()]
   // Before any approval is asked for: the server would refuse the open after the user answered.
@@ -405,6 +407,8 @@ export async function openGrants(
   }
   let res: OpenResult | undefined
   for (let asked = false; !res;) {
+    // Nothing is opened (or counted) for access that changed while the call waited.
+    try { await beforeOpen?.() } catch (e) { keep(); throw e }
     try {
       res = await postOpen(api, { use_id: useId, tool, item_ids: unique.map(g => g.itemId) }, signal)
     } catch (e) {

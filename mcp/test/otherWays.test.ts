@@ -9,15 +9,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Route } from 'playwright-core'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { AccessChanged, browserLogin, humanWait, otherWay, screen, SignInRefused, type LoginResult } from '../src/browser.js'
+import { AccessChanged, browserLogin, fillHooks, humanWait, otherWay, screen, SignInRefused, type LoginResult } from '../src/browser.js'
 import { signInHelp, tellTheUser, type HelpContext } from '../src/loginOptions.js'
 import { buildServer, wait } from '../src/server.js'
 import { approvalWait } from '../src/loginFeedback.js'
 import { jobTimes } from '../src/loginJobs.js'
-import type { VaultItem } from '../src/extension.js'
+import { VaultCrypto, type VaultItem } from '../src/extension.js'
 import { browserAvailable } from './browserProbe.js'
 import { generateKeyPair } from '../src/ecies.js'
-import { FakeApi, grantRow, loginItem, openFrom } from './helpers.js'
+import { extensionTeamKeys, FakeApi, grantRow, loginItem, openFrom } from './helpers.js'
 
 const browserOk = await browserAvailable()
 humanWait.ms = 2_000
@@ -61,6 +61,7 @@ function fixture(site: Site = {}) {
   const posts: { path: string; body: string }[] = []
   const launch = chromium.launch.bind(chromium)
   let launches = 0
+  const visited: string[] = []
   vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
     launches++
     if (site.secondFails && launches > 1) throw new Error('browserType.launch: no more')
@@ -72,6 +73,7 @@ function fixture(site: Site = {}) {
         const url = new URL(route.request().url()), method = route.request().method()
         const send = (body: string, status = 200, cookie?: string) => route.fulfill({ status, contentType: 'text/html', body: page(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
         const home = () => send(HOME, 200, 'session=ok; Path=/; Secure')
+        visited.push(url.pathname)
         if (method === 'POST') posts.push({ path: url.origin === GOOGLE ? `google${url.pathname}` : url.pathname, body: route.request().postData() || '' })
         if (url.pathname === '/tracker') return route.fulfill({ status: 429, body: '' })
         if (url.origin === APP) {
@@ -101,14 +103,14 @@ function fixture(site: Site = {}) {
     })
     return browser
   })
-  return { posts, paths: () => posts.map(p => p.path), launches: () => launches }
+  return { posts, paths: () => posts.map(p => p.path), launches: () => launches, visited: () => visited }
 }
 
 const run = (item: VaultItem, opts: Parameters<typeof browserLogin>[1] = {}) => browserLogin(item, { url: `${APP}/login`, show: false, ...opts })
 // A fresh account each time: a code asked for mid sign-in is added to the copy.
 const sso = () => [{ provider: 'google' as const, item: google() }]
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fillHooks.whileWaiting = undefined })
 
 describe.skipIf(!browserOk)('what the agent already has comes first', () => {
   it('a phone approval with an authenticator code at hand: signs in by itself', async () => {
@@ -294,6 +296,61 @@ describe.skipIf(!browserOk)('with a sign-out on the page, and a change mid sign-
   })
 })
 
+describe.skipIf(!browserOk)('a limit stops everything that would follow', () => {
+  it.each([
+    ['said on the page', { afterPassword: `${SMS(true)}<p>Too many attempts, try again later.</p>` }],
+    ['answered with HTTP 429', { afterPassword: SMS(true), status: 429 }],
+  ] as [string, Site][])('%s, with a code at hand and a menu to the app: no click, no code', async (_, how) => {
+    const f = fixture({ start: LOGIN, ...how, pages: { '/methods': METHODS } })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r).toMatchObject({ status: 'needs_user', why: 'limited' })
+    expect(r.sent ?? []).toEqual([])
+    expect(f.paths()).toEqual(['/login'])
+    expect(f.visited()).not.toContain('/methods')
+    expect(f.launches()).toBe(1)
+  })
+
+  it('a limit said on the authenticator step: the code is not sent, nor another way tried', async () => {
+    const f = fixture({ afterPassword: `${TOTP}<p>Your account is temporarily locked.</p>` })
+    const r = await run(app({ totp: { secret: SECRET } }), { sso: sso() })
+    expect(r.why).toBe('limited')
+    expect(f.paths()).toEqual(['/login'])
+  })
+
+  it.each([
+    ['a warning the sign-in page already showed', { start: `${LOGIN}<p>After 5 failed tries your account is temporarily locked.</p>`, afterPassword: `${TOTP}<p>After 5 failed tries your account is temporarily locked.</p>` }],
+    ['a resend countdown', { start: LOGIN, afterPassword: `${TOTP}<p>You can try again in 30 seconds.</p><a href="#">Report suspicious activity</a>` }],
+  ] as [string, Site][])('%s stops nothing', async (_, how) => {
+    fixture(how)
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status, r.note).toBe('signed_in')
+  })
+
+  it('the password, an emailed code, Google, and its code still asked for: the answer is about Google', async () => {
+    const f = fixture({ afterPassword: EMAILED_CODE + '<a href="' + APP + '/to-google">Continue with Google</a>', googleAfter: TOTP })
+    const r = await run(app(), { sso: sso(), needTotp: async () => null })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code', needs: '2fa', provider: 'google' })
+    expect(f.paths()).toEqual(['/login', 'google/signin'])
+  })
+
+  it('before the second browser, and after a person was waited for, the access is asked again', async () => {
+    const f = fixture({ afterPassword: EMAILED_CODE + '<a href="' + APP + '/to-google">Continue with Google</a>' })
+    await expect(run(app(), { sso: sso(), stillAllowed: async () => { throw new AccessChanged() } })).rejects.toThrow(AccessChanged)
+    expect(f.paths()).toEqual(['/login'])
+    expect(f.launches()).toBe(1)
+  })
+
+  it('after a person in the window: asked again before anything more is filled', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: EMAILED_CODE, pages: { '/again': TOTP } })
+    // The person gets to the authenticator step themselves, during the wait.
+    let moved = false
+    fillHooks.whileWaiting = async pg => { if (!moved) { moved = true; await pg.goto(`${APP}/again`) } }
+    vi.stubEnv('DISPLAY', ':fixture')
+    await expect(run(app({ totp: { secret: SECRET } }), { show: true, stillAllowed: async () => { throw new AccessChanged() } })).rejects.toThrow(AccessChanged)
+    expect(f.paths()).toEqual(['/login'])
+  })
+})
+
 describe.skipIf(!browserOk)('one other method, once', () => {
   const EMAILED = EMAILED_CODE
 
@@ -472,6 +529,11 @@ describe('the server: asking before opening, and not repeating', () => {
     askEveryTime?: boolean
     /** What the second open returns for the login (something changed while it was approved). */
     reopened?: { scope: object; revision: number }
+    /** npm recovery: a code is released, and the login's access changes meanwhile. */
+    npm?: boolean
+    /** The login's scope changes while its "ask every time" approval is polled, or as the open is answered. */
+    changeAtApproval?: object
+    changeAtOpen?: object
     /** The second open answers that the login isn't granted any more. */
     goneAtReopen?: boolean
     /** Google's account gains a code (and a new date) when allowed; the login only at the next allow. */
@@ -495,14 +557,26 @@ describe('the server: asking before opening, and not repeating', () => {
     const reopened = o.reopened ? await grantRow({ ...item, ...o.after }, keys.publicKey, { ...o.reopened, label: o.label, askEveryTime: o.askEveryTime }) : undefined
     const opens: any[] = [], requests: any[] = [], uses: any[] = [], sites: any[] = []
     const rows = () => [appRow, ...googles.slice(0, count)]
+    const changed = (s: object) => grantRow(item, keys.publicKey, { scope: s, revision: 9, label: o.label, askEveryTime: o.askEveryTime })
+    const changedAtApproval = o.changeAtApproval ? await changed(o.changeAtApproval) : undefined
+    const changedAtOpen = o.changeAtOpen ? await changed(o.changeAtOpen) : undefined
+    const spare = await changed({ kind: 'login' })
+    const recoveryKey = VaultCrypto.generateKey()
+    const npm = o.npm ? {
+      record: await VaultCrypto.encryptItem({ id: '22222222-2222-4222-8222-222222222222', item_id: item.id, origin: 'https://www.npmjs.com', type: 'login', title: 'npm', urls: [], fields: [{ id: 'recovery', label: 'Recovery', value: 'abcd1234efgh' }], totp: null, notes: '' } as VaultItem, VaultCrypto.b64e(recoveryKey)),
+      wrapped_key: await extensionTeamKeys().wrapUserShare(recoveryKey, keys.publicKey),
+    } : undefined
     const api = new FakeApi((m, p, b) => {
       if (p === '/agent/grants') return { body: { grants: rows() } }
       if (p === '/agent/grants/open') {
+        if (changedAtOpen) appRow = changedAtOpen
         opens.push(b)
         if (opens.length === 2 && o.goneAtReopen) return { status: 404, body: { code: 'not_granted', item_ids: [item.id] } }
         if (opens.length === 2 && reopened) appRow = reopened
         return openFrom(rows(), b)
       }
+      if (npm && m === 'POST' && p === '/agent/requests/22222222-2222-4222-8222-222222222222') { appRow = spare; return { body: npm } }
+      if (npm && p.startsWith('/agent/requests/')) return { body: { status: 'allowed' } }
       if (p === '/agent/requests/site') { sites.push(b); return { body: { editable: false } } }
       if (p === '/agent/requests' && m === 'POST') {
         requests.push(b)
@@ -511,7 +585,7 @@ describe('the server: asking before opening, and not repeating', () => {
         return { body: { id: useOnly ? '22222222-2222-4222-8222-222222222222' : '11111111-1111-4111-8111-111111111111' } }
       }
       if (p.startsWith('/agent/requests/')) {
-        if (p.includes('2222')) return { body: { status: 'allowed', released: true } }
+        if (p.includes('2222')) { if (changedAtApproval) appRow = changedAtApproval; return { body: { status: 'allowed', released: true } } }
         if (o.answer === 'denied') return { body: { status: 'denied' } }
         if (o.afterAllow === undefined) return { body: { status: 'pending' } }
         count = o.afterAllow
@@ -530,7 +604,7 @@ describe('the server: asking before opening, and not repeating', () => {
     await Promise.all([server.connect(a), client.connect(b)])
     const call = (progress?: (message: string) => void, args: object = {}) => client.callTool({ name: 'browser_login', arguments: { account: 'App', ...args } }, undefined,
       progress ? { onprogress: p => progress(p.message ?? '') } : undefined) as Promise<{ isError?: boolean; content: { text: string }[]; structuredContent?: any }>
-    return { call, opens, requests, uses, signIns, sites, give: (n: number) => { count = n } }
+    return { call, opens, requests, uses, signIns, sites, give: (n: number) => { count = n }, change: (_: object) => { appRow = spare } }
   }
   const passwordless = { app: { fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }] }, label: { hasPassword: false } }
 
@@ -765,6 +839,52 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(r.content[0].text).not.toContain('Allow Google.')
     await t.call()
     expect(t.opens).toHaveLength(1)
+  })
+
+  it('Google taken off the login while its account is asked for: grant_changed, nothing opened', async () => {
+    const t = await setup({ ...passwordless, afterAllow: 1, scopeAfter: { kind: 'login' } })
+    const r = await t.call()
+    expect(r.structuredContent.reason).toBe('grant_changed')
+    expect(r.content[0].text).toContain('nothing was opened')
+    expect(t.opens).toHaveLength(0)
+    expect(t.signIns).toHaveLength(0)
+  })
+
+  it.each([
+    ['while "ask every time" waits', { askEveryTime: true }, 0],
+    ['between the check and the open', {}, 1],
+  ] as const)('access changed %s: no browser', async (_, how, opens) => {
+    const t = await setup({ ...how, ...(opens ? { reopened: undefined, changeAtOpen: { kind: 'login' } } : { changeAtApproval: { kind: 'login' } }) })
+    const r = await t.call()
+    expect(r.structuredContent.reason).toBe('grant_changed')
+    expect(t.opens).toHaveLength(opens)
+    expect(t.signIns).toHaveLength(0)
+  })
+
+  it('a change while npm\'s recovery code is approved, or while the person is waited for, ends it', async () => {
+    const t = await setup({ app: noCode, signIn: async o => { t.change({ kind: 'login' }); await o.stillAllowed(); return {} } })
+    const r = await t.call()
+    expect(r.structuredContent.reason).toBe('grant_changed')
+  })
+
+  it('an npm recovery code approved while the access changed is not used', async () => {
+    let used: unknown = 'not reached'
+    const t = await setup({ app: noCode, npm: true, signIn: async o => { used = await o.npmRecovery(); return {} } })
+    const r = await t.call(undefined, { request_npm_recovery: true })
+    expect(used).toBe('not reached')
+    expect(r.structuredContent.reason).toBe('grant_changed')
+  })
+
+  it.each([
+    ['fields only, known without opening the code', { ...passwordless, scope: { kind: 'login', sso: ['google'] }, app: { ...passwordless.app, totp: null } }],
+    ['a login that may have a code', passwordless],
+  ])('a denied provider account is asked for once (%s)', async (_, how) => {
+    const t = await setup({ ...how, answer: 'denied', signIn: async () => { throw new SignInRefused('no_credentials', 'Nothing to sign in with.') } })
+    await t.call()
+    const again = await t.call()
+    await t.call(undefined, { show_browser: true })
+    expect(t.requests).toHaveLength(1)
+    expect(again.content[0].text).toContain("didn't allow their Google login")
   })
 
   it('a machine with a screen is offered the window; one without is not', async () => {

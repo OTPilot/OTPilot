@@ -414,7 +414,7 @@ async function typeCode(page: Page, field: Locator, code: string, navigations: (
   // another site or role stops it (RoleChanged); the same page drawing the
   // field again has it found again, a bounded number of times.
   const retry = async (h: ElementHandle, e: unknown) => {
-    if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof FormChanged || e instanceof FieldUnread) throw e
+    if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof RateLimited || e instanceof FormChanged || e instanceof FieldUnread) throw e
     g.keep()
     if (!(e instanceof FieldGone) && (await g.inDoc(h))) throw e
     debug('the code field was drawn again: looking for it again')
@@ -641,7 +641,7 @@ const formBusy = async (h: ElementHandle) => {
  * the same page drew it again (bounded, else FieldRedrawn); `inDoc` says the
  * element is still in that page's document.
  */
-type FillGuard = { keep(): void; bind(field: Locator): Promise<ElementHandle>; inDoc(h: ElementHandle): Promise<boolean> }
+type FillGuard = { gate(): Promise<void>; keep(): void; bind(field: Locator): Promise<ElementHandle>; inDoc(h: ElementHandle): Promise<boolean> }
 const FILL_TRIES = 3
 /** Longer values (a generated passphrase, a token) go in at once: typing them would take too long. */
 const TYPED_MAX = 128
@@ -657,6 +657,7 @@ export class RoleChanged extends Error { constructor() { super('The page changed
 export class FormChanged extends Error { constructor() { super('The form changed before OTPilot filled it.'); this.name = 'FormChanged' } }
 /** Decides again, on the element itself, right before a value goes in or the form is sent. */
 async function stillMayFill(h: ElementHandle, g: FillGuard, mode: DecideMode = 'check'): Promise<void> {
+  await g.gate()
   g.keep() // another site or role first (RoleChanged), then the form (FormChanged)
   // A field the page drew again (no longer in the document) is found again by the caller, not taken for a changed form.
   if (!(await h.evaluate(e => e.isConnected).catch(() => false))) { g.keep(); throw new FieldGone() }
@@ -679,6 +680,7 @@ class FieldGone extends Error { constructor() { super('The sign-in field was dra
  * arrived, after deciding and looking again; in doubt, never a second send.
  */
 async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () => Promise<boolean>): Promise<'sent' | 'held'> {
+  await gate(page)
   // The decision and the control's state: again before a second try.
   const ready = async () => {
     g.keep()
@@ -742,6 +744,21 @@ async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () =
   }
 }
 
+/** The site limited sign-ins: nothing more is clicked or sent. */
+export class RateLimited extends Error { constructor() { super('The site limited sign-ins.'); this.name = 'RateLimited' } }
+/**
+ * Each page's gate, asked before every new click and send (clickOption,
+ * activate, stillMayFill and the few direct ones): it throws RateLimited.
+ */
+const gates = new WeakMap<Page, () => Promise<void>>()
+const gate = async (page: Page) => gates.get(page)?.()
+/**
+ * A page saying so once something was sent: only unmistakable words (a resend
+ * countdown or "report suspicious activity" aren't), and only ones the sign-in
+ * page didn't already show ("after 5 tries the account is temporarily locked").
+ */
+const STOPPED = /temporarily (limited|locked|blocked|disabled)|too many (attempts|tries|requests|sign-?in|log-?in|failed)|try again later|rate.?limit(ed| exceeded| reached)|account (is |has been )?(temporarily )?locked/i
+const stoppedWords = (page: Page) => page.evaluate(src => [...new Set(((document.body?.innerText || '').slice(0, 5000).match(new RegExp(src, 'gi')) || []).map(m => m.toLowerCase()))], STOPPED.source).catch(() => [] as string[])
 /** The access to an account changed in OTPilot during the sign-in: it stops there, nothing more goes in. */
 export class AccessChanged extends Error { constructor() { super('The access to this login changed during the sign-in.'); this.name = 'AccessChanged' } }
 /** The same page kept drawing the field again: nothing went in. */
@@ -856,6 +873,7 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
 
 async function clickOption(page: Page, re: RegExp, not: RegExp | null, notFull: RegExp | null = null, offersOnly = false): Promise<boolean> {
   if (!(await findOption(page, re, not, true, notFull, offersOnly))) return false
+  await gate(page)
   return page.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
 }
 
@@ -1247,7 +1265,9 @@ type BrowserOptions = { url?: string; show?: boolean | 'auto'; sso?: SsoAccount[
   ssoAllowed?: SsoProvider[]
   npmRecovery?: () => Promise<string | null>; signal?: AbortSignal; progress?: LoginProgress
   /** Asks the user for the authenticator code an account's copy lacks (the site's, or the provider's) and waits: the new copy's, or null. */
-  needTotp?: (provider: SsoProvider | null) => Promise<VaultItem['totp'] | null> }
+  needTotp?: (provider: SsoProvider | null) => Promise<VaultItem['totp'] | null>
+  /** Throws (AccessChanged) when the access to what is being used changed: asked after a wait, before going on. */
+  stillAllowed?: () => Promise<void> }
 
 export async function browserLogin(item: VaultItem, opts: BrowserOptions): Promise<LoginResult> {
   if (opts.signal?.aborted) return cancelled(item.urls[0] ?? '')
@@ -1289,6 +1309,8 @@ export async function otherWay(item: VaultItem, opts: BrowserOptions, first: Log
   const sso = provider ? [provider] : []
   const ssoAllowed = [...(opts.ssoAllowed || []), ...(opts.sso || []).map(s => s.provider)]
   const label = method === 'password' ? 'the password' : SSO_PROVIDERS[method as SsoProvider].name
+  // The first try may have waited (a code asked for): the access again, before a second browser.
+  await opts.stillAllowed?.()
   let second: LoginResult
   try {
     // (nor asked for: the account has it)
@@ -1312,6 +1334,8 @@ export async function otherWay(item: VaultItem, opts: BrowserOptions, first: Log
   }
   // The other way wasn't there after all: the first answer stands.
   if (!second.cancelled && second.status !== 'signed_in' && !after?.tried.includes(method)) return { ...first, sent, methods: { ...methods, halted: methods.halted } }
+  // It asked for something this account lacks: that, and whose it is, is the answer.
+  if (second.needs) return { ...second, sent, methods, note: `${first.note} OTPilot also tried ${label}. ${second.note}` }
   if (second.status === 'signed_in') return { ...second, sent, methods, note: [`Signed in with ${label}: the first way didn't finish (${reason}).`, second.note].filter(Boolean).join(' ') }
   if (second.cancelled || second.addSite || second.why === 'limited' || second.why === 'bot_check' || second.why === 'wrong_password') return { ...second, sent, methods }
   return { ...first, sent, methods, note: `${first.note} OTPilot also tried ${label} once; that didn't finish either.` }
@@ -1475,7 +1499,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       }
       throw new FieldRedrawn()
     }
-    return { keep, bind, inDoc }
+    return { keep, bind, inDoc, gate: () => gate(pg) }
   }
   // Typed key by key, as a person does: some sites ignore a value that lands at once, or take it for a
   // script's. The decision is made again before every key, so a form that changes gets no more of it.
@@ -1516,7 +1540,10 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const local = await pg.evaluate(() => Object.entries(localStorage).map(([k, v]) => [k, v] as const)).catch(() => [] as const)
     return JSON.stringify([cookies, local.filter(([k]) => !TRACKING.test(k)).map(([k, v]) => `${k}=${v}`).sort()])
   }
+  // What the page already said before the first send.
+  let saidBefore: Set<string> | undefined
   const markSent = async (pg: Page, h: ElementHandle | null) => {
+    saidBefore ??= new Set(await stoppedWords(pg))
     lastSent = { url: pg.url(), field: h, stored: await storedNow(pg) }
     await pg.evaluate(() => { (window as unknown as { __otpilotSent?: boolean }).__otpilotSent = true }).catch(() => {})
   }
@@ -1567,7 +1594,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
           resetLoop()
           return
         } catch (e) {
-          if (e instanceof RoleChanged || e instanceof RedirectLoop) throw e
+          if (e instanceof RoleChanged || e instanceof RedirectLoop || e instanceof RateLimited) throw e
           if (sentItself()) { g.keep(); resetLoop(); return } // the page moved on by itself: never typed or sent again
           if (e instanceof FormChanged) throw e
           g.keep()
@@ -1648,6 +1675,11 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     context.setDefaultTimeout(10_000)
     const page = await context.newPage()
     sawPage = page
+    // Something went to the site: from then on its own words count too, not only its 429.
+    gates.set(page, async () => {
+      if (!limited && saidBefore && (await stoppedWords(page)).some(w => !saidBefore!.has(w))) limited = true
+      if (limited) throw new RateLimited()
+    })
     page.on('close', () => { closed = true })
     // Only the site's or the provider's own pages and calls: a tracker's limit says nothing.
     page.on('response', r => { if (r.status() === 429 && ['document', 'fetch', 'xhr'].includes(r.request().resourceType()) && (covers(r.url()) || providerAt(r.url()))) limited = true })
@@ -1738,6 +1770,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       opts.progress?.('intervention', 'captcha')
       // A visible window: the check often passes by itself, or the person clears it.
       while (humanLeft() > 0 && !(await formShown())) await page.waitForTimeout(400)
+      await opts.stillAllowed?.()
       if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: '', note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in.`, why: 'bot_check', intervention: 'captcha' }
       opts.progress?.('find_form')
     }
@@ -1820,6 +1853,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         return sends ? null : ''
       }).catch(() => null)
       if (target === null || (target && !covers(target))) { debug('the log in link leads outside the saved sites, or would send a form: not followed'); return false }
+      await gate(pg)
       return pg.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
     }
     // Pages already given time for a field to show (once each).
@@ -1895,6 +1929,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     // Asked once per account: its copy, widened, is the same account.
     const totpAsked = new Set<VaultItem>()
     const askTotp = async (acct: VaultItem) => {
+      await gate(page)
       if (!opts.needTotp || totpAsked.has(acct) || (acct !== item && acct !== ssoUsed?.item) || await showsSignOut(page)) return false
       totpAsked.add(acct)
       const totp = await opts.needTotp(acct === item ? null : ssoUsed!.provider)
@@ -1904,13 +1939,19 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       return true
     }
     // Each credential step stays sent once (stepsBy), however many times the page is looked at again.
-    const drive = () => lookAgain(driveSteps, async () => {
+    // A person was waited for in the window: the access again before going on.
+    let personWaited = false
+    const drive = async () => {
+      if (personWaited) await opts.stillAllowed?.()
+      await lookAgain(driveSteps, again)
+    }
+    const again = async () => {
       await settled(page)
       await settle(page)
       // The field may not be back yet (the page still drawing it).
       const acct = accountAt(page.url())
       if (acct) await fieldsShow(page, acct)
-    })
+    }
     const driveSteps = async () => { for (let step = 0; step < 12; step++) {
       if (looping) throw new RedirectLoop()
       let acct = accountAt(page.url())
@@ -1967,6 +2008,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         if (acct !== item || !tried.has('password') || !canRequestRecovery(page)) break
         // The user approved one code for this call. Never ask for a second,
         // even if navigation or the response makes the outcome ambiguous.
+        await gate(page)
         requestedRecovery = true
         const challengeUrl = page.url()
         const code = await opts.npmRecovery!()
@@ -1974,6 +2016,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         sent.push(code)
         noteSecrets(code)
         const field = await recoveryField(page)
+        await gate(page)
         const typed = field && await field.evaluate((el, { origin, challengeUrl, code }) => {
           if (!(el instanceof HTMLInputElement) || location.origin !== origin || location.href !== challengeUrl || el.disabled || el.readOnly || el.value) return false
           const form = el.form
@@ -2408,6 +2451,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     let confirmedUrl: string | undefined
     const manualWait = intervention || why === 'recovery_code_required' || (!headless && filledSomething && await unsolvedCheck(page))
     if (!headless && !requestedRecovery && (manualWait || (filledSomething && await pending() && !(await siteSays(page))))) {
+      personWaited = true
       opts.progress?.('intervention', intervention ?? (manualWait === true && why !== 'recovery_code_required' ? 'captcha' : undefined))
       // A person who explicitly opened a visible window gets a bounded pause.
       // Do not fill or submit anything while the same manual step is showing.
@@ -2655,6 +2699,8 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
   } catch (e) {
     // Cancelled: whatever failed after the browser was closed is no reason.
     if (opts.signal?.aborted) return cancelled(start)
+    if (e instanceof RateLimited) return { status: 'needs_user', url: bare(start), title: '', why: 'limited',
+      note: 'The site says it has temporarily limited sign-ins (too many attempts), so OTPilot stopped there. Don\'t call browser_login again for now: retrying makes it last longer. Tell the user to try later.' }
     if (e instanceof RedirectLoop) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
       note: 'The sign-in kept redirecting between the same pages (a redirect loop), so OTPilot stopped. Ask the user to open the site in their own browser and check its sign-in.' }
     if (e instanceof RoleChanged) return { status: 'needs_user', url: bare(start), title: '', why: 'site_error',
