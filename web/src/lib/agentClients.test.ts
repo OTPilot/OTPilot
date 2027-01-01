@@ -123,6 +123,7 @@ describe('agent setup', () => {
     expect(check).toBeLessThan(doc.indexOf('### Claude Code'))
     expect(doc).toContain('an agent with another name')
     expect(doc).toContain('ask whether to replace it')
+    expect(doc).toContain('revoke the old one in OTPilot → Agents first')
   })
 
   it('the README gives ChatGPT and Codex their TOML with the profile', () => {
