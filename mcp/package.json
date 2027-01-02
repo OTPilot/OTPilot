@@ -1,6 +1,6 @@
 {
   "name": "@otpilot/mcp",
-  "version": "0.3.24",
+  "version": "0.3.25",
   "mcpName": "io.github.OTPilot/otpilot",
   "description": "OTPilot for AI agents: let Claude Code, Claude Desktop, the ChatGPT desktop app, Codex, Cursor, Pi, Pi Roam or any MCP agent sign in and run commands with the accounts you allow — without being handed the passwords or 2FA codes.",
   "license": "GPL-3.0-only",

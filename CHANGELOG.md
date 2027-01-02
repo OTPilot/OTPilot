@@ -2,13 +2,15 @@
 
 ## Unreleased — v2.1.22
 
-### AI agents
+### MCP (`@otpilot/mcp` 0.3.25) — 2027-01-02
 
-- `browser_login` tries what it has before asking you: your authenticator code instead of a texted or emailed one, or a phone approval, and one other allowed way (password or Google / GitHub) when the first doesn't get there. A missing account or code is requested in OTPilot, and when a person is needed the agent is told exactly what to tell you.
+- **Sign-ins need you less**: `browser_login` uses what the account already allows, such as your authenticator code instead of one sent by text or email, or another allowed way to sign in (password, Google or GitHub). With a visible window it signs in as before.
+- **Clearer when it does need you**: it asks in OTPilot for a missing account or 2FA code, and your agent is told exactly what to tell you.
 
 ### Web and docs
 
 - Privacy policy: a few times a year, people with an account get OTPilot news by email (delivered by Resend), each with an unsubscribe link.
+- Accounts that haven't connected the extension get the install email about a day after signing up instead of three, with a link to install it again. The getting-started email waits until the extension has been connected for a day.
 - Setup steps for **Claude Desktop**, the **ChatGPT desktop app** (it shares its configuration with Codex) and **Pi Roam**, on the website, in the README and in the agent setup prompt. ChatGPT on the web or on a phone can't use OTPilot by itself.
 
 ### Extension

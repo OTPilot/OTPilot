@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "otpilot",
-  "version": "0.3.24",
+  "version": "0.3.25",
   "description": "Guides your agent to connect OTPilot, a password manager with a built-in authenticator, and use the logins you allow: sign in to websites with 2FA/TOTP codes and run commands with secrets, without being handed the password or code. Needs local execution.",
   "author": {
     "name": "OTPilot",
@@ -53,7 +53,7 @@
         "logo": "./assets/icon.png"
       },
       "publication": {
-        "release_notes": "First version: a skill that guides the OTPilot connection and teaches the agent to use the accounts you allow."
+        "release_notes": "Sign-ins use what an account already allows before needing you, and the skill tells you what to do when they do need you."
       }
     }
   }
