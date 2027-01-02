@@ -1,5 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
-import { press, ui } from './pageUi.js';
+import { press, pressEnter, ui } from './pageUi.js';
 
 // Name suggestion and editable name input in the save offer (forms.js /
 // background.js suggestLoginName / pendingLoginOffer / resolvePendingLogin).
@@ -120,7 +120,7 @@ test('pressing Enter in the name field saves the login', async ({ context, exten
   await expect((await ui(site, 'save')).locator('.otpilot-save-confirm')).toHaveAttribute('data-armed', '1');
   await nameInput.focus();
   await site.waitForTimeout(600);
-  await nameInput.press('Enter');
+  await pressEnter(await ui(site, 'save'), nameInput);
   await expect(offer).toHaveCount(0);
   await expect.poll(() => logins(popup)).toContainEqual(
     expect.objectContaining({ title: 'Acme Corp', username: 'b@example.com' })

@@ -104,3 +104,15 @@ export async function confirmFrom(context, choice) {
   await win.locator('#lock-confirm-btn').click();
   return win;
 }
+
+// Enter, as a person presses it in a card. A frame focused from a script gets
+// its focus only with the key itself, which then reads as just arrived: if the
+// card answers "Click again.", pressed once more (and said in the log).
+export async function pressEnter(frame, locator) {
+  await locator.press('Enter');
+  const again = frame.locator('.warn', { hasText: 'Click again.' });
+  if (!(await again.waitFor({ timeout: 1000 }).then(() => true, () => false))) return;
+  console.log('[click-again] Enter pressed once more');
+  await locator.page().waitForTimeout(600);
+  await locator.press('Enter');
+}

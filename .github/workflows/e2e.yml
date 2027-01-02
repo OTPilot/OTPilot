@@ -28,10 +28,14 @@ jobs:
         working-directory: extension
 
       - name: Install xvfb (headed Chrome required for extensions)
-        run: sudo apt-get install -y xvfb
+        run: sudo apt-get install -y xvfb openbox
 
+      # The tests click and type with synthetic input, and OTPilot's clicks
+      # count where the pointer and focus are: a window manager gives the
+      # browser a real focus, and a large screen keeps the X pointer (at its
+      # centre) off the browser window, so it sends no leave events over it.
       - name: Run E2E tests
-        run: xvfb-run --auto-servernum npm test
+        run: xvfb-run --auto-servernum -s "-screen 0 3840x2160x24" sh -c 'openbox >/dev/null 2>&1 & sleep 2; npm test'
         working-directory: extension
 
       - name: Upload test report on failure
