@@ -15,7 +15,7 @@ export default function Privacy() {
           ← Back to home
         </Link>
         <h1 className="text-3xl font-bold text-white mb-2">Privacy Policy</h1>
-        <p className="text-zinc-500 text-sm mb-10">Last updated: December 2026</p>
+        <p className="text-zinc-500 text-sm mb-10">Last updated: January 2027</p>
 
         <div className="space-y-8 text-zinc-400 leading-relaxed text-sm">
           <section>
@@ -48,7 +48,7 @@ export default function Privacy() {
                 <tbody className="divide-y divide-white/5">
                   <tr>
                     <td className="py-2.5 pr-4">Email address</td>
-                    <td className="py-2.5 pr-4">Authentication</td>
+                    <td className="py-2.5 pr-4">Authentication and account emails; product news, which you can turn off</td>
                     <td className="py-2.5 text-teal-400">Yes</td>
                   </tr>
                   <tr>
@@ -140,7 +140,7 @@ export default function Privacy() {
               <li><strong className="text-zinc-300">Supabase</strong> — authentication (magic links, OAuth). GDPR-compliant, EU hosting available.</li>
               <li><strong className="text-zinc-300">Railway</strong> — API and database hosting.</li>
               <li><strong className="text-zinc-300">Stripe</strong> — payment processing. PCI DSS compliant.</li>
-              <li><strong className="text-zinc-300">Resend</strong> — transactional email delivery (welcome, getting started, trial, agent-uses limit, new-device, plan-upgrade, team-invite, and shared-code notifications).</li>
+              <li><strong className="text-zinc-300">Resend</strong> — email delivery: transactional emails (welcome, getting started, trial, agent-uses limit, new-device, plan-upgrade, team-invite, and shared-code notifications). A few times a year it also delivers OTPilot news to people with an account; for that we share your email address with it. Every news email has an unsubscribe link, and you can also object by writing to <a href="mailto:privacy@otpilot.app" className="text-teal-400 hover:text-teal-300 underline">privacy@otpilot.app</a>.</li>
               <li><strong className="text-zinc-300">Vercel</strong> — web frontend hosting and anonymous traffic analytics.</li>
               <li><strong className="text-zinc-300">Google Analytics 4</strong> — web analytics (see above).</li>
               <li><strong className="text-zinc-300">Sentry</strong> — error monitoring and crash reporting.</li>
