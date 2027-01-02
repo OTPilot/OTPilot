@@ -1,0 +1,25 @@
+name: ci-modal-debug (temporary)
+on:
+  push:
+    branches: [ci-modal-debug]
+jobs:
+  full:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix: { run: [1, 2] }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm, cache-dependency-path: extension/package-lock.json }
+      - run: npm ci
+        working-directory: extension
+      - run: npx playwright install chromium --with-deps
+        working-directory: extension
+      - run: sudo apt-get install -y xvfb openbox
+      - working-directory: extension
+        run: |
+          xvfb-run --auto-servernum -s "-screen 0 3840x2160x24" sh -c 'openbox >/dev/null 2>&1 & sleep 2; npm test' > run.log 2>&1 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "full-${{ matrix.run }}", path: extension/run.log, retention-days: 3 }
