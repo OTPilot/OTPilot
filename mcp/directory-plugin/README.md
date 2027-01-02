@@ -19,7 +19,7 @@ It needs local execution on your computer, such as Claude Code. OTPilot's server
 
 1. Install the OTPilot extension for Chrome or Edge and sign in to an OTPilot account. You also need Node.js 20 or newer.
 2. Ask your agent to set up OTPilot. It explains each step and asks before running anything.
-3. Connect the agent with `npx -y @otpilot/mcp@0.3.24 connect`, check that the code matches, and approve it in the extension.
+3. Connect the agent with `npx -y @otpilot/mcp@0.3.25 connect`, check that the code matches, and approve it in the extension.
 4. Add the server to your agent (the skill gives the line for each one), restart it, and allow accounts one by one.
 
 If you installed OTPilot's Claude Code plugin from this repository's marketplace, you already have the server and don't need this one.

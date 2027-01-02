@@ -2,9 +2,10 @@
 
 ## Unreleased — v2.1.22
 
-### AI agents
+### MCP (`@otpilot/mcp` 0.3.25) — 2027-01-02
 
-- `browser_login` tries what it has before asking you: your authenticator code instead of a texted or emailed one, or a phone approval, and one other allowed way (password or Google / GitHub) when the first doesn't get there. A missing account or code is requested in OTPilot, and when a person is needed the agent is told exactly what to tell you.
+- **Sign-ins need you less**: `browser_login` uses what the account already allows, such as your authenticator code instead of one sent by text or email, or another allowed way to sign in (password, Google or GitHub). With a visible window it signs in as before.
+- **Clearer when it does need you**: it asks in OTPilot for a missing account or 2FA code, and your agent is told exactly what to tell you.
 
 ### Web and docs
 

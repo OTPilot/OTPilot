@@ -21,18 +21,18 @@ This plugin holds only these instructions; the server is added separately. Expla
 2. Connect this agent, in a terminal **on the user's computer** (if your shell runs in a sandbox or virtual machine, give the user the command to run themselves):
 
    ```
-   npx -y @otpilot/mcp@0.3.24 connect --name "<this agent, e.g. Codex>"
+   npx -y @otpilot/mcp@0.3.25 connect --name "<this agent, e.g. Codex>"
    ```
 
    It shows a verification code, opens a page on otpilot.app and waits.
 3. Only the user can approve it: on that page they check the code matches and press **Codes match · Continue**; then in the extension, **Agents**, they check the code again and approve the agent.
 4. Add the server to this agent. Keep the exact version below (`connect` prints lines with a newer-version tag; use these instead), and keep any `--profile <profile>` that `connect` printed, after the package name:
-   - Claude Code: `claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@0.3.24`
-   - Codex, `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@0.3.24"]`
+   - Claude Code: `claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@0.3.25`
+   - Codex, `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@0.3.25"]`
 5. The user restarts the agent (or reloads its MCP servers) so the tools load. Then call `list_accounts`: an answer, even with no accounts yet, means it works.
 6. A new agent can use no account. The user allows them one by one in the extension (**Agents**), or you ask for one with `request_access`.
 
-If a tool says the agent is no longer connected (it was revoked), ask the user whether to reconnect it under the same name (`npx -y @otpilot/mcp@0.3.24 connect --name "<its name>"`, which replaces its own credentials; or `connect --profile <profile>` when its server configuration names a `--profile`). They approve it and allow its accounts in the extension, then restart the agent.
+If a tool says the agent is no longer connected (it was revoked), ask the user whether to reconnect it under the same name (`npx -y @otpilot/mcp@0.3.25 connect --name "<its name>"`, which replaces its own credentials; or `connect --profile <profile>` when its server configuration names a `--profile`). They approve it and allow its accounts in the extension, then restart the agent.
 
 ## Find what you can use
 
