@@ -6,7 +6,7 @@ import { chooseProfile, connectProfile, type Saved } from '../../../mcp/src/prof
 import extension from '../../../extension/agentsView.js?raw'
 import pkg from '../../../mcp/package.json?raw'
 import { GUIDES } from '../pages/guides/guides'
-import { AGENT_APPS, AGENT_CLIENTS, CHATGPT_UNTESTED, PLUGIN_CHECK, profileRule } from './agentClients'
+import { AGENT_APPS, AGENT_CLIENTS, FULL_NPX, PLUGIN_CHECK, profileRule } from './agentClients'
 
 const docs = { 'mcp/README.md': readme, 'web/public/agent-setup/prompt.md': prompt, 'web/public/llms.txt': llms }
 const client = (id: string) => AGENT_CLIENTS.find(c => c.id === id)!
@@ -20,7 +20,7 @@ describe('agent setup', () => {
   it('says how to set up Claude Desktop, ChatGPT and Pi Roam', () => {
     expect(text('claude-desktop')).toContain('claude_desktop_config.json')
     expect(text('claude-desktop')).toContain('%APPDATA%\\Claude\\')
-    expect(text('codex')).toContain('Settings → MCP servers → Add server')
+    expect(text('codex')).toContain('Plugins → MCPs → Add')
     expect(text('codex')).toContain('web or on your phone can’t use OTPilot')
     expect(text('pi-roam')).toContain('Program on This device')
   })
@@ -117,13 +117,36 @@ describe('agent setup', () => {
     }
   })
 
-  it('says the ChatGPT desktop app steps follow the docs and are untested', () => {
-    const note = 'These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet.'
-    expect(CHATGPT_UNTESTED).toBe(note)
-    const app = client('codex').steps.filter(step => step.text.includes(note))
-    expect(app.map(step => step.text.startsWith('In the ChatGPT desktop app'))).toEqual([true])
-    expect(inReadme('**ChatGPT desktop app')).toContain(note)
-    expect(inPrompt('ChatGPT desktop app and Codex')).toContain(note)
+  it('has ChatGPT and Codex use the config file first, and the app’s separate fields as the alternative', () => {
+    const steps = client('codex').steps
+    const [connect, file, restart, fields] = steps
+    expect(connect.code).toContain('connect --name Codex')
+    expect(file.text).toContain('~/.codex/config.toml')
+    expect(file.code).toContain('args = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]')
+    expect(restart.text).toMatch(/Quit the ChatGPT app completely.*new chat/)
+    expect(fields.text).toContain('Plugins → MCPs → Add')
+    expect(fields.text).toContain('+ Add argument')
+    // One field each: pasted together they become one argument and the server doesn't start.
+    expect(fields.code).toBe('Command to launch: npx\nArguments, one per field:\n-y\n@otpilot/mcp@latest\n--profile\ncodex')
+    // The whole command is never offered to paste into the app.
+    for (const step of steps) expect(step.code).not.toBe('npx -y @otpilot/mcp@latest --profile codex')
+    for (const doc of [inReadme('**ChatGPT desktop app'), inPrompt('ChatGPT desktop app and Codex')]) {
+      expect(doc).toContain('Plugins → MCPs → Add')
+      expect(doc).toContain('Command to launch')
+      expect(doc).toContain('+ Add argument')
+      expect(doc).toContain('`-y`, `@otpilot/mcp@latest`, `--profile`, `codex`')
+      expect(doc).not.toContain('command `npx -y')
+      expect(doc).not.toContain('haven’t tested')
+    }
+  })
+
+  it('says the same thing in ChatGPT and Claude Desktop when the app can’t find npx', () => {
+    const plain = (doc: string) => doc.replace(/`/g, '')
+    for (const doc of [text('claude-desktop'), text('codex'), inReadme('**Claude Desktop:**'), inReadme('**ChatGPT desktop app'), inPrompt('Claude Desktop'), inPrompt('ChatGPT desktop app and Codex')]) {
+      expect(plain(doc)).toContain(FULL_NPX)
+      expect(doc).toContain('PATH')
+    }
+    expect(text('codex')).toContain('[mcp_servers.otpilot.env]')
   })
 
   it('says above the README table that its lines are the first agent’s', () => {

@@ -15,11 +15,11 @@ export const AGENT_APPS = 'Claude Code, Claude Desktop, the ChatGPT desktop app,
 // said next to every server command that names one, here, in the README and for VPS.
 export const profileRule = (p: string) => `If connect says another profile than ${p} (profile ${p}-2, for example), use that one here.`
 
-// Shown with the ChatGPT desktop app's steps until someone tries them there.
-export const CHATGPT_UNTESTED = 'These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet.'
-
 // The plugin's server always runs as claude-code, whoever is saved there.
 export const PLUGIN_CHECK = 'Check the plugin’s profile with npx -y @otpilot/mcp@latest status --profile claude-code: it must show "Claude Code". If it shows another agent, use the line connect prints instead of the plugin.'
+
+// A desktop app may not see the terminal's PATH (tried in the ChatGPT app on macOS).
+export const FULL_NPX = 'If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s PATH: on macOS, use as the command the full path that which npx prints in the same terminal you ran connect in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to PATH in env.'
 
 export const AGENT_CLIENTS: AgentClient[] = [
   {
@@ -38,7 +38,7 @@ export const AGENT_CLIENTS: AgentClient[] = [
       { text: 'In a terminal (Node 20+), connect it, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name "Claude Desktop"' },
       { text: `In Claude Desktop, open Settings → Developer → Edit Config. It opens claude_desktop_config.json (macOS: ~/Library/Application Support/Claude/, Windows: %APPDATA%\\Claude\\). Add the server, keeping what’s there. If the file already has "mcpServers", add only the "otpilot" entry inside it. ${profileRule('claude-desktop')}`, code: '{\n  "mcpServers": {\n    "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }\n  }\n}' },
       { text: 'Quit Claude Desktop completely (closing the window isn’t enough) and open it again.' },
-      { text: `On macOS, if it doesn’t start (the app may not see your terminal’s PATH), run “which npx” and use that full path as "command", with the folder it’s in added to PATH. The "otpilot" entry then reads as below. ${profileRule('claude-desktop')}`, code: '"otpilot": {\n  "command": "/folder/of/npx/npx",\n  "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"],\n  "env": { "PATH": "/folder/of/npx:/usr/bin:/bin" }\n}' },
+      { text: `${FULL_NPX} The "otpilot" entry then reads as below. ${profileRule('claude-desktop')}`, code: '"otpilot": {\n  "command": "/folder/of/npx/npx",\n  "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"],\n  "env": { "PATH": "/folder/of/npx:/usr/bin:/bin" }\n}' },
     ],
   },
   {
@@ -46,8 +46,10 @@ export const AGENT_CLIENTS: AgentClient[] = [
     label: 'ChatGPT & Codex',
     steps: [
       { text: 'The ChatGPT desktop app, Codex CLI and the IDE extension share one configuration, so one connection serves all three. In a terminal (Node 20+), connect it, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name Codex' },
-      { text: `In the ChatGPT desktop app: Settings → MCP servers → Add server. Name it otpilot, choose STDIO, give it this command, save, then select Restart. ${CHATGPT_UNTESTED} ${profileRule('codex')}`, code: 'npx -y @otpilot/mcp@latest --profile codex' },
-      { text: `Or, without the app, add it to ~/.codex/config.toml yourself. ${profileRule('codex')}`, code: '[mcp_servers.otpilot]\ncommand = "npx"\nargs = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]' },
+      { text: `Add it to ~/.codex/config.toml, keeping what’s there. ${profileRule('codex')}`, code: '[mcp_servers.otpilot]\ncommand = "npx"\nargs = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]' },
+      { text: 'Quit the ChatGPT app completely, open it again and start a new chat (in Codex CLI, start a new session).' },
+      { text: `Instead of editing the file, in the app: Plugins → MCPs → Add. Put each argument in its own field with + Add argument: pasted together they become one and it doesn’t start. ${profileRule('codex')}`, code: 'Command to launch: npx\nArguments, one per field:\n-y\n@otpilot/mcp@latest\n--profile\ncodex' },
+      { text: `${FULL_NPX} In ~/.codex/config.toml that reads as below. ${profileRule('codex')}`, code: '[mcp_servers.otpilot]\ncommand = "/folder/of/npx/npx"\nargs = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]\n\n[mcp_servers.otpilot.env]\nPATH = "/folder/of/npx:/usr/bin:/bin"' },
     ],
     note: 'ChatGPT on the web or on your phone can’t use OTPilot by itself: the server is a program that runs on your computer.',
   },

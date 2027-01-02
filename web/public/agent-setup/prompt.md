@@ -30,7 +30,7 @@ This installs the MCP server and a skill that teaches you when to use it. Use th
 
 ### Claude Desktop
 
-Add this under `"mcpServers"` in `claude_desktop_config.json`, keeping what's there: if the file already has `mcpServers`, add only the "otpilot" entry inside it. Claude Desktop opens the file from Settings → Developer → Edit Config (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`). Use the profile name `claude-desktop` below. On macOS, if the server doesn't start (the app may not see the terminal's `PATH`), use the full path `which npx` prints as `command`, and add `env` to the same entry: `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
+Add this under `"mcpServers"` in `claude_desktop_config.json`, keeping what's there: if the file already has `mcpServers`, add only the "otpilot" entry inside it. Claude Desktop opens the file from Settings → Developer → Edit Config (macOS: `~/Library/Application Support/Claude/`, Windows: `%APPDATA%\Claude\`). Use the profile name `claude-desktop` below. If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s `PATH`: on macOS, use as the command the full path that `which npx` prints in the same terminal you ran `connect` in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to `PATH` in `env`. The entry then reads `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
 
 ```json
 "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }
@@ -40,13 +40,17 @@ Add this under `"mcpServers"` in `claude_desktop_config.json`, keeping what's th
 
 The ChatGPT desktop app, Codex CLI and the IDE extension share one configuration. ChatGPT on the web or on the phone can't use OTPilot by itself: the server is a program that runs on the user's computer.
 
-In the ChatGPT desktop app the user can add it in Settings → MCP servers → Add server: name `otpilot`, STDIO, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet. Or add to `~/.codex/config.toml`, keeping what's there. Use the profile name `codex` below.
+Add it to `~/.codex/config.toml`, keeping what's there. Use the profile name `codex` below.
 
 ```toml
 [mcp_servers.otpilot]
 command = "npx"
 args = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]
 ```
+
+Instead of editing the file, the user can add it in the ChatGPT desktop app: Plugins → MCPs → Add, with "Command to launch" `npx` and each argument in its own field with + Add argument: `-y`, `@otpilot/mcp@latest`, `--profile`, `codex`. Pasted together they become one and it doesn't start.
+
+If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s `PATH`: on macOS, use as the command the full path that `which npx` prints in the same terminal you ran `connect` in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to `PATH` in `env`. In the file, `command` is then that path, plus `[mcp_servers.otpilot.env]` with `PATH = "<that folder>:/usr/bin:/bin"`.
 
 ### Cursor
 
@@ -99,7 +103,7 @@ The server started before the agent was connected found no key and stopped, so i
 
 - Claude Code: the user runs `/reload-plugins`.
 - Claude Desktop: the user quits Claude Desktop completely and opens it again.
-- ChatGPT desktop app: the user selects Restart in Settings → MCP servers, or quits and reopens the app.
+- ChatGPT desktop app: the user quits the app completely, opens it again and starts a new chat.
 - Pi Roam: add the server after step 3; if it was added before, the user selects Reconnect in its Settings.
 - Codex, Cursor, Pi: start a new session (Pi: `/reload`; Cursor: reload its MCP servers in its settings).
 

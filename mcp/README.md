@@ -33,19 +33,25 @@ These lines are for the first agent on this computer. For another one, use the l
 | Cursor | `~/.cursor/mcp.json` (if it already has `mcpServers`, add only the `"otpilot"` entry inside it): `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }` |
 | [Pi](https://pi.dev) | `pi mcp add otpilot -- npx -y @otpilot/mcp@latest` |
 
-**Claude Desktop:** connect it (`npx -y @otpilot/mcp@latest connect --name "Claude Desktop"`, in a terminal), then open Settings → Developer → Edit Config, which opens `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`). Add the server, keeping what's there (if the file already has `mcpServers`, add only the "otpilot" entry inside it), then quit Claude Desktop completely and open it again. If connect says another profile than claude-desktop (profile claude-desktop-2, for example), use that one here. On macOS, if it doesn't start (the app may not see your terminal's `PATH`), use the full path `which npx` prints as `command`, and add `env` to the same entry: `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
+**Claude Desktop:** connect it (`npx -y @otpilot/mcp@latest connect --name "Claude Desktop"`, in a terminal), then open Settings → Developer → Edit Config, which opens `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`). Add the server, keeping what's there (if the file already has `mcpServers`, add only the "otpilot" entry inside it), then quit Claude Desktop completely and open it again. If connect says another profile than claude-desktop (profile claude-desktop-2, for example), use that one here. If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s `PATH`: on macOS, use as the command the full path that `which npx` prints in the same terminal you ran `connect` in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to `PATH` in `env`. The entry then reads `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
 
 ```json
 { "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] } } }
 ```
 
-**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). In the app: Settings → MCP servers → Add server, name `otpilot`, **STDIO**, command `npx -y @otpilot/mcp@latest --profile codex`, save, Restart. These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet. If connect says another profile than codex (profile codex-2, for example), use that one here. ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer. Or add it to `~/.codex/config.toml` yourself (the same applies: if connect says another profile than codex (profile codex-2, for example), use that one here):
+**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). Add it to `~/.codex/config.toml`, keeping what's there. If connect says another profile than codex (profile codex-2, for example), use that one here.
 
 ```toml
 [mcp_servers.otpilot]
 command = "npx"
 args = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]
 ```
+
+Then quit the ChatGPT app completely, open it again and start a new chat (in Codex CLI, start a new session). Instead of editing the file, in the app: Plugins → MCPs → Add, with **Command to launch** `npx` and each argument in its own field with **+ Add argument**: `-y`, `@otpilot/mcp@latest`, `--profile`, `codex`. Pasted together they become one and it doesn't start. If connect says another profile than codex (profile codex-2, for example), use that one here.
+
+If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s `PATH`: on macOS, use as the command the full path that `which npx` prints in the same terminal you ran `connect` in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to `PATH` in `env`. In the file, `command` is then that path, plus `[mcp_servers.otpilot.env]` with `PATH = "<that folder>:/usr/bin:/bin"`.
+
+ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer.
 
 **Pi Roam:** on the computer Pi Roam runs on, `npx -y @otpilot/mcp@latest connect --name "Pi Roam"`. Make the session that will use it Private (Share → Private); then, in its Settings: + New → MCP server → Connects through **Program on This device**, command `npx -y @otpilot/mcp@latest --profile pi-roam`. If connect says another profile than pi-roam (profile pi-roam-2, for example), use that one here. Also: if Pi Roam can't find `npx`, restart it from a terminal (`pi-roam restart`) ([Pi Roam's MCP docs](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/mcp/README.md)).
 
