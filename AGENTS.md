@@ -83,7 +83,7 @@ Migrations live in `api/migrations/` and run automatically at startup via `sqlx:
 
 | Table | Key columns | Notes |
 |---|---|---|
-| `users` | `id`, `plan`, `stripe_customer_id`, `created_at`, `pending_deletion_at`, `personal_subscription_id`, `trial_ends_at`, `trial_reminder_sent_at`, `trial_ended_sent_at`, `trial_offer_sent_at`, `subscribed_at` | One row per Supabase user; `trial_*` = the Personal trial and its post-trial offer (see Billing); `subscribed_at` = first paid (never cleared) |
+| `users` | `id`, `plan`, `stripe_customer_id`, `created_at`, `pending_deletion_at`, `personal_subscription_id`, `trial_ends_at`, `trial_reminder_sent_at`, `trial_ended_sent_at`, `trial_offer_sent_at`, `subscribed_at`, `install_sent_at`, `activation_sent_at` | One row per Supabase user; `trial_*` = the Personal trial and its post-trial offer (see Billing); `subscribed_at` = first paid (never cleared); `install_sent_at` / `activation_sent_at` = the onboarding emails (see Emails) |
 | `accounts` | `user_id`, `encrypted_blob`, `updated_at` | AES-GCM ciphertext only |
 | `teams` | `id`, `name`, `owner_id`, `stripe_subscription_id`, `seat_limit` | Team Lite; 1 team per owner |
 | `team_members` | `team_id`, `user_id`, `role` | `role` = owner/member |
@@ -213,6 +213,8 @@ Team invitations and "a teammate added you to a collection / shared an item with
 
 ### Emails
 Every email in `api/src/email.rs` fills a `Mail` (title, paragraphs, key facts, one button) rendered by one layout (`Mail::html`, the "code tile" design: logo, white card, facts in a dark monospace tile like a 2FA code) plus a plain-text version (`Mail::text`); every value is HTML-escaped. Collection and share emails can't name the collection / item (encrypted end to end). The agent limit email (`agent_limit`, when a Free account spends the month's last use) offers the trial instead of the upgrade where `trial_available` would be true (`FreeUsage::trial_offered`).
+
+**Onboarding emails** (`trial.rs`, the hourly job; whether or not the trial is on). `install_sent_at`: a day after signing up (window 1–3 days), to an account with no device, no `vault_items` row (deleted ones count) and no 1.x blob — how to install the extension. `activation_sent_at`: from day 3 to day 10, to one with at most one live item (never a blob-only vault): with a device, the getting-started tour once the first one is 24 h old (`first_seen_at`); with none, the install email, only if `install_sent_at` is NULL. Never two install emails; the install one never claims the extension was removed ("Removed it? Install it again").
 
 ### In-page UI theme
 Overlays, toasts and banners injected by content scripts follow Settings → Appearance. The default theme (no `theme` stored) is **Daylight**: `theme.css`'s `:root` block ("Original", the 1.x dark navy, is a `body[data-theme="original"]` block like the others), `DEFAULT_THEME` in `popup.js`, and `DEFAULT_THEME_VARS` in `content.js` (kept equal to `:root` by `tests/overlayTheme.spec.js`, set on every OTPilot root right away). `theme.css` stays the single definition of every theme: the background (`themeVars` message) parses the active block's custom properties and `themeUi(el)` in `content.js` sets them on each OTPilot root element (`data-otpilot-ui`), re-applying on a `theme` change. Inline colors in content scripts are written as `var(--token, <fallback>)` — never a bare hex (the fallbacks are older Original values; `DEFAULT_THEME_VARS` is what renders before the tokens arrive). SVG colors go in `style` (presentation attributes don't take `var()`).

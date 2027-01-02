@@ -732,8 +732,8 @@ fn trial_offer(until: DateTime<Utc>) -> Mail {
     }
 }
 
-/// Getting started, sent once 3 days after signing up to someone with at
-/// most one item: how to add a login, a 2FA code, import, and connect an AI
+/// Getting started, sent once from 3 days after signing up to someone with at
+/// most one item (without the extension, a day after): how to add a login, a 2FA code, import, and connect an AI
 /// agent. Never says what their vault holds. `extension`: whether a device of
 /// theirs ever signed in (else it's only about installing it); `trial_until`:
 /// the Personal trial's end, while it runs.
@@ -778,6 +778,8 @@ fn getting_started_install(trial_until: Option<DateTime<Utc>>) -> Mail {
         cta_first: true,
         steps: setup_steps(),
         footnote: Some(footnote),
+        // We can't know whether they removed it: only offer it.
+        aside: Some(("Removed it?", "Install it again", STORE_URL.into())),
         ..Default::default()
     }
 }
@@ -1207,6 +1209,10 @@ mod tests {
         assert!(!mail.html().contains("/email/"));
         assert!(!mail.text().contains("AI agent"));
         assert!(mail.text().contains("until December 27, 2026"));
+        for body in [mail.text(), mail.html()] {
+            assert!(body.contains("Removed it?") && body.contains("Install it again"));
+        }
+        assert!(!getting_started(true, None).text().contains("Removed it?"));
         assert!(!getting_started(false, None).text().contains("trial"));
     }
 
