@@ -48,6 +48,10 @@ pub struct AppState {
     pub welcome_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
     #[cfg(all(test, feature = "db-tests"))]
     pub recovery_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
+    /// The install / getting-started emails. With its receiver dropped, every
+    /// one is refused, as by a full queue.
+    #[cfg(all(test, feature = "db-tests"))]
+    pub activation_mailbox: Option<tokio::sync::mpsc::UnboundedSender<(String, String)>>,
     /// New accounts start the Personal trial, and existing Free ones may
     /// (`PERSONAL_TRIAL`, off by default). Trials already running end and
     /// get their emails either way.
@@ -194,6 +198,8 @@ async fn main() -> anyhow::Result<()> {
         welcome_mailbox: None,
         #[cfg(all(test, feature = "db-tests"))]
         recovery_mailbox: None,
+        #[cfg(all(test, feature = "db-tests"))]
+        activation_mailbox: None,
         trial_enabled,
         setup_code_email,
         supabase_url,

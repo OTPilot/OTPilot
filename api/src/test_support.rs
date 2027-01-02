@@ -119,6 +119,7 @@ pub fn test_state(db: PgPool) -> AppState {
         agent_limit_mailbox: None,
         welcome_mailbox: None,
         recovery_mailbox: None,
+        activation_mailbox: None,
         trial_enabled: false,
         setup_code_email: false,
         supabase_url: SUPABASE_URL.to_string(),
