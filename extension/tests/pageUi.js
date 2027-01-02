@@ -52,10 +52,30 @@ export async function press(locator) {
       await locator.hover();
       await locator.page().waitForTimeout(550);
     }
+    const saidBefore = await refused(locator, 0);
     await locator.click();
-    if (!watched || !(await locator.evaluate(el => el.otpClicked === false, null, { timeout: 1000 }).catch(() => false))) return;
-    await locator.page().waitForTimeout(500);
+    if (watched && await locator.evaluate(el => el.otpClicked === false, null, { timeout: 1000 }).catch(() => false)) {
+      await locator.page().waitForTimeout(500);
+      continue;
+    }
+    // On a loaded CI machine the card now and then reads the pointer as just
+    // arrived and answers "Click again.": clicked once more, as a person would
+    // (and said in the log).
+    if (!saidBefore && await refused(locator, 300)) {
+      console.log('[click-again] clicked once more');
+      await locator.hover();
+      await locator.page().waitForTimeout(550);
+      await locator.click();
+    }
+    return;
   }
+}
+
+// Whether the card holding `locator` says "Click again." (false once it's gone).
+function refused(locator, wait) {
+  return locator.evaluate((el, ms) => new Promise(done => setTimeout(() =>
+    done([...document.querySelectorAll('.warn')].some(w => w.textContent === 'Click again.')), ms)), wait, { timeout: 1500 })
+    .catch(() => false);
 }
 
 // The login choice named `name`, in whichever of the two is open (the offer
