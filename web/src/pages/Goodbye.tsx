@@ -43,7 +43,7 @@ export default function Goodbye() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           reason,
-          site: reason === 'missed_fill' ? site : undefined,
+          site: site.trim() || undefined,
           comment,
           version: params.get('v') || undefined,
           days_installed: Number.isFinite(days) ? days : undefined,
@@ -99,17 +99,23 @@ export default function Goodbye() {
               ))}
             </fieldset>
 
-            {reason === 'missed_fill' && (
-              <label className="block space-y-1">
-                <span className="text-xs text-zinc-400">Which site? (optional)</span>
-                <input id="goodbye-site" value={site} onChange={(e) => setSite(e.target.value)} maxLength={200} placeholder="e.g. xstation5.xtb.com"
-                  className="w-full bg-zinc-950 border border-zinc-700 rounded px-2.5 py-1.5 text-sm text-zinc-200" />
-              </label>
+            {reason && (
+              <div className="space-y-1">
+                <label className="block space-y-1">
+                  <span className="text-xs text-zinc-400">
+                    {reason === 'missed_fill' ? 'Which site? (optional)' : 'Did it happen on a site? Which one? (optional)'}
+                  </span>
+                  <input id="goodbye-site" value={site} onChange={(e) => setSite(e.target.value)} maxLength={200} placeholder="e.g. xstation5.xtb.com"
+                    aria-describedby="goodbye-site-hint"
+                    className="w-full bg-zinc-950 border border-zinc-700 rounded px-2.5 py-1.5 text-sm text-zinc-200" />
+                </label>
+                <p id="goodbye-site-hint" className="text-xs text-zinc-500">Please don’t include usernames, passwords or codes.</p>
+              </div>
             )}
 
             <label className="block space-y-1">
               <span className="text-xs text-zinc-400">Anything else? (optional)</span>
-              <textarea id="goodbye-comment" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} rows={3}
+              <textarea id="goodbye-comment" value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} rows={3} placeholder="What happened?"
                 className="w-full bg-zinc-950 border border-zinc-700 rounded px-2.5 py-1.5 text-sm text-zinc-200" />
             </label>
 
