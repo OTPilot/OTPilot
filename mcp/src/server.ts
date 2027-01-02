@@ -73,6 +73,9 @@ type Ctx = {
   writeSession?: typeof writeSessionAtomic
 }
 
+/** What a sign-in that ended lacking a provider account saw, to ask for it and to say how that request stands. */
+type Lacked = { offered: string[]; lacking?: SsoProvider }
+
 /**
  * What one server remembers between calls: the account requests a tool made
  * (`asked`), the "ask every time" approvals still waiting (`waiting`) and the
@@ -84,7 +87,7 @@ type Ctx = {
  * item and revision: its label doesn't say).
  * Never shared between servers.
  */
-type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer }>; authenticator: Map<string, boolean>; denied: Map<string, number> }
+type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer; lacked?: Lacked }>; authenticator: Map<string, boolean>; denied: Map<string, number>; askedProvider: Map<string, SsoProvider> }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
@@ -286,7 +289,8 @@ async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: Abo
   const tooMany = (which: string[]) => new NotOpened('no_credentials', `"${grant.title}" has no password and signs in with ${names}, but this agent may use several ${which.join(' and ')} logins and OTPilot doesn't pick one. Nothing was opened (no use counted). Tell the user: leave this agent only one of them (OTPilot → Agents → this agent), then try again.`)
   let which = await several()
   if (which.length) throw tooMany(which)
-  const name = SSO_PROVIDERS[wanted[0]].name
+  // A request already waiting is for the provider it named.
+  const name = SSO_PROVIDERS[(mem.asked.has(key) && mem.askedProvider.get(key)) || wanted[0]].name
   // Denied, and nothing changed since (this login and every account that could serve): not asked again.
   const state = await providerState(ctx, grant)
   const refused = Date.now() - (mem.denied.get(state) ?? -Infinity) < REPEAT_MS
@@ -356,13 +360,15 @@ const providerState = async (ctx: Ctx, grant: Grant) => JSON.stringify([grant, .
  * The sign-in ended lacking a provider account the login allows: asked for in
  * OTPilot, without waiting, and said. Never twice, nor again once denied.
  */
-async function requestProvider(ctx: Ctx, mem: Memory, grant: Grant, offered: string[] = []): Promise<string | undefined> {
-  // With several allowed, the one the site offers; not knowing which, the text alone.
-  const wanted = ssoScope(grant)
+async function requestProvider(ctx: Ctx, mem: Memory, grant: Grant, { offered, lacking }: Lacked, post = true): Promise<string | undefined> {
+  // The one whose page had nobody to fill it, if allowed. Else, with several, the one the site
+  // offers; not knowing which, the text alone.
+  const wanted = ssoScope(grant), key = `sso|${grant.itemId}`
   const shown = wanted.filter(p => offered.includes(p))
-  const provider = wanted.length === 1 ? wanted[0] : shown.length === 1 ? shown[0] : undefined
+  const provider = lacking ? wanted.find(p => p === lacking)
+    : (mem.asked.has(key) && mem.askedProvider.get(key)) || (wanted.length === 1 ? wanted[0] : shown.length === 1 ? shown[0] : undefined)
   if (!provider) return
-  const name = SSO_PROVIDERS[provider].name, key = `sso|${grant.itemId}`
+  const name = SSO_PROVIDERS[provider].name
   const pending = `Tell the user: approve the request for their ${name} login waiting in OTPilot → Agents → Requests, then try again.`
   const denied = `The user didn't allow their ${name} login (or didn't answer in time). Don't ask again for it.`
   try {
@@ -376,10 +382,12 @@ async function requestProvider(ctx: Ctx, mem: Memory, grant: Grant, offered: str
       if (status === 'denied') { mem.asked.delete(key); mem.denied.set(state, Date.now()); return denied }
       if (status !== 'pending') { mem.asked.delete(key); id = undefined }
     }
+    if (!id && !post) return
     if (!id) {
       id = (await ctx.api.post<{ id: string }>('/agent/requests', { query: name, tool: 'browser_login',
         reason: `browser_login: "${grant.title}" has no password and signs in with ${name}; it needs your ${name} login.` })).id
       mem.asked.set(key, id)
+      mem.askedProvider.set(key, provider)
     }
     return pending
   } catch { return }
@@ -546,7 +554,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   const life: Lifecycle = { reports: new Set() }
   lifecycles.set(server, life)
-  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map(), authenticator: new Map(), denied: new Map() }
+  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map(), authenticator: new Map(), denied: new Map(), askedProvider: new Map() }
   // Records a use (best effort, sent once), kept until done so a shutdown waits for it.
   const keep = (work: Promise<unknown>): Promise<void> => {
     const p: Promise<void> = work.then(() => {}, () => {}).finally(() => life.reports.delete(p))
@@ -645,6 +653,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     amended?: { original: Grant; host: string }
     /** Failed attempts to save it. */
     save: { failures: number }
+  }
+  /** `answer` with more at the end of its text. */
+  const said = (answer: Answer, more: string): Answer => {
+    const [first, ...rest] = answer.content
+    return { ...answer, content: [{ ...first, text: `${first.text}${more}` }, ...rest] }
   }
   const status = (answer: Answer, s: string) => ({ ...answer, structuredContent: { status: s, ...(answer.structuredContent || {}) } })
 
@@ -820,8 +833,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         if (!show_browser && versions.every(([, revision]) => revision !== null)) attemptKey = JSON.stringify([versions, url ?? null])
         const before = attemptKey ? mem.doomed.get(attemptKey) : undefined
         if (before && Date.now() - before.at < REPEAT_MS) {
-          const [first, ...rest] = before.answer.content
-          return { ...before.answer, content: [{ ...first, text: `${first.text}\nNothing changed in OTPilot since the last try, so the account wasn't opened again (no use counted).` }, ...rest] }
+          const waiting = before.lacked ? await requestProvider(ctx, mem, grant, before.lacked, false) : undefined
+          return said(before.answer, `${waiting ? `\n${waiting}` : ''}\nNothing changed in OTPilot since the last try, so the account wasn't opened again (no use counted).`)
         }
         const chosen = [grant, ...providers.map(p => p.grant)]
         if (chosen.some(g => g.askEveryTime)) asking('this use of the account')
@@ -959,10 +972,12 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         const why = e instanceof SignInRefused ? e.why : e instanceof NoBrowser ? 'browser_missing' : unexpected(e) ? 'browser_error' : null
         if (why && job.claimReport()) void attempted(grant.itemId, caption, why, REPORT_MS)
         // No password or code after all: what's missing is the account already asked for.
-        const waiting = why === 'no_credentials' && !providers.length ? await requestProvider(ctx, mem, grant) : undefined
-        const needed = waiting ? `This login has no password or 2FA code for OTPilot to use: it signs in with its provider. ${waiting}` : undefined
-        if (why === 'no_credentials' && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer: status({ ...fail(needed ?? safeMessage(e)), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }, 'failed') })
-        if (needed) return { ...fail(needed), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }
+        const lacked: Lacked = { offered: [] }
+        const waiting = why === 'no_credentials' && !providers.length ? await requestProvider(ctx, mem, grant, lacked) : undefined
+        const needed = waiting ? 'This login has no password or 2FA code for OTPilot to use: it signs in with its provider.' : undefined
+        const answer = { ...fail(needed ?? safeMessage(e)), structuredContent: loginDiagnostic(job.stage, 'approval_not_completed', duration()) }
+        if (why === 'no_credentials' && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer: status(answer, 'failed'), ...(needed ? { lacked } : {}) })
+        if (needed) return said(answer, `\n${waiting}`)
         throw e // Let the tool's guard report unexpected errors once, without page evidence.
       }
       // The browser is closed by now.
@@ -1080,8 +1095,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // Only a sign-in that really ended lacking it: never for a captcha, a limit or a site's error.
       const lacked = result.methods?.missing && !result.intervention && !result.methods.halted && !result.methods.limited
         && (result.why === 'sso_step' || result.why === 'password_not_allowed') && !providers.length && !Vault.getValue(item, 'password')
-      const waiting = lacked ? await requestProvider(ctx, mem, grant, result.methods!.offered) : undefined
-      const pending = waiting ? ` ${waiting}` : ''
+      const seen: Lacked | undefined = lacked ? { offered: result.methods!.offered, lacking: result.methods!.lacking } : undefined
+      const waiting = seen ? await requestProvider(ctx, mem, grant, seen) : undefined
       // The kind of step the page asks the person for, in fixed words.
       const asks = result.intervention ? `the page asks for ${humanStepName[result.intervention]}, which the user must complete themselves. ` : ''
       const head = result.still === 'site_unreachable' ? '' : 'Could not finish signing in: '
@@ -1102,10 +1117,10 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       const tell = help ? tellTheUser(help) : ''
       const diagnostic = loginDiagnostic(finalStage, result.why ?? 'still_asking', howLong, result.intervention, result.appVisible, result.still)
       if (help?.steps.length) diagnostic.suggestion = TOLD
-      const answer = status({ ...fail(redact(`${head}${asks}${result.note}${more}${pending}`, secrets) + (tell ? `\n${tell}` : '')),
+      const answer = status({ ...fail(redact(`${head}${asks}${result.note}${more}`, secrets) + (tell ? `\n${tell}` : '')),
         structuredContent: { ...diagnostic, ...(help ? { options: help.options satisfies MethodOption[] } : {}) } }, 'needs_user')
-      if (result.methods?.missing && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer })
-      return answer
+      if (result.methods?.missing && attemptKey) mem.doomed.set(attemptKey, { at: Date.now(), answer, ...(seen ? { lacked: seen } : {}) })
+      return waiting ? said(answer, `\n${waiting}`) : answer
     }
     return (async () => {
       const answer = await tool('browser_login', () => fail(job.stage === 'approval'

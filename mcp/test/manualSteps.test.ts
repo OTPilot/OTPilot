@@ -1,8 +1,9 @@
-// A person completes a step in the visible window: whatever is confirmed on
-// main is confirmed the same, with and without a sign-out in the app, and with
-// an authenticator code at hand (which makes OTPilot look for the app first).
-// MAIN_BROWSER=1 with main's browser.ts at src/zz_browser_main.ts runs the
-// same table against it. All pages are answered locally: no network.
+// With a visible window the sign-in is exactly main's: a person is acting, so
+// nothing here leaves a sent code, asks for a code mid sign-in or tries
+// another way. Every case gives main's status, reason and intervention, and
+// takes about as long. MAIN_BROWSER=1 with main's browser.ts at
+// src/zz_browser_main.ts runs the same cases against it; PRINT_TABLE=1 prints
+// each one with its duration. All pages are answered locally: no network.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Page, type Route } from 'playwright-core'
 import type { VaultItem } from '../src/extension.js'
@@ -12,23 +13,28 @@ import { loginItem } from './helpers.js'
 const main = !!process.env.MAIN_BROWSER
 const { browserLogin, fillHooks, humanWait } = await import(main ? '../src/zz_browser_main.js' as string : '../src/browser.js') as typeof import('../src/browser.js')
 const browserOk = await browserAvailable()
-const APP = 'https://app.example'
+const APP = 'https://app.example', GOOGLE = 'https://accounts.google.com'
 const page = (body: string) => `<!doctype html><html><head><title>Fixture</title></head><body>${body}</body></html>`
 const LOGIN = '<form method="post" action="/login"><input name="email" type="email" autocomplete="username"><input name="pw" type="password" autocomplete="current-password"><button>Sign in</button></form>'
-const codeForm = (label: string, name: string) => `<form method="post" action="/done"><label>${label} <input name="${name}" autocomplete="one-time-code"></label><button id="done">Verify</button></form>`
+const codeForm = (label: string, name: string, action = '/done') => `<form method="post" action="${action}"><label>${label} <input name="${name}" autocomplete="one-time-code"></label><button id="done">Verify</button></form>`
 const MENU = '<a href="/methods">Try another way</a>'
+const SMS = `<h1>2-Step Verification</h1><p>We sent a text message with a code to your phone.</p>${codeForm('SMS code', 'smsCode')}`
 /** The step the site shows after the password, by what the person has to do. */
 const STEPS = {
-  'a text-message code': `<h1>2-Step Verification</h1><p>We sent a text message with a code to your phone.</p>${codeForm('SMS code', 'smsCode')}${MENU}`,
+  'a text-message code': `${SMS}${MENU}`,
   'an emailed code': `<h1>Check your email</h1><p>We sent a code to your email.</p>${codeForm('Email code', 'code')}${MENU}`,
   'a passkey': `<h1>Use your passkey</h1><form method="post" action="/done"><button id="done">Use passkey</button></form>${MENU}`,
   'an approval on the phone': `<h1>2-Step Verification</h1><p>Google sent a notification to your iPhone. Tap Yes on the notification to continue.</p><form method="post" action="/done"><input type="hidden" name="x"><button id="done" aria-label="tapped on the phone">.</button></form>${MENU}`,
   'a captcha': `<h1>One more step</h1><p>Verify that you are human</p><form method="post" action="/done"><button id="done">I am human</button></form>`,
 }
-/** The methods list: no authenticator app in it. */
-const METHODS = (signOut: string) => `<h1>2-Step Verification</h1><a id="back" href="/step">Text me a code</a>${signOut}`
+type Step = keyof typeof STEPS
+/** A list of methods with no authenticator app, and the page a site shows before it sends the text. */
+const METHODS = '<h1>2-Step Verification</h1><a id="back" href="/confirm">Text me a code</a>'
+const CONFIRM = '<h1>Confirm your number</h1><p>We will text the number ending 12.</p><a id="back" href="/step">Send</a>'
 
-function fixture(step: string, signOut: boolean, menuSignOut: boolean, methods?: string) {
+type Site = { step: string; signOut?: boolean; methods?: string; provider?: boolean }
+
+function fixture({ step, signOut = true, methods = METHODS, provider }: Site) {
   const launch = chromium.launch.bind(chromium)
   vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
     const browser = await launch({ ...opts, headless: true })
@@ -38,12 +44,26 @@ function fixture(step: string, signOut: boolean, menuSignOut: boolean, methods?:
       await context.route('**/*', async (route: Route) => {
         const url = new URL(route.request().url()), method = route.request().method()
         const send = (body: string, cookie?: string) => route.fulfill({ contentType: 'text/html', body: page(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
-        if (url.origin !== APP) return route.abort().catch(() => {})
-        if (url.pathname === '/login') return method === 'GET' ? send(LOGIN) : send(step, 'half=1; Path=/; Secure')
-        if (url.pathname === '/step') return send(step)
-        if (url.pathname === '/methods') return send(methods ?? METHODS(menuSignOut ? '<a href="/logout">Sign out</a>' : ''))
-        if (url.pathname === '/done') return send(`<script>location.replace('/home')</script>`, 'session=ok; Path=/; Secure')
-        if (url.pathname === '/home') return send(`<h1>Dashboard</h1><p>Welcome back.</p>${signOut ? '<a href="/logout">Sign out</a>' : ''}`)
+        const go = (to: string, cookie?: string) => send(`<script>location.replace('${to}')</script>`, cookie)
+        const home = () => send(`<h1>Dashboard</h1><p>Welcome back.</p>${signOut ? '<a href="/logout">Sign out</a>' : ''}`, 'session=ok; Path=/; Secure')
+        if (url.origin === APP) {
+          if (url.pathname === '/login' && method === 'GET') return send(provider ? `<a href="${APP}/to-google">Continue with Google</a>` : LOGIN)
+          if (url.pathname === '/login') return send(step, 'half=1; Path=/; Secure')
+          if (url.pathname === '/to-google') return go(`${GOOGLE}/signin`)
+          if (url.pathname === '/step') return send(step)
+          if (url.pathname === '/methods') return send(methods)
+          if (url.pathname === '/confirm') return send(CONFIRM)
+          if (url.pathname === '/done') return go('/home', 'session=ok; Path=/; Secure')
+          if (url.pathname === '/home') return home()
+        }
+        if (url.origin === GOOGLE) {
+          if (url.pathname === '/signin' && method === 'GET') return send('<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>')
+          if (url.pathname === '/signin') return send(step)
+          if (url.pathname === '/step') return send(step)
+          if (url.pathname === '/methods') return send(methods)
+          if (url.pathname === '/confirm') return send(CONFIRM)
+          if (url.pathname === '/done') return go(`${APP}/home`)
+        }
         await route.abort().catch(() => {})
       })
       return context
@@ -52,12 +72,13 @@ function fixture(step: string, signOut: boolean, menuSignOut: boolean, methods?:
   })
 }
 
-/** The person: from a list of methods back to their code, then they do the step (`slowMs` on the code's page first). */
-function person(slowMs = 0) {
+/** The person: through the pages on the way back to their code (`#back`), then they do the step (`slowMs` on its page first). */
+function person(first?: (pg: Page) => Promise<unknown>, slowMs = 0) {
   let turns = 0, since = 0
   fillHooks.whileWaiting = async (pg: Page) => {
     if (++turns < 3) return
-    if (await pg.locator('#back').count()) return void await pg.click('#back').catch(() => {})
+    if (first) { const act = first; first = undefined; turns = 0; return void await act(pg).catch(() => {}) }
+    if (await pg.locator('#back').count()) { turns = 0; return void await pg.click('#back').catch(() => {}) }
     if (!(await pg.locator('#done').count())) return
     since ||= Date.now()
     if (Date.now() - since < slowMs) return
@@ -68,90 +89,100 @@ function person(slowMs = 0) {
   }
 }
 
-const item = (totp: boolean): VaultItem => loginItem({ title: 'App', urls: ['app.example'], totp: totp ? { secret: 'JBSWY3DPEHPK3PXP' } : null,
-  fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }, { id: 'password', label: 'Password', value: 'app-pass-1' }] })
+const item = (totp: boolean, over: Partial<VaultItem> = {}): VaultItem => loginItem({ title: 'App', urls: ['app.example'], totp: totp ? { secret: 'JBSWY3DPEHPK3PXP' } : null,
+  fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }, { id: 'password', label: 'Password', value: 'app-pass-1' }], ...over })
+const google = () => [{ provider: 'google' as const, item: loginItem({ title: 'Google', urls: ['accounts.google.com'], totp: null,
+  fields: [{ id: 'username', label: 'Username', value: 'me@gmail.com' }, { id: 'password', label: 'Password', value: 'google-pass-1' }] }) }]
 
-async function run(step: keyof typeof STEPS, signOut: boolean, totp: boolean, menuSignOut = false) {
-  fixture(STEPS[step], signOut, menuSignOut)
-  person()
+type Case = { site: Site; totp?: boolean; opts?: Parameters<typeof browserLogin>[1]; item?: VaultItem; first?: (pg: Page) => Promise<unknown>; slowMs?: number }
+const CASES: Record<string, Case> = {
+  ...Object.fromEntries((Object.keys(STEPS) as Step[]).flatMap(step => [true, false].flatMap(signOut => [false, true].map(totp =>
+    [`${step}, sign-out in the app ${signOut}, code at hand ${totp}`, { site: { step: STEPS[step], signOut }, totp }])))),
+  // The person goes through the list of methods and an interstitial page to the code.
+  'through a list of methods and a "Send" page': { site: { step: STEPS['a text-message code'] }, totp: true, first: pg => pg.goto(`${APP}/methods`) },
+  'through a list of methods with a sign-out on it': { site: { step: STEPS['a text-message code'], methods: `${METHODS}<a href="/logout">Sign out</a>` }, totp: true, first: pg => pg.goto(`${APP}/methods`) },
+  'at the provider, a text-message code': { site: { step: STEPS['a text-message code'], provider: true }, totp: true, opts: { sso: google() }, item: item(true, { fields: [] }) },
+  'at the provider, through a list and a "Send" page': { site: { step: STEPS['a text-message code'], provider: true }, totp: true, opts: { sso: google() }, item: item(true, { fields: [] }), first: pg => pg.goto(`${GOOGLE}/methods`) },
+  // Never leaving the code's page, and slow to type there.
+  'slow to type, code at hand': { site: { step: STEPS['a text-message code'] }, totp: true, slowMs: 7_000 },
+  'at the provider, slow to type, code at hand': { site: { step: STEPS['a text-message code'], provider: true }, totp: true, opts: { sso: google() }, item: item(true, { fields: [] }), slowMs: 7_000 },
+  // The same, slow to type once back on the code.
+  'back from the list, slow to type': { site: { step: STEPS['a text-message code'] }, totp: true, first: pg => pg.goto(`${APP}/methods`), slowMs: 7_000 },
+  'at the provider, back from the list, slow to type': { site: { step: STEPS['a text-message code'], provider: true }, totp: true, opts: { sso: google() }, item: item(true, { fields: [] }), first: pg => pg.goto(`${GOOGLE}/methods`), slowMs: 7_000 },
+  // A passkey with the app's option beside it, and no code in this copy: the person uses the passkey.
+  'a passkey completed, the app also offered': { site: { step: `<h1>Use your passkey</h1><form method="post" action="/done"><button id="done">Use passkey</button></form><a href="/methods">Use your authenticator app</a>` },
+    opts: { needTotp: async () => null } },
+  // The same, completed while a code would be waited for (were it asked).
+  'a passkey completed while the code is waited for': { site: { step: `<h1>Use your passkey</h1><form method="post" action="/done"><button id="done">Use passkey</button></form><a href="/methods">Use your authenticator app</a>` },
+    opts: { needTotp: async () => { await shown!.click('#done'); await shown!.waitForTimeout(1_500); return null } } },
+  'a code asked for the app, no copy of it': { site: { step: `<h1>Two-factor authentication</h1>${codeForm('Authenticator app code', 'totp')}` }, opts: { needTotp: async () => null } },
+}
+
+let shown: Page | undefined
+async function run(c: Case) {
+  fixture(c.site)
+  person(c.first, c.slowMs)
   vi.stubEnv('DISPLAY', ':fixture')
-  humanWait.ms = 9_000
-  return (await browserLogin(item(totp), { url: `${APP}/login`, show: true })).status
+  humanWait.ms = c.slowMs ? 25_000 : 9_000
+  // The page, for a person who acts while OTPilot waits for something else.
+  fillHooks.beforeRead = async pg => { shown = pg }
+  const started = Date.now()
+  const r = await browserLogin(c.item ?? item(!!c.totp), { url: `${APP}/login`, show: true, ...c.opts })
+  // The phone approval is only a name: main answers the same page under another.
+  const named = r.intervention === 'phone_approval'
+  return { result: [r.status, named ? 'phone' : r.why ?? '-', named ? 'phone' : r.intervention ?? '-'].join(' '), ms: Date.now() - started }
 }
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fillHooks.whileWaiting = undefined })
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fillHooks.whileWaiting = undefined; fillHooks.beforeRead = undefined })
 
-// What main answers (`<sign-out in the app>/<code at hand>`), as printed by this file with MAIN_BROWSER=1 PRINT_TABLE=1.
-const row = (a: boolean, b: boolean, c: boolean, d: boolean) => Object.fromEntries(Object.entries({ 'true/false': a, 'true/true': b, 'false/false': c, 'false/true': d })
-  .map(([k, ok]) => [k, ok ? 'signed_in' : 'needs_user']))
-const ON_MAIN: Record<keyof typeof STEPS, Record<string, string>> = {
-  'a text-message code': row(true, true, false, false),
-  'an emailed code': row(true, true, false, false),
-  'a passkey': row(true, false, false, false),
-  'an approval on the phone': row(true, false, true, false),
-  'a captcha': row(true, true, false, false),
+// What main answers, as printed by this file with MAIN_BROWSER=1 PRINT_TABLE=1.
+const ON_MAIN: Record<string, string> = {
+  'a text-message code, sign-out in the app true, code at hand false': 'signed_in - -',
+  'a text-message code, sign-out in the app true, code at hand true': 'signed_in - -',
+  'a text-message code, sign-out in the app false, code at hand false': 'needs_user code_sent sms',
+  'a text-message code, sign-out in the app false, code at hand true': 'needs_user code_sent sms',
+  'an emailed code, sign-out in the app true, code at hand false': 'signed_in - -',
+  'an emailed code, sign-out in the app true, code at hand true': 'signed_in - -',
+  'an emailed code, sign-out in the app false, code at hand false': 'needs_user code_sent email',
+  'an emailed code, sign-out in the app false, code at hand true': 'needs_user code_sent email',
+  'a passkey, sign-out in the app true, code at hand false': 'signed_in - -',
+  'a passkey, sign-out in the app true, code at hand true': 'needs_user 2fa_step passkey',
+  'a passkey, sign-out in the app false, code at hand false': 'needs_user 2fa_step passkey',
+  'a passkey, sign-out in the app false, code at hand true': 'needs_user 2fa_step passkey',
+  'an approval on the phone, sign-out in the app true, code at hand false': 'signed_in - -',
+  'an approval on the phone, sign-out in the app true, code at hand true': 'needs_user 2fa_step -',
+  'an approval on the phone, sign-out in the app false, code at hand false': 'signed_in - -',
+  'an approval on the phone, sign-out in the app false, code at hand true': 'needs_user 2fa_step -',
+  'a captcha, sign-out in the app true, code at hand false': 'signed_in - -',
+  'a captcha, sign-out in the app true, code at hand true': 'signed_in - -',
+  'a captcha, sign-out in the app false, code at hand false': 'needs_user bot_check captcha',
+  'a captcha, sign-out in the app false, code at hand true': 'needs_user bot_check captcha',
+  'through a list of methods and a "Send" page': 'signed_in - -',
+  'through a list of methods with a sign-out on it': 'signed_in - -',
+  'at the provider, a text-message code': 'signed_in - -',
+  'at the provider, through a list and a "Send" page': 'needs_user code_sent sms',
+  'slow to type, code at hand': 'signed_in - -',
+  'at the provider, slow to type, code at hand': 'signed_in - -',
+  'back from the list, slow to type': 'needs_user code_sent sms',
+  'at the provider, back from the list, slow to type': 'needs_user code_sent sms',
+  'a passkey completed, the app also offered': 'signed_in - -',
+  'a passkey completed while the code is waited for': 'signed_in - -',
+  'a code asked for the app, no copy of it': 'signed_in - -',
 }
-const TABLE = (Object.keys(STEPS) as (keyof typeof STEPS)[]).flatMap(step => [true, false].flatMap(signOut => [false, true].map(totp => [step, signOut, totp] as const)))
 
-describe.skipIf(!browserOk)('a step a person completes in the window', () => {
-  it.each(TABLE)('%s, sign-out in the app: %s, code at hand: %s', async (step, signOut, totp) => {
-    const status = await run(step, signOut, totp)
-    if (process.env.PRINT_TABLE) process.stdout.write(`ROW|${step}|${signOut}|${totp}|${status}\n`)
-    else expect(status).toBe(ON_MAIN[step][`${signOut}/${totp}`])
-  })
-
-  it.each([true, false])('a sign-out on the list of methods (in the app: %s)', async signOut => {
-    const status = await run('a text-message code', signOut, true, true)
-    if (process.env.PRINT_TABLE) process.stdout.write(`ROW|menu-signout|${signOut}|true|${status}\n`)
-    else expect(status).toBe(signOut ? 'signed_in' : 'needs_user')
+describe.skipIf(!browserOk)('with a visible window the sign-in is main\'s', () => {
+  it.each(Object.keys(CASES))('%s', async name => {
+    const { result, ms } = await run(CASES[name])
+    if (process.env.PRINT_TABLE) process.stdout.write(`ROW|${name}|${result}|${ms}\n`)
+    else expect(result).toBe(ON_MAIN[name])
   })
 })
 
-
-describe.skipIf(!browserOk)('back on the code\'s own page', () => {
-  // Its delivery is only in a description nothing shows: the page reads as no step at all.
-  const QUIET = `<h1>2-Step Verification</h1><form method="post" action="/done"><label>Code <input name="code" autocomplete="one-time-code" aria-describedby="h"></label><button id="done">Verify</button></form><span id="h" style="display:none">We sent a text message with a code.</span>${MENU}`
-
-  it('a person who takes their time there is still waited for', async () => {
-    fixture(QUIET, true, false)
-    person(7_000)
-    vi.stubEnv('DISPLAY', ':fixture')
-    humanWait.ms = 20_000
-    expect((await browserLogin(item(true), { url: `${APP}/login`, show: true })).status).toBe('signed_in')
-  })
-})
-
-describe.skipIf(!browserOk || main)('left on a list of methods', () => {
-  it('one with a sign-out and no verification heading is never taken for the account', async () => {
-    fixture(STEPS['a text-message code'], true, false, '<h1>Choose a method</h1><a id="back" href="/step">Text me a code</a><a href="/logout">Sign out</a>')
-    vi.stubEnv('DISPLAY', ':fixture')
-    humanWait.ms = 3_000
-    expect((await browserLogin(item(true), { url: `${APP}/login`, show: true })).status).toBe('needs_user')
-  })
-})
-
-describe.skipIf(!browserOk || main)('what the person is told', () => {
-  it('a notification to the iPhone is named as a phone approval, headless and in the window', async () => {
-    fixture(STEPS['an approval on the phone'], true, false)
-    const quiet = await browserLogin(item(false), { url: `${APP}/login`, show: false })
-    expect(quiet).toMatchObject({ status: 'needs_user', why: '2fa_step', intervention: 'phone_approval' })
-    vi.restoreAllMocks()
-    fixture(STEPS['an approval on the phone'], true, false)
-    vi.stubEnv('DISPLAY', ':fixture')
-    humanWait.ms = 3_000
-    const seen: unknown[] = []
-    const r = await browserLogin(item(false), { url: `${APP}/login`, show: true, progress: (_, step) => { seen.push(step) } })
-    expect(seen).toContain('phone_approval')
-    expect(r).toMatchObject({ status: 'needs_user', why: '2fa_step', intervention: 'phone_approval' })
-  })
-
-  it('left on the list of methods, the person is told to choose the code there', async () => {
-    fixture(STEPS['a text-message code'], true, false)
-    vi.stubEnv('DISPLAY', ':fixture')
-    humanWait.ms = 3_000
-    const words: unknown[] = []
-    const r = await browserLogin(item(true), { url: `${APP}/login`, show: true, progress: (_, __, said) => { words.push(said) } })
-    expect(r.note).toContain('choose the code by text message or email there')
-    expect(words.join(' ')).toContain('choose the code by text message or email there')
+describe.skipIf(!browserOk || main)('with a window, nothing is asked for mid sign-in', () => {
+  it('a code this copy lacks', async () => {
+    const needTotp = vi.fn(async () => null)
+    const { result } = await run({ site: { step: `<h1>Two-factor authentication</h1>${codeForm('Authenticator app code', 'totp')}` }, opts: { needTotp } })
+    expect(needTotp).not.toHaveBeenCalled()
+    expect(result.split(' ')[0]).toBe('signed_in')
   })
 })

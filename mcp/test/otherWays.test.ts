@@ -758,6 +758,36 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(t.requests.map(q => q.query)).toEqual(asked)
   })
 
+  it('the next try waits for the provider that was asked for, by name', async () => {
+    const t = await setup({ ...passwordless, scope: { kind: 'login', sso: ['google', 'github'] }, signIn: lacking({}, ['github']) })
+    await t.call()
+    const again = await t.call()
+    expect(again.content[0].text).toContain('your GitHub login')
+    expect(again.content[0].text).not.toContain('your Google login')
+    expect(t.requests).toHaveLength(1)
+  })
+
+  it('a remembered answer says how the request stands now', async () => {
+    const t = await setup({ ...passwordless, app: { ...passwordless.app, totp: { secret: SECRET } }, answer: 'denied', signIn: lacking() })
+    const first = await t.call()
+    expect(first.content[0].text).toContain('approve the request for their Google login')
+    const again = await t.call()
+    expect(again.content[0].text).toContain('no use counted')
+    expect(again.content[0].text).toContain("didn't allow their Google login")
+    expect(again.content[0].text).not.toContain('approve the request')
+    expect(t.requests).toHaveLength(1)
+    expect(t.opens).toHaveLength(1)
+  })
+
+  it.each([
+    ['allowed', 'github' as const, ['github'], ['GitHub']],
+    ['not allowed', 'github' as const, ['google'], []],
+  ])('only the provider that was reached is asked for, %s', async (_, reached, sso, asked) => {
+    const t = await setup({ ...passwordless, scope: { kind: 'login', sso }, signIn: lacking({ methods: { offered: ['google'], tried: [], halted: false, missing: true, lacking: reached } }) })
+    await t.call()
+    expect(t.requests.map(q => q.query)).toEqual(asked)
+  })
+
   it('publishing the request fails: the answer is the same', async () => {
     const t = await setup({ ...passwordless, refuseRequests: true, signIn: lacking() })
     const r = await t.call()

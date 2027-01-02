@@ -24,6 +24,8 @@ export type SignInMethods = {
   limited?: boolean
   /** The authenticator code of the site's own account was sent. */
   siteCodeSent?: boolean
+  /** The provider whose sign-in page was reached with no account to fill there. */
+  lacking?: Provider
   /** It stopped on the provider's own pages. */
   atProvider?: boolean
   /** A username was submitted on its own (never submitted again by this call). */
