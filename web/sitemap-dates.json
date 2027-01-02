@@ -4,12 +4,12 @@
     "date": "2027-01-01"
   },
   "/ai-agents": {
-    "hash": "88c346cd87775cc9",
-    "date": "2027-01-01"
+    "hash": "e44027cede42c5ce",
+    "date": "2027-01-02"
   },
   "/2fa-for-ai-agents": {
-    "hash": "57dcc7d1618d76cc",
-    "date": "2027-01-01"
+    "hash": "431a2c548aa24a10",
+    "date": "2027-01-02"
   },
   "/google-authenticator-for-chrome": {
     "hash": "4c24ae1d2c6ed83f",
@@ -72,8 +72,8 @@
     "date": "2026-12-29"
   },
   "/guides/claude-sign-in-2fa": {
-    "hash": "b0f6631d981f0a48",
-    "date": "2026-12-31"
+    "hash": "49bec2a1fe3c0502",
+    "date": "2027-01-02"
   },
   "/guides/why-ai-agents-fail-to-log-in": {
     "hash": "e7f83fa5699e8615",

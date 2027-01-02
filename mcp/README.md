@@ -20,9 +20,11 @@ npx -y @otpilot/mcp@latest connect
 
 (Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`.)
 
-then connect it once: `npx -y @otpilot/mcp@latest connect --name "Claude Code"`. Nothing else to add: the plugin's server finds the agent connected as "Claude Code".
+then connect it once: `npx -y @otpilot/mcp@latest connect --name "Claude Code"`. Check the plugin’s profile with `npx -y @otpilot/mcp@latest status --profile claude-code`: it must show "Claude Code". If it shows another agent, use the line `connect` prints instead of the plugin.
 
 Or add the server to your agent yourself (`connect` prints these for you):
+
+These lines are for the first agent on this computer. For another one, use the lines `connect` prints, with its `--profile`.
 
 | Agent | |
 |---|---|

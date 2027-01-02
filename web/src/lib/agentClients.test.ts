@@ -5,7 +5,8 @@ import readme from '../../../mcp/README.md?raw'
 import { chooseProfile, connectProfile, type Saved } from '../../../mcp/src/profiles'
 import extension from '../../../extension/agentsView.js?raw'
 import pkg from '../../../mcp/package.json?raw'
-import { AGENT_APPS, AGENT_CLIENTS, CHATGPT_UNTESTED, profileRule } from './agentClients'
+import { GUIDES } from '../pages/guides/guides'
+import { AGENT_APPS, AGENT_CLIENTS, CHATGPT_UNTESTED, PLUGIN_CHECK, profileRule } from './agentClients'
 
 const docs = { 'mcp/README.md': readme, 'web/public/agent-setup/prompt.md': prompt, 'web/public/llms.txt': llms }
 const client = (id: string) => AGENT_CLIENTS.find(c => c.id === id)!
@@ -125,6 +126,22 @@ describe('agent setup', () => {
     expect(inPrompt('ChatGPT desktop app and Codex')).toContain(note)
   })
 
+  it('says above the README table that its lines are the first agent’s', () => {
+    const readme = docs['mcp/README.md']
+    const note = 'These lines are for the first agent on this computer. For another one, use the lines `connect` prints, with its `--profile`.'
+    expect(readme.indexOf(note)).toBeGreaterThan(-1)
+    expect(readme.indexOf(note)).toBeLessThan(readme.indexOf('\n| Agent | |'))
+  })
+
+  it('has the Claude guide use the profile connect printed, and check the plugin’s', () => {
+    const guide = JSON.stringify(GUIDES.find(g => g.path === '/guides/claude-sign-in-2fa'))
+    for (const id of ['claude-code', 'claude-desktop']) expect(guide).toContain(profileRule(id))
+    const plain = (doc: string) => doc.replace(/[`\\]/g, '')
+    for (const doc of [guide, docs['mcp/README.md'], JSON.stringify(text('claude'))]) {
+      expect(plain(doc)).toContain(plain(JSON.stringify(PLUGIN_CHECK).slice(1, -1)))
+    }
+  })
+
   it('has the setup prompt check the profile is free before using it', () => {
     const doc = docs['web/public/agent-setup/prompt.md']
     const check = doc.indexOf('status --profile <profile>')
@@ -132,6 +149,11 @@ describe('agent setup', () => {
     expect(check).toBeLessThan(doc.indexOf('### Claude Code'))
     expect(doc).toContain('an agent with another name')
     expect(doc).toContain('ask whether to replace it')
+    expect(doc).toContain('check it the same way, until one is free')
+    // What `status` really prints (cli.ts): its accounts, none yet, or revoked.
+    expect(doc).toMatch(/lists its accounts or says none are allowed yet, skip step 3/)
+    expect(doc).toMatch(/not connected anymore, connect again/)
+    expect(doc).not.toContain('carry on')
     expect(doc).toContain('revoke the old one in OTPilot → Agents first')
   })
 

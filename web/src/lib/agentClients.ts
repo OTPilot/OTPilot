@@ -18,13 +18,16 @@ export const profileRule = (p: string) => `If connect says another profile than 
 // Shown with the ChatGPT desktop app's steps until someone tries them there.
 export const CHATGPT_UNTESTED = 'These steps follow OpenAI’s documentation; we haven’t tested them in the ChatGPT app yet.'
 
+// The plugin's server always runs as claude-code, whoever is saved there.
+export const PLUGIN_CHECK = 'Check the plugin’s profile with npx -y @otpilot/mcp@latest status --profile claude-code: it must show "Claude Code". If it shows another agent, use the line connect prints instead of the plugin.'
+
 export const AGENT_CLIENTS: AgentClient[] = [
   {
     id: 'claude',
     label: 'Claude Code',
     steps: [
       { text: 'Install the plugin (the MCP server plus a skill that teaches Claude to use it):', code: '/plugin install otpilot --marketplace OTPilot/OTPilot' },
-      { text: 'Connect it once, then approve it in the extension if the codes match:', code: 'npx -y @otpilot/mcp@latest connect --name "Claude Code"' },
+      { text: `Connect it once, then approve it in the extension if the codes match. ${PLUGIN_CHECK}`, code: 'npx -y @otpilot/mcp@latest connect --name "Claude Code"' },
     ],
   },
   {

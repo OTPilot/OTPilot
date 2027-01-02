@@ -2,7 +2,7 @@
 // sitemap and the footer). Every claim here must match what the extension
 // does today: check before adding one. Claims about other products are dated
 // (AS_OF): re-check them before changing that date.
-import { AGENT_APPS } from '../../lib/agentClients'
+import { AGENT_APPS, PLUGIN_CHECK, profileRule } from '../../lib/agentClients'
 import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 
 const AS_OF = 'October 2026'
@@ -765,12 +765,12 @@ export const GUIDES: Guide[] = [
           {
             h3: '5. Add the tools to Claude Code',
             command: 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest --profile claude-code',
-            after: ['`--scope user` makes it available in all your projects. `--profile` is the agent you connected at step 2. Restart Claude Code, and that\'s it.'],
+            after: ['`--scope user` makes it available in all your projects. `--profile` is the agent you connected at step 2. ' + profileRule('claude-code') + ' Restart Claude Code, and that\'s it.'],
           },
           {
             paragraphs: ['Or, instead of that command, install the plugin: the same server, plus a skill that teaches Claude Code when to use it. Type this inside Claude Code:'],
             command: '/plugin install otpilot --marketplace OTPilot/OTPilot',
-            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`. Restart Claude Code afterwards, or run `/reload-plugins`.'],
+            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`. Restart Claude Code afterwards, or run `/reload-plugins`.', PLUGIN_CHECK.replace('npx -y @otpilot/mcp@latest status --profile claude-code', '`$&`')],
           },
         ],
       },
@@ -782,7 +782,7 @@ export const GUIDES: Guide[] = [
             command: 'npx -y @otpilot/mcp@latest connect --name "Claude Desktop"',
           },
           {
-            paragraphs: ['Then, instead of step 5, add the server to `claude_desktop_config.json`, under `mcpServers`, and restart Claude Desktop:'],
+            paragraphs: ['Then, instead of step 5, add the server to `claude_desktop_config.json`, under `mcpServers`, and restart Claude Desktop. ' + profileRule('claude-desktop')],
             command: '"otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }',
             after: ['To work in the site once it\'s signed in, Claude Desktop also needs a browser tool, such as the Playwright MCP server.'],
           },
