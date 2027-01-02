@@ -919,7 +919,22 @@ async function switchToApp(page: Page, allowMenu: boolean, named = false): Promi
  */
 const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
 const PHONE_APPROVAL = /\btap (yes|the (matching )?number|\d{1,3}\b)|\bapprove (the |this )?(sign[- ]?in|log[- ]?in|request|notification)\b[^.\n]{0,40}\b(phone|device|app)\b|\bapprove\b[^.\n]{0,20}\bon your (phone|device)\b|\bsent (a|the) (push )?notification\b/i
-const DELIVERED: ReadonlySet<HumanStep> = new Set(['email', 'sms', 'delivered_code', 'phone_approval'])
+const DELIVERED: ReadonlySet<HumanStep> = new Set(['email', 'sms', 'delivered_code'])
+/** Added when OTPilot opened the other methods from a sent code and found no app: the person picks the code there. */
+const CHOOSE_THERE = 'OTPilot opened the other verification methods looking for an authenticator app and found none: choose the code by text message or email there.'
+
+/**
+ * Whether the page waits for an approval on the phone. Only a name for the
+ * message and the reason, asked once the sign-in has stopped: it changes
+ * nothing of what is waited for or confirmed.
+ */
+const awaitsPhone = async (page: Page) => !(await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}, ${USER}`)) && !(await codeField(page))
+  && !(await showsSignOut(page)) && page.evaluate(([phone, path, text]) => {
+    const heads = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')].filter(h => h.getClientRects().length > 0 && getComputedStyle(h).visibility !== 'hidden').map(h => h.innerText || '').join('\n')
+    const verifying = new RegExp(path, 'i').test(location.pathname) || new RegExp(text, 'i').test(`${document.title} ${heads}`)
+      || /check your (phone|device)|approve (the |this )?sign[- ]?in/i.test(`${document.title}\n${heads}`)
+    return verifying && new RegExp(phone, 'i').test(`${heads}\n${(document.body?.innerText || '').slice(0, 4000)}`)
+  }, [PHONE_APPROVAL.source, CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
 
 async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanStep | undefined> {
   await fillHooks.beforeIdentify?.(field.page())
@@ -977,7 +992,7 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
   if (maskedDelivery) return maskedDelivery
   const delivery = field && await fieldDelivery(field)
   if (delivery) return delivery
-  return Promise.resolve(fillHooks.beforeRead?.(page)).then(() => page.evaluate(({ sent, phone, challengePath, challengeText, provider, signInForm, hasCodeField }) => {
+  return Promise.resolve(fillHooks.beforeRead?.(page)).then(() => page.evaluate(({ sent, provider, signInForm, hasCodeField }) => {
     const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === 'visible'
     const headings = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')]
       .filter(shown).map(h => h.innerText.slice(0, 200)).slice(0, 12).join('\n')
@@ -993,12 +1008,6 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
     const instructionsWithDelivery = instructions.split('\n').filter(line => delivery.test(line))
     const resend = hasCodeField && /\bresend(?:\s+(?:(?:the|my|a)\s+)?(?:email|e-mail|sms|text|code|link))?\b/i.test(instructions)
     const evidence = [...titled, ...instructionsWithDelivery]
-    // Approving on the phone: nothing to type, unlike a code sent there.
-    // Never a screen inside the account (a dashboard talking about requests and notifications).
-    const signedIn = [...document.querySelectorAll<HTMLElement>('a, button')].some(el => shown(el) && /^(log[ -]?out|sign[ -]?out)$/i.test((el.innerText || '').trim()))
-    const verifying = new RegExp(challengePath, 'i').test(location.pathname) || new RegExp(challengeText, 'i').test(`${document.title} ${headings}`)
-      || /check your (phone|device)|approve (the |this )?sign[- ]?in/i.test(`${document.title}\n${headings}`)
-    if (!signInForm && !hasCodeField && !signedIn && verifying && new RegExp(phone, 'i').test(`${headings}\n${instructions}`)) return 'phone_approval'
     if ((!signInForm || titled.length > 0) && (evidence.length || resend)) {
       const channel = [...evidence, ...(resend ? instructions.split('\n').filter(line => /\bresend\b/i.test(line)) : [])]
       const email = channel.some(line => /e-?mail|inbox/i.test(line))
@@ -1012,7 +1021,7 @@ export async function humanStep(page: Page, provider: boolean, signInForm: boole
     if (provider && !signInForm && /(?:permission|consent|authorize|access to your)/i.test(headings)
       && controls.some(label => /^(allow|authorize(?: .{1,40})?|accept|grant access|continue)$/i.test(label))) return 'oauth_consent'
     return undefined
-  }, { sent: CODE_SENT.source, phone: PHONE_APPROVAL.source, challengePath: CHALLENGE_PATH.source, challengeText: CHALLENGE_TEXT.source, provider, signInForm, hasCodeField: !!field })).catch(() => {
+  }, { sent: CODE_SENT.source, provider, signInForm, hasCodeField: !!field })).catch(() => {
     // Gone while it was read (a navigation): not "nothing to do here", the next page may ask for another code.
     throw new FieldUnread()
   })
@@ -1793,15 +1802,29 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     let why: LoginWhy | undefined
     let intervention: HumanStep | undefined
     let appVisible = false
-    let prompt: { url: string; hadSignOut: boolean } | undefined
+    let fromMenu = false
+    let prompt: { url: string; hadSignOut: boolean; menuSignOut?: boolean } | undefined
+    const menuState = ({ menuPending, appMenuLanding, appMenuOpened, appSwitches }: AccountSteps) => ({ menuPending, appMenuLanding, appMenuOpened, appSwitches })
+    // A menu this change opened and found no app in: the step is as it was before, so what a person does next is confirmed as always.
+    const leaveMenu = () => {
+      for (const steps of stepsBy.values()) {
+        if (!steps.before || steps.tried.has('otp')) continue
+        Object.assign(steps, steps.before, { before: undefined, fromDelivery: false, delivered: undefined, choseApp: false, gaveUp: true })
+      }
+    }
+    const openedMenu = () => [...stepsBy.values()].find(s => s.before && !s.tried.has('otp') && s.appMenuOpened && !s.before.appMenuOpened)
     const stopForHuman = async (step: HumanStep) => {
       const url = page.url()
+      const menu = openedMenu()
       debug(`intervention: ${step} at ${debugPage(url)}`)
       intervention = step
-      prompt = { url, hadSignOut: await showsSignOut(page) }
+      // A sign-out on a list of methods is no evidence of anything: only another page confirms there.
+      const signOut = await showsSignOut(page)
+      prompt = menu ? { url, hadSignOut: false, menuSignOut: signOut } : { url, hadSignOut: signOut }
       why = step === 'captcha' ? 'bot_check' : step === 'oauth_consent' ? 'sso_step'
-        : step === 'passkey' || step === 'phone_approval' ? '2fa_step' : 'code_sent'
+        : step === 'passkey' ? '2fa_step' : 'code_sent'
       appVisible = await appOptionVisible(page)
+      fromMenu = !!menu?.delivered && !headless
       note = step === 'captcha' ? `The site showed a bot check (captcha)${filledSomething ? ' once the sign-in was sent' : ''}. ${humanSuggestion(step)}`
         : why === 'code_sent' ? `The site asks for ${humanStepName[step]}. ${SENT_CODE_NOTE}${appVisible ? ' The page also shows an authenticator-app option.' : ''}`
         : humanSuggestion(step, appVisible)
@@ -1823,6 +1846,10 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       choseApp?: boolean
       /** Its authenticator code was asked for mid sign-in. */
       asked?: boolean
+      /** How the menu's state was before what this change adds opened it. */
+      before?: Pick<AccountSteps, 'menuPending' | 'appMenuLanding' | 'appMenuOpened' | 'appSwitches'>
+      /** The app's way was already looked for. */
+      gaveUp?: boolean
     }
     const stepsBy = new Map<VaultItem, AccountSteps>()
     const stepsFor = (acct: VaultItem) => {
@@ -1932,9 +1959,10 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     // From a sent code to the app's: only with a code to give there, after a step already sent.
     // Never from inside the account: only a verification screen, and in doubt nothing is clicked.
     const leaveDelivery = async (steps: AccountSteps, acct: VaultItem, stepUrl: string, sent: HumanStep) => {
-      if (!acct.totp?.secret || steps.tried.has('otp') || steps.appSwitches >= 2 || (!steps.tried.size && !onSiteAfterProvider(acct))) return false
+      if (steps.gaveUp || !acct.totp?.secret || steps.tried.has('otp') || steps.appSwitches >= 2 || (!steps.tried.size && !onSiteAfterProvider(acct))) return false
       if (!(await verificationShown(page)) || page.url() !== stepUrl || accountAt(stepUrl) !== acct) return false
       if (!(await mayTryMore(page, brake))) return false
+      steps.before ??= menuState(steps)
       steps.fromDelivery = true
       steps.delivered ??= sent
       return toApp(steps, acct, stepUrl, false)
@@ -1948,6 +1976,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       if (!totp?.secret) return false
       acct.totp = totp
       stepsFor(acct).asked = true
+      stepsFor(acct).before ??= menuState(stepsFor(acct))
       resetLoop()
       return true
     }
@@ -1957,6 +1986,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const drive = async () => {
       if (personWaited && !(await allowedNow())) return
       await lookAgain(driveSteps, again)
+      leaveMenu()
     }
     const again = async () => {
       await settled(page)
@@ -2463,7 +2493,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     // a remaining credential/verification prompt or a sign-in error.
     const confirmedApp = async () => {
       const url = page.url()
-      if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) ||
+      if (!prompt || !(covers(url) || directEnd(url)) || ssoCovers(url) || (prompt.menuSignOut && url === prompt.url) ||
           (prompt.hadSignOut && new URL(prompt.url).origin === new URL(url).origin)) return false
       return await showsSignOut(page) && !(await manualStep(page).catch(() => true))
         && !(await pending()) && !(await codeField(page)) && !(await firstVisible(page, USER))
@@ -2477,7 +2507,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const manualWait = intervention || why === 'recovery_code_required' || (!headless && filledSomething && await unsolvedCheck(page))
     if (!headless && !requestedRecovery && (manualWait || (filledSomething && await pending() && !(await siteSays(page))))) {
       personWaited = true
-      opts.progress?.('intervention', intervention ?? (manualWait === true && why !== 'recovery_code_required' ? 'captcha' : undefined))
+      opts.progress?.('intervention', await awaitsPhone(page) ? 'phone_approval' : intervention ?? (manualWait === true && why !== 'recovery_code_required' ? 'captcha' : undefined), fromMenu ? CHOOSE_THERE : undefined)
       // A person who explicitly opened a visible window gets a bounded pause.
       // Do not fill or submit anything while the same manual step is showing.
       while (humanLeft() > 0 && !(await siteSays(page))) {
@@ -2585,6 +2615,13 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     // (Set inside useProvider: TypeScript can't see it from here.)
     const used = ssoUsed as SsoAccount | null
     const providerHost = (() => { try { return !!used && (SSO_PROVIDERS[used.provider].hosts as readonly string[]).includes(new URL(page.url()).hostname) } catch { return false } })()
+    // Only a name, and only where it stops anyway and nothing more specific explains it.
+    if (!personFinished && why !== 'recovery_code_required' && (stillAsking || intervention || providerHost) && (!intervention || DELIVERED.has(intervention))
+      && !!accountAt(page.url()) && await awaitsPhone(page)) {
+      intervention = 'phone_approval'; why = '2fa_step'
+      appVisible = await appOptionVisible(page)
+      note = `The site asks for ${humanStepName[intervention]}. ${humanSuggestion(intervention, appVisible)}`
+    } else if (fromMenu && intervention) note = `${note} ${CHOOSE_THERE}`
     if (!personFinished && !intervention && used && ssoClicked && (providerHost || !filledSomething)) {
       const name = SSO_PROVIDERS[used.provider].name
       // The provider asks for the app's code and this agent's copy of that account holds none.

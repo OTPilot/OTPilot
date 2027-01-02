@@ -163,7 +163,7 @@ export const approvalWait = (what: string) => `Tell the user now: approve ${what
 export function loginProgress(send: (progress: number, message: string) => void, interval = 5000) {
   let stage: LoginStage = 'approval', human: HumanStep | undefined, sequence = 0
   let stopped = false, waiting: string | undefined
-  const tick = () => { if (!stopped) send(++sequence, human ? `${stageMessage.intervention} The page asks for ${humanStepName[human]}. ${waitingFor(human)}` : waiting ?? stageMessage[stage]) }
+  const tick = () => { if (!stopped) send(++sequence, human ? `${stageMessage.intervention} The page asks for ${humanStepName[human]}. ${waitingFor(human)}${waiting ? ` ${waiting}` : ''}` : waiting ?? stageMessage[stage]) }
   const timer = setInterval(tick, interval).unref()
   return {
     update(next: LoginStage, step?: HumanStep, request?: string) {

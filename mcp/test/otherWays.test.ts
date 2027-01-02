@@ -624,6 +624,8 @@ describe('the server: asking before opening, and not repeating', () => {
     listFails?: { after: number; times: number }
     /** The login's copy is republished (a new revision, the same access) while the provider account is asked for. */
     revisionOnly?: boolean
+    /** POST /agent/requests answers 500. */
+    refuseRequests?: boolean
     /** The npm code's release leaves the access as it was (unless npmChanges). */
     keepAccess?: boolean
     npmChanges?: boolean
@@ -683,6 +685,7 @@ describe('the server: asking before opening, and not repeating', () => {
       if (npm && p.startsWith('/agent/requests/')) return { body: { status: 'allowed' } }
       if (p === '/agent/requests/site') { sites.push(b); return { body: { editable: false } } }
       if (p === '/agent/requests' && m === 'POST') {
+        if (o.refuseRequests) return { status: 500, body: {} }
         requests.push(b)
         const useOnly = (b as { item_id?: string }).item_id
         if (useOnly && o.noUses && opens.length) return { status: 402, body: { error: 'No uses left.' } }
@@ -715,12 +718,51 @@ describe('the server: asking before opening, and not repeating', () => {
 
   const fieldsOnly = { ...passwordless, scope: { kind: 'fields', parts: ['urls', 'f:password', 'f:username'] } }
 
-  it('a login with no password and no Google account: asked before anything opens', async () => {
-    const t = await setup(passwordless)
-    await t.call()
-    expect(t.requests[0]).toMatchObject({ query: 'Google', tool: 'browser_login' })
-    // Unanswered, it may still sign in with its authenticator code: opened alone.
+  const lacking = (over: object = {}, offered: string[] = ['google']) => async () => ({ why: 'sso_step' as const, note: 'No Google login.', methods: { offered: offered as any, tried: [], halted: false, missing: true }, ...over })
+
+  it('a login that may have a code opens without asking first, and asks once if it ends lacking the account', async () => {
+    const t = await setup({ ...passwordless, signIn: lacking() })
+    const r = await t.call()
     expect(t.opens[0].item_ids).toHaveLength(1)
+    expect(t.requests).toHaveLength(1)
+    expect(t.requests[0]).toMatchObject({ query: 'Google', tool: 'browser_login' })
+    expect(r.content[0].text).toContain('approve the request for their Google login')
+    // The next try waits on that same request, without opening.
+    await t.call()
+    expect(t.requests).toHaveLength(1)
+    expect(t.opens).toHaveLength(1)
+  })
+
+  it('signed in with its code: nothing is asked', async () => {
+    const t = await setup({ ...passwordless, signIn: async () => ({ why: 'still_asking' as const }) })
+    await t.call()
+    expect(t.requests).toHaveLength(0)
+  })
+
+  it.each([
+    ['a captcha', { intervention: 'captcha' as const, why: 'bot_check' as const }],
+    ['a limit', { methods: { offered: ['google'], tried: [], halted: true, limited: true, missing: true } }],
+    ['a site error', { why: 'site_error' as const }],
+  ])('ended by %s: no request', async (_, over) => {
+    const t = await setup({ ...passwordless, signIn: lacking(over) })
+    await t.call()
+    expect(t.requests).toHaveLength(0)
+  })
+
+  it.each([
+    ['the one the site offers', ['github'], ['GitHub']],
+    ['not known which', [], []],
+  ])('with two providers allowed, %s', async (_, offered, asked) => {
+    const t = await setup({ ...passwordless, scope: { kind: 'login', sso: ['google', 'github'] }, signIn: lacking({}, offered) })
+    await t.call()
+    expect(t.requests.map(q => q.query)).toEqual(asked)
+  })
+
+  it('publishing the request fails: the answer is the same', async () => {
+    const t = await setup({ ...passwordless, refuseRequests: true, signIn: lacking() })
+    const r = await t.call()
+    expect(r.content[0].text).toContain('No Google login.')
+    expect(r.content[0].text).not.toContain('approve the request')
   })
 
   it('once a copy showed no authenticator code, it waits for the account without opening', async () => {
@@ -732,11 +774,6 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(t.requests).toHaveLength(1)
   })
 
-  it('a denied request doesn\'t stop a login with an authenticator code', async () => {
-    const t = await setup({ ...passwordless, answer: 'denied' })
-    await t.call()
-    expect(t.opens).toHaveLength(1)
-  })
 
   it('chosen fields with no password and no 2FA code: refused before anything opens', async () => {
     const t = await setup({ ...fieldsOnly, sso: false })
@@ -748,16 +785,19 @@ describe('the server: asking before opening, and not repeating', () => {
   it('approved in time: the same call goes on, one use', async () => {
     const t = await setup({ ...passwordless, afterAllow: 1 })
     await t.call()
-    expect(t.opens).toHaveLength(1)
-    expect(t.opens[0].item_ids).toHaveLength(2)
-    expect(t.signIns[0].sso).toMatchObject([{ provider: 'google' }])
+    await t.call()
+    expect(t.opens).toHaveLength(2)
+    expect(t.opens[1].item_ids).toHaveLength(2)
+    expect(t.signIns[1].sso).toMatchObject([{ provider: 'google' }])
   })
 
   it('several Google accounts: none is picked, nothing opened or asked', async () => {
-    const t = await setup({ ...passwordless, googles: 2 })
+    const t = await setup(passwordless)
+    await t.call()
+    t.give(2)
     const r = await t.call()
     expect(r.content[0].text).toContain('leave this agent only one')
-    expect(t.opens).toHaveLength(0)
+    expect(t.opens).toHaveLength(1)
     expect(t.requests).toHaveLength(0)
   })
 
@@ -879,6 +919,11 @@ describe('the server: asking before opening, and not repeating', () => {
     wait.ms = 5_000
     try {
       const t = await setup(passwordless)
+      wait.ms = 100
+      jobTimes.answerMs = answerMs
+      await t.call()
+      jobTimes.answerMs = 700
+      wait.ms = 5_000
       const messages: string[] = []
       const r = await t.call(m => messages.push(m))
       expect(r.structuredContent.status).toBe('pending')
@@ -935,24 +980,27 @@ describe('the server: asking before opening, and not repeating', () => {
   })
 
   it.each([
-    ['unanswered', {}, 'approve the request for their Google login waiting in OTPilot → Agents → Requests'],
+    ['unanswered', {}, 'Waiting for approval: your Google login'],
     ['denied', { answer: 'denied' as const }, "didn't allow their Google login"],
-  ])('no password nor code, the request %s: said', async (_, how, said) => {
+  ])('no password nor code, the request then %s: one request, no second open', async (_, how, said) => {
     const t = await setup({ ...passwordless, ...how, signIn: async () => { throw new SignInRefused('no_credentials', 'This login gives the agent nothing to sign in with. Allow Google.') } })
-    const r = await t.call()
-    expect(r.content[0].text).toContain(said)
-    expect(r.content[0].text).not.toContain('Allow Google.')
-    await t.call()
+    const first = await t.call()
+    expect(first.content[0].text).toContain('approve the request for their Google login waiting in OTPilot → Agents → Requests')
+    expect(first.content[0].text).not.toContain('Allow Google.')
+    const again = await t.call()
+    expect(again.content[0].text).toContain(said)
+    expect(t.requests).toHaveLength(1)
     expect(t.opens).toHaveLength(1)
   })
 
   it('Google taken off the login while its account is asked for: grant_changed, nothing opened', async () => {
     const t = await setup({ ...passwordless, afterAllow: 1, scopeAfter: { kind: 'login' } })
+    await t.call()
     const r = await t.call()
     expect(r.structuredContent.reason).toBe('grant_changed')
     expect(r.content[0].text).toContain('nothing was opened')
-    expect(t.opens).toHaveLength(0)
-    expect(t.signIns).toHaveLength(0)
+    expect(t.opens).toHaveLength(1)
+    expect(t.signIns).toHaveLength(1)
   })
 
   it.each([
@@ -1038,6 +1086,21 @@ describe('the server: asking before opening, and not repeating', () => {
     const r = await t.call()
     expect(r.content[0].text).toContain('request for the 2FA code of "Google 1" is still waiting')
     expect(t.requests).toHaveLength(1)
+  })
+
+  it.each([
+    ['once', 1, true],
+    ['for good', 99, false],
+  ])('the list of grants fails %s after the code is allowed', async (_, times, got) => {
+    let code: unknown = 'none'
+    const t = await setup({ app: { totp: null }, after: { totp: { secret: SECRET } }, sso: false, afterAllow: 0, listFails: { after: 2, times }, signIn: async o => {
+      code = await o.needTotp(null)
+      return code ? {} : { why: 'no_2fa_code' as const, needs: '2fa' as const, note: 'No code.' }
+    } })
+    const r = await t.call()
+    expect(!!code).toBe(got)
+    expect(t.requests).toHaveLength(1)
+    if (!got) expect(r.content[0].text).toContain('was allowed, but OTPilot couldn\'t get it: sign in again')
   })
 
   it('a code allowed but left unwritten is not asked for again', async () => {
