@@ -172,3 +172,33 @@ describe.skipIf(!browserOk)('a redirect to another site', () => {
     })
   })
 })
+
+describe.skipIf(!browserOk)('an npm recovery code is a code sent', () => {
+  it('a menu, then the recovery code, the sign-out hidden: the session is delivered', async () => {
+    const NPM = 'https://www.npmjs.com'
+    const launch = chromium.launch.bind(chromium)
+    vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(async o => {
+        const context: BrowserContext = await newContext(o)
+        await context.route('**/*', async (route: Route) => {
+          const url = new URL(route.request().url()), method = route.request().method()
+          const send = (body: string, cookie?: string) => route.fulfill({ contentType: 'text/html', body: page(body), ...(cookie ? { headers: { 'set-cookie': cookie } } : {}) })
+          if (url.origin !== NPM) return route.abort().catch(() => {})
+          if (url.pathname === '/login') return method === 'GET' ? send(LOGIN) : send('<h1>Two-factor authentication</h1><a href="/methods">More options</a>', 'half=1; Path=/; Secure')
+          if (url.pathname === '/methods') return send('<h1>Two-factor authentication</h1><form method="post" action="/recover"><label>Recovery code <input name="recovery_code"></label><button>Verify</button></form>')
+          if (url.pathname === '/recover') return send('<script>location.replace("/settings")</script>', 'session=ok; Path=/; Secure')
+          if (url.pathname === '/settings') return send('<h1>Account</h1><a href="/logout" style="display:none">Sign out</a>')
+          await route.abort().catch(() => {})
+        })
+        return context
+      })
+      return browser
+    })
+    const r = await browserLogin(loginItem({ title: 'npm', urls: ['www.npmjs.com'], totp: { secret: 'JBSWY3DPEHPK3PXP' } }),
+      { url: `${NPM}/login`, show: false, npmRecovery: async () => 'abcd1234efgh' })
+    expect(r.status, r.note).toBe('signed_in')
+    expect(r.session).toBeDefined()
+  })
+})

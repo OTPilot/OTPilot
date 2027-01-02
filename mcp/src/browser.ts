@@ -1847,7 +1847,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const recordSubmission = (steps: AccountSteps, step: SignInStep) => {
       steps.tried.add(step)
       steps.lastStep = lastSubmission = step
-      if (step === 'otp') { steps.menuPending = false; methodsUsed.add('authenticator') } // challenge resolved
+      if (step === 'otp') { steps.menuPending = false; steps.unresolved = false; methodsUsed.add('authenticator') } // challenge resolved
       if (step === 'password' && steps === stepsBy.get(item)) methodsUsed.add('password')
       if (step === 'username' && steps === stepsBy.get(item)) usernameSent = true
       if (step === 'otp' && steps === stepsBy.get(item)) facts.siteCodeSent = true
@@ -2341,7 +2341,6 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         resetLoop()
         filledSomething = true
         recordSubmission(steps, 'otp')
-        steps.unresolved = false
         if (!(await submitted(page, otp, null))) break
       } else if (pass) {
         if (tried.has('password')) break
