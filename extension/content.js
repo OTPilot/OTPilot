@@ -21,61 +21,30 @@ async function isSessionLocked() {
   return (await vaultState()) === 'locked';
 }
 
-function matchesPattern(pattern, hostname) {
-  // Strip protocol and path, just match hostname portion
-  const host = pattern.trim().replace(/^https?:\/\//, '').split('/')[0].replace(/:\d+$/, '').toLowerCase();
-  if (!host) return false;
-  if (host.startsWith('*.')) {
-    const base = host.slice(2);
-    return hostname === base || hostname.endsWith('.' + base);
-  }
-  // A bare domain also matches its subdomains — and vice-versa. 2FA/login pages
-  // frequently live on a deeper host than where the account was saved (e.g. the
-  // account is saved as namecheap.com or www.namecheap.com but the OTP page is
-  // ap.www.namecheap.com). Both directions of the subdomain relation match. This
-  // is safe because auto-fill still requires an actual OTP input on the page.
-  return hostname === host
-    || hostname.endsWith('.' + host)
-    || host.endsWith('.' + hostname);
-}
-
-function accountMatchesHostname(acc, hostname) {
-  const patterns = (acc.urls || '').split('\n').map(s => s.trim()).filter(Boolean);
-  return patterns.some(p => matchesPattern(p, hostname));
-}
-
-function findAccount(accounts, hostname) {
-  return accounts.find(acc => accountMatchesHostname(acc, hostname)) || null;
-}
-
 // Only accounts that hold a 2FA code can fill one: a password-only login of
-// the site is left out. Unlocked accounts carry `secret`; the locked index
-// says `hasTotp` (an index from before it did counts as yes).
-const hasTotpCode = acc => (acc.secret !== undefined ? !!acc.secret : acc.hasTotp !== false);
+// the site is left out. The background's list says which (`hasTotp`).
+const hasTotpCode = acc => acc.hasTotp !== false;
 
-function findAllMatchingAccounts(accounts, hostname) {
-  return accounts.filter(acc => hasTotpCode(acc) && accountMatchesHostname(acc, hostname));
-}
+// Only real user events act on a card's buttons (as `trusted` in forms.js).
+const userOnly = fn => e => { if (e.isTrusted) fn(e); };
 
-// Accounts come from the background worker, which holds the vault key.
-// Unlocked: the decrypted list. Locked: only { name, urls, autofill } per
-// account (the plaintext index), enough to say "Unlock to auto-fill <name>".
+// The accounts with a 2FA code for this site, from the background: ids and
+// settings, no names nor secrets. A code is asked for one by id.
 async function getVaultAccounts() {
   try {
     const res = await chrome.runtime.sendMessage({ action: 'vaultAccounts' });
     if (res) return res;
   } catch { /* extension reloaded or worker unavailable */ }
-  return { locked: true, activeIndex: 0, accounts: [] };
+  return { locked: true, accounts: [] };
 }
 
-async function getActiveAccount(overrideIndex) {
-  const { accounts: accs, activeIndex } = await getVaultAccounts();
-  // 1. Try URL-based match first
-  const byUrlIdx = accs.findIndex(acc => hasTotpCode(acc) && accountMatchesHostname(acc, location.hostname.toLowerCase()));
-  if (byUrlIdx !== -1) return { acc: accs[byUrlIdx], idx: byUrlIdx };
-  // 2. Fall back to the account selected in the popup (or override from message)
-  const idx = overrideIndex ?? activeIndex ?? 0;
-  return { acc: accs[idx] || null, idx };
+// `mode` 'auto' (on its own) or 'popup' (Fill Page): background.js codeFor.
+async function requestCode(id, mode) {
+  try {
+    const res = await chrome.runtime.sendMessage({ action: 'vaultCode', id, mode });
+    if (res?.ok) return res;
+    return { ok: false, msg: res?.insecure ? INSECURE_CODE : res?.msg || 'OTPilot could not fill the code' };
+  } catch { return { ok: false, msg: 'OTPilot could not fill the code' }; }
 }
 
 const OTP_SELECTORS = [
@@ -368,18 +337,106 @@ function fillInputValue(input, code) {
 
 // Returns the group of single-digit OTP boxes the input belongs to (split OTP
 // fields), or [] when it's a normal single field.
+// The element that holds a code split in boxes.
+const boxContainer = input => input.closest('form, [role="group"], [role="dialog"]')
+  ?? input.parentElement?.parentElement?.parentElement
+  ?? (input.getRootNode() === document ? null : input.getRootNode());
+const usableBox = el => el.offsetParent !== null && !el.disabled && !el.readOnly;
+// The boxes of a code typed one digit each: every one marked one-time-code, or
+// 4 to 8 one-character inputs in a row of which the first is.
 function findSplitGroup(input) {
-  const container = input.closest('form, [role="group"], [role="dialog"]')
-    ?? input.parentElement?.parentElement?.parentElement
-    ?? (input.getRootNode() === document ? null : input.getRootNode());
-  return container
-    ? [...container.querySelectorAll('input[autocomplete="one-time-code"]')]
-        .filter(el => el.offsetParent !== null && !el.disabled && !el.readOnly)
-    : [];
+  const container = boxContainer(input);
+  if (!container) return [];
+  const marked = [...container.querySelectorAll('input[autocomplete="one-time-code"]')].filter(usableBox);
+  if (marked.length > 1 || input.maxLength !== 1) return marked;
+  const inputs = [...container.querySelectorAll('input')].filter(el => el.type !== 'hidden' && usableBox(el));
+  const at = inputs.indexOf(input);
+  if (at === -1) return marked;
+  let from = at, to = at;
+  while (from > 0 && inputs[from - 1].maxLength === 1) from--;
+  while (to + 1 < inputs.length && inputs[to + 1].maxLength === 1) to++;
+  const run = inputs.slice(from, to + 1);
+  return run.length >= 4 && run.length <= 8 && run[0].autocomplete === 'one-time-code' ? run : marked;
 }
 
-// How many digits the page's OTP field expects, or null if it doesn't say.
-// Used to look for a code of exactly that length in the email (4→4, 6→6, 8→8).
+// Writes a code as it would be typed (a one-time code only: sign-in fields are
+// filled by fillInputValue). Each digit: focus, keydown, keypress, beforeinput,
+// the value with its input event, keyup, with a real key's key / code /
+// keyCode; change at the end. A site that takes the key itself (an event
+// prevented) and puts the digit isn't written over; one that only prevents it
+// gets the digit written all the same. If what ends up showing in the boxes
+// isn't the code, it's set once more. `onLastDigit`: right before the last.
+// `sending`: the page is already sending what's typed (a submit, leaving):
+// nothing else is written. Boxes left empty or drawn anew were taken by the
+// page: not touched again.
+function typeCode(input, code, onLastDigit = () => {}, sending = () => false) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  // Everything done to a field goes through here: once the page is sending,
+  // nothing more.
+  const emit = act => (sending() ? undefined : act());
+  const setRaw = (el, value) => emit(() => { if (setter) setter.call(el, value); else el.value = value; });
+  const dispatch = (el, event) => emit(() => el.dispatchEvent(event));
+  const focus = el => emit(() => el.focus());
+  const typed = (el, data) => dispatch(el, new InputEvent('input', { bubbles: true, composed: true, data, inputType: 'insertText' }));
+  const changed = el => dispatch(el, new Event('change', { bubbles: true }));
+  const init = { bubbles: true, composed: true, cancelable: true };
+  // `boxNow`: the box this digit belongs in, after the events (the site may
+  // have moved on or drawn it again). `value`: what it would hold.
+  const press = (el, ch, value, boxNow) => {
+    const digit = /^\d$/.test(ch);
+    const key = (type, keyCode, charCode = 0) => dispatch(el, new KeyboardEvent(type,
+      { ...init, key: ch, code: digit ? `Digit${ch}` : '', keyCode, which: keyCode, charCode }));
+    const char = ch.charCodeAt(0);
+    focus(el);
+    const down = key('keydown', digit ? 48 + Number(ch) : char);
+    const press_ = key('keypress', char, char);
+    const before = dispatch(el, new InputEvent('beforeinput', { ...init, data: ch, inputType: 'insertText' }));
+    if (sending()) return;
+    const taken = !(down && press_ && before);
+    const box = taken ? boxNow() : el;
+    const put = taken && (box === el || box) && String(box.value).replace(/\D/g, '') === value.replace(/\D/g, '');
+    if (!put && box) { setRaw(box, value); typed(box, ch); }
+    key('keyup', digit ? 48 + Number(ch) : char);
+  };
+
+  let boxes = findSplitGroup(input);
+  if (boxes.length <= 1) {
+    focus(input);
+    setRaw(input, '');
+    let value = '';
+    for (let i = 0; i < code.length && !sending(); i++) {
+      if (i === code.length - 1) onLastDigit();
+      press(input, code[i], value += code[i], () => input);
+    }
+    changed(input);
+    return;
+  }
+  const first = boxes;
+  // By position, and again before each digit: the page may move the focus or
+  // draw the boxes anew.
+  const now = () => {
+    const held = boxes.find(b => b.isConnected) || soleCodeField();
+    if (held) { const group = findSplitGroup(held); if (group.length > 1) boxes = group; }
+    return boxes;
+  };
+  for (let i = 0; i < code.length && !sending(); i++) {
+    const box = now()[i];
+    if (i === code.length - 1) onLastDigit();
+    if (!box) continue;
+    press(box, code[i], code[i], () => now()[i]);
+    // Each box's change as it's written.
+    const written = now()[i];
+    if (written) changed(written);
+  }
+  // Only over the same boxes, half written and not sent.
+  const same = () => { const group = now(); return group.length === first.length && group.every((b, i) => b === first[i] && b.isConnected); };
+  if (sending() || !same()) return;
+  const filled = first.filter(b => b.value).length;
+  if (filled && filled < first.length) {
+    for (let i = 0; i < first.length; i++) { setRaw(first[i], code[i] ?? ''); typed(first[i], code[i] ?? ''); changed(first[i]); }
+  }
+}
+
 function getExpectedOtpLength(input) {
   // Only return lengths CODE_RE can actually match (4-8); anything else → null
   // (fall back to keyword-only scanning) rather than filtering out every match.
@@ -400,62 +457,32 @@ function getExpectedOtpLength(input) {
   return null;
 }
 
-function showEmailOtpBanner(code, input, onClose) {
-  if (document.getElementById('otpilot-email-banner')) return;
+// With "Fill codes sent by email" off: a banner in OTPilot's frame whose
+// Fill writes the code (held here) on the user's click. Half a minute.
+let _emailBanner = null;
+function showEmailOtpBanner(code, input) {
+  _emailBanner?.close(); // a newer code
   const tree = input.getRootNode();
   const length = getExpectedOtpLength(input);
-
-  // Run onClose at most once, however the banner is dismissed (Fill / ✕ / timeout),
-  // so the caller can avoid re-showing it for the same input.
-  let _closed = false;
-  const dismiss = () => { if (!_closed) { _closed = true; onClose?.(); } };
-
-  const banner = document.createElement('div');
-  banner.id = 'otpilot-email-banner';
-  themeUi(banner);
-  Object.assign(banner.style, {
-    position: 'fixed', top: '20px', left: '50%', transform: 'translateX(-50%)',
-    zIndex: '2147483647', display: 'flex', alignItems: 'center', gap: '10px',
-    padding: '10px 14px',
-    background: 'var(--surface, #1e293b)',
-    border: '1px solid var(--surface-2, #334155)',
-    borderLeft: '3px solid var(--accent-2, #38bdf8)',
-    borderRadius: '8px',
-    boxShadow: '0 4px 20px rgba(0,0,0,.4)',
-    fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
-    fontSize: '13px', color: 'var(--ink-1, #e2e8f0)',
-    maxWidth: '320px',
+  const handle = OtpFrame.open({
+    kind: 'email', id: 'otpilot-email-banner', width: 260,
+    onDone: async () => {
+      const claim = await claimSend(true); // (the page may send it itself)
+      const target = codeTarget(input, tree, length);
+      if (!target) { // the banner stays
+        unclaim(claim.at);
+        showToast(notFilled(), false);
+        return;
+      }
+      const watch = watchSend(tree);
+      typeCode(target, code, watch.lastDigit, watch.leaving);
+      sendCode({ input: target }, claim, watch, { never: true });
+      handle.close();
+    },
   });
-
-  const label = document.createElement('span');
-  label.textContent = `📧 Email code: ${code}`;
-
-  const btn = document.createElement('button');
-  btn.textContent = 'Fill';
-  Object.assign(btn.style, {
-    padding: '4px 10px', background: 'var(--accent-2, #38bdf8)', color: 'var(--bg, #0f172a)',
-    border: 'none', borderRadius: '5px', fontSize: '12px',
-    fontWeight: '700', cursor: 'pointer', flexShrink: '0',
-  });
-  btn.addEventListener('click', () => {
-    const target = codeTarget(input, tree, length);
-    if (!target) { showToast(notFilled(), false); return; } // the code stays on screen
-    fillInputValue(target, code);
-    dismiss();
-    banner.remove();
-  });
-
-  const close = document.createElement('button');
-  close.textContent = '✕';
-  Object.assign(close.style, {
-    background: 'none', border: 'none', color: 'var(--ink-4, #64748b)',
-    fontSize: '13px', cursor: 'pointer', padding: '0 2px', flexShrink: '0',
-  });
-  close.addEventListener('click', () => { dismiss(); banner.remove(); });
-
-  banner.append(label, btn, close);
-  document.body.appendChild(banner);
-  setTimeout(() => { dismiss(); banner.remove(); }, 30000);
+  handle.place({ top: '20px', left: 'calc(50% - 130px)', right: 'auto', bottom: 'auto' });
+  _emailBanner = handle;
+  setTimeout(() => handle.close(), 30000);
 }
 
 // After an await: is `input` still the field to fill? On a page with shadow
@@ -489,22 +516,22 @@ function codeTarget(input, tree, length) {
   return next.getRootNode() === tree || (tree !== document && !tree.host.isConnected) ? next : null;
 }
 
-async function fillOTP(accountIndexHint) {
-  const { acc, idx } = await getActiveAccount(accountIndexHint);
-  if (!acc)         return { ok: false, msg: 'No account configured for this URL' };
-  if (!acc.secret)  return { ok: false, msg: `No secret set for "${acc.name}"` };
+const INSECURE_CODE = "Not filled: this page doesn't use HTTPS. Copy the code from OTPilot instead.";
 
+function codeFieldNow() {
   const input = findOTPInput();
-  if (!input) return { ok: false, msg: 'No OTP field found on this page' };
-
-  let code;
-  try { code = await generateTOTP(acc.secret); }
-  catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
-  if (!stillTheCodeField(input)) return { ok: false, msg: notFilled() };
-
-  fillInputValue(input, code);
-
-  return { ok: true, code, input, acc, idx };
+  return input && { input, tree: input.getRootNode(), length: getExpectedOtpLength(input) };
+}
+function fillCode(code, acc, field, watch) {
+  const input = field && codeTarget(field.input, field.tree, field.length);
+  if (!input) return { ok: false, msg: notFilled() };
+  typeCode(input, code, watch?.lastDigit, watch?.leaving);
+  // The card asking for this code, if still up, has nothing left to ask.
+  _codes?.answered?.();
+  _codes?.close();
+  // Filling a code counts as activity for the vault's inactivity auto-lock.
+  try { chrome.runtime.sendMessage({ action: 'vaultTouch' }, () => void chrome.runtime.lastError); } catch {}
+  return { ok: true, code, input, acc };
 }
 
 // Sites running bot/automation detection (Cloudflare, DataDome, etc.) across
@@ -522,7 +549,8 @@ async function fillOTP(accountIndexHint) {
 // Each host gets its own storage key (rather than one shared
 // `{hostname: true}` object) so that two tabs flagging different hosts at
 // the same time can't race a read-modify-write and clobber each other. Must
-// match the key format background.js writes in recordAutoSubmitFailure.
+// match the key format background.js writes in recordAutoSubmitFailure
+// (counted through codeSend, see Sending a code).
 const noAutoSubmitKey = hostname => `noAutoSubmit:${hostname}`;
 
 async function isNoAutoSubmitHost(hostname) {
@@ -551,38 +579,228 @@ async function shouldAutoSubmit(hostname, acc) {
   return !(await isNoAutoSubmitHost(hostname));
 }
 
-// A single apparent failure isn't enough to permanently disable auto-submit
-// — a slow-but-successful flow (async validation, delayed redirect) can
-// look identical to a rejected click for one check, so this needs two
-// separate strikes before flagging the host. The increment-and-maybe-flag
-// itself has to be a single atomic step, though — two tabs on the same
-// hostname could otherwise both read the same strike count and race the
-// write, losing one observed failure — so it's delegated to the background
-// service worker (one shared JS context for every tab) instead of touching
-// chrome.storage directly here.
-async function recordAutoSubmitFailure(hostname) {
-  const resp = await new Promise(r =>
-    chrome.runtime.sendMessage({ action: 'recordAutoSubmitFailure', hostname }, r)
-  ).catch(() => null);
-  if (resp?.flagged) {
-    showToast("Auto-submit didn't go through here — press Enter to continue. Won't try again on this site.", false);
-  }
+// ── Sending a code ───────────────────────────────────────────────────────
+// One automatic send per attempt, kept in the background (codeSend): a code
+// field that shows again after one means the site didn't take it, and nothing
+// is filled or sent on its own. A single apparent failure doesn't flag the
+// site (a slow success looks the same): two strikes do.
+const codeSendMsg = (op, extra = {}) => chrome.runtime.sendMessage({ action: 'codeSend', op, ...extra }).catch(() => null);
+const ASKED_AGAIN = 'This site is asking for a code again. Fill it from OTPilot, or type it.';
+const NOT_SENT_HERE = "Auto-submit didn't go through here — press Enter to continue. Won't try again on this site.";
+let _sentHere = 0; // when this document claimed a send (0: none)
+let _saidAsked = false;
+// A claim nothing was sent with.
+function unclaim(at) {
+  if (!at) return null;
+  if (_sentHere === at) _sentHere = 0;
+  return codeSendMsg('forget', { at });
 }
 
-// Give the auto-click a few seconds to take effect, then check whether it
-// actually looks like it worked. Re-scans for an OTP-looking field from
-// scratch (findOTPInput()) rather than checking the original element's
-// identity — a rejected submit often makes the site re-render the whole form
-// (a new DOM node with the same "enter your code" field), which would
-// otherwise look identical to the field having been successfully dismissed.
-function watchAutoSubmit(hostname) {
-  const startUrl = location.href;
+async function countRejection(say) {
+  const res = await codeSendMsg('rejected');
+  if (res?.created && say) showToast(NOT_SENT_HERE, false);
+}
+// A code was sent from this tab and the site asks for one: on a new page
+// nothing is filled on its own, and it's said once. A strike only for the
+// same path it was sent from, with no other site in between (a second step of
+// a sign-in isn't that); on the page that sent it, the 5 s check decides.
+async function codeStillAsked() {
+  const res = await codeSendMsg('state');
+  if (res?.idle) armGesture();
+  if (!res?.live) return false;
+  if (!_sentHere && !_saidAsked) {
+    _saidAsked = true;
+    if (res.state === 'sent' && !res.away && res.path === location.pathname) await countRejection(false);
+    showToast(ASKED_AGAIN, false);
+  }
+  return true;
+}
+
+// Before a code is written: { at } when this send may go, else why it's held
+// ('live': one already went; 'silent': no answer).
+// `gesture`: asked for in OTPilot, which counts as the user's.
+async function claimSend(gesture = false) {
+  let res = await codeSendMsg('claim', { gesture });
+  // No answer: the worker may be starting. Asked once more.
+  if (!res?.ok && !res?.live) {
+    await new Promise(r => setTimeout(r, 300));
+    res = await codeSendMsg('claim', { gesture });
+  }
+  if (!res?.ok) return { held: res?.live ? 'live' : 'silent' };
+  _sentHere = res.at;
+  followSend();
+  return { at: res.at };
+}
+
+// The page sending what's typed by itself: a submit, leaving, or a request of
+// the site's own started since the last digit (seen once it's answered).
+function watchSend(tree) {
+  let lastDigit = 0, left = false;
+  const leaving = () => { left = true; };
+  const heard = [[window, 'submit'], [window, 'beforeunload'], [window, 'pagehide'], ...(tree && tree !== document ? [[tree, 'submit']] : [])];
+  for (const [on, type] of heard) on.addEventListener(type, leaving, true);
+  const requests = [];
+  const observer = new PerformanceObserver(list => requests.push(...list.getEntries()));
+  observer.observe({ type: 'resource' });
+  const own = url => {
+    try { return EmailCodes.registrableDomain(new URL(url).hostname) === EmailCodes.registrableDomain(location.hostname); }
+    catch { return false; }
+  };
+  // A request of the site's own started since the last digit.
+  const requested = () => {
+    requests.push(...observer.takeRecords());
+    return !!lastDigit && requests.some(e => (e.initiatorType === 'fetch' || e.initiatorType === 'xmlhttprequest')
+      && e.startTime >= lastDigit && own(e.name));
+  };
+  return {
+    lastDigit: () => { lastDigit = performance.now(); },
+    leaving: () => left,
+    sent: () => requested() || left,
+    stop() {
+      observer.disconnect();
+      for (const [on, type] of heard) on.removeEventListener(type, leaving, true);
+    },
+  };
+}
+
+// What was written and what would send it are as left: else the page is
+// doing something with them, and the click is held.
+function untouched(input, form) {
+  const boxes = findSplitGroup(input);
+  const fields = boxes.length > 1 ? boxes : [input];
+  const digits = () => fields.map(f => f.value.replace(/\D/g, ''));
+  const values = digits();
+  const button = form && findSubmitButton(form);
+  const wasDisabled = !!button?.disabled;
+  const busy = el => el?.getAttribute('aria-busy') === 'true';
+  return () => digits().every((v, i) => v === values[i]) && fields.every(f => f.isConnected && !f.disabled)
+    && !(button?.disabled && !wasDisabled) && !busy(button) && !busy(form);
+}
+
+// Right after a code is written: sent by OTPilot in a moment where it may and
+// the site isn't at it already. 5 s later: still on this page with a code
+// field is a strike; nothing sent at all releases the claim.
+async function sendCode(result, claim, watch, { never = false } = {}) {
+  const hostname = location.hostname.toLowerCase();
+  const url = location.href;
+  const form = result.input.closest('form');
+  const asLeft = untouched(result.input, form);
+  const submits = !never && !claim.held && await shouldAutoSubmit(hostname, result.acc);
+  let clickedAt = 0, held = false;
+  const check = () => {
+    watch.stop();
+    if (!chrome.runtime?.id || location.href !== url) return;
+    if (clickedAt) { if (findOTPInput()) countRejection(true); return; }
+    // Held because the page seemed to be sending, and the code is still there.
+    if (held && submits && result.input.isConnected && asLeft()) showToast(PRESS_ENTER);
+    if (!held && !watch.sent()) unclaim(claim.at);
+  };
+  if (!never) showToast(submits ? 'OTP filled' : PRESS_ENTER);
+  if (!submits || !form) { setTimeout(check, 5000); return; }
   setTimeout(() => {
-    if (!chrome.runtime?.id) return;
-    if (location.href !== startUrl) return; // navigated — looks like it worked
-    if (!findOTPInput()) return;            // no OTP field left on the page — looks like it worked
-    recordAutoSubmitFailure(hostname);
-  }, 5000);
+    if (watch.sent()) { held = true; setTimeout(check, 5000); return; }
+    if (!asLeft()) { held = true; showToast(PRESS_ENTER); setTimeout(check, 5000); return; }
+    const submitBtn = findSubmitButton(form);
+    clickedAt = performance.now();
+    if (submitBtn) submitBtn.click(); else form.submit();
+    setTimeout(check, 5000);
+  }, 600);
+}
+
+// A code into the page's field and, maybe, sent. `auto`: on its own — nothing
+// at all without a claim (one already sent, or no answer); asked by the user
+// it's filled and left for them to send.
+// When the user last typed in a field (their own events only). A fill on its
+// own never goes over it, until a click of theirs asks for one again.
+const _userTyped = new WeakMap();
+let _askedAt = 0;
+if (!OTPILOT_SUBFRAME) {
+  for (const type of ['keydown', 'beforeinput', 'paste', 'input']) {
+    window.addEventListener(type, e => { if (e.isTrusted) _userTyped.set(e.composedPath()[0], Date.now()); }, true);
+  }
+}
+let _wrote = ''; // the last code OTPilot put in a field
+// Right before writing on its own (nothing awaited after): the field is empty
+// or holds what OTPilot put, and the user hasn't typed in it. → 'theirs'
+// (typed), 'taken' (something else there), or null.
+function notOurs(input) {
+  const boxes = findSplitGroup(input);
+  const fields = boxes.length > 1 ? boxes : [input];
+  if (fields.some(f => (_userTyped.get(f) ?? -1) >= _askedAt)) return 'theirs';
+  const held = fields.map(f => f.value).join('');
+  return held && held !== _wrote ? 'taken' : null;
+}
+// Typed in while a code was on its way: the send this tab holds is theirs.
+function leaveToUser(why, claim) {
+  if (why !== 'theirs') return unclaim(claim.at);
+  _sentHere = 0;
+  return claim.at ? codeSendMsg('theirs') : null;
+}
+
+async function putCode(code, acc, field, { auto = false } = {}) {
+  const claim = await claimSend(!auto);
+  if (auto && claim.held) return { ok: false, held: true };
+  const target = auto && field && codeTarget(field.input, field.tree, field.length);
+  const why = target ? notOurs(target) : null;
+  if (why) { leaveToUser(why, claim); return { ok: false, held: true }; }
+  const watch = watchSend(field?.tree);
+  const result = fillCode(code, acc, field, watch);
+  if (result.ok) _wrote = code;
+  if (!result.ok) {
+    watch.stop();
+    unclaim(claim.at);
+    return result;
+  }
+  await sendCode(result, claim, watch);
+  return result;
+}
+
+// While a send isn't idle: the code field gone for 3 s in this tab says so
+// (hidden or drawn again for less doesn't); after 3 minutes it is anyway.
+let _following = null, _followUntil = 0;
+function followSend() {
+  _followUntil = Date.now() + 3 * 60 * 1000;
+  if (_following) return;
+  let gone = 0, asking = false;
+  const stop = () => { clearInterval(_following); _following = null; };
+  _following = setInterval(async () => {
+    if (!chrome.runtime?.id) { stop(); return; }
+    if (Date.now() > _followUntil) {
+      stop();
+      if ((await codeSendMsg('state'))?.idle) armGesture();
+      return;
+    }
+    if (findOTPInput()) { gone = 0; return; }
+    if (!gone) gone = Date.now();
+    if (Date.now() - gone < 3000 || asking) return;
+    asking = true;
+    const res = await codeSendMsg('absent', { before: gone });
+    asking = false;
+    if (res?.idle) { _sentHere = 0; stop(); armGesture(); }
+  }, 500);
+}
+// A page that loaded after a send, of that site or not.
+async function afterLoad() {
+  const res = await codeSendMsg('state');
+  if (res?.idle) armGesture();
+  if (res?.sent && !_sentHere) followSend();
+}
+
+// ── The user's gesture ───────────────────────────────────────────────────
+// Listened for only when a send is idle, and told once.
+let _armed = false;
+let _onGesture = null; // set where codes are filled (startCodeFill)
+function armGesture() {
+  if (_armed || OTPILOT_SUBFRAME) return;
+  _armed = true;
+  const heard = async e => {
+    if (!e.isTrusted) return;
+    for (const type of ['pointerdown', 'keydown']) window.removeEventListener(type, heard, true);
+    _armed = false;
+    const target = e.composedPath()[0]; // (before any wait)
+    await _onGesture?.(e, target);
+  };
+  for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, heard, true);
 }
 
 // A <button> inside a <form> defaults to type="submit" when the attribute is
@@ -596,102 +814,14 @@ function findSubmitButton(form) {
     || form.querySelector('button:not([type="button"]):not([type="reset"])');
 }
 
-// Guards against submitting the same form twice — several queued save-URL
-// prompts on one page can all end up deferring a submit of the same form,
-// and their onResolve callbacks now fire together once the whole chain
-// settles (see showSaveUrlOverlay).
-const _autoSubmittedForms = new WeakSet();
+const PRESS_ENTER = 'OTP filled — press Enter to continue';
 
-const pressEnterToast = code => `OTP filled: ${code} — press Enter to continue`;
-
-// A code form sent a moment ago and still on screen (a slow server) isn't
-// sent again by another fill (a second Fill Page, a second click in the
-// picker). Later it is, so a rejected code can be tried again.
-const CODE_SEND_PENDING_MS = 10_000;
-const _codeSentAt = new WeakMap(); // form → when
-const claimCodeSend = form => {
-  if (Date.now() - (_codeSentAt.get(form) ?? -Infinity) < CODE_SEND_PENDING_MS) return false;
-  _codeSentAt.set(form, Date.now());
-  return true;
-};
-
-async function fillAndSubmit(accountIndexHint, fromPopup = false) {
-  const result = await fillOTP(accountIndexHint);
-  if (result.ok) {
-    const hostname = location.hostname.toLowerCase();
-    // The login's "Sign in automatically" turned off, or the site rejects
-    // the synthetic click (isNoAutoSubmitHost): the user submits.
-    const noAutoSubmit = !(await shouldAutoSubmit(hostname, result.acc));
-    showToast(noAutoSubmit ? pressEnterToast(result.code) : 'OTP filled: ' + result.code);
-
-    // This account only filled via the popup's manual selection (not a URL
-    // match, otherwise fillOTP would never have needed the index hint) — offer
-    // to remember the site so it auto-fills here next time.
-    const offerSaveUrl = fromPopup && !accountMatchesHostname(result.acc, hostname);
-
-    const form = result.input.closest('form');
-    const submit = () => {
-      if (!form) return;
-      // Already sent: the user presses Enter if it has to go again.
-      if (_autoSubmittedForms.has(form) || !claimCodeSend(form)) {
-        showToast(pressEnterToast(result.code));
-        return;
-      }
-      _autoSubmittedForms.add(form);
-      const submitBtn = findSubmitButton(form);
-      if (submitBtn) submitBtn.click();
-      else form.submit();
-      watchAutoSubmit(hostname);
-    };
-
-    if (noAutoSubmit) {
-      // Leave the final submit to the user's real click/Enter — see isNoAutoSubmitHost.
-    } else if (offerSaveUrl) {
-      // A plain auto-submit fires in 600ms — a login page that navigates on
-      // submit would take the save-URL prompt with it before a person could
-      // read or act on it. Hold the submit until the prompt actually
-      // resolves (Save, Not now, or its own timeout) instead of guessing at
-      // a fixed delay that may still be too short for a slower reader.
-      showSaveUrlOverlay(result.acc, result.idx, hostname, () => setTimeout(submit, 600));
-    } else if (form) {
-      setTimeout(submit, 600);
-    }
-  } else if (fromPopup) {
-    showToast(result.msg, false);
-  }
-  return result;
-}
-
-async function fillOTPWithAccount(acc) {
-  if (!acc.secret) return { ok: false, msg: `No secret set for "${acc.name}"` };
-  const input = findOTPInput();
-  if (!input) return { ok: false, msg: 'No OTP field found on this page' };
-  let code;
-  try { code = await generateTOTP(acc.secret); }
-  catch (e) { return { ok: false, msg: 'Invalid secret: ' + e.message }; }
-  if (!stillTheCodeField(input)) return { ok: false, msg: notFilled() };
-  fillInputValue(input, code);
-  // Filling a code counts as activity for the vault's inactivity auto-lock.
-  try { chrome.runtime.sendMessage({ action: 'vaultTouch' }, () => void chrome.runtime.lastError); } catch {}
-  return { ok: true, code, input };
-}
-
-async function fillAndSubmitWithAccount(acc) {
-  const result = await fillOTPWithAccount(acc);
-  if (result.ok) {
-    const hostname = location.hostname.toLowerCase();
-    const noAutoSubmit = !(await shouldAutoSubmit(hostname, acc));
-    const form = result.input.closest('form');
-    const submits = !!form && !noAutoSubmit && claimCodeSend(form);
-    showToast(noAutoSubmit || (form && !submits) ? pressEnterToast(result.code) : 'OTP filled: ' + result.code);
-    if (submits) {
-      setTimeout(() => {
-        const submitBtn = findSubmitButton(form);
-        if (submitBtn) submitBtn.click(); else form.submit();
-        watchAutoSubmit(hostname);
-      }, 600);
-    }
-  }
+// The code of account `id` into the page (`mode`: 'auto' or Fill Page).
+async function fillAndSubmit(id, mode) {
+  const field = codeFieldNow();
+  const res = field ? await requestCode(id, mode) : { ok: false, msg: 'No OTP field found on this page' };
+  const result = res.ok ? await putCode(res.code, res, field, { auto: mode === 'auto' }) : res;
+  if (!result.ok && mode === 'popup') showToast(result.msg, false);
   return result;
 }
 
@@ -713,30 +843,37 @@ const NO_CODE_FIELD = { ok: false, noField: true, msg: 'No OTP field found on th
 const codeFieldRefusal = () => (hasCodeFieldForPopup() ? null
   : _severalCodeFields ? { ok: false, msg: CHOICE_CHANGED } : NO_CODE_FIELD);
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
-  if (OTPILOT_SUBFRAME) return;
-  // From the popup, a login shared with the user (not in the page's own
-  // account list): its code, filled like an own account's.
-  if (msg.action === 'fillWith') {
-    isSessionLocked().then(locked => {
-      if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
-      if (!msg.account?.secret) { reply({ ok: false, msg: 'No 2FA code saved for this account' }); return; }
-      const refusal = codeFieldRefusal();
-      if (refusal) { reply(refusal); return; }
-      fillAndSubmitWithAccount({ name: String(msg.account.name || ''), secret: String(msg.account.secret), autoLogin: msg.account.autoLogin !== false })
-        .then(r => reply({ ok: r.ok, code: r.code, msg: r.msg }));
-    });
-    return true;
-  }
-  if (msg.action === 'fill') {
-    isSessionLocked().then(locked => {
-      if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
-      const refusal = codeFieldRefusal();
-      if (refusal) { reply(refusal); return; }
-      fillAndSubmit(msg.accountIndex, true).then(r => reply(r));
-    });
-    return true;
-  }
+  if (OTPILOT_SUBFRAME || (msg.action !== 'fill' && msg.action !== 'fillWith')) return;
+  isSessionLocked().then(async locked => {
+    if (locked) { reply({ ok: false, msg: 'OTPilot is locked' }); return; }
+    const refusal = codeFieldRefusal();
+    if (refusal) { reply(refusal); return; }
+    // From the popup, a login shared with the user: its code, by id.
+    if (msg.action === 'fillWith') {
+      const r = await fillAndSubmit(msg.id, 'popup');
+      reply({ ok: r.ok, code: r.code, msg: r.msg, host: location.hostname });
+      return;
+    }
+    // `auto`: the popup just opened or unlocked, no click on Fill Page.
+    if (msg.auto) { reply(await fillOwnAccount()); return; }
+    // `filled`: the account's id, for the popup to offer saving the site.
+    const r = await fillAndSubmit(msg.id, 'popup');
+    reply({ ok: r.ok, code: r.code, msg: r.msg, filled: r.ok ? r.acc.id : undefined, host: location.hostname });
+  });
+  return true;
 });
+
+// The accounts a code field of this page is for, and the one that may be
+// filled without a click: the only one, when the background says so (`auto`:
+// loginCoversHost over https, or this machine / network).
+// (The background lists only this site's.)
+const codeAccounts = accounts => accounts.filter(a => hasTotpCode(a) && a.autofill !== false);
+const autoAccount = matching => (matching.length === 1 && matching[0].auto === true ? matching[0] : null);
+async function fillOwnAccount() {
+  const { accounts = [] } = await getVaultAccounts();
+  const acc = (await autoPrefs()).codes ? autoAccount(codeAccounts(accounts)) : null;
+  return acc ? { ok: (await fillAndSubmit(acc._id, 'auto')).ok } : { ok: false };
+}
 
 // An AI agent waiting for an answer (background.js announceWaitingAgents):
 // a card like the unlock one. It names nothing (the page can read it); its
@@ -758,41 +895,17 @@ function showAgentsNotice(text, activity) {
       <button class="otpilot-agents-review" style="width:100%;padding:8px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:13px;font-weight:600;cursor:pointer;">Review in OTPilot</button>
     </div>`;
   el.querySelector('.otpilot-agents-text').textContent = text;
-  const others = ['otpilot-lock', 'otpilot-login-fill', 'otpilot-suggestion', 'otpilot-save-url', 'otpilot-code-reveal']
+  const others = ['otpilot-lock', 'otpilot-login-fill', 'otpilot-suggestion', 'otpilot-picker', 'otpilot-login-save',
+    'otpilot-apikey-save', 'otpilot-email-banner']
     .map(id => document.getElementById(id)).filter(Boolean);
   if (others.length) el.style.top = `${Math.max(...others.map(o => o.getBoundingClientRect().bottom)) + 8}px`;
   document.body.appendChild(el);
-  el.querySelector('.otpilot-overlay-close').onclick = () => el.remove();
+  el.querySelector('.otpilot-overlay-close').onclick = userOnly(() => el.remove());
   el.querySelector('.otpilot-agents-review').addEventListener('click', e => {
     if (!e.isTrusted || !chrome.runtime?.id) return;
     chrome.runtime.sendMessage({ action: 'agentsReview', activity }).catch(() => {});
     el.remove();
   });
-}
-
-function showLockOverlay(accountName, onUnlock, onDismiss) {
-  if (document.getElementById('otpilot-lock')) return;
-
-  const el = document.createElement('div');
-  el.id = 'otpilot-lock';
-  themeUi(el);
-  Object.assign(el.style, {
-    position: 'fixed', top: '16px', right: '16px', zIndex: '2147483647',
-    width: '260px', background: 'var(--surface, #1e293b)', border: '1px solid var(--border, #1e3a5f)',
-    borderRadius: '10px', boxShadow: '0 4px 20px rgba(0,0,0,.5)',
-    fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)',
-    overflow: 'hidden',
-  });
-
-  el.innerHTML = OVERLAY_HEADER;
-  document.body.appendChild(el);
-
-  let stopListening = () => {};
-  const close = () => { stopListening(); el.remove(); onDismiss?.(); };
-  el.querySelector('.otpilot-overlay-close').onclick = close;
-
-  const defaultOnUnlock = () => { el.remove(); fillAndSubmit(undefined, false); };
-  stopListening = mountUnlockFrame(el, { name: accountName, action: 'Unlock' }, onUnlock || defaultOnUnlock, close);
 }
 
 // ── Detect 2FA setup pages ───────────────────────────────────────────────────
@@ -1115,63 +1228,6 @@ function makeOverlay(id) {
   return el;
 }
 
-// The master password is typed into an extension-origin iframe (unlock.html),
-// never into the host page's DOM, where the page's own scripts could read it.
-// The frame's "unlocked" message is only a hint: the page can post the same
-// message, so the real lock state is re-checked with the background first.
-// Returns a function that stops listening.
-function mountUnlockFrame(container, { name, intro, action }, onUnlocked, onDismiss) {
-  const frame = document.createElement('iframe');
-  const query = new URLSearchParams({ name, action, ...(intro ? { intro } : {}) });
-  frame.src = `${chrome.runtime.getURL('unlock.html')}?${query}`;
-  frame.title = 'Unlock OTPilot';
-  Object.assign(frame.style, { display: 'block', width: '100%', height: '148px', border: '0' });
-  container.appendChild(frame);
-
-  // Only the extension's own unlock page counts: the page owns the <iframe>
-  // and can navigate it to its own content (which then is the frame's
-  // contentWindow too), e.g. once the vault was unlocked elsewhere. unlock.js
-  // only says "unlocked" after the user unlocked in it.
-  // (With use_dynamic_url the frame's URL carries a per-session id; its
-  // document's origin is the extension's.)
-  const origins = new Set([new URL(frame.src).origin, `chrome-extension://${chrome.runtime.id}`]);
-  const onMessage = async e => {
-    if (e.source !== frame.contentWindow || !origins.has(e.origin) || e.data?.source !== 'otpilot-unlock') return;
-    if (e.data.result === 'dismissed') { stop(); onDismiss(); return; }
-    if (e.data.result === 'unlocked' && !(await isSessionLocked())) { stop(); onUnlocked(); }
-  };
-  const stop = () => window.removeEventListener('message', onMessage);
-  window.addEventListener('message', onMessage);
-  return stop;
-}
-
-function showCodeRevealOverlay(name, code) {
-  if (document.getElementById('otpilot-code-reveal')) return;
-  const el = makeOverlay('otpilot-code-reveal');
-  const safeName = name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const formatted = code.slice(0, 3) + ' ' + code.slice(3);
-  el.innerHTML = `${OVERLAY_HEADER}
-    <div style="padding:12px 14px;">
-      <div style="color:var(--ink-3, #94a3b8);font-size:11px;margin-bottom:6px;">${safeName} added — copy your code:</div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <span class="otpilot-reveal-code" style="flex:1;font-size:22px;font-weight:700;letter-spacing:3px;color:var(--ink-0, #f1f5f9);font-family:monospace;">${formatted}</span>
-        <button class="otpilot-copy-code" style="padding:6px 12px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:12px;font-weight:600;cursor:pointer;">Copy</button>
-      </div>
-    </div>`;
-  document.body.appendChild(el);
-  const close = () => el.remove();
-  el.querySelector('.otpilot-overlay-close').onclick = close;
-  el.querySelector('.otpilot-copy-code').onclick = async () => {
-    try {
-      await navigator.clipboard.writeText(code);
-      const btn = el.querySelector('.otpilot-copy-code');
-      btn.textContent = 'Copied!';
-      setTimeout(close, 1200);
-    } catch { close(); }
-  };
-  setTimeout(close, 15_000);
-}
-
 // Ask the background SW to fetch + cache this site's favicon, passing the page's
 // declared <link rel="icon"> as a same-domain hint (best-effort).
 function requestSiteIcon(hostname) {
@@ -1186,235 +1242,51 @@ function requestSiteIcon(hostname) {
   try { chrome.runtime.sendMessage({ action: 'resolveIcons', domains: [hostname], hints }); } catch { /* ignore */ }
 }
 
-// Offers to save a 2FA code found on this page. When the site already has
-// logins without a code (saved for this host, a parent or a subdomain), the
-// code is offered to one of them first ("Add to <login>"), with "Save as new"
-// as the alternative — instead of always creating a second account.
-function showSuggestionOverlay(name, secret, email = '', locked = false) {
-  if (document.getElementById('otpilot-suggestion')) return;
-
-  const el = makeOverlay('otpilot-suggestion');
-  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const btn = (cls, label, primary) => `<button class="${cls}" style="${primary ? 'flex:1;' : ''}padding:7px 10px;${primary
-    ? 'background:var(--accent, #0ea5e9);border:none;color:var(--on-accent, #fff);font-weight:600;'
-    : 'background:transparent;border:1px solid var(--surface-2, #334155);color:var(--ink-4, #64748b);'}border-radius:6px;font-size:12px;cursor:pointer;">${label}</button>`;
-
-  el.innerHTML = `${OVERLAY_HEADER}<div class="otpilot-suggest-body" style="padding:12px 14px;"></div>`;
-  const body = el.querySelector('.otpilot-suggest-body');
-  document.body.appendChild(el);
-
-  let stopListening = () => {};
-  const close = () => { stopListening(); _dismissedSecrets.add(secret); el.remove(); };
-  el.querySelector('.otpilot-overlay-close').onclick = close;
-
-  async function candidates() {
-    try { return (await chrome.runtime.sendMessage({ action: 'vaultAttachCandidates', email }))?.logins || []; } catch { return []; }
-  }
-
-  async function addAccount(attachTo) {
-    const res = await chrome.runtime.sendMessage({
-      action: 'vaultAddAccount',
-      account: { name, secret, urls: location.hostname, autofill: true, email, domain: location.hostname },
-      ...(attachTo ? { attachTo } : {}),
-    }).catch(() => null);
-    if (!res?.ok) { showToast('Could not save — unlock OTPilot and try again', false); return; }
-    _dismissedSecrets.add(secret);
-    // Capture the site's icon now, passing the page's declared favicon as a hint.
-    requestSiteIcon(location.hostname);
-    el.remove();
-    const shown = res.attached ? (res.name || name) : name;
-    let code = '';
-    try { code = await generateTOTP(secret); } catch {}
-    if (code) {
-      showCodeRevealOverlay(shown, code);
-    } else {
-      showToast(res.attached ? `2FA code added to ${shown}` : `${shown} added to OTPilot`);
-    }
-  }
-
-  function showNew() {
-    body.innerHTML = `<div style="color:var(--ink-2, #cbd5e1);font-size:12px;margin-bottom:10px;">
-        Save <strong style="color:var(--ink-0, #f1f5f9);">${esc(name)}</strong> to OTPilot?</div>
-      <div style="display:flex;gap:8px;">${btn('otpilot-primary', 'Add account', true)}${btn('otpilot-secondary', 'Not now')}</div>`;
-    body.querySelector('.otpilot-primary').onclick = () => addAccount();
-    body.querySelector('.otpilot-secondary').onclick = close;
-  }
-
-  function showAttach(list) {
-    const one = list.length === 1 ? list[0] : null;
-    const label = c => (c.username ? `${c.name || location.hostname} — ${c.username}` : (c.name || location.hostname));
-    body.innerHTML = `<div style="color:var(--ink-2, #cbd5e1);font-size:12px;margin-bottom:8px;">
-        Add this 2FA code to ${one ? `<strong style="color:var(--ink-0, #f1f5f9);">${esc(label(one))}</strong>` : 'one of your logins for this site'}?</div>
-      ${one ? '' : `<select class="otpilot-attach-target" style="width:100%;margin:0 0 10px;padding:6px 8px;border-radius:7px;font:inherit;font-size:12px;background:var(--bg, #0f172a);color:var(--ink-0, #f1f5f9);border:1px solid var(--border, #1e3a5f);">
-        ${list.map(c => `<option value="${esc(c.id)}">${esc(label(c))}</option>`).join('')}</select>`}
-      <div style="display:flex;gap:6px;flex-wrap:wrap;">${btn('otpilot-primary otpilot-attach', 'Add to login', true)}${btn('otpilot-save-new', 'Save as new')}${btn('otpilot-secondary', 'Not now')}</div>`;
-    const target = () => one?.id || body.querySelector('.otpilot-attach-target').value;
-    body.querySelector('.otpilot-attach').onclick = () => addAccount(target());
-    body.querySelector('.otpilot-save-new').onclick = () => addAccount();
-    body.querySelector('.otpilot-secondary').onclick = close;
-  }
-
-  if (locked) {
-    // After unlocking: a login to add the code to is offered first; with
-    // none, the code is saved as a new account right away (as before).
-    stopListening = mountUnlockFrame(body, { name, intro: 'Unlock to save ', action: 'Unlock & Add' }, async () => {
-      const list = await candidates();
-      if (list.length) showAttach(list); else addAccount();
-    }, close);
-  } else {
-    // Which question to ask is known before any button shows.
-    candidates().then(list => { if (el.isConnected) { if (list.length) showAttach(list); else showNew(); } });
-  }
-}
-
-const _dismissedUrlPrompts = new Set();
-
-// Shown after a manual "Fill Page" that only worked because the user picked
-// the account by hand (no URL on the account matched this site) — imported
-// accounts (e.g. from Google Authenticator) start out this way since the
-// source never provides a site URL. Offer to save it so auto-fill picks the
-// right account here on its own next time.
-// `onResolve` fires once the whole save-URL flow for this page is done —
-// not just this one prompt — so callers can safely do something the prompt
-// shouldn't be raced off the page by, like an auto-submit that would
-// navigate away. Only one prompt is shown at a time; a second manual fill
-// (a different account) while one is already up queues rather than being
-// treated as resolved, and *its* resolution is what actually matters: an
-// earlier fill's onResolve firing the moment its own prompt closes would let
-// its deferred submit navigate away while a later queued prompt is still
-// up. So every onResolve in the chain fires together, only once nothing is
-// showing or queued anymore.
-let _saveUrlShowing = false;
-const _saveUrlQueue = [];
-let _saveUrlChainResolvers = [];
-
-function saveUrlChainSettle() {
-  if (_saveUrlShowing || _saveUrlQueue.length > 0) return;
-  const resolvers = _saveUrlChainResolvers;
-  _saveUrlChainResolvers = [];
-  resolvers.forEach(fn => fn?.());
-}
-
-function showSaveUrlOverlay(acc, idx, hostname, onResolve) {
-  if (onResolve) _saveUrlChainResolvers.push(onResolve);
-
-  // Keyed by the account's content, not its array index — an index-based key
-  // would let a reordered-in account inherit a dismissal that was never
-  // actually shown for it (see matchesFully below for the same reasoning).
-  const dismissKey = [acc.secret, acc.name, acc.urls, acc.email, hostname].join('|');
-  if (_dismissedUrlPrompts.has(dismissKey)) { saveUrlChainSettle(); return; }
-
-  if (_saveUrlShowing) {
-    _saveUrlQueue.push({ acc, idx, hostname });
-    return;
-  }
-  _saveUrlShowing = true;
-
-  const el = makeOverlay('otpilot-save-url');
-  const safeName = acc.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const safeHost = hostname.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-
-  el.innerHTML = `${OVERLAY_HEADER}
-    <div style="padding:12px 14px;">
-      <div style="color:var(--ink-2, #cbd5e1);font-size:12px;margin-bottom:10px;">
-        Save <strong style="color:var(--ink-0, #f1f5f9);">${safeHost}</strong> to <strong style="color:var(--ink-0, #f1f5f9);">${safeName}</strong>? It'll auto-fill here next time.
-      </div>
-      <div style="display:flex;gap:8px;">
-        <button class="otpilot-primary" style="flex:1;padding:7px;background:var(--accent, #0ea5e9);border:none;border-radius:6px;color:var(--on-accent, #fff);font-size:12px;font-weight:600;cursor:pointer;">Save</button>
-        <button class="otpilot-secondary" style="padding:7px 10px;background:transparent;border:1px solid var(--surface-2, #334155);border-radius:6px;color:var(--ink-4, #64748b);font-size:12px;cursor:pointer;">Not now</button>
-      </div>
-    </div>`;
-
-  document.body.appendChild(el);
-  let resolved = false;
-  const close = () => {
-    el.remove();
-    if (resolved) return;
-    resolved = true;
-    _saveUrlShowing = false;
-    const next = _saveUrlQueue.shift();
-    // Advancing to the next queued prompt (if any) re-enters this function
-    // without a new onResolve — it was already collected into the chain
-    // above. Only once nothing is showing or queued does the chain settle.
-    if (next) showSaveUrlOverlay(next.acc, next.idx, next.hostname);
-    else saveUrlChainSettle();
-  };
-
-  el.querySelector('.otpilot-overlay-close').onclick = close;
-  el.querySelector('.otpilot-secondary').onclick = () => { _dismissedUrlPrompts.add(dismissKey); close(); };
-  el.querySelector('.otpilot-primary').onclick = async () => {
-    // The background updates the account only if it still matches what this
-    // prompt was showing; if it changed or disappeared meanwhile, nothing is
-    // written rather than guessing (two accounts can share a secret).
-    const existing = (acc.urls || '').trim();
-    const res = await chrome.runtime.sendMessage({
-      action: 'vaultUpdateAccount',
-      id: acc._id,
-      expected: { name: acc.name, secret: acc.secret, urls: acc.urls, email: acc.email },
-      patch: { urls: existing ? existing + '\n' + hostname : hostname, domain: hostname },
-    }).catch(() => null);
-    const saved = !!res?.ok;
-    if (saved) {
-      requestSiteIcon(hostname);
-      showToast(`Saved — ${acc.name} will auto-fill here next time`);
-    } else {
-      showToast('Could not save site — account changed', false);
-    }
-    _dismissedUrlPrompts.add(dismissKey);
-    close();
-  };
-
-  setTimeout(close, 20_000);
-}
-
-function showAccountPickerOverlay(matchingAccounts, onClose) {
-  if (document.getElementById('otpilot-picker')) return;
-
-  const el = makeOverlay('otpilot-picker');
-  const close = () => { el.remove(); onClose?.(); };
-
-  const rows = matchingAccounts.map(acc => {
-    const safeName  = acc.name.replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const safeEmail = (acc.email || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const emailHtml = safeEmail
-      ? `<span style="display:block;color:var(--ink-4, #64748b);font-size:10px;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeEmail}</span>`
-      : '';
-    return `
-      <div class="otpilot-picker-row" style="display:flex;align-items:center;gap:8px;
-           padding:8px 14px;border-bottom:1px solid var(--border, #1e3a5f);">
-        <div style="flex:1;min-width:0;">
-          <span style="display:block;color:var(--ink-1, #e2e8f0);font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeName}</span>
-          ${emailHtml}
-        </div>
-        <button class="otpilot-fill-btn" style="padding:5px 10px;background:var(--accent, #0ea5e9);border:none;
-                border-radius:5px;color:var(--on-accent, #fff);font-size:11px;font-weight:600;cursor:pointer;">Fill</button>
-        <button class="otpilot-copy-btn" style="padding:5px 10px;background:transparent;border:1px solid var(--surface-2, #334155);
-                border-radius:5px;color:var(--ink-3, #94a3b8);font-size:11px;cursor:pointer;">Copy</button>
-      </div>`;
-  }).join('');
-
-  el.innerHTML = `${OVERLAY_HEADER}
-    <div style="padding:8px 14px 4px;color:var(--ink-3, #94a3b8);font-size:11px;">Multiple accounts for this site</div>
-    ${rows}`;
-
-  document.body.appendChild(el);
-  el.querySelector('.otpilot-overlay-close').onclick = close;
-
-  el.querySelectorAll('.otpilot-picker-row').forEach((row, i) => {
-    const acc = matchingAccounts[i];
-    row.querySelector('.otpilot-fill-btn').onclick = async () => {
-      close();
-      const result = await fillAndSubmitWithAccount(acc);
-      if (!result.ok) showToast(result.msg, false);
-    };
-    row.querySelector('.otpilot-copy-btn').onclick = async () => {
-      try {
-        const code = await generateTOTP(acc.secret);
-        await navigator.clipboard.writeText(code);
-        showToast(`Copied: ${code}`);
-      } catch { showToast('Clipboard unavailable', false); }
-    };
+// Offers to save a 2FA code found on this page, in OTPilot's frame
+// (frameViews.js): added to one of the site's logins without a code, or as a
+// new account. The logins are named only there.
+let _suggest = null;
+function showSuggestion(name, secret, email = '') {
+  if (_suggest?.open) return;
+  const handle = OtpFrame.open({
+    // The secret stays here until the user's click asks for it.
+    kind: 'suggest', id: 'otpilot-suggestion', width: 260, args: { name, email },
+    onClose: dismissed => { if (dismissed) _dismissedSecrets.add(secret); },
+    onDone: msg => {
+      if (msg.act === 'secret') return { secret };
+      if (msg.act !== 'added') return;
+      _dismissedSecrets.add(secret);
+      // Capture the site's icon now, passing the page's declared favicon as a hint.
+      requestSiteIcon(location.hostname);
+      showToast('Saved in OTPilot'); // the same whether it was there already
+    },
   });
+  handle.place({ top: '16px', right: '16px', left: 'auto', bottom: 'auto' });
+  _suggest = handle;
+}
+
+// The accounts of the page's code field, in OTPilot's frame (frameViews.js):
+// which they are stays there. `auto`: the one that may be filled on its own,
+// locked for now.
+let _codes = null;
+// `field`: the code field it's for. `onAnswered`: the user filled from it or
+// closed it.
+function showCodesFrame({ auto = false, locked = false, field, onAnswered } = {}) {
+  if (_codes?.open) return;
+  const handle = OtpFrame.open({
+    kind: 'codes', id: locked ? 'otpilot-lock' : 'otpilot-picker', width: 260, args: { auto },
+    onClose: dismissed => { if (dismissed) onAnswered?.(); },
+    onDone: async msg => {
+      onAnswered?.();
+      handle.close();
+      if (!msg.ok) { showToast(msg.msg || 'OTPilot could not fill the code', false); return; }
+      const res = await putCode(msg.code, msg, field);
+      if (!res.ok) showToast(res.msg, false);
+    },
+  });
+  handle.place({ top: '16px', right: '16px', left: 'auto', bottom: 'auto' });
+  handle.answered = onAnswered;
+  _codes = handle;
 }
 
 const _dismissedSecrets = new Set();
@@ -1433,11 +1305,11 @@ async function runDetection() {
     const state = await vaultState();
     if (state === 'setup') return false; // no master password yet: nothing to save into
     if (_dismissedSecrets.has(parsed.secret)) return false;
-    // Unlocked: skip a secret that's already saved. Locked, secrets can't be
-    // compared; the background skips a duplicate when it's added after unlock.
-    const { accounts = [] } = await getVaultAccounts();
-    if (accounts.some(a => a.secret && a.secret === parsed.secret)) return false;
-    showSuggestionOverlay(parsed.name, parsed.secret, parsed.email || '', state === 'locked');
+    // Unlocked: skip a secret already saved for this site. Locked, secrets
+    // can't be compared; the background skips a duplicate when it's added.
+    const saved = await chrome.runtime.sendMessage({ action: 'vaultHasSecret', secret: parsed.secret }).catch(() => null);
+    if (saved?.has) return false;
+    showSuggestion(parsed.name, parsed.secret, parsed.email || '');
     return true;
   } finally {
     _detectionInFlight = false;
@@ -1504,12 +1376,9 @@ async function runDetection() {
   if (OTPILOT_SUBFRAME) return;
   let _fillDebounce        = null;
   let _lastFilledInput     = null;
-  let _pickerDismissed     = false;
-  let _pickerDismissedFor  = null;
-  let _emailBannerDismissed    = false;
-  let _emailBannerDismissedFor = null;
-  let _lockDismissed       = false;
-  let _lockDismissedFor    = null;
+  const _answeredFields    = new WeakSet();
+  let _lastEmailCode       = null; // the last emailed code put in a field
+  let _emailSend           = null; // its claim and watch: { at, watch }
   let _emailPollTimer      = null;
   let _emailPollFor        = null;
   const _lastAutoSubmitAt  = {}; // hostname -> ms timestamp, see tryAutoFill
@@ -1536,34 +1405,75 @@ async function runDetection() {
   async function attemptEmailOtp(input) {
     if (!chrome.runtime?.id) return false;
     const tree = input.getRootNode(); // (before any wait: the field may go)
-    const stored = await new Promise(r => chrome.storage.local.get('emailAutoFill', r));
-    const emailAutoFill = stored.emailAutoFill ?? true;
     const expectedLength = getExpectedOtpLength(input);
     const resp = await new Promise(r =>
       chrome.runtime.sendMessage({ action: 'getEmailOtp', expectedLength }, r)
     ).catch(() => null);
     const code = resp?.code ?? null;
     if (!code) return false;
+    // The setting as it is now: the answer can take a while, and writing the
+    // code into the page is up to what the user wants at this moment.
+    const stored = await new Promise(r => chrome.storage.local.get('emailAutoFill', r));
+    const emailAutoFill = stored.emailAutoFill ?? true;
+    // Our own emailed code, written and sent by no one: a newer one is the
+    // same attempt.
+    if (emailAutoFill && _emailSend && !_emailSend.watch.sent() && codeTarget(input, tree, expectedLength) === _lastFilledInput) {
+      _emailSend.watch.stop();
+      await unclaim(_emailSend.at);
+      _emailSend = null;
+    }
+    // Without a claim (sent already from this tab, or no answer) a code isn't
+    // written on its own (it may send itself): it waits in OTPilot.
+    const claim = emailAutoFill ? await claimSend() : {};
+    if (claim.held) {
+      chrome.runtime.sendMessage({ action: 'keepEmailCode', code }).catch(() => {});
+      showToast('📧 Email code: open OTPilot to copy it');
+      return true;
+    }
+    const unused = () => unclaim(claim.at);
     // (Checked right before filling: nothing is awaited from here on.)
     const target = codeTarget(input, tree, expectedLength);
-    // Nowhere sure to put it: shown, never lost (the feed gives it once).
-    if (!target) { showToast('📧 Email code: ' + code); return true; }
-    if (target === _lastFilledInput) return true;
+    // Nowhere sure to put it: kept in OTPilot, never lost (a code is given
+    // once). With auto-fill off, the banner below waits for a click instead.
+    if (!target && emailAutoFill) {
+      unused();
+      chrome.runtime.sendMessage({ action: 'keepEmailCode', code }).catch(() => {});
+      showToast('📧 Email code: open OTPilot to copy it');
+      return true;
+    }
     if (emailAutoFill) {
+      // A newer code for the field already filled (sent again): only over
+      // nothing or our own earlier one, else kept in the popup.
+      if (target === _lastFilledInput) {
+        const boxes = findSplitGroup(target);
+        const held = (boxes.length > 1 ? boxes : [target]).map(i => i.value).join('');
+        if (held && held !== _lastEmailCode) {
+          unused();
+          chrome.runtime.sendMessage({ action: 'keepEmailCode', code }).catch(() => {});
+          showToast('📧 New email code: open OTPilot to copy it');
+          return true;
+        }
+      }
+      const why = notOurs(target);
+      if (why) {
+        leaveToUser(why, claim);
+        chrome.runtime.sendMessage({ action: 'keepEmailCode', code }).catch(() => {});
+        showToast('📧 Email code: open OTPilot to copy it');
+        return true;
+      }
       console.debug('[OTPilot] attemptEmailOtp: filling email OTP', code);
+      _wrote = code;
       _lastFilledInput = target;
-      fillInputValue(target, code);
-      showToast('📧 Email code filled: ' + code);
+      _lastEmailCode = code;
+      const watch = watchSend(tree);
+      _emailSend = { at: claim.at, watch };
+      typeCode(target, code, watch.lastDigit, watch.leaving);
+      showToast('📧 Email code filled');
+      sendCode({ input: target }, claim, watch, { never: true });
     } else {
-      // Same input the user already dismissed the banner for → don't re-show.
-      // Different input (SPA navigated to a new step) → reset and re-show.
-      if (_emailBannerDismissed && target === _emailBannerDismissedFor) return true;
-      _emailBannerDismissed = false;
-      console.debug('[OTPilot] attemptEmailOtp: showing email OTP banner (auto-fill disabled)', code);
-      showEmailOtpBanner(code, target, () => {
-        _emailBannerDismissed = true;
-        _emailBannerDismissedFor = target;
-      });
+      console.debug('[OTPilot] attemptEmailOtp: showing email OTP banner (auto-fill disabled)');
+      chrome.runtime.sendMessage({ action: 'keepEmailCode', code }).catch(() => {});
+      showEmailOtpBanner(code, target ?? input);
     }
     return true;
   }
@@ -1605,13 +1515,16 @@ async function runDetection() {
 
     const { accounts = [] } = await getVaultAccounts();
     const hostname = location.hostname.toLowerCase();
-    const matching = findAllMatchingAccounts(accounts, hostname).filter(a => a.autofill !== false);
+    const matching = codeAccounts(accounts);
 
     const input = findOTPInput();
     if (!input) {
       console.debug('[OTPilot] tryAutoFill: no OTP input found on page');
       return;
     }
+
+    // (The field just filled, still on screen, isn't "asking again".)
+    const asked = input !== _lastFilledInput && await codeStillAsked();
 
     // Email OTP fallback: if no TOTP account matches, ask the background for an
     // emailed code (Gmail's feed for this site, or an open webmail tab).
@@ -1628,11 +1541,13 @@ async function runDetection() {
       return;
     }
 
-    // 2FA codes turned off in Settings: filled from the popup only.
-    if (!(await autoPrefs()).codes) return;
+    // 2FA codes turned off in Settings: filled from the popup only. Over
+    // plain http (not this machine) no code is given.
+    if (!window.isSecureContext || !(await autoPrefs()).codes) return;
 
-    if (matching.length === 1) {
-      if (input === _lastFilledInput) return;
+    const auto = autoAccount(matching);
+    if (auto) {
+      if (asked || input === _lastFilledInput) return;
       // Belt-and-suspenders against a fill/submit loop: some sites re-render
       // the whole form (a fresh DOM node) after a rejected submit, which
       // would otherwise dodge the identity check above and fire again on
@@ -1645,34 +1560,18 @@ async function runDetection() {
       if (now - (_lastAutoSubmitAt[hostname] || 0) < 60_000) return;
       _lastFilledInput = input;
       _lastAutoSubmitAt[hostname] = now;
-      const acc = matching[0];
-      if (await isSessionLocked()) { showLockOverlay(acc.name); return; }
-      fillAndSubmit(undefined, false);
+      if (await isSessionLocked()) { showCodesFrame({ auto: true, locked: true, field: codeFieldNow() }); return; }
+      fillAndSubmit(auto._id, 'auto');
     } else {
-      if (document.getElementById('otpilot-picker')) return;
-      // Same input the user already closed the picker for → don't re-open.
-      // Different input (SPA navigated to new step) → reset and re-open.
-      if (_pickerDismissed && input === _pickerDismissedFor) return;
-      _pickerDismissed = false;
-
-      const onClose = () => { _pickerDismissed = true; _pickerDismissedFor = input; };
-
-      if (await isSessionLocked()) {
-        if (_lockDismissed && input === _lockDismissedFor) return;
-        const onLockDismiss = () => { _lockDismissed = true; _lockDismissedFor = input; };
-        showLockOverlay('OTPilot', async () => {
-          document.getElementById('otpilot-lock')?.remove();
-          _lockDismissed = false;
-          // `matching` came from the locked index (no secrets): fetch the
-          // decrypted accounts now that the vault is open.
-          const { accounts: unlocked = [] } = await getVaultAccounts();
-          showAccountPickerOverlay(findAllMatchingAccounts(unlocked, hostname).filter(a => a.autofill !== false), onClose);
-        }, onLockDismiss);
-        return;
-      }
-      showAccountPickerOverlay(matching, onClose);
+      // Several accounts, or one only offered here: filled on a click. A field
+      // already answered (filled or closed) isn't asked about again; another
+      // one (the page's next step) is.
+      if (!matching.length || _codes?.open || _answeredFields.has(input)) return;
+      const locked = await isSessionLocked();
+      showCodesFrame({ locked, field: codeFieldNow(), onAnswered: () => _answeredFields.add(input) });
     }
   }
+
 
   function scheduleFill() {
     clearTimeout(_fillDebounce);
@@ -1682,6 +1581,44 @@ async function runDetection() {
     }, 300);
   }
 
+  // The user did something with a send idle: it's removed, and the page's
+  // code field looked at again, filled only if empty. Typing in it, or a
+  // button of its form, is them sending: nothing is filled, and what the site
+  // asks for next is held like after a send of OTPilot's.
+  _onGesture = async (e, target) => {
+    const field = findOTPInput();
+    const boxes = field ? findSplitGroup(field) : [];
+    const fields = boxes.length > 1 ? boxes : field ? [field] : [];
+    const typing = e.type === 'keydown' && fields.includes(target);
+    const button = target?.closest?.('button, input[type="submit"], input[type="button"], [role="button"]');
+    const submitting = !!button && !!field && (field.form ? button.form === field.form || field.form.contains(button)
+      : !!boxContainer(field)?.contains(button)) && (e.type === 'pointerdown' || e.key === 'Enter' || e.key === ' ');
+    const theirs = typing || submitting;
+    await codeSendMsg('gesture', { theirs });
+    _sentHere = 0;
+    _saidAsked = theirs; // (on their own page there's nothing to say)
+    if (theirs) followSend();
+    const hostname = location.hostname.toLowerCase();
+    if (theirs || fields.some(f => f.value)) {
+      _lastFilledInput = field;
+      _lastAutoSubmitAt[hostname] = Date.now();
+      return;
+    }
+    _lastFilledInput = null;
+    delete _lastAutoSubmitAt[hostname];
+    _askedAt = Date.now(); // what they typed before this click is past
+    scheduleFill();
+  };
+  // The user had OTPilot fill a password here (forms.js): a new attempt, so
+  // what this page held of an earlier send goes too.
+  globalThis.__otpilotNewAttempt = () => {
+    _sentHere = 0;
+    _saidAsked = false;
+    _lastFilledInput = null;
+    delete _lastAutoSubmitAt[location.hostname.toLowerCase()];
+  };
+  if (document.readyState === 'complete') afterLoad();
+  else window.addEventListener('load', () => afterLoad(), { once: true });
   await new Promise(r => setTimeout(r, 400));
   await tryAutoFill();
 

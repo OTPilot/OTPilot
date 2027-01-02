@@ -4,11 +4,11 @@ ZIP_DEV := releases/otpilot-$(VERSION)-dev.zip
 
 EXTENSION_FILES := \
   manifest.json \
-  popup.html popup.js theme-boot.js theme.css unlock.html unlock.js generator.js \
+  popup.html popup.js theme-boot.js theme.css frame.html frame.js frameViews.js generator.js \
   dashboardUnlock.html dashboardUnlock.js \
   welcome.html welcome.js \
-  background.js \
-  jsqr.js shadowDom.js content.js forms.js saveOffer.css frameForms.js totp.js emailCodes.js email-reader.js googleAuthMigration.js \
+  background.js uiBroker.js \
+  jsqr.js shadowDom.js content.js pageFrame.js forms.js frameForms.js totp.js siteMatch.js emailCodes.js email-reader.js googleAuthMigration.js \
   supabase.js cloudSync.js keys.js sharing.js vaultCollections.js vaultShares.js agents.js loginActivity.js agentsView.js providerSplit.js shareView.js teamView.js \
   vault.js sshKeys.js fileKinds.js bip39.js qrcode.js cryptoAddresses.js seedGuard.js importers.js vaultAccounts.js apiKeys.js apiKeyOffer.js vaultCrypto.js vaultKeys.js vaultLock.js vaultMigration.js vaultStore.js vaultSync.js \
   recoveryCopy.js recoveryView.js keyTransfer.js transferView.js passwordStrength.js zxcvbn.js zxcvbn.LICENSE.txt \
@@ -28,6 +28,7 @@ prod:
 	@echo "config.js ← config-prod.js"
 
 zip: prod
+	@node scripts/checkRelease.mjs config.js || { $(MAKE) dev; exit 1; }
 	@mkdir -p releases
 	@rm -f $(ZIP)
 	zip $(ZIP) $(EXTENSION_FILES)

@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, seedLocked } from './fixtures.js';
+import { ui } from './pageUi.js';
 
 // In-page UI follows the theme chosen in Settings → Appearance (theme.css is
 // the single definition; content.js applies the active theme's tokens).
@@ -9,7 +10,7 @@ async function suggestionWithTheme(context, extensionId, theme) {
   await seedUnlocked(popup, { accounts: [], ...(theme ? { theme } : {}) });
   const page = await context.newPage();
   await page.goto('http://localhost:8765/test/qr-anchor.html');
-  const overlay = page.locator('#otpilot-suggestion');
+  const overlay = (await ui(page, 'suggest')).locator('#card');
   await expect(overlay).toBeVisible();
   return { popup, page, overlay };
 }
@@ -44,9 +45,9 @@ test('the page\'s own CSS variables never leak into OTPilot overlays', async ({ 
   await seedUnlocked(popup, { accounts: [] });
   const page = await context.newPage();
   await page.goto('http://localhost:8765/test/theme-hostile.html');
-  const overlay = page.locator('#otpilot-suggestion');
+  const overlay = (await ui(page, 'suggest')).locator('#card');
   await expect(overlay).toBeVisible();
-  // Checked right away (before the theme request could answer) and after.
+  // Checked right away (before the theme could load) and after.
   expect((await colors(overlay)).bg).toBe('rgb(255, 255, 255)');
   await expect.poll(() => colors(overlay)).toEqual({
     bg: 'rgb(255, 255, 255)', title: 'rgb(23, 28, 23)', primary: 'rgb(47, 111, 79)',
@@ -75,17 +76,18 @@ async function seedEmailCode(context, popup) {
   await mail.goto('http://localhost:8765/test/email-gmail.html?otpilot_test_provider=gmail');
   await mail.waitForLoadState('networkidle');
   await popup.waitForTimeout(800); // the passive scan pushes the code to the background
+  return mail;
 }
 
 test('the email-code banner and the toast follow the theme', async ({ context, extensionId }) => {
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
   await seedUnlocked(popup, { accounts: [], theme: 'daylight', emailAutoFill: false });
-  await seedEmailCode(context, popup);
+  const mail = await seedEmailCode(context, popup);
 
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/otp-split.html');
-  const banner = site.locator('#otpilot-email-banner');
+  const banner = (await ui(site, 'email')).locator('#card');
   await expect(banner).toBeVisible({ timeout: 6000 });
   await expect.poll(() => surface(banner)).toBe('rgb(255, 255, 255)');
   await popup.evaluate(() => chrome.storage.local.set({ theme: 'vault' }));
@@ -93,6 +95,9 @@ test('the email-code banner and the toast follow the theme', async ({ context, e
 
   // With auto-fill on, the code is filled and a toast confirms it.
   await popup.evaluate(() => chrome.storage.local.set({ emailAutoFill: true, theme: 'daylight' }));
+  // A code is given once: a new one arrives.
+  await mail.evaluate(() => { document.querySelector('tr td:last-child').textContent = 'Your code: 909090'; });
+  await popup.waitForTimeout(800);
   const site2 = await context.newPage();
   await site2.goto('http://localhost:8765/test/otp-split.html');
   const toast = site2.locator('[data-otpilot-ui]', { hasText: 'Email code filled' });
@@ -108,9 +113,9 @@ test('the in-page lock card follows the theme', async ({ context, extensionId })
   await site.goto('http://localhost:8765/test/autofill.html');
   const lock = site.locator('#otpilot-lock');
   await expect(lock).toBeVisible();
-  await expect.poll(() => surface(lock)).toBe('rgb(255, 255, 255)');
+  await expect.poll(async () => surface((await ui(site, 'lock')).locator('#card'))).toBe('rgb(255, 255, 255)');
   await popup.evaluate(() => chrome.storage.local.set({ theme: 'vault' }));
-  await expect.poll(() => surface(lock)).toBe('rgb(36, 32, 25)');
+  await expect.poll(async () => surface((await ui(site, 'lock')).locator('#card'))).toBe('rgb(36, 32, 25)');
 });
 
 test('the sign-in fill overlay follows the theme', async ({ context, extensionId }) => {
@@ -126,8 +131,8 @@ test('the sign-in fill overlay follows the theme', async ({ context, extensionId
   await site.goto('http://localhost:8765/test/login.html');
   const overlay = site.locator('#otpilot-login-fill');
   await expect(overlay).toBeVisible();
-  await expect.poll(() => surface(overlay)).toBe('rgb(255, 255, 255)');
-  await expect.poll(() => surface(overlay.locator('.otpilot-login-choice'))).toBe('rgb(250, 249, 245)');
+  await expect.poll(async () => surface((await ui(site, 'offer')).locator('#card'))).toBe('rgb(255, 255, 255)');
+  await expect.poll(async () => surface((await ui(site, 'offer')).locator('.otpilot-login-choice'))).toBe('rgb(250, 249, 245)');
 });
 
 test('opening the popup applies the stored theme without writing it back', async ({ context, extensionId }) => {
@@ -155,13 +160,4 @@ test('opening the popup applies the stored theme without writing it back', async
   await popup.click('#nav-config');
   await popup.locator('.theme-row', { hasText: 'Vault' }).click();
   expect(await popup.evaluate(() => window.themeWrites)).toEqual(['vault']);
-});
-
-// The unlock frame paints html too: the chosen theme reaches it (no white strip).
-test('unlock frame: html follows the chosen theme', async ({ context, extensionId }) => {
-  const p = await context.newPage();
-  await p.goto(`chrome-extension://${extensionId}/popup.html`);
-  await p.evaluate(() => chrome.storage.local.set({ theme: 'original' }));
-  await p.goto(`chrome-extension://${extensionId}/unlock.html`);
-  await expect.poll(() => p.evaluate(() => getComputedStyle(document.documentElement).backgroundColor)).toBe('rgb(30, 41, 59)');
 });

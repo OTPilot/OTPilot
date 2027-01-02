@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — v2.1.22
+## v2.1.22 — 2027-01-02
 
 ### AI agents
 
@@ -15,6 +15,13 @@
 - Agents → an agent → **Add it to your agent app** also shows Claude Desktop, ChatGPT & Codex and Pi Roam.
 - **Agents that need your help**: when a sign-in stops on something only you can sort out (a code by email or SMS, a captcha, a missing permission, a wrong password…), Agents → Requests shows it under **Needs your help** with what happened, the steps and a button to the right place. It counts on the bell and the toolbar icon, and stays until the agent gets in, you dismiss it or a day goes by. The card on the page names nothing and takes you there.
 - **Agent session errors**: when a sign-in's session folder isn't ready or the session can't be saved, Agents → Activity no longer points only at who owns the folder. It says to ask the agent why, check disk space and antivirus or other programs using the folder, then permissions, and try again.
+- **OTPilot's own frames on pages**: the sign-in offer and menu, saving a login, 2FA codes, setup offers, emailed codes, security answers, suggested passwords and API keys are shown in OTPilot's own frame. Names and codes are shown there; notices on the page don't name them. A button takes a click once it's in full view. Requires Chrome 128 or newer.
+- **Unlocking**: **Unlock OTPilot** on a page opens OTPilot's popup or window, says what comes next, and carries on once you type your master password there.
+- **Sign-in forms inside a frame** (App Store Connect): pick a login there and confirm it in OTPilot, which names the page, the frame and the login. **Open & sign in** works the same way.
+- **Filling**: passwords and extra fields are filled over HTTPS or on a local address. A 2FA code fills by itself on the saved website, and elsewhere waits for a click. **Fill Page** says which site it filled and uses the account you chose.
+- **2FA codes**: after sending a code, OTPilot waits for a click or a key from you before filling another on that site; picking your login again starts a new attempt. It leaves what you're typing as it is, doesn't press the button while the site is already sending, and types split code boxes digit by digit.
+- **Saving a sign-in**: the offer appears for a sign-in you sent yourself and says what each choice changes: the password, extra fields, security questions, websites. Replacing an API key applies to the credential as the card shows it.
+- **Email codes**: a code filled from Gmail isn't replaced by one from a webmail tab, each site's waiting code stays in Home, and when OTPilot can't tell who sent one (Outlook, Yahoo, Fastmail, Zoho), Home shows it to copy.
 
 ## Unreleased — v2.1.21
 

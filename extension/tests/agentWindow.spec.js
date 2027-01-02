@@ -39,7 +39,7 @@ test('a waiting agent shows a card on the page once; closed, it stays closed; a 
   await site.goto(`${SITE}/blank.html`);
   await site.bringToFront();
   await run();
-  await expect(card(site)).toContainText('An AI agent wants to connect. Check its code in OTPilot.');
+  await expect(card(site)).toContainText('Something from your AI agents is waiting for you.');
   expect(await worker.evaluate(() => chrome.action.getBadgeText({}))).toBe('1');
   expect(popups(context)).toHaveLength(0);
 
@@ -57,7 +57,7 @@ test('a waiting agent shows a card on the page once; closed, it stays closed; a 
   // A new request: the card again.
   await worker.evaluate(() => { __agents.requests.push({ id: 'rq1', agent_id: 'ag1', query: 'github', item_id: null }); });
   await run();
-  await expect(card(site)).toContainText('2 things from your AI agents are waiting for you.');
+  await expect(card(site)).toContainText('Something from your AI agents is waiting for you.');
 
   // Answered elsewhere: nothing waits, the card goes.
   await worker.evaluate(() => { __agents.agents = []; __agents.requests = []; });
@@ -75,7 +75,7 @@ test("the card names nothing, and its Review opens OTPilot on what waits (a wind
   await site.goto(`${SITE}/blank.html`);
   await site.bringToFront();
   await run();
-  await expect(card(site)).toContainText('An AI agent is asking to use an account.');
+  await expect(card(site)).toContainText('Something from your AI agents is waiting for you.');
   await expect(card(site)).not.toContainText('Secret Bot');
   await expect(card(site)).not.toContainText('bank.example');
 
@@ -145,7 +145,7 @@ test('approval keeps priority over a stuck sign-in across polls; resolving it sh
   await site.goto(`${SITE}/blank.html`);
   await site.bringToFront();
   await run();
-  await expect(card(site)).toContainText('asking to use an account');
+  await expect(card(site)).toContainText('Something from your AI agents is waiting for you.');
   await card(site).locator('.otpilot-overlay-close').click();
   await run();
   await expect(card(site)).toHaveCount(0);
@@ -162,13 +162,13 @@ test("a page that can't show the card: the next one the user switches to does", 
   const site = await context.newPage();
   await site.goto(`${SITE}/blank.html`);
   const ext = await context.newPage();
-  await ext.goto(`chrome-extension://${extensionId}/unlock.html`);
+  await ext.goto(`chrome-extension://${extensionId}/welcome.html`);
   await ext.bringToFront();
   await run();
   await site.waitForTimeout(300);
   await expect(card(site)).toHaveCount(0);
   await site.bringToFront();
-  await expect(card(site)).toContainText('An AI agent wants to connect.');
+  await expect(card(site)).toContainText('Something from your AI agents is waiting for you.');
 });
 
 test('a new card on another tab removes the one on the earlier tab', async ({ context, extensionId }) => {
@@ -469,4 +469,21 @@ test('a sign-in that never started reads as not started, has help and asks for n
   expect(got.rows).toContain(notStarted);
   expect(got.rows).not.toContain('Tried to sign in');
   expect(got.helped).toEqual([]);
+});
+
+test('the card goes below whatever OTPilot card holds the corner', async ({ context, extensionId }) => {
+  const { run } = await fakeWaiting(context, extensionId, { agents: [{ id: 'ag1', status: 'pending', public_key: '', grants: [] }], requests: [] });
+  const site = await context.newPage();
+  await site.goto(`${SITE}/blank.html`);
+  await site.evaluate(() => {
+    for (const [i, id] of ['otpilot-picker', 'otpilot-login-save', 'otpilot-apikey-save'].entries()) {
+      const el = document.body.appendChild(document.createElement('div'));
+      el.id = id;
+      el.style.cssText = `position:fixed;top:${16 + i * 100}px;right:16px;width:200px;height:90px`;
+    }
+  });
+  await site.bringToFront();
+  await run();
+  await expect(card(site)).toBeVisible();
+  expect((await card(site).boundingBox()).y).toBeGreaterThanOrEqual(306);
 });

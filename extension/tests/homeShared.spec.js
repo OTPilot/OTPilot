@@ -68,8 +68,13 @@ test('Fill on a shared login fills its code in the page', async ({ context, exte
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/otp-split.html');
   const tabId = await page.evaluate(async () => (await chrome.tabs.query({ url: 'http://localhost:8765/test/otp-split.html' }))[0].id);
-  const res = await page.evaluate(async ({ tabId, secret }) =>
-    chrome.tabs.sendMessage(tabId, { action: 'fillWith', account: { name: 'Team AWS', secret } }), { tabId, secret: TEST_SECRET });
+  await page.reload(); // the popup's list of what's shared with me
+  await expect.poll(() => page.evaluate(() => homeShared().length)).toBeGreaterThan(0);
+  const res = await page.evaluate(async tabId => {
+    const id = homeShared()[0]._id;
+    await chrome.runtime.sendMessage({ action: 'vaultAllowCode', tabId, id });
+    return chrome.tabs.sendMessage(tabId, { action: 'fillWith', id });
+  }, tabId);
   expect(res.ok).toBe(true);
   expect(res.code).toMatch(/^\d{6}$/);
 });

@@ -526,7 +526,8 @@ for (const id of ['restore-copy-password', 'restore-copy-local']) {
 
 // An open popup follows what the background (or another window) did.
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local' || _popupLocked) return;
+  // (popup.js, loaded after this, declares it: before that there's nothing to redraw.)
+  if (area !== 'local' || typeof _popupLocked === 'undefined' || _popupLocked) return;
   if (![RecoveryCopy.PENDING, RecoveryCopy.OFF, RecoveryCopy.OWNED, RecoveryCopy.NOTICE].some(k => k in changes)) return;
   if (rc('settings-panel').style.display !== 'none' && rc('settings-password-view').style.display !== 'none') renderRecoverySection();
   if (rc('sync-panel').style.display !== 'none' && !rc('sv-active').classList.contains('hidden')) renderSyncRecovery();

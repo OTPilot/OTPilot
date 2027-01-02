@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, readAccounts, writeAccounts, waitForVault, TEST_SECRET, TEST_PASSWORD } from './fixtures.js';
+import { ui } from './pageUi.js';
 
 // 2.0: the popup and content scripts work with the v1 account list, but it is
 // stored as encrypted vault items (vaultAccounts.js).
@@ -67,7 +68,7 @@ test('a save only deletes accounts the saver had loaded', async ({ context, exte
   const page = await openPopup(context, extensionId, [ACCOUNT]);
   const loaded = await readAccounts(page);
   // Meanwhile a page adds an account through the background.
-  await page.evaluate(() => chrome.runtime.sendMessage({ action: 'vaultAddAccount', account: { name: 'Vercel', secret: 'GEZDGNBVGY3TQOJQ', urls: 'vercel.com' } }));
+  await page.evaluate(async () => VaultAccounts.add({ name: 'Vercel', secret: 'GEZDGNBVGY3TQOJQ', urls: 'vercel.com' }, await VaultKeys.getKey()));
   // The popup saves its (older) list with the first account removed.
   await page.evaluate(async ids => {
     await VaultAccounts.save([], await VaultKeys.getKey(), new Set(ids));
@@ -82,7 +83,7 @@ test('with the vault locked, the page offers the unlock only where an account ma
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/autofill.html');
   await expect(site.locator('#otpilot-lock')).toBeVisible();
-  await expect(site.frameLocator('#otpilot-lock iframe').locator('#label')).toContainText('GitHub');
+  await expect((await ui(site, 'lock')).locator('.otpilot-login-locked')).toContainText('GitHub');
 
   // Same OTP page on a host with no account: nothing is shown.
   const other = await context.newPage();
@@ -127,10 +128,13 @@ test('an item that fails to decrypt is never overwritten by a save', async ({ co
 
 test('two accounts added at once from pages both end up in the locked-vault index', async ({ context, extensionId }) => {
   const page = await openPopup(context, extensionId, []);
-  await page.evaluate(() => Promise.all([
-    chrome.runtime.sendMessage({ action: 'vaultAddAccount', account: { name: 'A', secret: 'GEZDGNBVGY3TQOJQ', urls: 'a.com' } }),
-    chrome.runtime.sendMessage({ action: 'vaultAddAccount', account: { name: 'B', secret: 'MFRGGZDFMZTWQ2LK', urls: 'b.com' } }),
-  ]));
+  await page.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    await Promise.all([
+      VaultAccounts.add({ name: 'A', secret: 'GEZDGNBVGY3TQOJQ', urls: 'a.com' }, key),
+      VaultAccounts.add({ name: 'B', secret: 'MFRGGZDFMZTWQ2LK', urls: 'b.com' }, key),
+    ]);
+  });
   const names = await page.evaluate(async () => (await VaultAccounts.readIndex()).map(e => e.name).sort());
   expect(names).toEqual(['A', 'B']);
 });

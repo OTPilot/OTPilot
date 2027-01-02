@@ -8,4 +8,7 @@ const CONFIG = {
   SUPABASE_URL:       'https://YOUR_PROJECT.supabase.co',
   SUPABASE_ANON_KEY:  'your-anon-key-here',
   S3_PUBLIC_BASE_URL: 'https://icons.otpilot.app',  // public R2/CDN base serving domain favicons
+  // config-dev.js only: localhost?otpilot_test_provider=… stands in for a
+  // webmail. `make zip` refuses a release that has it.
+  // DEV_LOCAL_WEBMAIL: true,
 }

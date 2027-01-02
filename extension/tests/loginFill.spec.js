@@ -1,21 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_PASSWORD, TEST_SECRET, UNLOCK_MS } from './fixtures.js';
-import { expect as pwExpect } from '@playwright/test';
-
-// Unlocks in the in-page frame, then waits for `done`. On a busy CI runner a
-// click sometimes never reaches the frame's handler (the button stays as it
-// was: no "Verifying…", no error): only then are the password and click
-// tried again. Once a click started the unlock (the button disabled, or the
-// frame already gone), it's waited for, up to UNLOCK_MS.
-async function unlockThen(frame, done) {
-  for (let i = 0; i < 3; i++) {
-    await pwExpect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-    await frame.locator('#pw').fill(TEST_PASSWORD);
-    await frame.locator('#unlock').click();
-    const started = await frame.locator('#unlock').evaluate(b => b.disabled, null, { timeout: 1000 }).catch(() => true);
-    if (started) break;
-  }
-  await pwExpect(done).toPass({ timeout: UNLOCK_MS });
-}
+import { ui, press, unlockFrom } from './pageUi.js';
 
 // In-page sign-in form fill (forms.js + background vaultLoginsForPage /
 // vaultFillLogin).
@@ -42,15 +26,15 @@ test('a matching login is offered and filled only on click', async ({ context, e
 
   const overlay = site.locator('#otpilot-login-fill');
   await expect(overlay).toBeVisible();
-  await expect(overlay.locator('.otpilot-login-choice')).toHaveCount(1);
-  await expect(overlay).toContainText('GitHub');
-  await expect(overlay).toContainText('me@example.com');
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-choice')).toHaveCount(1);
+  await expect((await ui(site, 'offer')).locator('body')).toContainText('GitHub');
+  await expect((await ui(site, 'offer')).locator('body')).toContainText('me@example.com');
   // Nothing is filled until the user picks the login, and the page's DOM
   // holds no password before that.
   await expect(site.locator('input[name="password"]')).toHaveValue('');
   expect(await site.content()).not.toContain('hunter2!');
 
-  await overlay.locator('.otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="email"]')).toHaveValue('me@example.com');
   await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!');
   await expect(overlay).toHaveCount(0);
@@ -68,14 +52,14 @@ test('logins whose URLs cover the page are offered; one without a password says 
   ]);
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
-  const choices = site.locator('#otpilot-login-fill .otpilot-login-choice');
+  const choices = (await ui(site, 'offer')).locator('.otpilot-login-choice');
   await expect(choices).toHaveCount(3);
   await expect(choices.nth(0)).toContainText('GitHub');
   await expect(choices.nth(1)).toContainText('Codes only');
   await expect(choices.nth(1)).toContainText('no password saved');
   await expect(choices.nth(2)).toContainText('Work GitHub');
 
-  await choices.nth(2).click();
+  await press(choices.nth(2));
   await expect(site.locator('input[name="password"]')).toHaveValue('w0rk');
 });
 
@@ -99,7 +83,7 @@ test('a form that appears after load is offered too; closing the offer keeps it 
   const overlay = site.locator('#otpilot-login-fill');
   await expect(overlay).toBeVisible();
 
-  await overlay.locator('.otpilot-overlay-close').click();
+  await (await ui(site, 'offer')).locator('.otpilot-overlay-close').click();
   await expect(overlay).toHaveCount(0);
   // The page keeps changing (a re-rendered form): the offer stays closed.
   await site.evaluate(() => { document.getElementById('app').innerHTML = '<input name="user"><input type="password" name="pass2">'; });
@@ -116,35 +100,24 @@ test('locked: the offer unlocks in the extension frame, then fills', async ({ co
   const overlay = site.locator('#otpilot-login-fill');
   await expect(overlay).toBeVisible();
   // A short note and an Unlock button first; the frame only after a click.
-  await expect(overlay.locator('.otpilot-login-locked')).toHaveText('Unlock OTPilot to fill your GitHub login.');
-  await expect(overlay.locator('iframe')).toHaveCount(0);
-  await overlay.locator('.otpilot-login-unlock').click();
-  const frame = site.frameLocator('#otpilot-login-fill iframe');
-  await expect(frame.locator('#label')).toContainText('GitHub');
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await unlockThen(frame, () => pwExpect(site.locator('input[name="password"]')).toHaveValue('hunter2!'));
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-locked')).toHaveText('Unlock OTPilot to fill your GitHub login.');
+  await expect((await ui(site, 'offer')).locator('iframe, input')).toHaveCount(0);
+  await unlockFrom(context, (await ui(site, 'offer')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
+  await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!', { timeout: UNLOCK_MS });
   await expect(site.locator('input[name="email"]')).toHaveValue('me@example.com');
   await expect(overlay).toHaveCount(0);
 });
 
-test('locked: after unlocking in the popup, a page navigating the stale unlock frame gets no fill', async ({ context, extensionId }) => {
+test('locked: after unlocking in the popup, the offer lists the logins and waits for the click', async ({ context, extensionId }) => {
   const page = await vaultWith(context, extensionId, [github]);
   await page.evaluate(() => VaultLock.lock());
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
-  const overlay = site.locator('#otpilot-login-fill');
-  await overlay.locator('.otpilot-login-unlock').click();
-  await expect(overlay.locator('iframe')).toBeVisible();
-  // Unlocked from the popup; the page's frame is still there and the page
-  // points it at its own content, which claims the unlock.
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-unlock')).toBeVisible();
   expect(await page.evaluate(pw => VaultLock.unlock(pw), TEST_PASSWORD)).toBeTruthy();
-  await site.evaluate(() => {
-    document.querySelector('#otpilot-login-fill iframe').src =
-      'data:text/html,<script>parent.postMessage({ source: "otpilot-unlock", result: "unlocked" }, "*")</script>';
-  });
   await site.waitForTimeout(800);
   await expect(site.locator('input[name="password"]')).toHaveValue('');
-  await expect(overlay).toBeVisible();
+  await expect(site.locator('#otpilot-login-fill')).toBeVisible();
 });
 
 test('the plaintext index says whether a login has a password, never the password', async ({ context, extensionId }) => {
@@ -205,9 +178,9 @@ test('logins in a team collection unlocked this session are offered and filled t
   });
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
-  const choice = site.locator('#otpilot-login-fill .otpilot-login-choice');
+  const choice = (await ui(site, 'offer')).locator('.otpilot-login-choice');
   await expect(choice).toContainText('Shared admin');
-  await choice.click();
+  await press(choice);
   await expect(site.locator('input[name="password"]')).toHaveValue('team-pass');
   await expect(site.locator('input[name="email"]')).toHaveValue('ops@team.test');
 
@@ -236,7 +209,7 @@ test('sign-in fields get a badge; focusing the empty username opens the logins u
   expect(Math.abs(box.x - field.x)).toBeLessThan(2);
   await site.screenshot({ path: test.info().outputPath('dropdown.png') });
 
-  await drop.locator('.otpilot-login-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="email"]')).toHaveValue('me@example.com');
   await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!');
   await expect(drop).toHaveCount(0);
@@ -299,7 +272,7 @@ test('without a saved login for the site the badge still shows; focusing opens n
   await expect(site.locator('#otpilot-login-dropdown')).toHaveCount(0);
   await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
   await badge.first().click();
-  await expect(site.locator('#otpilot-login-dropdown .otpilot-login-none')).toContainText('No saved login for localhost');
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-none')).toContainText('No saved login for localhost');
 });
 
 test('no badge before the vault is set up, nor on a newsletter box', async ({ context, extensionId }) => {
@@ -320,8 +293,8 @@ test('the first page of a two-step sign-in: badge and dropdown on the username; 
   await expect(site.locator('.otpilot-field-badge[data-kind="login"]')).toHaveCount(1);
   await site.focus('input[name="email"]');
   const drop = site.locator('#otpilot-login-dropdown');
-  await expect(drop.locator('.otpilot-login-choice')).toHaveCount(1);
-  await drop.locator('.otpilot-login-choice').click();
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-choice')).toHaveCount(1);
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="email"]')).toHaveValue('me@example.com');
   await expect(drop).toHaveCount(0);
   // The password stays in the extension until its own page asks for it: the
@@ -330,13 +303,13 @@ test('the first page of a two-step sign-in: badge and dropdown on the username; 
   const [worker] = context.serviceWorkers();
   const answer = await worker.evaluate(async url => {
     const { items } = await VaultStore.readAll(await VaultKeys.getKey());
-    return fillLogin({ tab: { id: 1 }, frameId: 0, url }, items[0].id, true);
+    return fillLogin({ tab: { id: 1 }, frameId: 0, url, origin: new URL(url).origin }, items[0].id, true);
   }, site.url());
   expect(answer).toEqual({ ok: true, username: 'me@example.com' });
   // "Sign in automatically" (on by default) submits the username step.
   await expect(site).toHaveURL(/login-step2\.html/);
   await site.focus('input[name="password"]');
-  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!');
 });
 
@@ -350,22 +323,19 @@ test('locked: a badge click on a site without a known login offers to unlock', a
   await expect(site.locator('#otpilot-login-dropdown')).toHaveCount(0); // focusing opens nothing
   await site.locator('.otpilot-field-badge[data-kind="login"]').first().click();
   const drop = site.locator('#otpilot-login-dropdown');
-  await expect(drop.locator('.otpilot-login-locked')).toHaveText('Unlock OTPilot to fill your credentials.');
-  await drop.locator('.otpilot-login-unlock').click();
-  const frame = site.frameLocator('#otpilot-login-dropdown iframe');
-  await unlockThen(frame, () => pwExpect(drop.locator('.otpilot-login-none')).toContainText('No saved login'));
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-locked')).toHaveText('Unlock OTPilot to fill your credentials.');
+  await unlockFrom(context, (await ui(site, 'dropdown')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-none')).toContainText('No saved login', { timeout: UNLOCK_MS });
 });
 
-test('locked: the dropdown unlocks in the extension frame, then fills', async ({ context, extensionId }) => {
+test('locked: the dropdown unlocks in OTPilot\'s window, then fills', async ({ context, extensionId }) => {
   const page = await vaultWith(context, extensionId, [github]);
   await page.evaluate(() => VaultLock.lock());
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
   await site.focus('input[name="password"]');
-  await site.locator('#otpilot-login-dropdown .otpilot-login-unlock').click();
-  const frame = site.frameLocator('#otpilot-login-dropdown iframe');
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await unlockThen(frame, () => pwExpect(site.locator('input[name="password"]')).toHaveValue('hunter2!'));
+  await unlockFrom(context, (await ui(site, 'dropdown')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
+  await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!', { timeout: UNLOCK_MS });
 });
 
 test('with many logins in a short window the dropdown stays on screen and scrolls', async ({ context, extensionId }) => {
@@ -379,9 +349,10 @@ test('with many logins in a short window the dropdown stays on screen and scroll
   await expect(drop).toBeVisible();
   const box = await drop.boundingBox();
   expect(box.y + box.height).toBeLessThanOrEqual(320);
-  expect(await drop.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
-  await drop.locator('.otpilot-login-choice').last().scrollIntoViewIfNeeded();
-  await drop.locator('.otpilot-login-choice').last().click();
+  const list = await ui(site, 'dropdown');
+  await expect.poll(() => list.evaluate(() => document.documentElement.scrollHeight > document.documentElement.clientHeight)).toBe(true);
+  await (await ui(site, 'dropdown')).locator('.otpilot-login-choice').last().scrollIntoViewIfNeeded();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice').last());
   await expect(site.locator('input[name="email"]')).toHaveValue('u9@example.com');
 });
 
@@ -408,14 +379,10 @@ test('locked: a long list after unlocking in the dropdown can still scroll to ev
   await site.setViewportSize({ width: 800, height: 360 });
   await site.goto(`${SITE}/login.html`);
   await site.focus('input[name="email"]');
-  await site.locator('#otpilot-login-dropdown .otpilot-login-unlock').click();
-  const frame = site.frameLocator('#otpilot-login-dropdown iframe');
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  const drop = site.locator('#otpilot-login-dropdown');
-  await unlockThen(frame, () => pwExpect(drop.locator('.otpilot-login-choice')).toHaveCount(10));
-  expect(await drop.evaluate(el => getComputedStyle(el).overflowY)).toBe('auto');
-  await drop.locator('.otpilot-login-choice').last().scrollIntoViewIfNeeded();
-  await drop.locator('.otpilot-login-choice').last().click();
+  await unlockFrom(context, (await ui(site, 'dropdown')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-choice')).toHaveCount(10, { timeout: UNLOCK_MS });
+  await (await ui(site, 'dropdown')).locator('.otpilot-login-choice').last().scrollIntoViewIfNeeded();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice').last());
   await expect(site.locator('input[name="email"]')).toHaveValue('u9@example.com');
 });
 
@@ -450,7 +417,7 @@ test('a login added in the popup after the page found none is offered without a 
   await writeAccounts(popup, [{ ...github, urls: 'elsewhere.example' }, { ...github, name: 'Local', urls: 'localhost' }]);
   await expect(site.locator('#otpilot-login-fill')).toBeVisible();
   await site.focus('input[name="email"]');
-  await expect(site.locator('#otpilot-login-dropdown .otpilot-login-choice')).toHaveCount(1);
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-choice')).toHaveCount(1);
 });
 
 test('scrolling inside a long dropdown keeps its position', async ({ context, extensionId }) => {
@@ -461,10 +428,11 @@ test('scrolling inside a long dropdown keeps its position', async ({ context, ex
   await site.goto(`${SITE}/login.html`);
   await site.focus('input[name="email"]');
   const drop = site.locator('#otpilot-login-dropdown');
-  await expect(drop.locator('.otpilot-login-choice')).toHaveCount(10);
-  await drop.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-choice')).toHaveCount(10);
+  const list = await ui(site, 'dropdown');
+  await list.evaluate(() => { document.documentElement.scrollTop = document.documentElement.scrollHeight; });
   await site.waitForTimeout(300); // a repositioning frame
-  expect(await drop.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await list.evaluate(() => document.documentElement.scrollTop)).toBeGreaterThan(0);
 });
 
 // ── Per-login settings: Auto-fill, Sign in automatically ─────────────────────
@@ -479,7 +447,7 @@ test('Sign in automatically (the default) submits after the pick; turned off, th
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
   await countSubmits(site);
-  await site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!');
   await expect.poll(() => site.evaluate(() => window.__submits)).toBe(1);
 
@@ -487,7 +455,7 @@ test('Sign in automatically (the default) submits after the pick; turned off, th
   expect(await popup.evaluate(async () => (await VaultStore.readAll(await VaultKeys.getKey())).items[0].autoLogin)).toBe(false);
   await site.reload();
   await countSubmits(site);
-  await site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!');
   await site.waitForTimeout(800);
   expect(await site.evaluate(() => window.__submits)).toBe(0);
@@ -504,7 +472,7 @@ test('Auto-fill off: no offer on its own, the badge still lists the login', asyn
   await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
   await expect(site.locator('#otpilot-login-dropdown')).toHaveCount(0);
   await badge.first().click();
-  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!');
 });
 
@@ -514,35 +482,10 @@ test('locked: unlocking an offer that opened on its own keeps Auto-fill off logi
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
   const overlay = site.locator('#otpilot-login-fill');
-  await expect(overlay.locator('.otpilot-login-locked')).toHaveText('Unlock OTPilot to fill your GitHub login.');
-  await overlay.locator('.otpilot-login-unlock').click();
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-locked')).toHaveText('Unlock OTPilot to fill your GitHub login.');
   // The one login it named is filled; "Quiet" is never offered.
-  await unlockThen(site.frameLocator('#otpilot-login-fill iframe'), () => pwExpect(site.locator('input[name="password"]')).toHaveValue('hunter2!'));
-});
-
-test('locked: the unlock frame opened by a click takes the keyboard (no autofocus attribute, which Chrome blocks cross-origin)', async ({ context, extensionId }) => {
-  const page = await vaultWith(context, extensionId, [github]);
-  await page.evaluate(() => VaultLock.lock());
-  const site = await context.newPage();
-  const warnings = [];
-  site.on('console', m => { if (/autofocus/i.test(m.text())) warnings.push(m.text()); });
-  await site.goto(`${SITE}/login.html`);
-  await site.bringToFront(); // ensure this Chromium instance has OS focus for the click
-  await site.focus('input[name="password"]');
-  await site.locator('#otpilot-login-dropdown .otpilot-login-unlock').click();
-  const frame = site.frameLocator('#otpilot-login-dropdown iframe');
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  // toBeFocused() checks document.hasFocus() (requires OS window focus), which another
-  // xvfb Chromium worker can steal at any moment and cause a spurious failure even
-  // though #pw is the DOM activeElement. Verify document.activeElement directly instead
-  // – independent of OS window focus – and then confirm typing reaches #pw, which is
-  // the real invariant: the iframe received the keyboard, not via autofocus.
-  await expect.poll(() =>
-    frame.locator('#pw').evaluate(el => el === document.activeElement)
-  ).toBe(true);
-  await site.keyboard.type('test');
-  await expect(frame.locator('#pw')).toHaveValue('test');
-  expect(warnings).toEqual([]);
+  await unlockFrom(context, (await ui(site, 'offer')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
+  await expect(site.locator('input[name="password"]')).toHaveValue('hunter2!', { timeout: UNLOCK_MS });
 });
 
 test('shared logins are offered before the popup opened this session: the background loads the shared keys itself', async ({ context, extensionId }) => {
@@ -567,9 +510,9 @@ test('shared logins are offered before the popup opened this session: the backgr
   }, { cid, ck });
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
-  const choice = site.locator('#otpilot-login-fill .otpilot-login-choice');
+  const choice = (await ui(site, 'offer')).locator('.otpilot-login-choice');
   await expect(choice).toContainText('Shared admin');
-  await choice.click();
+  await press(choice);
   await expect(site.locator('input[name="password"]')).toHaveValue('team-pass');
 });
 
@@ -601,13 +544,13 @@ test('loading the shared keys retries the part that failed, even with the other 
   }, ids);
   const first = await context.newPage();
   await first.goto(`${SITE}/login.html`);
-  await expect(first.locator('#otpilot-login-fill')).toContainText('From collection');
-  await expect(first.locator('#otpilot-login-fill')).not.toContainText('Shared with me');
+  await expect((await ui(first, 'offer')).locator('body')).toContainText('From collection');
+  await expect((await ui(first, 'offer')).locator('body')).not.toContainText('Shared with me');
   await worker.evaluate(() => { _sharedKeysAt = 0; }); // the minute passed
   const second = await context.newPage();
   await second.goto(`${SITE}/login.html`);
-  await expect(second.locator('#otpilot-login-fill')).toContainText('Shared with me');
-  await expect(second.locator('#otpilot-login-fill')).toContainText('From collection');
+  await expect((await ui(second, 'offer')).locator('body')).toContainText('Shared with me');
+  await expect((await ui(second, 'offer')).locator('body')).toContainText('From collection');
 });
 
 // ── Logins without a password; other managers' icons ─────────────────────────
@@ -623,10 +566,10 @@ test('a 2FA-only login (username, no password) is offered in the field\'s dropdo
   await site.fill('input[name="password"]', 'someone-elses');
   await site.locator('.otpilot-field-badge[data-kind="login"]').first().click();
   const drop = site.locator('#otpilot-login-dropdown');
-  await expect(drop.locator('.otpilot-login-choice')).toHaveCount(2);
-  const choice = drop.locator('.otpilot-login-choice', { hasText: 'carpedev' });
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-login-choice')).toHaveCount(2);
+  const choice = (await ui(site, 'dropdown')).locator('.otpilot-login-choice', { hasText: 'carpedev' });
   await expect(choice).toContainText('no password saved');
-  await choice.click();
+  await press(choice);
   await expect(site.locator('input[name="email"]')).toHaveValue('carpedev');
   await expect(site.locator('input[name="password"]')).toHaveValue('');
   await expect(site.locator('input[name="password"]')).toBeFocused();

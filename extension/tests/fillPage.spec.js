@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
+import { press, choiceNamed, ui } from './pageUi.js';
 import { installFakeShares } from './fakeShares.js';
 import { installFakeCollections } from './fakeCollections.js';
 
@@ -55,7 +56,7 @@ test('a login with a password and no 2FA shows Fill Page and fills the sign-in',
   await fillPage(popup, site);
   await expect(email(site)).toHaveValue('ana@acme.example');
   await expect(password(site)).toHaveValue(PASSWORD);
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
   // The code block and Copy stay hidden; the popup never shows the password.
   await expect(popup.locator('#otp-display')).toBeHidden();
   await expect(popup.locator('#btn-copy')).toBeHidden();
@@ -67,11 +68,11 @@ test('with 2FA too: the sign-in page gets the username and password, the code pa
   const site = await open(context, 'login.html');
   await fillPage(popup, site);
   await expect(password(site)).toHaveValue(PASSWORD);
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
 
   await site.goto(url('otp-split.html'));
   await fillPage(popup, site);
-  await expect(status(popup)).toHaveText(/^Filled: \d{6}$/);
+  await expect(status(popup)).toHaveText(/^Filled: \d{6} on \S+$/);
 });
 
 test('a page with both a sign-in and a code field gets the code only', async ({ context, extensionId }) => {
@@ -87,11 +88,11 @@ test('a two-step sign-in: the username first, then the password', async ({ conte
   const site = await open(context, 'login-step1.html');
   await fillPage(popup, site);
   await expect(site.locator('input[name="identifier"]')).toHaveValue('ana@acme.example');
-  await expect(status(popup)).toHaveText('Filled username');
+  await expect(status(popup)).toHaveText(/^Filled username on \S+$/);
   await site.goto(url('login-step2.html'));
   await fillPage(popup, site);
   await expect(site.locator('input[name="password"]')).toHaveValue(PASSWORD);
-  await expect(status(popup)).toHaveText('Filled password');
+  await expect(status(popup)).toHaveText(/^Filled password on \S+$/);
 });
 
 for (const [autoLogin, autoSubmit, submits] of [[true, true, true], [false, true, false], [true, false, false]]) {
@@ -99,7 +100,7 @@ for (const [autoLogin, autoSubmit, submits] of [[true, true, true], [false, true
     const popup = await popupWith(context, extensionId, [{ ...login, autoLogin }], { autoSubmit });
     const site = await open(context, 'login-step2.html');
     await fillPage(popup, site);
-    await expect(status(popup)).toHaveText('Filled password');
+    await expect(status(popup)).toHaveText(/^Filled password on \S+$/);
     if (submits) await expect(site).toHaveURL(/welcome\.html/);
     else {
       await site.waitForTimeout(900);
@@ -162,7 +163,7 @@ test('a sign-in in a same-site frame is filled; one covering only the page is no
 
   await fillPage(popup, site);
   await expect(frame.locator('input[name="password"]')).toHaveValue(PASSWORD);
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
 });
 
 for (const kind of ['share', 'collection']) {
@@ -186,7 +187,7 @@ for (const kind of ['share', 'collection']) {
     await fillPage(popup, site, 'Team Acme');
     await expect(email(site)).toHaveValue('ops@acme.example');
     await expect(password(site)).toHaveValue(PASSWORD);
-    await expect(status(popup)).toHaveText('Filled username and password');
+    await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
   });
 }
 
@@ -205,6 +206,11 @@ async function countSends(context) {
 // `n` messages at once to the page's content scripts.
 const sendAtOnce = (popup, site, message, n = 2) => popup.evaluate(async ({ url, message, n }) => {
   const [tab] = await chrome.tabs.query({ url });
+  if (message.action === 'fill' || message.action === 'fillWith') { // as Fill Page does first
+    const [a] = await VaultAccounts.load(await VaultKeys.getKey());
+    await chrome.runtime.sendMessage({ action: 'vaultAllowCode', tabId: tab.id, id: a._id });
+    message = { ...message, id: a._id };
+  }
   return Promise.all(Array.from({ length: n }, () => chrome.tabs.sendMessage(tab.id, message, { frameId: 0 })));
 }, { url: site.url(), message, n });
 
@@ -229,6 +235,10 @@ test('two requests at once send the sign-in once', async ({ context, extensionId
   const sent = await countSends(context);
   const site = await open(context, 'login-step2.html');
   const id = await popup.evaluate(() => accounts[0]._id);
+  await popup.evaluate(async ({ url, id }) => { // as Fill Page does first
+    const [tab] = await chrome.tabs.query({ url });
+    await chrome.runtime.sendMessage({ action: 'vaultAllowFill', tabId: tab.id, id });
+  }, { url: site.url(), id });
   const res = await sendAtOnce(popup, site, { action: 'fillSignIn', id });
   expect(res.map(r => r.ok).sort()).toEqual([false, true]);
   await site.waitForTimeout(1200);
@@ -239,7 +249,7 @@ test("Fill Page doesn't send again what the page's own offer is sending", async 
   const popup = await popupWith(context, extensionId, [login], { autoSubmit: true });
   const sent = await countSends(context);
   const site = await open(context, 'login-step2.html');
-  await site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await site.waitForTimeout(900);
   await fillPage(popup, site);
   await expect(status(popup)).toHaveText('Already signing in on this page');
@@ -254,13 +264,13 @@ test('after a rejected sign-in, Fill Page works again', async ({ context, extens
   await expect.poll(() => site.evaluate(() => window.sent)).toBe(1);
   await password(site).fill(''); // the site clears it: rejected
   await fillPage(popup, site);
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
   await expect.poll(() => site.evaluate(() => window.sent)).toBe(2);
 });
 
 for (const [kind, message] of [
   ['own', () => ({ action: 'fill', accountIndex: 0 })],
-  ['shared', () => ({ action: 'fillWith', account: { name: 'Team Acme', secret: TEST_SECRET } })],
+  ['shared', () => ({ action: 'fillWith' })],
 ]) {
   test(`a second code fill while the first is being sent sends nothing (${kind})`, async ({ context, extensionId }) => {
     const popup = await popupWith(context, extensionId, [{ ...login, secret: TEST_SECRET }], { autoSubmit: true });
@@ -288,7 +298,7 @@ for (const [what, path, field] of [
     const site = await open(context, path);
     await fillPage(popup, site);
     await expect(site.locator(`input[name="${field}"]`)).toHaveValue(PASSWORD);
-    await expect(status(popup)).toHaveText(/^Filled .*password\. Check the page before you submit\.$/);
+    await expect(status(popup)).toHaveText(/^Filled .*password on \S+\. Check the page before you submit\.$/);
     await site.waitForTimeout(900);
     expect(sent.length).toBe(0);
   });
@@ -307,7 +317,7 @@ test('a username taken for a code field only by the page text: the sign-in is fi
   const popup = await popupWith(context, extensionId, [{ ...login, secret: TEST_SECRET }]);
   const site = await open(context, 'fill-code-hint.html');
   await fillPage(popup, site);
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
   await expect(site.locator('input[name="username"]')).toHaveValue('ana@acme.example');
   await expect(password(site)).toHaveValue(PASSWORD);
 });
@@ -327,11 +337,11 @@ test('a frame the login does not cover does not stop the next one', async ({ con
   await fillPage(popup, site);
   await expect(site.frameLocator('#b').locator('input[name="password"]')).toHaveValue(PASSWORD);
   await expect(site.frameLocator('#a').locator('input[name="password"]')).toHaveValue('');
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
 });
 
 // The corner offer, or the field's badge and its dropdown.
-const pick = (site, name) => site.locator('.otpilot-login-choice', { has: site.getByText(name, { exact: true }) }).click();
+const pick = async (site, name) => press(await choiceNamed(site, name));
 const reopen = site => site.locator('.otpilot-field-badge').last().click();
 const toast = site => site.getByText('Already signing in on this page');
 
@@ -367,7 +377,7 @@ test('a disabled button is not taken as sent', async ({ context, extensionId }) 
 
 for (const [kind, message] of [
   ['own', () => ({ action: 'fill', accountIndex: 0 })],
-  ['shared', () => ({ action: 'fillWith', account: { name: 'Team Acme', secret: TEST_SECRET } })],
+  ['shared', () => ({ action: 'fillWith' })],
 ]) {
   test(`a code filled but not sent again says to press Enter (${kind})`, async ({ context, extensionId }) => {
     const popup = await popupWith(context, extensionId, [{ ...login, secret: TEST_SECRET }], { autoSubmit: true });
@@ -377,7 +387,7 @@ for (const [kind, message] of [
     await sendAtOnce(popup, site, message(), 1);
     await site.waitForTimeout(1000);
     await sendAtOnce(popup, site, message(), 1);
-    await expect(site.getByText(/OTP filled: \d{6} — press Enter to continue/)).toBeVisible();
+    await expect(site.getByText(/OTP filled — press Enter to continue/)).toBeVisible();
   });
 }
 
@@ -407,5 +417,5 @@ test("a frame still loading doesn't hold up the sign-in frame", async ({ context
   })).toBe(true);
   await fillPage(popup, site);
   await expect(site.frameLocator('#b').locator('input[name="password"]')).toHaveValue(PASSWORD);
-  await expect(status(popup)).toHaveText('Filled username and password');
+  await expect(status(popup)).toHaveText(/^Filled username and password on \S+$/);
 });

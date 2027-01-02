@@ -5,7 +5,7 @@ importScripts(
   'config.js', 'supabase.js', 'publicSuffixList.js', 'publicSuffix.js', 'emailCodes.js', 'siteRelation.js',
   // 2.0 vault lock: the unlocked vault key lives in chrome.storage.session,
   // which content scripts can't read, so they ask this worker (vaultState /
-  // vaultUnlock below).
+  // vaultTouch messages).
   'vaultCrypto.js', 'vaultKeys.js', 'vaultStore.js', 'vault.js', 'vaultMigration.js',
   'vaultAccounts.js', 'cloudSync.js', 'vaultLock.js', 'vaultSync.js', 'vaultShares.js', 'keyTransfer.js',
   // 2.1 AI agents: their copies follow what pages save (keys.js wraps them),
@@ -13,6 +13,8 @@ importScripts(
   'keys.js', 'vaultCollections.js', 'agents.js', 'loginActivity.js',
   // The master password recovery copy: saved or deleted later, popup closed.
   'recoveryCopy.js',
+  // OTPilot's frames in pages (forms.js's offer and dropdown).
+  'totp.js', 'siteMatch.js', 'uiBroker.js',
 );
 
 // A code to set up another computer, removed (locked, cancelled, signed out…):
@@ -85,6 +87,39 @@ function vaultChangedByPage() {
   }).catch(() => {});
 }
 
+// A page whose sign-in data may travel: https, or this machine / network.
+const securePage = sender => {
+  try {
+    const u = new URL(sender.url);
+    return u.protocol === 'https:' || (u.protocol === 'http:' && isLocalHost(u.hostname));
+  } catch { return false; }
+};
+
+// For the page's code auto-fill: the accounts with a 2FA code whose websites
+// match the page — ids and settings only, no names nor secrets (the code is
+// asked by id, uiBroker.js) — and `auto` on those it may fill without a
+// click: the page is covered like for a password (loginCoversHost, stricter
+// than matchesPattern) and secure. From the sender only.
+async function accountsForPage(sender) {
+  const none = { locked: true, accounts: [] };
+  if (!ownOrigin(sender)) return none;
+  const page = formSender(sender)?.host;
+  if (!page) return none;
+  const res = await accountsForContent();
+  const host = securePage(sender) ? senderHost(sender) : null;
+  return {
+    locked: res.locked,
+    accounts: res.accounts.filter(a => hasCode(a) && accountMatchesHostname(a, page)).map(a => ({
+      _id: a._id ?? a.id, autofill: a.autofill !== false, autoLogin: a.autoLogin !== false,
+      ...(a.secret === undefined && a.hasTotp === undefined ? {} : { hasTotp: true }),
+      auto: !!host && Vault.loginCoversHost(a.urls, host),
+    })),
+  };
+}
+// Unlocked accounts carry `secret`; the locked index `hasTotp` (an index from
+// before that flag counts as having one).
+const hasCode = a => (a.secret !== undefined ? !!a.secret : a.hasTotp !== false);
+
 // Accounts for content scripts. Unlocked: the decrypted list. Locked: only the
 // plaintext index (name, URL patterns, autofill — no secrets), or, for a v1
 // user not migrated yet, the same fields from the old plaintext list.
@@ -134,13 +169,20 @@ function webUrl(raw) {
   } catch { return null; }
 }
 
+// The document has its address's origin. A sandboxed one (CSP `sandbox`, a
+// sandboxed iframe: user-uploaded HTML served from the site's host) doesn't,
+// and isn't the site: nothing is listed, filled or saved for it.
+function ownOrigin(sender) {
+  try { return sender.origin === new URL(sender.url).origin; } catch { return false; }
+}
+
 // Where a sign-in form's content script runs, from the browser's sender:
 // the top frame → { host, hosts: [host] }; a sub-frame of the same site as
 // its tab's page (both https) → { host: the frame's, top: the page's, hosts:
 // both, frame: true }. Null otherwise. A login is offered, filled or
 // launched there only when it covers every host in `hosts` (coversAll).
 function formSender(sender) {
-  if (!sender?.tab || sender.frameId == null || !sender.url) return null;
+  if (!sender?.tab || sender.frameId == null || !sender.url || !ownOrigin(sender)) return null;
   if (sender.frameId === 0) {
     const host = senderHost(sender);
     return host ? { host, hosts: [host] } : null;
@@ -155,7 +197,7 @@ const coversAll = (urls, ctx) => ctx.hosts.every(h => Vault.loginCoversHost(urls
 // A sub-frame asking for forms.js (frameForms.js): only a same-site frame of
 // a same-site page — every ancestor too (`ancestors`, location.ancestorOrigins
 // read in the extension's isolated world) — and once per document.
-const FRAME_FORMS_FILES = ['totp.js', 'emailCodes.js', 'shadowDom.js', 'content.js', 'generator.js', 'forms.js'];
+const FRAME_FORMS_FILES = ['totp.js', 'emailCodes.js', 'shadowDom.js', 'siteMatch.js', 'content.js', 'pageFrame.js', 'generator.js', 'forms.js'];
 async function injectFrameForms(sender, ancestors) {
   const ctx = formSender(sender);
   if (!ctx?.frame || !Array.isArray(ancestors) || !ancestors.length || ancestors.length > 8) return false;
@@ -202,7 +244,7 @@ async function frameStillAsking(tabId, frameId) {
 
 // The host of the page a top-frame content script runs on, or null.
 function senderHost(sender) {
-  if (!sender?.tab || sender.frameId !== 0 || !sender.url) return null;
+  if (!sender?.tab || sender.frameId !== 0 || !sender.url || !ownOrigin(sender)) return null;
   try {
     const url = new URL(sender.url);
     return /^https?:$/.test(url.protocol) ? url.hostname : null;
@@ -227,6 +269,53 @@ async function attachCandidates(sender, email = '') {
       && (i.urls || []).some(u => { const h = hostOf(u); return h && relatedHost(h, page); }))
     .map(i => ({ id: i.id, name: i.title || '', username: Vault.getValue(i, 'username') }))
     .sort((a, b) => (b.username.toLowerCase() === label) - (a.username.toLowerCase() === label));
+}
+
+// "Add to OTPilot" from a 2FA setup page (OTPilot's frame, uiBroker.js):
+// `sender` is the page's; `msg` { account: { name, secret, email }, attachTo? }.
+async function addPageAccount(sender, msg) {
+  if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
+  const vk = await VaultKeys.getKey();
+  // The code goes to an existing login of this site: only one of the
+  // candidates for this sender, re-checked now (still without a code).
+  if (typeof msg.attachTo === 'string') {
+    if (!(await attachCandidates(sender)).some(c => c.id === msg.attachTo)) return { ok: false };
+    const accounts = await VaultAccounts.load(vk);
+    const index = accounts.findIndex(a => a._id === msg.attachTo);
+    const current = accounts[index];
+    const secret = String(msg.account?.secret || '');
+    // Another tab may have added a code meanwhile: never replace one (the
+    // write itself also re-checks the login is still as loaded).
+    if (!current || !secret || current.secret) return { ok: false };
+    // The page's host joins the URLs only when the login covers it
+    // already (the OTP matcher doesn't treat a saved www. host as its
+    // subdomains'). Another host is added from the popup (Fill Page asks).
+    const host = senderHost(sender);
+    const urls = String(current.urls || '').split('\n').map(u => u.trim()).filter(Boolean);
+    const covered = !!host && Vault.loginCoversHost(urls, host);
+    const patch = {
+      secret,
+      ...(!current.email && msg.account.email ? { email: String(msg.account.email) } : {}),
+      ...(covered && !urls.some(u => u.toLowerCase() === host) ? { urls: [...urls, host].join('\n') } : {}),
+    };
+    if (!(await VaultAccounts.update(current._id, current, patch, vk))) return { ok: false };
+    await chrome.storage.local.set({ activeIndex: index });
+    vaultChangedByPage();
+    return { ok: true, index, attached: true, name: current.name, ...(covered ? {} : { siteNotSaved: true }) };
+  }
+  // A new login: its website is the sender's, whatever the message says.
+  if (!ownOrigin(sender)) return { ok: false };
+  const host = senderHost(sender) || '';
+  const { name, email, secret } = msg.account || {};
+  const info = {};
+  const index = await VaultAccounts.add({
+    name: String(name || ''), email: String(email || ''), secret: String(secret || ''),
+    urls: host, domain: host, autofill: true,
+  }, vk, info);
+  await chrome.storage.local.set({ activeIndex: index });
+  if (info.duplicate) return { ok: true, index, duplicate: true };
+  vaultChangedByPage();
+  return { ok: true, index };
 }
 
 // Logins that can fill the sender page's sign-in form: unlocked, those with a
@@ -358,7 +447,9 @@ async function loginsForPage(sender) {
   const ctx = formSender(sender);
   const host = ctx?.host;
   const state = await VaultLock.state();
-  if (!host || state === 'setup') return { state, logins: [] };
+  // (No host: not a page OTPilot serves — a sandboxed document: nothing is
+  // offered there, not even the field badges.)
+  if (!host || state === 'setup') return { state: ctx || sender.url?.startsWith('chrome-extension:') ? state : 'setup', logins: [] };
   if (state === 'unlocked') {
     const logins = (await coveringLogins(ctx))
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
@@ -379,7 +470,8 @@ async function loginsForPage(sender) {
 // username alone — the password stays here until its own page asks.
 // `fields`: the page's empty extra controls (see matchExtras); the reply's
 // `extras` are the values of the login's extra fields that match them.
-async function fillLogin(sender, id, usernameOnly = false, fields = undefined) {
+// `expected`: the username the user picked it by (OTPilot's frame).
+async function fillLogin(sender, id, usernameOnly = false, fields = undefined, expected = undefined) {
   const ctx = formSender(sender);
   if (!ctx || typeof id !== 'string' || (await VaultLock.state()) !== 'unlocked') return { ok: false };
   const item = (await VaultStore.get(id, await VaultKeys.getKey()).catch(() => null))
@@ -388,8 +480,13 @@ async function fillLogin(sender, id, usernameOnly = false, fields = undefined) {
   const username = item && Vault.getValue(item, 'username');
   // A login without a password fills its username alone.
   if (!item || item.type !== 'login' || !(password || username.trim()) || !coversAll(item.urls, ctx)) return { ok: false };
+  if (expected !== undefined && username !== expected) return { ok: false };
+  // Over plain http (a public site) only a username goes: never a password
+  // or an extra field.
+  const secure = securePage(sender);
+  if (!secure && password && !usernameOnly) return { ok: false, insecure: true };
   await VaultLock.touch();
-  const extras = matchExtras(item, fields);
+  const extras = secure ? matchExtras(item, fields) : [];
   const withExtras = extras.length ? { extras } : {};
   if (usernameOnly || !password) return { ok: true, username, ...(password ? {} : { noPassword: true }), ...withExtras };
   return { ok: true, username, password, ...withExtras };
@@ -584,17 +681,17 @@ function cleanQuestions(list, ...exclude) {
 // questions whose answer is new or changed) }.
 function applyQuestions(fields, questions = []) {
   const out = fields.map(f => ({ ...f }));
-  const changed = [];
+  const changed = [], updated = []; // updated: those of `changed` that replace an answer
   for (const { question, answer } of questions) {
     const saved = out.find(f => f.format === 'question' && normQuestion(f.label) === normQuestion(question));
     if (saved) {
-      if (saved.value !== answer) { saved.value = answer; changed.push(question); }
+      if (saved.value !== answer) { saved.value = answer; changed.push(question); updated.push(question); }
       continue;
     }
     out.push({ label: question, value: answer, kind: 'hidden', format: 'question', section: QUESTION_SECTION });
     changed.push(question);
   }
-  return { customFields: out, changed };
+  return { customFields: out, changed, updated };
 }
 
 // ── Answering a saved question on a page ──
@@ -634,6 +731,10 @@ function answerFor(item, texts) {
   return null;
 }
 
+// Which saved question an answer is: its field and what it asked then (edited
+// since, it's another one).
+const answerKey = f => JSON.stringify([f.id || '', normQuestion(f.label)]);
+
 // The logins of the page's site holding an answer to its question (names
 // and usernames only); locked: the site's logins from the index (it can't
 // tell which hold one).
@@ -647,7 +748,7 @@ async function questionLogins(sender, rawTexts) {
     const logins = [...items, ...(await sharedLogins())]
       .filter(i => i.type === 'login' && coversAll(i.urls, ctx) && answerFor(i, texts))
       .sort((a, b) => (a.position ?? 0) - (b.position ?? 0))
-      .map(i => ({ id: i.id, name: i.title || ctx.host, username: Vault.getValue(i, 'username') }));
+      .map(i => ({ id: i.id, name: i.title || ctx.host, username: Vault.getValue(i, 'username'), question: answerFor(i, texts).label, field: answerKey(answerFor(i, texts)) }));
     return { state, logins };
   }
   const logins = (await VaultAccounts.readIndex()).filter(e => coversAll(e.urls, ctx))
@@ -657,13 +758,16 @@ async function questionLogins(sender, rawTexts) {
 
 // One answer, for the login the user clicked: re-checked here (unlocked,
 // the login covers the page as for its password, its question matches).
-async function fillAnswer(sender, id, rawTexts) {
+// `field`: the saved question the click was about (answerKey): the one the
+// page asks now must be that one, or nothing is released (`changed`).
+async function fillAnswer(sender, id, rawTexts, authorized) {
   const ctx = formSender(sender);
   if (!ctx || typeof id !== 'string' || (await VaultLock.state()) !== 'unlocked') return { ok: false };
   const item = (await VaultStore.get(id, await VaultKeys.getKey()).catch(() => null)) || (await sharedLogin(id));
   if (!item || item.type !== 'login' || !coversAll(item.urls, ctx)) return { ok: false };
   const field = answerFor(item, cleanTexts(rawTexts));
-  if (!field) return { ok: false };
+  if (!field || answerKey(field) !== authorized) return { ok: false, changed: true };
+  if (!securePage(sender)) return { ok: false, insecure: true };
   await VaultLock.touch();
   return { ok: true, value: String(field.value) };
 }
@@ -719,8 +823,8 @@ const launchKey = tabId => `launch:${tabId}`;
 // Plain http is only for the user's own machine / network.
 // This machine (*.localhost too) or a private network address (a router,
 // a NAS): never a public IP.
-const isLocalHost = host => host === 'localhost' || host.endsWith('.localhost')
-  || /^(127|10)(\.\d{1,3}){3}$|^192\.168(\.\d{1,3}){2}$|^172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}$|^169\.254(\.\d{1,3}){2}$/.test(host);
+const isLocalHost = host => isLoopback(host)
+  || /^10(\.\d{1,3}){3}$|^192\.168(\.\d{1,3}){2}$|^172\.(1[6-9]|2\d|3[01])(\.\d{1,3}){2}$|^169\.254(\.\d{1,3}){2}$/.test(host);
 
 // The URL to open for a saved website pattern ("site.com/login",
 // "*.site.com", "https://…"), or null. A public site is always opened over
@@ -773,14 +877,16 @@ async function launchFill(sender, step, fields = undefined) {
   const ctx = formSender(sender);
   const host = ctx?.host;
   if (!host) return { ok: false };
-  // Never into a plain-http page of a public site (a redirect can land there).
-  if (new URL(sender.url).protocol !== 'https:' && !isLocalHost(host)) return { ok: false };
+  if (ctx.frame) return step === 'probe' ? frameLaunch(sender) : { ok: false };
   const key = launchKey(sender.tab.id);
   const launch = (await chrome.storage.session.get(key))[key];
   if (!launch) return { ok: false };
   if (Date.now() - launch.at > LAUNCH_TTL) { await chrome.storage.session.remove(key); return { ok: false }; }
+  // Never into a plain-http page of a public site (a redirect can land there).
+  if (!securePage(sender)) return { ok: false, insecure: true };
   const auto = launch.auto === true;
-  if (auto && (ctx.frame || (await chrome.storage.local.get('autoSignInOnLoad')).autoSignInOnLoad !== true)) return { ok: false };
+  if (auto && (await chrome.storage.local.get('autoSignInOnLoad')).autoSignInOnLoad !== true) return { ok: false };
+  if (auto && !autoSecure(sender)) return { ok: false };
   if (step === 'probe') return { ok: true, auto };
   if (auto && step === 'username' && launch.usernameDelivered) return { ok: false };
   if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
@@ -802,22 +908,39 @@ async function launchFill(sender, step, fields = undefined) {
   const password = Vault.getValue(item, 'password');
   if (step !== 'password' || !password) return { ok: false };
   await chrome.storage.session.remove(key);
+  if (!auto) await newCodeAttempt(sender); // "Open & sign in"
   await VaultLock.touch();
   return { ok: true, id: launch.id, auto, username, password, ...withExtras, ...submit };
+}
+
+// A sign-in frame doesn't continue a launch (nor use it up, nor extend it): it
+// shows its offer, confirmed in OTPilot like any choice there — with
+// `offer`, while "Open & sign in" waits for a login that covers it, also one
+// with Auto-fill off.
+async function frameLaunch(sender) {
+  const launch = (await chrome.storage.session.get(launchKey(sender.tab.id)))[launchKey(sender.tab.id)];
+  if (!launch || launch.auto === true || Date.now() - launch.at > LAUNCH_TTL || !securePage(sender)) return { ok: false };
+  const { logins } = await loginsForPage(sender);
+  return { ok: false, offer: logins.some(l => l.id === launch.id) };
 }
 
 // ── Sign in when a sign-in page loads (Settings → Auto-fill & sign-in) ──────
 // Off by default: with it on, a page showing a sign-in form gets a launch
 // for its tab (the same as "Open & sign in": username step, then the
 // password released once and submitted) without a click — only when:
-//   - it's the tab's top frame, over https (plain http on this machine /
-//     network only, isLocalHost), the vault unlocked;
+//   - it's the tab's top frame, over https (plain http on this machine
+//     only, isLoopback), the vault unlocked;
 //   - exactly one login with a password and Auto-fill on covers the page
 //     (loginCoversHost, as for every fill) — several = the user picks;
 //   - it hasn't been tried in this tab for this site in the last
 //     AUTO_SIGN_IN_PAUSE: a rejected password, or the sign-in form shown
 //     again after signing out, waits for the user's click instead of looping.
 const AUTO_SIGN_IN_PAUSE = 10 * 60 * 1000;
+// Without a click, plain http only on this machine (not the local network).
+const autoSecure = sender => {
+  const u = new URL(sender.url);
+  return u.protocol === 'https:' || isLoopback(u.hostname);
+};
 const autoSignInKey = tabId => `autoSignIn:${tabId}`;
 // A cancellation sent during an automatic request runs after that request,
 // before a later step can claim it. It never removes an explicit launch.
@@ -835,7 +958,7 @@ async function autoSignIn(sender) {
   const ctx = formSender(sender);
   if (!ctx || ctx.frame || sender.frameId !== 0) return { ok: false };
   if ((await chrome.storage.local.get('autoSignInOnLoad')).autoSignInOnLoad !== true) return { ok: false };
-  if (new URL(sender.url).protocol !== 'https:' && !isLocalHost(ctx.host)) return { ok: false };
+  if (!autoSecure(sender)) return { ok: false };
   const tabId = sender.tab.id;
   // A launch already on for this tab (the popup's "Open & sign in"): the page continues it.
   const lk = launchKey(tabId);
@@ -1048,6 +1171,7 @@ async function storeCapture(sender, msg) {
     ? { pageTitle: pending.pageTitle, titleOrigin }
     : captureLoginTitle(msg, titleOrigin);
   const id = crypto.randomUUID(); // offers and choices name the capture they're about
+  await chrome.storage.session.remove(savedKey(sender.tab.id));
   await chrome.storage.session.set({ [pendingLoginKey(sender.tab.id)]: {
     id, host, username, password, at: Date.now(), ...(ctx.frame ? { top: ctx.top, frameId: sender.frameId } : {}),
     ...(url ? { url } : {}), ...(step ? { step } : {}), ...(extras.length ? { extras } : {}),
@@ -1210,6 +1334,53 @@ async function planPendingLogin({ host, top, username, password, extras = [], qu
   return { kind: 'update', item: candidates[0], candidates: candidates.map(item => ({ item })) };
 }
 
+// A new login's websites: the sign-in's start, plus the password page's host
+// when the start doesn't cover it (login.site.com, then site.com): the login
+// must still be offered where its password is typed. In a same-site frame:
+// the page's, and the frame's host where the password went (both must be
+// covered to fill there).
+function newLoginUrls(pending) {
+  const urls = [pending.url || pending.host];
+  for (const h of [pending.top, pending.host]) if (h && !Vault.loginCoversHost(urls, h)) urls.push(h);
+  return urls;
+}
+// Signed in through a same-site frame of a page this login covers: the
+// frame's host is added (never the page's: see planPendingLogin).
+const addedHosts = (pending, item) => (pending.top && Vault.loginCoversHost(item.urls, pending.top)
+  ? [pending.host].filter(h => !Vault.loginCoversHost(item.urls, h)) : []);
+
+// ── What a save writes besides the password ──────────────────────────────
+// Into `item`, or as a new login (none): worked out by the same code that
+// writes it, for the offer to say and for the save to check. Labels, marks of
+// the questions (never their text or an answer), the website added, whether
+// the username is filled in.
+const mark = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.codePointAt(0), 16777619); return (h >>> 0).toString(36); };
+function saveEffects(pending, item) {
+  const x = item ? applyExtras(item, pending.extras || []) : null;
+  const q = applyQuestions(x ? x.customFields : [], pending.questions || []);
+  const marks = list => list.map(t => mark(normQuestion(t)));
+  return {
+    extras: x ? x.changed : newLoginExtras(pending.extras || []).map(e => e.label),
+    add: marks(q.changed.filter(t => !q.updated.includes(t))), upd: marks(q.updated),
+    // (Every website written besides the one the title names.)
+    sites: item ? addedHosts(pending, item)
+      : [...new Set(newLoginUrls(pending).map(savedHostOf))].filter(h => h !== savedHostOf(pending.top || pending.host)),
+    username: !!item && !Vault.getValue(item, 'username').trim() && !!pending.username,
+    password: !item || Vault.getValue(item, 'password') !== pending.password,
+  };
+}
+// What the offer draws, and the key it sends back with the choice.
+const drawnEffects = e => ({ extras: e.extras, added: e.add.length, updated: e.upd.length, sites: e.sites, username: e.username, password: e.password, key: JSON.stringify(e) });
+// Whether `now` writes something the offer drawn with `key` didn't say. (What
+// it said and isn't needed any more is no change.)
+function unsaid(now, key) {
+  let said;
+  try { said = JSON.parse(key); } catch { return true; }
+  const missing = (list, told) => { const left = [...(told || [])]; return list.some(v => { const i = left.indexOf(v); if (i < 0) return true; left.splice(i, 1); return false; }); };
+  return missing(now.extras, said.extras) || missing(now.add, said.add) || missing(now.upd, said.upd)
+    || missing(now.sites, said.sites) || (now.username && !said.username) || (now.password && !said.password);
+}
+
 async function pendingLoginOffer(sender) {
   const found = await readPendingLogin(sender);
   if (!found) return null;
@@ -1228,27 +1399,26 @@ async function pendingLoginOffer(sender) {
   if (plan.kind === 'none') {
     // Already saved as is: the sign-in went through, its flow is over.
     await dropPendingLogin(key, pending.id);
+    await chrome.storage.session.set({ [savedKey(sender.tab.id)]: true });
     await endUsernameStep(sender.tab.id, pending);
     return null;
   }
-  // The extra fields it saves: their labels only, never a value; the
-  // security questions: how many (new or changed).
-  const applied = plan.kind === 'update' ? applyCaptured(plan.item, pending) : null;
-  const extras = applied ? applied.extras : newLoginExtras(pending.extras || []).map(e => e.label);
-  const questions = applied ? applied.questions.length : (pending.questions || []).length;
   // Suggest a name from the page title: used for new logins (kind='new') and
   // for 'Save as new' from an update offer.
   const suggestedName = pendingLoginName(pending, sender);
   return {
     ...offer, kind: plan.kind, name: plan.item?.title || '',
     suggestedName,
-    extras, ...(questions ? { questions } : {}), ...(plan.extrasOnly ? { extrasOnly: true } : {}),
+    // What saving it as a new login would write, and into each candidate.
+    created: drawnEffects(saveEffects(pending, null)),
+    ...(plan.extrasOnly ? { extrasOnly: true } : {}),
     // Only adds the page's site to the login (a same-site frame's sign-in).
     ...(plan.addsSite ? { addsSite: true } : {}),
     // What an update could apply to (names and usernames only), so the page
     // can let the user pick, or save a new login instead.
     candidates: (plan.candidates || []).map(c => ({
       id: c.item.id, name: c.item.title || '', username: Vault.getValue(c.item, 'username'),
+      effects: drawnEffects(saveEffects(pending, c.item)),
     })),
   };
 }
@@ -1257,12 +1427,16 @@ async function pendingLoginOffer(sender) {
 // `choice`: 'save' (what the offer proposed: the update of `target`, one of
 // its candidates, or a new login), 'new' (a new login even where an update
 // was offered), 'never', or anything else to dismiss.
+// `shown`: what the offer drew ({ kind, name, username, effects }): for 'save',
+// the same kind of save into a login of that name and username; in any case no
+// effect it didn't say.
 // The re-plan and the write happen under the lock that serializes
 // user-initiated adds, so two tabs saving at once can't both write the same
 // login or overwrite each other's password.
-async function resolvePendingLogin(sender, id, choice, target, loginName) {
+async function resolvePendingLogin(sender, id, choice, target, loginName, shown) {
   const found = await readPendingLogin(sender);
-  if (!found || typeof id !== 'string' || found.pending.id !== id) return { ok: false };
+  // (Gone or replaced under an offer drawn: it's drawn again, saying so.)
+  if (!found || typeof id !== 'string' || found.pending.id !== id) return shown ? { ok: false, changed: true } : { ok: false };
   const { key, pending } = found;
   // The sign-in is settled (saved, dismissed or never): its username step
   // ends with it, so a later password-only form doesn't inherit it.
@@ -1279,14 +1453,12 @@ async function resolvePendingLogin(sender, id, choice, target, loginName) {
     if (plan.kind === 'none') { await dropPendingLogin(key, id); return { ok: true, kind: 'none' }; }
     const vk = await VaultKeys.getKey();
     let kind;
+    const said = shown?.effects ?? '';
+    const named = item => item.title === shown.name && Vault.getValue(item, 'username') === shown.username;
+    if (shown && choice === 'save' && plan.kind !== shown.kind) return { ok: false, changed: true };
     if (choice === 'new' || plan.kind === 'new') {
-      // The sign-in's start, plus the password page's host when the start
-      // doesn't cover it (login.site.com, then site.com): the login must
-      // still be offered where its password is typed.
-      // In a same-site frame: the page's, and the frame's host where the
-      // password went (both must be covered to fill there).
-      const urls = [pending.url || pending.host];
-      for (const h of [pending.top, pending.host]) if (h && !Vault.loginCoversHost(urls, h)) urls.push(h);
+      const urls = newLoginUrls(pending);
+      if (shown && unsaid(saveEffects(pending, null), said)) return { ok: false, changed: true };
       const customFields = [
         ...newLoginExtras(pending.extras || []).map(({ label, value, kind, fill }) => ({ label, value, kind, fill })),
         ...applyQuestions([], pending.questions || []).customFields,
@@ -1302,22 +1474,29 @@ async function resolvePendingLogin(sender, id, choice, target, loginName) {
     } else {
       // Only one of the offer's candidates, re-checked now.
       const chosen = plan.candidates.find(c => c.item.id === (target ?? plan.item.id));
-      if (!chosen) return { ok: false };
+      if (!chosen) return shown ? { ok: false, changed: true } : { ok: false };
       const current = VaultAccounts.toAccount(chosen.item);
       // A login saved without a username gets the one signed in with.
-      const patch = { password: pending.password, ...(!current.email && pending.username ? { email: pending.username } : {}) };
-      // Signed in through a same-site frame of a page this login covers: the
-      // frame's host is added (never the page's: see planPendingLogin).
-      const addHosts = pending.top && Vault.loginCoversHost(chosen.item.urls, pending.top)
-        ? [pending.host].filter(h => !Vault.loginCoversHost(chosen.item.urls, h)) : [];
-      if (addHosts.length) patch.urls = [...(chosen.item.urls || []), ...addHosts].join('\n');
+      const patch = !current.email && pending.username ? { email: pending.username } : {};
       // Its extra fields and security questions: matching ones take the new
       // value, new ones are added, the others stay. (No history for them.)
-      // Applied to the item as stored when it's written, under the vault
-      // lock: a field a sync added since the offer was planned stays.
-      const captured = (pending.extras || []).length || (pending.questions || []).length;
-      const withExtras = captured ? item => ({ ...patch, customFields: applyCaptured(item, pending).customFields }) : patch;
-      if (!(await VaultAccounts.update(chosen.item.id, current, withExtras, vk))) return { ok: false };
+      // Worked out over the item as stored when it's written, under the vault
+      // lock: what a sync changed meanwhile counts, and nothing is written
+      // that the offer didn't say.
+      let changed = false;
+      const write = item => {
+        if (shown && (!named(item) || unsaid(saveEffects(pending, item), said))) { changed = true; return null; }
+        const addHosts = addedHosts(pending, item);
+        const captured = (pending.extras || []).length || (pending.questions || []).length;
+        return {
+          ...patch,
+          // (Adding a website or fields doesn't write the password.)
+          ...(Vault.getValue(item, 'password') !== pending.password ? { password: pending.password } : {}),
+          ...(addHosts.length ? { urls: [...(item.urls || []), ...addHosts].join('\n') } : {}),
+          ...(captured ? { customFields: applyCaptured(item, pending).customFields } : {}),
+        };
+      };
+      if (!(await VaultAccounts.update(chosen.item.id, current, write, vk))) return changed ? { ok: false, changed: true } : { ok: false };
       kind = 'update';
     }
     await dropPendingLogin(key, id);
@@ -1326,7 +1505,103 @@ async function resolvePendingLogin(sender, id, choice, target, loginName) {
   });
 }
 
-chrome.tabs.onRemoved.addListener(tabId => { chrome.storage.session.remove([pendingLoginKey(tabId), pendingUsernameKey(tabId), launchKey(tabId), autoSignInKey(tabId)]); });
+chrome.tabs.onRemoved.addListener(tabId => { chrome.storage.session.remove([pendingLoginKey(tabId), pendingUsernameKey(tabId), savedKey(tabId), launchKey(tabId), autoSignInKey(tabId), codeSentKey(tabId)]); });
+
+// ── One automatic code send per attempt ──────────────────────────────────
+// After a code was sent from a tab, OTPilot doesn't fill another of that
+// site there on its own until the user does something: never just because
+// time went by. Kept outside the page, by tab and site
+// (`codeSent:<tabId>` → { <site>: { state, at, host, path, struck, away } },
+// no code, no account):
+//   sent  from the claim until the code field has been gone for 3 s in the
+//         tab (on any site), or 3 minutes;
+//   idle  still held; the user's first gesture in the tab after that (or a
+//         request made in OTPilot) removes it. A gesture that sends by hand
+//         (typing the code, a button of its form) makes it `sent` again
+//         instead: what comes next is held, without a strike.
+const CODE_SENT_TTL = 3 * 60 * 1000;
+const codeSentKey = tabId => `codeSent:${tabId}`;
+// A password handed out because the user asked in OTPilot (a card, a menu, its
+// window, Fill Page, Open & sign in — not a sign-in on load) starts a new
+// attempt: the site's record in that tab goes, in any state, its strikes as
+// they are.
+async function newCodeAttempt(sender) {
+  const url = sender.tab ? webUrl(sender.tab.url) : null;
+  if (!url) return;
+  const key = codeSentKey(sender.tab.id);
+  await navigator.locks.request(key, async () => {
+    const all = (await chrome.storage.session.get(key))[key];
+    const site = EmailCodes.registrableDomain(url.hostname);
+    if (!all?.[site]) return;
+    delete all[site];
+    await (Object.keys(all).length ? chrome.storage.session.set({ [key]: all }) : chrome.storage.session.remove(key));
+  });
+}
+async function codeSend(sender, { op, at, before, gesture, theirs }) {
+  const url = sender.tab && sender.frameId === 0 ? webUrl(sender.tab.url) : null;
+  if (!url) return {};
+  const host = url.hostname;
+  const site = EmailCodes.registrableDomain(host);
+  const key = codeSentKey(sender.tab.id);
+  return navigator.locks.request(key, async () => {
+    const all = (await chrome.storage.session.get(key))[key] || {};
+    const before_ = JSON.stringify(all);
+    for (const sent of Object.values(all)) if (sent.state === 'sent' && Date.now() - sent.at >= CODE_SENT_TTL) sent.state = 'idle';
+    const keep = async () => {
+      if (JSON.stringify(all) === before_) return;
+      await (Object.keys(all).length ? chrome.storage.session.set({ [key]: all }) : chrome.storage.session.remove(key));
+    };
+    const done = async res => { await keep(); return res; };
+    const any = state => Object.values(all).some(s => s.state === state);
+    if (op === 'state') {
+      // (A page of another site in between: noted for those it isn't of.)
+      for (const [other, sent] of Object.entries(all)) if (other !== site) sent.away = true;
+      const own = all[site];
+      return done({
+        live: !!own, ...(own ? { state: own.state, at: own.at, path: own.path, away: own.away } : {}),
+        idle: any('idle'), sent: any('sent'),
+      });
+    }
+    if (op === 'claim') {
+      if (all[site] && !(gesture === true && all[site].state === 'idle')) return done({ ok: false, live: true });
+      all[site] = { state: 'sent', at: Date.now(), host: host.toLowerCase(), path: url.pathname, struck: false, away: false };
+      return done({ ok: true, at: all[site].at });
+    }
+    // Typed by the user while a code was on its way: the send held is theirs.
+    if (op === 'theirs' && all[site]) all[site] = { ...all[site], state: 'sent', struck: true };
+    // Nothing was sent after all.
+    if (op === 'forget' && all[site]?.at === at) delete all[site];
+    // No code field in the tab for 3 s, since `before`: the site let the user
+    // in (its strikes go back to none); still held until a gesture.
+    if (op === 'absent') {
+      for (const sent of Object.values(all)) {
+        if (sent.state !== 'sent' || !(sent.at < before)) continue;
+        sent.state = 'idle';
+        // (A slow way in: what its send counted is undone, the flag too if
+        // it set it.)
+        await withHostnameLock(sent.host, () => chrome.storage.local.remove(
+          [`noAutoSubmitStrikes:${sent.host}`, ...(sent.flagged ? [`noAutoSubmit:${sent.host}`] : [])]));
+      }
+      return done({ idle: any('idle') });
+    }
+    if (op === 'gesture') {
+      for (const [other, sent] of Object.entries(all)) {
+        if (sent.state !== 'idle') continue;
+        // The user is sending this site's code: held again, never a strike.
+        if (theirs === true && other === site) all[other] = { ...sent, state: 'sent', at: Date.now(), path: url.pathname, struck: true, away: false };
+        else delete all[other];
+      }
+    }
+    if (op === 'rejected' && all[site]?.state === 'sent' && !all[site].struck) {
+      all[site].struck = true;
+      const res = await recordAutoSubmitFailure(host.toLowerCase());
+      if (res.created) all[site].flagged = true; // (a flag from before stays)
+      await keep();
+      return res;
+    }
+    return done({});
+  });
+}
 
 // ── Saving an API key a page shows (apiKeyOffer.js) ───────────────────────────
 // The key comes from an untrusted page, once, on the user's click. The host
@@ -1375,19 +1650,43 @@ async function apiKeyContext(sender, hash) {
   };
 }
 
+const sha256 = async v => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)))]
+  .map(b => b.toString(16).padStart(2, '0')).join('');
+
+// What a credential to replace was like when the card was drawn (its title and
+// what it holds, hashed), and the logins it offered to link: kept with the
+// card's record, never told to the page.
+const apiKeySnapshot = item => sha256(JSON.stringify([item.title || '', ...['apiKey', 'clientSecret', 'clientId'].map(id => Vault.getValue(item, id))]));
+async function apiKeyDrawn(sender) {
+  const host = senderHost(sender);
+  if (!host || (await VaultLock.state()) !== 'unlocked') return { replace: {}, link: {} };
+  const { items } = await VaultStore.readAll(await VaultKeys.getKey());
+  const replace = {};
+  for (const { id, name } of apiKeyReplaceCandidates(items, host)) replace[id] = { title: name, state: await apiKeySnapshot(items.find(i => i.id === id)) };
+  return { replace, link: Object.fromEntries(apiKeyLinkCandidates(items, host).map(l => [l.id, { name: l.name, username: l.username }])) };
+}
+// One Save click's: which credential to replace or login to link, as drawn.
+const apiKeyAllowedKey = tabId => `apiKeyAllowed:${tabId}`;
+async function takeApiKeyAllowed(sender) {
+  const key = apiKeyAllowedKey(sender.tab.id);
+  return navigator.locks.request(key, async () => {
+    const allowed = (await chrome.storage.session.get(key))[key];
+    await chrome.storage.session.remove(key);
+    return allowed && allowed.documentId === sender.documentId && Date.now() - allowed.at < FILL_GRANT_TTL ? allowed : {};
+  });
+}
+
 // Is the key shown (its SHA-256, hex) already in one of this site's API
 // credentials? The page's own key, for its own site only: a credentials
 // list shows it on every visit, and the offer isn't made again.
 async function apiKeySavedFor(items, host, hash) {
   if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) return false;
   const page = host.replace(/^www\./, '');
-  const sha = async v => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)))]
-    .map(b => b.toString(16).padStart(2, '0')).join('');
   for (const i of items) {
     if (i.type !== 'api' || !(i.urls || []).some(u => { const h = savedHostOf(u); return h && relatedHost(h, page); })) continue;
     for (const id of ['apiKey', 'clientSecret']) {
       const v = Vault.getValue(i, id);
-      if (v && (await sha(v)) === hash) return true;
+      if (v && (await sha256(v)) === hash) return true;
     }
   }
   return false;
@@ -1419,10 +1718,13 @@ async function addApiKey(sender, msg) {
   const host = senderHost(sender);
   const req = apiKeyRequest(msg);
   if (!host || !req || (await VaultLock.state()) !== 'unlocked') return { ok: false };
+  // Only as the card was drawn when Save was clicked (read now, however long
+  // the lock takes).
+  const allowed = req.replace || req.linkTo ? await takeApiKeyAllowed(sender) : {};
   return navigator.locks.request('otpilot-item-limit', async () => {
     const vk = await VaultKeys.getKey();
     if (!vk) return { ok: false };
-    if (req.replace) return replaceApiKey(req, host, vk);
+    if (req.replace) return allowed.replace?.id === req.replace ? replaceApiKey(req, host, vk, allowed.replace) : { ok: false, replace: true };
     const item = Vault.newItem('api', { title: req.name || host.replace(/^www\./, ''), urls: [host] });
     const put = (id, value) => { const f = Vault.getField(item, id); if (f) f.value = value; };
     // AWS: the access key ID and its secret; anything else is one API key.
@@ -1433,7 +1735,8 @@ async function addApiKey(sender, msg) {
     const res = await VaultAccounts.addItem(item, vk, items => {
       const same = i => i.type === 'api' && (Vault.getValue(i, 'apiKey') === req.key || Vault.getValue(i, 'clientSecret') === req.key);
       if (items.some(same)) return 'exists';
-      if (req.linkTo && !apiKeyLinkCandidates(items, host).some(l => l.id === req.linkTo)) return 'link';
+      if (req.linkTo && !apiKeyLinkCandidates(items, host).some(l => l.id === req.linkTo
+        && allowed.link?.id === l.id && allowed.link.name === l.name && allowed.link.username === l.username)) return 'link';
       return null;
     });
     if (!res.ok) return ['exists', 'link'].includes(res.reason) ? { ok: false, [res.reason]: true } : { ok: false };
@@ -1448,10 +1751,11 @@ async function addApiKey(sender, msg) {
 // the item's history; the name and links stay.
 // → { ok: true, id, replaced: true } | { ok: false, exists: true }
 //   | { ok: false, replace: true } (gone or no longer this site's) | { ok: false }
-async function replaceApiKey(req, host, vk) {
-  const res = await VaultAccounts.changeItem(req.replace, vk, (item, items) => {
+async function replaceApiKey(req, host, vk, drawn) {
+  const res = await VaultAccounts.changeItem(req.replace, vk, async (item, items) => {
     if (items.some(i => i.type === 'api' && (Vault.getValue(i, 'apiKey') === req.key || Vault.getValue(i, 'clientSecret') === req.key))) return 'exists';
-    if (!apiKeyReplaceCandidates([item], host).length) return 'replace';
+    // Renamed, rotated or gone from the site since it was shown: not written.
+    if (!apiKeyReplaceCandidates([item], host).length || (await apiKeySnapshot(item)) !== drawn.state) return 'replace';
     // The field the item already keeps its key in (whatever the page shows
     // beside it); an empty one: a client secret when there's an id, else the API key.
     const field = Vault.getValue(item, 'apiKey') ? 'apiKey'
@@ -1498,8 +1802,9 @@ async function themeVars() {
   return { ...block(':root'), ...(theme ? block(`body[data-theme="${theme}"]`) : {}) };
 }
 
-// Latest email OTP detected by email-reader.js (expires after 10 min).
-let _emailOtp = null;
+// Codes read from webmail tabs by email-reader.js, each with the sender the
+// webmail states for it (kept 10 min): { code, from, where, expiresAt }.
+let _webmailCodes = [];
 
 // ── Email codes from Gmail, without opening it ──
 // Gmail's Atom feed (/mail/u/N/feed/atom) lists the inbox's unread messages
@@ -1574,54 +1879,195 @@ async function gmailMessageText(u, messageId) {
   return text;
 }
 
-function gmailFeedCode(pageHost, expectedLength) {
-  const run = _emailCodeQueue.then(() => pickGmailCode(pageHost, expectedLength));
+// One step at a time: picking a code, recording it and the popup's pending
+// ones are each a read and a write.
+function queuedCode(step) {
+  const run = _emailCodeQueue.then(step);
   _emailCodeQueue = run.catch(() => {});
   return run;
+}
+
+function gmailFeedCode(pageHost, expectedLength) {
+  return queuedCode(() => pickGmailCode(pageHost, expectedLength));
+}
+
+// Sites the feed gave a code to, { site: at }.
+async function feedDelivered() {
+  const { feedDelivered: all = {} } = await chrome.storage.session.get('feedDelivered');
+  return Object.fromEntries(Object.entries(all).filter(([, at]) => Date.now() - at < WEBMAIL_CODE_MS));
 }
 
 async function pickGmailCode(pageHost, expectedLength) {
   const now = Date.now();
   const used = await usedEmails();
   const recent = (await gmailFeedEntries())
-    .filter(e => now - e.issued <= EMAIL_CODE_MAX_AGE_MS && EmailCodes.fromSite(e, pageHost) && !(emailKey(e) in used))
+    .filter(e => now - e.issued <= EMAIL_CODE_MAX_AGE_MS && EmailCodes.fromSite(e, pageHost))
     .sort((a, b) => b.issued - a.issued);
   // Newest email first, its snippet then (for the newest 3) the whole message:
   // the snippet is the email's first ~100 characters. An older email's code
   // never wins over a newer one that holds its code further down.
   for (const [i, e] of recent.entries()) {
+    if (emailKey(e) in used) return null; // nor behind one already handed out
     let code = EmailCodes.pickBestCode(`${e.title}\n${e.summary}`, expectedLength);
     if (!code && i < 3 && e.messageId) code = EmailCodes.pickBestCode(await gmailMessageText(e.u, e.messageId), expectedLength);
     if (code) {
+      // Handed out from a webmail tab, and this email is no newer: the same one.
+      const fromTab = (await usedTabCodes())[usedCodeKey(pageHost, code)];
+      if (fromTab && e.issued <= fromTab.at) return null;
       await chrome.storage.session.set({ usedEmails: { ...used, [emailKey(e)]: now } });
+      await markCodeUsed(pageHost, code);
+      await chrome.storage.session.set({ feedDelivered: { ...await feedDelivered(), [EmailCodes.registrableDomain(pageHost)]: now } });
       return code;
     }
   }
   return null;
 }
 
+// ── Codes from webmail tabs ──
+// Such a code is a page's only when the webmail states its sender and that
+// address is on the page's site (EmailCodes.fromSite), and only once. Any
+// other one is offered in the popup (chrome.storage.session.webmailOffers),
+// which pages can't read; the page asking is told nothing. A webmail doesn't
+// say when a code arrived, so a site the feed just gave one to gets no other
+// from a tab: it's offered in the popup too.
+const USED_TAB_CODES_MAX = 500;
+const WEBMAIL_CODE_MS = 10 * 60 * 1000;
+const OFFERS_MAX = 10;
+
+function rememberWebmailCodes(list) {
+  const now = Date.now();
+  const id = c => `${c.from}|${c.code}`;
+  const known = new Map(_webmailCodes.filter(c => c.expiresAt > now).map(c => [id(c), c]));
+  const fresh = (Array.isArray(list) ? list : []).slice(0, 10)
+    .filter(c => /^\d{4,8}$/.test(c?.code ?? ''))
+    .map(c => {
+      const entry = { code: String(c.code), from: EmailCodes.address(c.from), where: c.where === 'body' ? 'body' : 'row' };
+      return { ...entry, expiresAt: known.get(id(entry))?.expiresAt ?? now + WEBMAIL_CODE_MS };
+    });
+  const seen = new Set(fresh.map(id));
+  _webmailCodes = [...fresh, ...[...known.values()].filter(c => !seen.has(id(c)))].slice(0, 30);
+}
+
+// Codes handed to a page, { "<site>|<code>": { at, seen } }, kept for the
+// browser session: an open message can stay on screen all day. Past the cap the
+// one seen longest ago goes, so one still on screen stays.
+const usedCodeKey = (pageHost, code) => `${EmailCodes.registrableDomain(pageHost)}|${code}`;
+
+async function usedTabCodes() {
+  return (await chrome.storage.session.get('usedTabCodes')).usedTabCodes ?? {};
+}
+
+const saveUsedTabCodes = used => chrome.storage.session.set({
+  usedTabCodes: Object.fromEntries(Object.entries(used).sort((a, b) => b[1].seen - a[1].seen).slice(0, USED_TAB_CODES_MAX)),
+});
+
+// Only from a step of _emailCodeQueue: two writes at once would lose one.
+async function markCodeUsed(pageHost, code) {
+  const now = Date.now();
+  await saveUsedTabCodes({ ...await usedTabCodes(), [usedCodeKey(pageHost, code)]: { at: now, seen: now } });
+  const site = EmailCodes.registrableDomain(pageHost);
+  const all = await pendingOffers();
+  // (Its own, its sender's, or an unknown sender's with those digits.)
+  for (const [key, o] of Object.entries(all)) if (o.code === code && (o.site === site || (!o.own && !o.site))) delete all[key];
+  await saveOffers(all);
+}
+
+// The popup's pending codes, one per site and kind (`own|site`: a code that
+// was that page's; `from|site`: another sender's): none replaces another.
+async function pendingOffers() {
+  const { webmailOffers = {} } = await chrome.storage.session.get('webmailOffers');
+  return Object.fromEntries(Object.entries(webmailOffers).filter(([, o]) => o.expiresAt > Date.now()));
+}
+const saveOffers = all => chrome.storage.session.set({
+  webmailOffers: Object.fromEntries(Object.entries(all).sort((a, b) => b[1].expiresAt - a[1].expiresAt).slice(0, OFFERS_MAX)),
+});
+
+const liveWebmailCodes = expectedLength => _webmailCodes
+  .filter(c => c.expiresAt > Date.now() && (!expectedLength || c.code.length === expectedLength));
+
+// Picking and recording are one step (the feed's queue). An open email's code
+// first; else the newest row of this site's, never an older one behind it.
+function takeWebmailCode(pageHost, expectedLength) {
+  return queuedCode(async () => {
+    if (!pageHost) return null;
+    const used = await usedTabCodes();
+    const unused = c => !(usedCodeKey(pageHost, c.code) in used);
+    const own = liveWebmailCodes(expectedLength).filter(c => EmailCodes.fromSite({ authorEmail: c.from }, pageHost));
+    const seen = own.filter(c => !unused(c));
+    for (const c of seen) used[usedCodeKey(pageHost, c.code)].seen = Date.now();
+    if (seen.length) await saveUsedTabCodes(used);
+    if (EmailCodes.registrableDomain(pageHost) in await feedDelivered()) return null; // its age can't be told
+    const newestRow = own.find(c => c.where === 'row');
+    const pick = own.find(c => c.where === 'body' && unused(c)) ?? (newestRow && unused(newestRow) ? newestRow : null);
+    if (pick) await markCodeUsed(pageHost, pick.code);
+    return pick?.code ?? null;
+  });
+}
+
+// A code that was a page's and wasn't filled on its own.
+const offerOwnCode = (code, pageHost) => queuedCode(async () => {
+  const site = EmailCodes.registrableDomain(pageHost);
+  await saveOffers({
+    ...await pendingOffers(),
+    [`own|${site}`]: { code, from: null, own: true, site, expiresAt: Date.now() + WEBMAIL_CODE_MS },
+  });
+});
+
+// What a code is: its digits and the site it's of (none: an unknown sender's).
+const codeId = (site, code) => `${site ?? '?'}|${code}`;
+const senderSite = from => (from ? EmailCodes.registrableDomain(from.split('@').pop()) : null);
+
+// A code no page was given: the asking site's first. One waiting stays until
+// it's copied or runs out: a webmail doesn't say which of two is newer.
+const offerWebmailCode = (expectedLength, pageHost) => queuedCode(async () => {
+  const { copiedCodes = [] } = await chrome.storage.session.get('copiedCodes');
+  const used = Object.keys(await usedTabCodes());
+  const all = await pendingOffers();
+  const offered = new Set(Object.values(all).map(o => codeId(o.site, o.code)));
+  const keyOf = c => `from|${senderSite(c.from) ?? c.code}`;
+  const free = liveWebmailCodes(expectedLength).filter(c => {
+    const site = senderSite(c.from);
+    const id = codeId(site, c.code);
+    return !all[keyOf(c)] && !offered.has(id) && !copiedCodes.includes(id)
+      // (Handed to a page: by site; with no sender to tell, by its digits.)
+      && !(site ? used.includes(id) : used.some(k => k.endsWith(`|${c.code}`)));
+  });
+  const c = (pageHost && free.find(x => EmailCodes.fromSite({ authorEmail: x.from }, pageHost))) || free[0];
+  if (!c) return;
+  await saveOffers({ ...all, [keyOf(c)]: { code: c.code, from: c.from, site: senderSite(c.from), expiresAt: c.expiresAt } });
+});
+
+// Copied in the popup: that one is gone, and not offered again. Named by its
+// key and delivery: a late removal never takes a newer one, nor another
+// site's with the same digits.
+const dropOffer = ({ key, code, expiresAt }) => queuedCode(async () => {
+  const all = await pendingOffers();
+  const o = all[key];
+  if (!o || o.code !== code || o.expiresAt !== expiresAt) return;
+  delete all[key];
+  await saveOffers(all);
+  const { copiedCodes = [] } = await chrome.storage.session.get('copiedCodes');
+  await chrome.storage.session.set({ copiedCodes: [codeId(o.site, code), ...copiedCodes].slice(0, 100) });
+});
+
 // Asks an open webmail tab's email-reader.js to scan what it shows; a tab
 // opened before the extension loaded (MV3 doesn't inject into existing tabs)
 // gets the reader injected first.
 async function scanWebmailTab(expectedLength) {
   const tabs = await chrome.tabs.query({});
-  const emailTab = tabs.find(t => WEBMAIL_RE.test(t.url ?? ''));
-  if (!emailTab) return null;
+  const emailTab = tabs.find(t => EmailCodes.isWebmailUrl(t.url ?? '', CONFIG));
+  if (!emailTab) return [];
   const ask = () => chrome.tabs.sendMessage(emailTab.id, { action: 'scanEmailOtp', expectedLength });
   try {
-    return (await ask())?.code ?? null;
+    return (await ask())?.codes ?? [];
   } catch { /* no reader in the tab */ }
   try {
     await chrome.scripting.executeScript({ target: { tabId: emailTab.id }, files: ['emailCodes.js', 'email-reader.js'] });
-    return (await ask())?.code ?? null;
+    return (await ask())?.codes ?? [];
   } catch {
-    return null;
+    return [];
   }
 }
-
-// Recognised webmail origins. localhost/127.0.0.1 are included for the
-// localhost-gated test override (?otpilot_test_provider) in email-reader.js.
-const WEBMAIL_RE = /^https?:\/\/(mail\.google\.com|outlook\.live\.com|outlook\.office\.com|mail\.yahoo\.com|mail\.proton\.me|app\.fastmail\.com|mail\.zoho\.com|localhost|127\.0\.0\.1)(?::\d+)?\//;
 
 // Handles OAuth from the background so the popup closing doesn't kill the flow.
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -1647,22 +2093,40 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     run.then(sendResponse).catch(err => sendResponse({ ok: false, error: err.message }));
     return true;
   }
+  // email-reader.js on a local server: a stand-in webmail for development only.
+  if (msg.action === 'testWebmail') {
+    let host = '';
+    try { host = new URL(_sender.url).hostname; } catch { /* no sender URL */ }
+    sendResponse({ ok: EmailCodes.isTestHost(host, CONFIG) });
+    return true;
+  }
+  // A code content.js got but didn't put in the page's field.
+  if (msg.action === 'keepEmailCode') {
+    if (_sender?.tab && /^\d{4,8}$/.test(msg.code ?? '')) {
+      let host = '';
+      try { host = new URL(_sender.url).hostname; } catch { /* no sender URL */ }
+      if (host) offerOwnCode(msg.code, host);
+    }
+    sendResponse({ ok: true });
+    return true;
+  }
+
+  // The popup copied a pending code.
+  if (msg.action === 'dropEmailCode') {
+    if (!fromExtensionPage(_sender)) { sendResponse({ ok: false }); return true; }
+    dropOffer(msg).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+    return true;
+  }
   // Passive push from email-reader.js when a new OTP email arrives.
   if (msg.action === 'emailOtpDetected') {
     // Defense-in-depth: only accept pushes from a real webmail tab, so a
-    // malicious page can't poison _emailOtp with an attacker-controlled code.
-    if (!WEBMAIL_RE.test(_sender?.tab?.url ?? '')) {
+    // page can't give codes of its own.
+    if (!EmailCodes.isWebmailUrl(_sender?.tab?.url ?? '', CONFIG)) {
       console.debug('[OTPilot] emailOtpDetected: rejecting push from non-webmail sender', _sender?.tab?.url);
       sendResponse({ ok: false });
       return true;
     }
-    // Only cache a valid 4-8 digit code, so a code-less/garbage message can't
-    // poison the cache (and later throw on _emailOtp.code.length).
-    if (!/^\d{4,8}$/.test(msg.code ?? '')) {
-      sendResponse({ ok: false });
-      return true;
-    }
-    _emailOtp = { code: msg.code, expiresAt: Date.now() + 10 * 60 * 1000 };
+    rememberWebmailCodes(msg.codes);
     sendResponse({ ok: true });
     return true;
   }
@@ -1673,18 +2137,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   if (msg.action === 'getEmailOtp') {
     // expectedLength = number of digits the login page asks for (or undefined).
     const expectedLength = msg.expectedLength;
-    // The page asking, from the sender (never from the message): a feed code
-    // is only given to the site that sent the email.
-    let pageHost = null;
-    try { if (_sender?.frameId === 0) pageHost = new URL(_sender.tab.url).hostname; } catch { /* no tab */ }
+    // The page asking, from the sender (never from the message): a code is
+    // only given to the site that sent the email, in a top frame over https
+    // (this machine aside) whose origin is its address's (not sandboxed).
+    let secureHost = null;
+    try {
+      const url = new URL(_sender.url);
+      if (_sender.frameId === 0 && _sender.origin === url.origin &&
+          (url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url.hostname)))) secureHost = url.hostname;
+    } catch { /* no sender URL */ }
     (async () => {
-      const fromFeed = pageHost ? await gmailFeedCode(pageHost, expectedLength).catch(() => null) : null;
-      if (fromFeed) return fromFeed;
-      // Use the cache only if fresh AND its length matches what the page expects.
-      if (_emailOtp && Date.now() < _emailOtp.expiresAt &&
-          (!expectedLength || _emailOtp.code?.length === expectedLength)) return _emailOtp.code;
-      const code = await scanWebmailTab(expectedLength);
-      if (code) _emailOtp = { code, expiresAt: Date.now() + 10 * 60 * 1000 };
+      let code = secureHost ? await gmailFeedCode(secureHost, expectedLength).catch(() => null) : null;
+      code ??= await takeWebmailCode(secureHost, expectedLength);
+      if (!code) {
+        rememberWebmailCodes(await scanWebmailTab(expectedLength));
+        code = await takeWebmailCode(secureHost, expectedLength);
+      }
+      const { emailAutoFill = true } = await chrome.storage.local.get('emailAutoFill');
+      if (!code) await offerWebmailCode(expectedLength, secureHost);
+      // Not filled on its own: also there to copy once the banner is gone.
+      else if (!emailAutoFill) await offerOwnCode(code, secureHost);
       return code;
     })().then(code => sendResponse({ code: code ?? null }), () => sendResponse({ code: null }));
     return true;
@@ -1726,11 +2198,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   // A content script (on some tab) thinks its auto-submitted OTP form didn't
-  // go through — see content.js's recordAutoSubmitFailure for the "why".
-  if (msg.action === 'recordAutoSubmitFailure') {
-    recordAutoSubmitFailure(msg.hostname)
-      .then(flagged => sendResponse({ flagged }))
-      .catch(() => sendResponse({ flagged: false }));
+  // go through — see content.js's Sending a code.
+  if (msg.action === 'codeSend') {
+    codeSend(_sender, msg).then(sendResponse).catch(() => sendResponse({}));
     return true;
   }
 
@@ -1742,7 +2212,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  // (OTPilot's own pages only: no page has a password box.)
   if (msg.action === 'vaultUnlock') {
+    if (!fromExtensionPage(_sender)) { sendResponse({ ok: false }); return true; }
     VaultLock.unlock(String(msg.password ?? ''))
       .then(ok => sendResponse({ ok }))
       .catch(() => sendResponse({ ok: false }));
@@ -1750,64 +2222,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'vaultAccounts') {
-    accountsForContent()
+    accountsForPage(_sender)
       .then(sendResponse)
       .catch(() => sendResponse({ locked: true, activeIndex: 0, accounts: [] }));
-    return true;
-  }
-
-  // "Add to OTPilot" from a 2FA setup page (after any in-page unlock).
-  if (msg.action === 'vaultAttachCandidates') {
-    attachCandidates(_sender, msg.email).then(logins => sendResponse({ logins })).catch(() => sendResponse({ logins: [] }));
-    return true;
-  }
-
-  if (msg.action === 'vaultAddAccount') {
-    (async () => {
-      if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
-      const vk = await VaultKeys.getKey();
-      // The code goes to an existing login of this site: only one of the
-      // candidates for this sender, re-checked now (still without a code).
-      if (typeof msg.attachTo === 'string') {
-        if (!(await attachCandidates(_sender)).some(c => c.id === msg.attachTo)) return { ok: false };
-        const accounts = await VaultAccounts.load(vk);
-        const index = accounts.findIndex(a => a._id === msg.attachTo);
-        const current = accounts[index];
-        const secret = String(msg.account?.secret || '');
-        // Another tab may have added a code meanwhile: never replace one (the
-        // write itself also re-checks the login is still as loaded).
-        if (!current || !secret || current.secret) return { ok: false };
-        // The page's host joins the login's URLs, so the code auto-fills here
-        // (the OTP matcher doesn't treat a saved www. host as its subdomains').
-        const host = senderHost(_sender);
-        const urls = String(current.urls || '').split('\n').map(u => u.trim()).filter(Boolean);
-        const patch = {
-          secret,
-          ...(!current.email && msg.account.email ? { email: String(msg.account.email) } : {}),
-          ...(host && !urls.some(u => u.toLowerCase() === host) ? { urls: [...urls, host].join('\n') } : {}),
-        };
-        if (!(await VaultAccounts.update(current._id, current, patch, vk))) return { ok: false };
-        await chrome.storage.local.set({ activeIndex: index });
-        vaultChangedByPage();
-        return { ok: true, index, attached: true, name: current.name };
-      }
-      const index = await VaultAccounts.add(msg.account, vk);
-      await chrome.storage.local.set({ activeIndex: index });
-      vaultChangedByPage();
-      return { ok: true, index };
-    })().then(sendResponse).catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-
-  // "Save this site to <account>?" — only if the account is still what the
-  // page saw (`expected`).
-  if (msg.action === 'vaultUpdateAccount') {
-    (async () => {
-      if ((await VaultLock.state()) !== 'unlocked') return { ok: false };
-      const ok = await VaultAccounts.update(msg.id, msg.expected, msg.patch, await VaultKeys.getKey());
-      if (ok) vaultChangedByPage();
-      return { ok };
-    })().then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -1830,7 +2247,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'vaultLoginsForPage') {
-    loginsForPage(_sender).then(sendResponse).catch(() => sendResponse({ state: 'locked', logins: [] }));
+    // To a content script: which logins there are, never their names or
+    // usernames (OTPilot's frame asks for those itself, uiBroker.js).
+    loginsForPage(_sender).then(({ state, logins }) => sendResponse({
+      state, logins: logins.map(({ name, username, ...l }) => l),
+    })).catch(() => sendResponse({ state: 'locked', logins: [] }));
     return true;
   }
 
@@ -1841,12 +2262,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 
   // A security question's answer (forms.js): host from the sender only.
   if (msg.action === 'vaultQuestionLogins') {
-    questionLogins(_sender, msg.texts).then(sendResponse).catch(() => sendResponse({ state: 'locked', logins: [] }));
-    return true;
-  }
-
-  if (msg.action === 'vaultFillAnswer') {
-    fillAnswer(_sender, msg.id, msg.texts).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    // To a content script: how many match, never which (OTPilot's frame asks).
+    questionLogins(_sender, msg.texts).then(({ state, logins }) => sendResponse({ state, count: logins.length }))
+      .catch(() => sendResponse({ state: 'locked', count: 0 }));
     return true;
   }
 
@@ -1871,7 +2289,18 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'vaultFillLogin') {
-    fillLogin(_sender, msg.id, msg.usernameOnly === true, msg.fields).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    // Only after a click in OTPilot's frame, or the popup's Fill Page.
+    takeFillGrant(_sender, msg.id)
+      .then(grant => (grant ? fillLogin(_sender, msg.id, msg.usernameOnly === true, msg.fields, grant.username) : { ok: false }))
+      .then(async res => {
+        // The password is out: a launch still waiting in this tab is over.
+        // (Every such release follows a click: see takeFillGrant.)
+        if (res?.password) {
+          await withTabLaunch(_sender, () => chrome.storage.session.remove(launchKey(_sender.tab.id)));
+          await newCodeAttempt(_sender);
+        }
+        sendResponse(res);
+      }).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -1886,29 +2315,23 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     return true;
   }
 
+  // Whether there's an offer to show; what it says, and the choice, are
+  // OTPilot's frame's (uiBroker.js).
   if (msg.action === 'vaultPendingLogin') {
-    pendingLoginOffer(_sender).then(sendResponse).catch(() => sendResponse(null));
-    return true;
-  }
-
-  if (msg.action === 'vaultResolvePendingLogin') {
-    resolvePendingLogin(_sender, msg.id, msg.choice, typeof msg.target === 'string' ? msg.target : undefined, typeof msg.name === 'string' ? sanitizeTitle(msg.name).slice(0, 60) || undefined : undefined).then(sendResponse).catch(() => sendResponse({ ok: false }));
+    pendingLoginNotice(_sender).then(sendResponse).catch(() => sendResponse(null));
     return true;
   }
 
   // API keys shown by a page (apiKeyOffer.js): host from the sender only.
   if (msg.action === 'vaultApiKeyContext') {
-    apiKeyContext(_sender, msg.hash).then(sendResponse).catch(() => sendResponse(null));
+    // To a content script: whether to offer, never which logins or keys there
+    // are (OTPilot's frame asks, uiBroker.js).
+    apiKeyContext(_sender, msg.hash).then(({ logins, apiItems, ...ctx }) => sendResponse(ctx)).catch(() => sendResponse(null));
     return true;
   }
 
   if (msg.action === 'vaultAddApiKey') {
     addApiKey(_sender, msg).then(sendResponse).catch(() => sendResponse({ ok: false }));
-    return true;
-  }
-
-  if (msg.action === 'apiKeyNeverSave') {
-    apiKeyNeverSave(_sender).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -1939,22 +2362,22 @@ function withHostnameLock(hostname, fn) {
   return next;
 }
 
-// Two separate strikes (i.e. two different page loads reporting a failure —
-// content.js only calls this once per minute per host) before the host gets
-// flagged; see content.js's recordAutoSubmitFailure for why one apparent
-// failure isn't enough on its own. Returns whether this call flagged it.
+// Two separate strikes (two sends that didn't go through: codeSend counts one
+// per send) before the host gets flagged — a slow success looks like a failure
+// once. → { flagged, created }: `created` only when this call set the flag.
 async function recordAutoSubmitFailure(hostname) {
   return withHostnameLock(hostname, async () => {
     const strikesKey = `noAutoSubmitStrikes:${hostname}`;
-    const d = await new Promise(r => chrome.storage.local.get(strikesKey, r));
+    const flagKey = `noAutoSubmit:${hostname}`; // noAutoSubmitKey() in content.js
+    const d = await new Promise(r => chrome.storage.local.get([strikesKey, flagKey], r));
+    if (d[flagKey]) return { flagged: true, created: false };
     const strikes = (d[strikesKey] || 0) + 1;
     if (strikes < 2) {
       await new Promise(r => chrome.storage.local.set({ [strikesKey]: strikes }, r));
-      return false;
+      return { flagged: false, created: false };
     }
-    // Key format must match noAutoSubmitKey() in content.js.
-    await new Promise(r => chrome.storage.local.set({ [`noAutoSubmit:${hostname}`]: true }, r));
-    return true;
+    await new Promise(r => chrome.storage.local.set({ [flagKey]: true }, r));
+    return { flagged: true, created: true };
   });
 }
 
@@ -2420,7 +2843,8 @@ function announceWaitingAgents(listed) {
     }
     // An open Agents approval window shows the new request.
     if (!activity) chrome.runtime.sendMessage({ action: 'agentsShow' }).catch(() => {});
-    const text = activity ? 'An AI agent needs your help to sign in. See how in OTPilot.' : agentsCardText(pending.length, requests.length);
+    // Fixed texts, whatever waits: the card is in the page.
+    const text = activity ? 'An AI agent needs your help to sign in. See how in OTPilot.' : 'Something from your AI agents is waiting for you.';
     const tabId = await showAgentsCard(text, activity);
     if (activity && tabId != null) await LoginActivity.carded(account, help.filter(c => fresh.includes(c.id)).map(c => c.key));
     // One card at a time: the one on an earlier tab goes, so none is left
@@ -2432,12 +2856,6 @@ function announceWaitingAgents(listed) {
       ? { account, ids: known, visible: previousTab == null ? [] : st.visible || [], tabId: previousTab ?? null, pending: true }
       : { account, ids: [...known, ...fresh], visible: fresh, tabId, pending: false } });
   });
-}
-
-function agentsCardText(pending, requests) {
-  if (!requests) return pending === 1 ? 'An AI agent wants to connect. Check its code in OTPilot.' : `${pending} AI agents want to connect. Check their codes in OTPilot.`;
-  if (!pending) return requests === 1 ? 'An AI agent is asking to use an account.' : `AI agents are asking to use ${requests} accounts.`;
-  return `${pending + requests} things from your AI agents are waiting for you.`;
 }
 
 // The card on the active tab's page: its id, or null when that page can't

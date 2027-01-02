@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_PASSWORD, TEST_SECRET, UNLOCK_MS } from './fixtures.js';
+import { press, ui, unlockFrom } from './pageUi.js';
 
 // Saving a submitted sign-in (forms.js capture + background
 // vaultCaptureLogin / vaultPendingLogin / vaultResolvePendingLogin).
@@ -40,12 +41,12 @@ test('a new sign-in is offered on the next page and saved as a login', async ({ 
 
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toBeVisible();
-  await expect(offer).toContainText('Save this login for localhost?');
-  await expect(offer).toContainText('new@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Save this login for localhost?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('new@example.com');
   // The page's DOM never gets the password.
   expect(await site.locator('body').innerHTML()).not.toContain('n3w-pass!');
 
-  await offer.locator('.otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect(offer).toHaveCount(0);
   await expect.poll(() => logins(popup)).toEqual([
     { title: 'localhost', urls: ['localhost:8765'], username: 'new@example.com', password: 'n3w-pass!', history: [] },
@@ -64,9 +65,9 @@ test('a changed password updates the saved login, keeping the old one in its his
   const site = await context.newPage();
   await signIn(site, 'me@example.com', 'brand-new');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for GitHub?');
-  await expect(offer.locator('.otpilot-save-never')).toHaveCount(0);
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for GitHub?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-never')).toHaveCount(0);
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
 
   await expect.poll(async () => (await logins(popup))[0]).toEqual({
     title: 'GitHub', urls: ['localhost'], username: 'me@example.com', password: 'brand-new', history: ['old-pass'],
@@ -81,7 +82,7 @@ test('a single-page app that signs in without navigating gets the offer once the
   await site.fill('input[name="pass"]', 'spa-pass');
   await site.click('#go');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('spa@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('spa@example.com');
 });
 
 test('a sign-in whose Login is an <input type="button"> (xStation) is captured: the site\'s 2FA-only login gets its password', async ({ context, extensionId }) => {
@@ -95,8 +96,8 @@ test('a sign-in whose Login is an <input type="button"> (xStation) is captured: 
   await site.click('input[type="button"]');
   await expect(site.locator('h1')).toHaveText('Dashboard');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for XTB?');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for XTB?');
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.username, l.password])).toEqual([['XTB', 'ana@example.com', 'xtb-pass']]);
 });
 
@@ -108,7 +109,7 @@ test('a sign-in whose button reads "Conéctate" (type="button", norauto.es) is c
   await site.fill('input[name="password"]', 'norauto-pass');
   await site.click('#login-submit-button');
   await expect(site.locator('h1')).toHaveText('Mi cuenta');
-  await expect(site.locator('#otpilot-login-save')).toContainText('y1234567x');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('y1234567x');
 });
 
 test('no offer while a sign-in form is still showing (a rejected password)', async ({ context, extensionId }) => {
@@ -129,14 +130,14 @@ test('"Never" stops the offers for that site; "Not now" just closes this one', a
   const site = await context.newPage();
   await signIn(site, 'a@example.com', 'p1');
   const offer = site.locator('#otpilot-login-save');
-  await offer.locator('.otpilot-save-later').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-later'));
   await expect(offer).toHaveCount(0);
   await site.reload();
   await site.waitForTimeout(800);
   await expect(offer).toHaveCount(0); // the pending sign-in was dropped
 
   await signIn(site, 'a@example.com', 'p1');
-  await offer.locator('.otpilot-save-never').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-never'));
   await expect.poll(() => popup.evaluate(async () => (await chrome.storage.local.get('loginNeverSave')).loginNeverSave)).toEqual(['localhost']);
   await signIn(site, 'b@example.com', 'p2');
   await expect(site).toHaveURL(/welcome\.html/);
@@ -145,18 +146,15 @@ test('"Never" stops the offers for that site; "Not now" just closes this one', a
   expect(await logins(popup)).toEqual([]);
 });
 
-test('locked: the offer unlocks in the extension frame, then saves', async ({ context, extensionId }) => {
+test('locked: the offer unlocks in OTPilot\'s window, then saves', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, []);
   await popup.evaluate(() => VaultLock.lock());
   const site = await context.newPage();
   await signIn(site, 'late@example.com', 'l4te');
-  const frame = site.frameLocator('#otpilot-login-save iframe');
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await frame.locator('#pw').fill(TEST_PASSWORD);
-  await frame.locator('#unlock').click();
+  await unlockFrom(context, (await ui(site, 'save')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Save this login for localhost?', { timeout: UNLOCK_MS });
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Save this login for localhost?', { timeout: UNLOCK_MS });
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => l.password)).toEqual(['l4te']);
 });
 
@@ -179,15 +177,16 @@ test('a page script cannot click the overlays to fill or save credentials', asyn
   const popup = await vaultWith(context, extensionId, [{ name: 'GitHub', email: 'me@example.com', secret: '', urls: 'localhost', password: 'hunter2!' }]);
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
-  await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toBeVisible();
-  await site.evaluate(() => document.querySelector('.otpilot-login-choice').click());
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-choice')).toBeVisible();
+  // The offer's buttons aren't in the page's reach; its host is.
+  await site.evaluate(() => document.getElementById('otpilot-login-fill').click());
   await site.waitForTimeout(500);
   await expect(site.locator('input[name="password"]')).toHaveValue('');
 
   await signIn(site, 'new@example.com', 'pw');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-confirm')).toBeVisible();
-  await site.evaluate(() => document.querySelector('.otpilot-save-confirm').click());
+  await expect((await ui(site, 'save')).locator('.otpilot-save-confirm')).toBeVisible();
+  await site.evaluate(() => document.getElementById('otpilot-login-save').click());
   await site.waitForTimeout(500);
   expect((await logins(popup)).map(l => l.username)).toEqual(['me@example.com']);
 });
@@ -208,7 +207,7 @@ test('the offer shows on a parent or subdomain of the signed-in host, not on a s
   await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
 
   await signInVia('login.localhost', 'localhost');
-  await expect(site.locator('#otpilot-login-save')).toContainText('login.localhost');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('login.localhost');
 });
 
 test('a single-page sign-in slower than the first check still gets the offer', async ({ context, extensionId }) => {
@@ -219,7 +218,7 @@ test('a single-page sign-in slower than the first check still gets the offer', a
   await site.fill('input[name="pass"]', 'slow');
   await site.click('#go');
   await expect(site.locator('h1')).toHaveText('Dashboard', { timeout: 6000 });
-  await expect(site.locator('#otpilot-login-save')).toContainText('slow@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('slow@example.com');
 });
 
 test('Cancel is not a sign-in: no offer', async ({ context, extensionId }) => {
@@ -242,14 +241,14 @@ test('an open offer only ever saves the sign-in it showed', async ({ context, ex
   await site.fill('input[name="pass"]', 'one');
   await site.click('#go');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('first@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('first@example.com');
   // Another sign-in on the same page replaces the pending capture.
   await site.evaluate(() => showForm());
   await site.fill('input[name="user"]', 'second@example.com');
   await site.fill('input[name="pass"]', 'two');
   await site.click('#go');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await offer.locator('.otpilot-save-confirm').click(); // still the first offer
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm')); // still the first offer
   await site.waitForTimeout(500);
   expect(await logins(popup)).toEqual([]);
 });
@@ -262,8 +261,8 @@ test('Update picks the login with the exact username when several differ only by
   const site = await context.newPage();
   await signIn(site, 'alice@x.com', 'changed');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Lower?');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Lower?');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.password]).sort()).toEqual([['Lower', 'changed'], ['Upper', 'a1']]);
 });
 
@@ -279,9 +278,8 @@ test('an index from before hasPassword is rebuilt on unlock, so a locked vault o
   expect((await popup.evaluate(() => VaultAccounts.readIndex())).map(e => e.hasPassword)).toEqual([true]);
   const site = await context.newPage();
   await site.goto(`${SITE}/login.html`);
-  await expect(site.locator('#otpilot-login-fill .otpilot-login-locked')).toContainText('GitHub');
-  await site.locator('#otpilot-login-fill .otpilot-login-unlock').click();
-  await expect(site.frameLocator('#otpilot-login-fill iframe').locator('#label')).toContainText('GitHub');
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-locked')).toContainText('GitHub');
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-unlock')).toBeVisible();
 });
 
 test('signing in with a login a team collection already has offers no personal copy', async ({ context, extensionId }) => {
@@ -323,7 +321,7 @@ test('an ambiguous shared match (two usernames differing only by case) still off
   });
   const site = await context.newPage();
   await signIn(site, 'alice@x.com', 'mine');
-  await expect(site.locator('#otpilot-login-save')).toContainText('Save this login for localhost?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Save this login for localhost?');
 });
 
 test('a login saved from a page is uploaded by the background, with the popup closed', async ({ context, extensionId }) => {
@@ -347,7 +345,7 @@ test('a login saved from a page is uploaded by the background, with the popup cl
   });
   const site = await context.newPage();
   await signIn(site, 'new@example.com', 'n3w-pass!');
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
   await expect.poll(() => worker.evaluate(() => uploaded.length)).toBe(1);
 });
@@ -433,14 +431,14 @@ test('a login saved without a username (change-password form) is completed by th
   await site.fill('input[name="next"]', 'new-pass');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await offer.locator('.otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', urls: ['localhost:8765'], username: '', password: 'new-pass', history: [] }]);
 
   // Signing in with a username: offered as an update of that login.
   await signIn(site, 'me@example.com', 'new-pass');
-  await expect(offer).toContainText('Add this username and password to localhost?');
-  await expect(offer.locator('.otpilot-save-new')).toBeVisible();
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Add this username and password to localhost?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-new')).toBeVisible();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', urls: ['localhost:8765'], username: 'me@example.com', password: 'new-pass', history: [] }]);
 });
 
@@ -449,13 +447,13 @@ test('an update offer can save a new login instead', async ({ context, extension
   const site = await context.newPage();
   await signIn(site, 'me@example.com', 'other-account-pass');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Work?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Work?');
   // First click reveals the name input (new behaviour: editable name before saving).
-  await offer.locator('.otpilot-save-new').click();
-  const nameInput = offer.locator('.otpilot-save-name');
+  await press((await ui(site, 'save')).locator('.otpilot-save-new'));
+  const nameInput = (await ui(site, 'save')).locator('.otpilot-save-name');
   await expect(nameInput).toBeVisible();
   // Second click (now primary Save button) saves the new login.
-  await offer.locator('.otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.username, l.password]).sort())
     .toEqual([['Work', 'me@example.com', 'old'], ['localhost', 'me@example.com', 'other-account-pass']]);
 });
@@ -471,9 +469,9 @@ test('with no username captured and several logins for the site, the user picks 
   await site.fill('input[name="next"]', 'p2-new');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update a login for localhost?');
-  await offer.locator('.otpilot-save-target').selectOption({ label: 'Work — work@example.com' });
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update a login for localhost?');
+  await (await ui(site, 'save')).locator('.otpilot-save-target').selectOption({ label: 'Work — work@example.com' });
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.title, l.password]).sort())
     .toEqual([['Personal', 'p1'], ['Work', 'p2-new']]);
 });
@@ -489,9 +487,9 @@ test('a change-password form (no username) on a site with named and unnamed logi
   await site.fill('input[name="next"]', 'w2');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update a login for localhost?');
-  await expect(offer.locator('.otpilot-save-target')).toBeVisible();
-  const options = await offer.locator('.otpilot-save-target option').allTextContents();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update a login for localhost?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-target')).toBeVisible();
+  const options = await (await ui(site, 'save')).locator('.otpilot-save-target option').allTextContents();
   expect(options.map(o => o.split(' ')[0]).sort()).toEqual(['Unnamed', 'Work']);
 });
 
@@ -512,8 +510,8 @@ test('a change-password form (no username) still offers the personal login when 
   await site.fill('input[name="next"]', 'm2');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Mine?');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Mine?');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => l.password)).toEqual(['m2']);
 });
 
@@ -534,9 +532,9 @@ test('a two-step sign-in is saved with the username from the first step', async 
   await twoStepSignIn(site, 'two@example.com', 'tw0-step!');
 
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Save this login for localhost?');
-  await expect(offer).toContainText('two@example.com');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Save this login for localhost?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('two@example.com');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([
     { title: 'localhost', urls: ['localhost:8765'], username: 'two@example.com', password: 'tw0-step!', history: [] },
   ]);
@@ -547,8 +545,8 @@ test('a login saved from a two-step sign-in gets the address of its first page, 
   const site = await context.newPage();
   await twoStepSignIn(site, 'two@example.com', 'tw0-step!', 'sign-in/?next=%2Fdashboard%3Ftab%3D1', 'input[name="email"]');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('two@example.com');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('two@example.com');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => l.urls)).toEqual([['localhost:8765/test/sign-in']]);
 });
 
@@ -561,10 +559,10 @@ test('a two-step sign-in updates the login with that username, and offers saving
   await twoStepSignIn(site, 'home@example.com', 'home-new');
 
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Home?');
-  await expect(offer.locator('.otpilot-save-new')).toBeVisible();
-  await expect(offer.locator('select')).toHaveCount(0); // the username picks the login: no choice to make
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Home?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-new')).toBeVisible();
+  await expect((await ui(site, 'save')).locator('select')).toHaveCount(0); // the username picks the login: no choice to make
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password]).sort()).toEqual([
     ['home@example.com', 'home-new'], ['work@example.com', 'work-old'],
   ]);
@@ -578,8 +576,8 @@ test('a search box is not taken for the username step', async ({ context, extens
   await twoStepSignIn(site, 'work@example.com', 'work-new', 'search-then-login.html', 'input[name="q"]');
   const offer = site.locator('#otpilot-login-save');
   // No username captured: the offer names no username (the site's login is a candidate as before).
-  await expect(offer).toContainText('Update the password for Work?');
-  await expect(offer).not.toContainText('work@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Work?');
+  await expect((await ui(site, 'save')).locator('body')).not.toContainText('work@example.com');
 });
 
 test('a rejected password retried on the second step keeps the username from the first', async ({ context, extensionId }) => {
@@ -601,8 +599,8 @@ test('a rejected password retried on the second step keeps the username from the
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Home?');
-  await expect(offer).toContainText('home@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Home?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('home@example.com');
 });
 
 test('a sign-in with its own username drops an earlier username step', async ({ context, extensionId }) => {
@@ -627,8 +625,8 @@ test('a sign-in with its own username drops an earlier username step', async ({ 
   const offer = site.locator('#otpilot-login-save');
   await expect(offer).toBeVisible();
   // No username known: the user picks; Alice's username isn't assumed.
-  await expect(offer.locator('.otpilot-save-title')).not.toContainText('Alice');
-  await expect(offer.locator('.otpilot-save-title')).toContainText('Update a login for localhost?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-title')).not.toContainText('Alice');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-title')).toContainText('Update a login for localhost?');
 });
 
 test('one form with a hidden password step keeps the username typed before it', async ({ context, extensionId }) => {
@@ -644,7 +642,7 @@ test('one form with a hidden password step keeps the username typed before it', 
   await site.click('button:has-text("Sign in")');
   await expect(site).toHaveURL(/welcome\.html/);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Work?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Work?');
 });
 
 test('a settled two-step sign-in does not lend its username to a later password-only form', async ({ context, extensionId }) => {
@@ -655,8 +653,8 @@ test('a settled two-step sign-in does not lend its username to a later password-
   const site = await context.newPage();
   await twoStepSignIn(site, 'a@example.com', 'a-new');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Alice?');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Alice?');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect(offer).toHaveCount(0);
   // Then a password change for another account, with no username field.
   await site.goto(`${SITE}/change-password.html`);
@@ -664,7 +662,7 @@ test('a settled two-step sign-in does not lend its username to a later password-
   await site.fill('input[name="next"]', 'b-new');
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
-  await expect(offer.locator('.otpilot-save-title')).toContainText('Update a login for localhost?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-title')).toContainText('Update a login for localhost?');
 });
 
 test('settling an older sign-in keeps a newer username step', async ({ context, extensionId }) => {
@@ -689,15 +687,15 @@ test('settling an older sign-in keeps a newer username step', async ({ context, 
   await expect(site).toHaveURL(/login-step2\.html/);
   await site.goto(`${SITE}/welcome.html`);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Alice');
-  await offer.locator('.otpilot-overlay-close').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Alice');
+  await press((await ui(site, 'save')).locator('.otpilot-overlay-close'));
   await expect(offer).toHaveCount(0);
   // Bob's password step still knows his username.
   await site.goto(`${SITE}/login-step2.html`);
   await site.fill('input[name="password"]', 'b-new');
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
-  await expect(offer).toContainText('Update the password for Bob?');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Bob?');
 });
 
 test('a two-step sign-in starting on a subdomain also keeps the password page host; a repeated username keeps the start', async ({ context, extensionId }) => {
@@ -705,8 +703,8 @@ test('a two-step sign-in starting on a subdomain also keeps the password page ho
   const [worker] = context.serviceWorkers();
   const urls = await worker.evaluate(async () => {
     const save = async (tabId, passwordUrl, username) => {
-      await captureUsername({ tab: { id: tabId }, frameId: 0, url: 'https://login.example.com/sign-in?next=%2Fhome' }, { username: 'me@example.com' });
-      const sender = { tab: { id: tabId }, frameId: 0, url: passwordUrl };
+      await captureUsername({ tab: { id: tabId }, frameId: 0, url: 'https://login.example.com/sign-in?next=%2Fhome', origin: 'https://login.example.com' }, { username: 'me@example.com' });
+      const sender = { tab: { id: tabId }, frameId: 0, origin: new URL(passwordUrl).origin, url: passwordUrl };
       await captureLogin(sender, { username, password: `pw-${tabId}` });
       const offer = await pendingLoginOffer(sender);
       await resolvePendingLogin(sender, offer.id, 'new');
@@ -762,8 +760,8 @@ test('a form filled by another password manager (no input events, nav) is captur
   // Click the sign-in button (no Playwright fill — fields already have values).
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
-  await expect(site.locator('#otpilot-login-save')).toContainText('autofilled@example.com');
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('autofilled@example.com');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect(site.locator('#otpilot-login-save')).toHaveCount(0);
 });
 
@@ -778,8 +776,8 @@ test('a 2FA-only login updated by autofill of another manager (no input events, 
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Acme?');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Acme?');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => l.password)).toEqual(['acme-pass-new']);
 });
 
@@ -791,7 +789,7 @@ test('a SPA form filled by another manager (no input events, fetch-submit) is ca
   await site.locator('input[name="password"]').evaluate(el => { el.value = 'spa-af-pass'; });
   await site.click('#go');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('spa-af@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('spa-af@example.com');
 });
 
 test('a form pre-filled in HTML before the content script loads is captured on submit', async ({ context, extensionId }) => {
@@ -803,7 +801,7 @@ test('a form pre-filled in HTML before the content script loads is captured on s
   // Values already set; just click submit.
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
-  await expect(site.locator('#otpilot-login-save')).toContainText('early@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('early@example.com');
 });
 
 
@@ -884,7 +882,7 @@ test('Enter in username field captures full credentials when password is also fi
   await site.locator('input[name="email"]').focus();
   await site.keyboard.press('Enter');
   await expect(site).toHaveURL(/welcome\.html/);
-  await expect(site.locator('#otpilot-login-save')).toContainText('enter-nav@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('enter-nav@example.com');
 });
 
 test('Enter in username field captures full credentials when password is also filled (SPA form, preventDefault)', async ({ context, extensionId }) => {
@@ -898,8 +896,8 @@ test('Enter in username field captures full credentials when password is also fi
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('enter-spa@example.com');
-  await expect(offer.locator('.otpilot-save-name')).toHaveValue('Sample Workspace');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('enter-spa@example.com');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-name')).toHaveValue('Sample Workspace');
 });
 
 test('Enter in username field captures full credentials when password is also filled (no form element)', async ({ context, extensionId }) => {
@@ -911,7 +909,7 @@ test('Enter in username field captures full credentials when password is also fi
   await site.locator('#email').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('enter-noform@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('enter-noform@example.com');
 });
 
 test('Enter in password field captures full credentials (autofilled, SPA)', async ({ context, extensionId }) => {
@@ -923,7 +921,7 @@ test('Enter in password field captures full credentials (autofilled, SPA)', asyn
   await site.locator('input[name="password"]').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('enter-pw@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('enter-pw@example.com');
 });
 
 test('Enter in username field captures full credentials when button type=button (no submit event)', async ({ context, extensionId }) => {
@@ -937,7 +935,7 @@ test('Enter in username field captures full credentials when button type=button 
   await site.locator('input[name="email"]').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('enter-btn@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('enter-btn@example.com');
 });
 
 // Wrapped formless fields: captureGroup must walk up past field wrappers.
@@ -954,7 +952,7 @@ test('click on button in sibling container captures wrapped formless credentials
   await site.locator('#pw').evaluate(el => { el.value = 'wrap-click-pass'; });
   await site.click('#go');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('wrap-click@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('wrap-click@example.com');
 });
 
 test('Enter in password with wrapped formless fields captures full credentials', async ({ context, extensionId }) => {
@@ -969,7 +967,7 @@ test('Enter in password with wrapped formless fields captures full credentials',
   await site.locator('#pw').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('wrap-pw@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('wrap-pw@example.com');
 });
 
 test('Enter in username with wrapped formless fields captures full credentials', async ({ context, extensionId }) => {
@@ -984,7 +982,7 @@ test('Enter in username with wrapped formless fields captures full credentials',
   await site.locator('#user').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('wrap-user@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('wrap-user@example.com');
 });
 
 // Cross-form isolation: Enter must not capture a password from a different form.
@@ -999,7 +997,7 @@ test('Enter in email with no form, fields direct under body, captures full crede
   await site.locator('#email').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('body-direct@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('body-direct@example.com');
 });
 
 test('Enter in email of form-A does not capture password belonging to form-B (separate forms)', async ({ context, extensionId }) => {
@@ -1054,7 +1052,7 @@ test('Enter in email with hidden password step stores the username step and join
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
   // The offer must name the email from the first step.
-  await expect(site.locator('#otpilot-login-save')).toContainText('hidden-pw@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('hidden-pw@example.com');
 });
 
 test('Enter in email with visible-but-empty password stores the username step and joins it on the next page', async ({ context, extensionId }) => {
@@ -1076,7 +1074,7 @@ test('Enter in email with visible-but-empty password stores the username step an
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
   // The offer must name the email captured during step 1.
-  await expect(site.locator('#otpilot-login-save')).toContainText('empty-pw@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('empty-pw@example.com');
 });
 
 // Read only the synthetic pending values from this test's isolated profile.
@@ -1161,7 +1159,7 @@ for (const [label, markup] of [
     await site.goto(`${SITE}/login-step2.html`);
     await site.fill('input[type="password"]', 'second-step-pass');
     await site.click('button');
-    await expect(site.locator('#otpilot-login-save')).toContainText('step@example.com');
+    await expect((await ui(site, 'save')).locator('body')).toContainText('step@example.com');
     expect(await pendingCapture(popup, 'pendingLogin')).toMatchObject({
       username: 'step@example.com', password: 'second-step-pass',
     });
@@ -1241,5 +1239,5 @@ test('Enter in email captures full credentials when password value is deferred (
   await site.locator('#email').focus();
   await site.keyboard.press('Enter');
   await expect(site.locator('h1')).toHaveText('Dashboard');
-  await expect(site.locator('#otpilot-login-save')).toContainText('deferred@example.com');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('deferred@example.com');
 });

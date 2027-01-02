@@ -5,22 +5,24 @@
 // codes and reports them to the background SW.
 // Nothing is stored beyond a 10-minute in-memory window in the background SW.
 
-(function () {
+(async function () {
 
 const HOST = location.hostname;
 
-const PROVIDER =
+const REAL_PROVIDER =
   HOST === 'mail.google.com'                                     ? 'gmail'    :
   HOST === 'outlook.live.com' || HOST === 'outlook.office.com'  ? 'outlook'  :
   HOST === 'mail.yahoo.com'                                      ? 'yahoo'    :
   HOST === 'mail.proton.me'                                      ? 'proton'   :
   HOST === 'app.fastmail.com'                                    ? 'fastmail' :
-  HOST === 'mail.zoho.com'                                       ? 'zoho'     :
-  // Test-only override: ?otpilot_test_provider=gmail — gated to localhost so a
-  // malicious page can't use it to activate the OTP watcher in production.
-  ((HOST === 'localhost' || HOST === '127.0.0.1')
-    ? new URLSearchParams(location.search).get('otpilot_test_provider')
-    : null) || null;
+  HOST === 'mail.zoho.com'                                       ? 'zoho'     : null;
+
+// Test-only override: ?otpilot_test_provider=gmail on this machine, and only
+// where the configuration allows it (the background answers; no config here).
+const TEST_PROVIDER = HOST === 'localhost' || HOST === '127.0.0.1'
+  ? new URLSearchParams(location.search).get('otpilot_test_provider') : null;
+const PROVIDER = REAL_PROVIDER ??
+  (TEST_PROVIDER && (await chrome.runtime.sendMessage({ action: 'testWebmail' }))?.ok ? TEST_PROVIDER : null);
 
 if (!PROVIDER) return; // no-op on every other page
 // The background injects this file into a webmail tab opened before the
@@ -60,7 +62,8 @@ function rowIsRecent(row) {
 function getRows() {
   switch (PROVIDER) {
     case 'gmail':
-      return Array.from(document.querySelectorAll('tr.zA, tr[jsmodel]')).slice(0, 5);
+      return Array.from(document.querySelectorAll('tr.zA, tr[jsmodel]'))
+        .filter(row => !row.closest('.a3s')).slice(0, 5);
     case 'outlook':
       return Array.from(document.querySelectorAll('[role="option"][data-convid]')).slice(0, 5);
     case 'yahoo':
@@ -97,6 +100,31 @@ function getOpenEmailBodies() {
   return Array.from(document.querySelectorAll(sel)).slice(0, 5);
 }
 
+// ── Who sent it ──
+// The address of the message a code came from, only from data the webmail sets
+// itself — never the email's body nor a display name. Gmail: the `email`
+// attribute of its sender elements. Proton: the sender cell's title (its
+// ItemSenders component). The others state no address we can rely on: null.
+// Several different senders (a thread) is null too.
+function onlyAddress(values) {
+  const all = new Set(values.map(v => EmailCodes.address(v)));
+  return all.size === 1 ? [...all][0] : null;
+}
+
+function rowSender(row) {
+  const read = (sel, attr) => onlyAddress([...row.querySelectorAll(sel)].map(el => el.getAttribute(attr)));
+  if (PROVIDER === 'gmail') return read('span[email]', 'email');
+  if (PROVIDER === 'proton') return read('[data-testid="message-column:sender-address"][title]', 'title');
+  return null;
+}
+
+function bodySender(body) {
+  const message = PROVIDER === 'gmail' && body.closest('.adn');
+  if (!message) return null;
+  return onlyAddress([...message.querySelectorAll('.gD[email]')]
+    .filter(el => !el.closest('.a3s')).map(el => el.getAttribute('email')));
+}
+
 function getInboxRoot() {
   switch (PROVIDER) {
     case 'gmail':    return document.querySelector('[role="main"]');
@@ -113,24 +141,30 @@ function getInboxRoot() {
   }
 }
 
+// Every code on screen with its sender: the background picks the one for the
+// site asking.
 function scanForOtp(expectedLength) {
+  const found = [];
+  const add = (el, from, where) => {
+    const code = pickBestCode(el.innerText || '', expectedLength);
+    if (code) found.push({ code, from, where });
+  };
   // Opened email body first — the strongest signal and where codes most often
   // sit (and get truncated out of inbox snippets). The open body is the email
   // the user is looking at, so no recency check here.
-  for (const body of getOpenEmailBodies()) {
-    const code = pickBestCode(body.innerText || '', expectedLength);
-    if (code) return code;
-  }
-  // Fall back to inbox-row subjects/snippets — skip clearly-old rows.
-  for (const row of getRows()) {
-    if (!rowIsRecent(row)) continue;
-    const code = pickBestCode(row.innerText || '', expectedLength);
-    if (code) return code;
-  }
-  return null;
+  for (const body of getOpenEmailBodies()) add(body, bodySender(body), 'body');
+  // Then inbox-row subjects/snippets — skip clearly-old rows.
+  for (const row of getRows()) if (rowIsRecent(row)) add(row, rowSender(row), 'row');
+  return found;
 }
 
-function showDetectedToast(code) {
+// Once per code. It says "detected" only when it can be filled on its own (the
+// sender is known and filling is on); else it points to OTPilot.
+const _shown = new Set();
+async function showDetectedToast({ code, from }) {
+  if (_shown.has(code)) return;
+  _shown.add(code);
+  const { emailAutoFill = true } = await chrome.storage.local.get('emailAutoFill');
   const existing = document.getElementById('otpilot-email-detected');
   if (existing) existing.remove();
 
@@ -149,7 +183,9 @@ function showDetectedToast(code) {
     fontSize: '13px', color: '#e2e8f0',
     transition: 'opacity .3s ease',
   });
-  el.innerHTML = `<span style="color:#38bdf8;font-weight:700">OTPilot</span> detected code <strong>${code}</strong>`;
+  el.innerHTML = `<span style="color:#38bdf8;font-weight:700">OTPilot</span> ` + (from && emailAutoFill
+    ? `detected code <strong>${code}</strong>`
+    : `· code <strong>${code}</strong>: if a page asks for it, open OTPilot`);
   document.body.appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; }, 4000);
   setTimeout(() => el.remove(), 4300);
@@ -162,31 +198,26 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg.action === 'scanEmailOtp') {
     const bodies = getOpenEmailBodies(), rows = getRows();
     console.debug(`[OTPilot] email-reader (${PROVIDER}): scanning ${bodies.length} open bodies + ${rows.length} inbox rows (expectedLength=${msg.expectedLength ?? 'any'})`);
-    const code = scanForOtp(msg.expectedLength) ?? null;
-    if (code) {
-      console.debug(`[OTPilot] email-reader (${PROVIDER}): found code`, code);
-      showDetectedToast(code);
-    } else {
-      console.debug(`[OTPilot] email-reader (${PROVIDER}): no code found`);
-    }
-    reply({ code });
+    const codes = scanForOtp(msg.expectedLength);
+    if (codes.length) showDetectedToast(codes[0]);
+    else console.debug(`[OTPilot] email-reader (${PROVIDER}): no code found`);
+    reply({ codes });
     return true;
   }
 });
 
 // ── Passive watcher: push new codes to background as they arrive ──
 
-let _lastSentCode = null;
+let _lastSent = '[]';
 
 function maybeSendCode() {
   if (!chrome.runtime?.id) { observer.disconnect(); return; }
-  const code = scanForOtp();
-  if (code && code !== _lastSentCode) {
-    console.debug(`[OTPilot] email-reader (${PROVIDER}): passive scan detected new code`, code);
-    _lastSentCode = code;
-    showDetectedToast(code);
-    chrome.runtime.sendMessage({ action: 'emailOtpDetected', code }).catch(() => {});
-  }
+  const codes = scanForOtp();
+  const sent = JSON.stringify(codes);
+  if (!codes.length || sent === _lastSent) return;
+  _lastSent = sent;
+  showDetectedToast(codes[0]);
+  chrome.runtime.sendMessage({ action: 'emailOtpDetected', codes }).catch(() => {});
 }
 
 const inboxRoot = getInboxRoot() ?? document.body;

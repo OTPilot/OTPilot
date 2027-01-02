@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'url';
+import { press, ui, confirmFrom } from './pageUi.js';
 import { test, expect, seedUnlocked, seedLocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
 
 // Sign-ins inside open shadow roots (xStation's <xs6-login>): everything a
@@ -32,7 +33,7 @@ const user = site => site.locator('input[autocomplete="username"]');
 const pass = site => site.locator('input[type="password"]');
 const sent = site => site.evaluate(() => window.__sent);
 const badge = site => site.locator('.otpilot-field-badge[data-kind="login"]');
-const offer = site => site.locator('#otpilot-login-fill .otpilot-login-choice');
+const offer = async site => (await ui(site, 'offer')).locator('.otpilot-login-choice');
 
 for (const [v, what] of [['xtb', 'the whole form in one root'], ['nested', 'roots inside roots'],
   ['late', 'a component that appears after load'], ['attach', 'a shadow root attached later, with no DOM change']]) {
@@ -40,9 +41,9 @@ for (const [v, what] of [['xtb', 'the whole form in one root'], ['nested', 'root
     await vaultWith(context, extensionId, [login]);
     const site = await open(context, v);
     await expect(badge(site)).toHaveCount(2, { timeout: 15_000 });
-    await expect(offer(site)).toContainText('Broker');
+    await expect(await offer(site)).toContainText('Broker');
     await expect(pass(site)).toHaveValue('');
-    await offer(site).click();
+    await press(await offer(site));
     await expect.poll(() => sent(site)).toEqual([['ana@acme.io', 's3cret-pass!']]);
   });
 }
@@ -78,14 +79,14 @@ test('a shadow root attached to a plain element long after load is found when th
   const site = await open(context, 'attach-div');
   await site.waitForFunction(() => window.__attached, null, { timeout: 20_000 });
   await user(site).click();
-  await expect(site.locator('#otpilot-login-dropdown')).toContainText('Broker');
+  await expect((await ui(site, 'dropdown')).locator('body')).toContainText('Broker');
 });
 
 test('a locked vault offers to unlock and fill', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, [login]);
   await seedLocked(popup);
   const site = await open(context, 'xtb');
-  await expect(site.locator('#otpilot-login-fill .otpilot-login-unlock')).toBeVisible();
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-unlock')).toBeVisible();
 });
 
 test('fields the framework replaces get their badges and fill again', async ({ context, extensionId }) => {
@@ -95,7 +96,7 @@ test('fields the framework replaces get their badges and fill again', async ({ c
   await expect(badge(site)).toHaveCount(2);
   await expect(async () => { // the old fields' badges go after a debounce
     await badge(site).first().click();
-    await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click({ timeout: 1000 });
+    await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   }).toPass();
   await expect(user(site)).toHaveValue('ana@acme.io');
   await expect(pass(site)).toHaveValue('s3cret-pass!');
@@ -106,7 +107,7 @@ test('a modal <dialog> inside a root: the badge and dropdown work above it', asy
   const site = await open(context, 'modal');
   await expect(badge(site)).toHaveCount(2);
   await badge(site).first().click();
-  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(pass(site)).toHaveValue('s3cret-pass!');
 });
 
@@ -122,7 +123,7 @@ for (const [v, how] of [['xtb', 'click'], ['xtb', 'Enter'], ['nested', 'click']]
       await pass(site).press('Enter');
       await site.evaluate(() => document.getElementById('host').replaceChildren());
     }
-    await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+    await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
     await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
   });
 }
@@ -133,20 +134,19 @@ test('a changed password is offered as an update', async ({ context, extensionId
   await user(site).fill('ana@acme.io');
   await pass(site).fill('rotated-pass-2');
   await site.locator('button[type="submit"]').click();
-  await expect(site.locator('#otpilot-login-save')).toContainText('Update');
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => saved(popup)).toEqual([{ username: 'ana@acme.io', password: 'rotated-pass-2' }]);
 });
 
 test('two steps: the username, then the password on the component that replaces it', async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [login]);
   const site = await open(context, 'twostep');
-  await offer(site).click();
+  await press(await offer(site));
   await expect.poll(() => sent(site)).toEqual([['ana@acme.io']]);
   await expect(pass(site)).toBeVisible();
-  await offer(site).or(site.locator('.otpilot-field-badge')).first().waitFor();
-  if (!await offer(site).count()) await badge(site).click();
-  await site.locator('.otpilot-login-choice').first().click();
+  // The password step's own offer.
+  await press((await offer(site)).first());
   await expect.poll(() => sent(site)).toEqual([['ana@acme.io'], ['s3cret-pass!']]);
 });
 
@@ -157,7 +157,7 @@ test('two steps typed by hand are saved with the username', async ({ context, ex
   await site.locator('button', { hasText: 'Next' }).click();
   await pass(site).fill('typed-pass-1');
   await site.locator('button', { hasText: 'Sign in' }).click();
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
 });
 
@@ -173,12 +173,12 @@ test('sign-up in a root: a generated password for both fields, then the save off
   await expect(site.locator('.otpilot-field-badge[data-kind="generate"]')).toHaveCount(2);
   await user(site).fill('new@acme.io');
   await pass(site).first().click();
-  await site.locator('#otpilot-password-suggest .otpilot-gen-use').click();
+  await press((await ui(site, 'generate')).locator('.otpilot-gen-use'));
+  await expect(pass(site).first()).toHaveValue(/.{8,}/);
   const value = await pass(site).first().inputValue();
-  expect(value.length).toBeGreaterThanOrEqual(8);
   await expect(pass(site).nth(1)).toHaveValue(value);
   await site.locator('button', { hasText: 'Create account' }).click();
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: value }]);
 });
 
@@ -189,9 +189,10 @@ test("the popup's Fill Page fills a form in a root", async ({ context, extension
   const res = await popup.evaluate(async url => {
     const [a] = await VaultAccounts.load(await VaultKeys.getKey());
     const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    await chrome.runtime.sendMessage({ action: 'vaultAllowFill', tabId: tab.id, id: a._id });
     return chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: a._id }, { frameId: 0 });
   }, at('xtb'));
-  expect(res).toEqual({ ok: true, msg: 'Filled username and password' });
+  expect(res).toEqual({ ok: true, msg: expect.stringMatching(/^Filled username and password on \S+$/) });
   await expect(pass(site)).toHaveValue('s3cret-pass!');
 });
 
@@ -218,7 +219,7 @@ test('inside a same-site frame too', async ({ context, extensionId }) => {
   const frameUrl = 'http://id.otp.localhost:8765/test/shadow.html?v=xtb';
   await site.goto(`http://app.otp.localhost:8765/test/frame-top.html?frame=${encodeURIComponent(frameUrl)}`);
   const frame = site.frameLocator('#signin');
-  await frame.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await confirmFrom(context, (await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(frame.locator('input[type="password"]')).toHaveValue('s3cret-pass!');
 });
 
@@ -233,7 +234,7 @@ test('a search box and a newsletter in a root get nothing', async ({ context, ex
 test("another component's fields are never this sign-in's username", async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
   const site = await open(context, 'neg-two');
-  await offer(site).click();
+  await press(await offer(site));
   await expect(pass(site)).toHaveValue('s3cret-pass!');
   await expect(badge(site)).toHaveCount(1);
   await expect(site.locator('input[name="contact_email"]')).toHaveValue('');
@@ -249,7 +250,7 @@ test('hidden fields in a root are never offered or filled', async ({ context, ex
 test("XTB's hidden help-widget email is left alone", async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [{ ...login, autoLogin: false }]);
   const site = await open(context, 'xtb');
-  await offer(site).click();
+  await press(await offer(site));
   await expect(pass(site)).toHaveValue('s3cret-pass!');
   await expect(site.locator('input[type="email"]')).toHaveValue('');
 });
@@ -276,7 +277,7 @@ for (const [at_, order] of [[0, 'the first'], [1, 'the second']]) {
       if (how === 'click') await site.getByRole('button', { name: 'Sign in' }).nth(at_).click();
       else await pass(site).nth(at_).press('Enter');
       await site.evaluate(() => document.getElementById('host').replaceChildren());
-      await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+      await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
       await expect.poll(() => saved(popup)).toEqual([{ username: `user${at_}@acme.io`, password: `typed-pass-${at_}` }]);
     });
   }
@@ -295,10 +296,10 @@ for (const autoLogin of [false, true]) {
     expect(await drop.evaluate(el => !!el.closest('dialog') && !!el.closest('form'))).toBe(true);
     expect(await ourButtons(site)).toEqual([]);
     // Closing it is no submit either.
-    await drop.locator('.otpilot-overlay-close').click();
+    await (await ui(site, 'dropdown')).locator('.otpilot-overlay-close').click();
     expect(await sent(site)).toEqual([]);
     await badge(site).first().click();
-    await drop.locator('.otpilot-login-choice').click();
+    await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
     await expect(pass(site)).toHaveValue('s3cret-pass!');
     await site.waitForTimeout(1500);
     expect(await sent(site)).toEqual(autoLogin ? [['ana@acme.io', 's3cret-pass!']] : []);
@@ -311,7 +312,7 @@ test('picking a security answer in a dialog never sends its form', async ({ cont
     customFields: [{ id: 'q1', label: question, value: 'Rex', kind: 'hidden', format: 'question', custom: true }] }]);
   const site = await open(context, 'question-dialog');
   await site.locator('.otpilot-field-badge[data-kind="answer"]').click();
-  await site.locator('#otpilot-login-dropdown .otpilot-answer-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice'));
   await expect(site.locator('input[name="answer"]')).toHaveValue('Rex');
   await site.waitForTimeout(1000);
   expect(await sent(site)).toEqual([]);
@@ -325,6 +326,7 @@ test("a light-DOM form around a modal dialog: OTPilot's buttons never send it", 
   await popup.evaluate(async url => {
     const [a] = await VaultAccounts.load(await VaultKeys.getKey());
     const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    await chrome.runtime.sendMessage({ action: 'vaultAllowFill', tabId: tab.id, id: a._id });
     await chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: a._id }, { frameId: 0 });
   }, at('light-dialog'));
   await expect(pass(site)).toHaveValue('s3cret-pass!');
@@ -354,7 +356,7 @@ test('discovery takes its turns across many roots', async ({ context }) => {
 test("a component's inner form button is never the outer form's", async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [login]);
   const site = await open(context, 'inner-form');
-  await offer(site).click();
+  await press(await offer(site));
   await expect.poll(() => sent(site)).toEqual(['outer']);
   await site.waitForTimeout(800);
   expect(await sent(site)).toEqual(['outer']);
@@ -366,7 +368,7 @@ test("a submit event on something that is no form is still captured", async ({ c
   await user(site).fill('new@acme.io');
   await pass(site).fill('typed-pass-1');
   await site.locator('a', { hasText: 'Go' }).click();
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
 });
 
@@ -405,7 +407,7 @@ for (const v of ['split', 'split-noform', 'two-panels']) {
     await expect(badge(site)).toHaveCount(2);
     await expect(site.locator('#otpilot-login-fill')).toHaveCount(0);
     await badge(site).nth(1).click();
-    await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+    await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
     await expect(pass(site)).toHaveValue('s3cret-pass!');
     await expect(user(site)).toHaveValue('');
     await site.waitForTimeout(800);
@@ -427,6 +429,7 @@ test('two sign-ins in two roots: no offer on its own, each badge fills its own',
   const res = await popup.evaluate(async url => {
     const [a] = await VaultAccounts.load(await VaultKeys.getKey());
     const tab = (await chrome.tabs.query({})).find(t => t.url === url);
+    await chrome.runtime.sendMessage({ action: 'vaultAllowFill', tabId: tab.id, id: a._id });
     return chrome.tabs.sendMessage(tab.id, { action: 'fillSignIn', id: a._id }, { frameId: 0 });
   }, at('two-halves'));
   expect(res.ok).toBe(false);
@@ -434,7 +437,7 @@ test('two sign-ins in two roots: no offer on its own, each badge fills its own',
   await expect(pass(site).nth(0)).toHaveValue('');
   await expect(pass(site).nth(1)).toHaveValue('');
   await badge(site).nth(3).click();
-  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(pass(site).nth(1)).toHaveValue('s3cret-pass!');
   await expect(user(site).nth(1)).toHaveValue('ana@acme.io');
   await expect(pass(site).nth(0)).toHaveValue('');
@@ -455,11 +458,11 @@ test("the document's own sign-in comes first", async ({ context, extensionId }) 
   const site = await open(context, 'page-and-root');
   // Each tree has its badges; the page's offer is the document's.
   await expect(badge(site)).toHaveCount(4);
-  await offer(site).click();
+  await press(await offer(site));
   await expect.poll(() => sent(site)).toEqual([['ana@acme.io', 's3cret-pass!']]);
   await expect(pass(site).nth(1)).toHaveValue('');
   await badge(site).nth(3).click();
-  await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
   await expect(pass(site).nth(1)).toHaveValue('s3cret-pass!');
 });
 
@@ -476,12 +479,13 @@ test("a registration with another form's component inside: nothing of it is fill
   const own = site.locator('input[name="pw"]');
   await site.locator('input[name="email"]').fill('new@acme.io');
   await own.click();
-  await site.locator('#otpilot-password-suggest .otpilot-gen-use').click();
+  await press((await ui(site, 'generate')).locator('.otpilot-gen-use'));
+  await expect(own).toHaveValue(/.{8,}/);
   const value = await own.inputValue();
   await expect(site.locator('input[name="pw2"]')).toHaveValue(value);
   await expect(site.locator('input[name="other_pw"]')).toHaveValue('foreign-pass');
   await site.getByRole('button', { name: 'Create account' }).click();
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: value }]);
 });
 
@@ -518,7 +522,7 @@ test('two steps with Enter, the username component replaced by the password one:
   await user(site).press('Enter');
   await pass(site).fill('typed-pass-1');
   await pass(site).press('Enter');
-  await site.locator('#otpilot-login-save .otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => saved(popup)).toEqual([{ username: 'new@acme.io', password: 'typed-pass-1' }]);
 });
 
@@ -532,7 +536,7 @@ async function emailedCode(context) {
   });
   return {
     asked: () => worker.evaluate(() => globalThis.__asked),
-    give: (code = '482913') => worker.evaluate(c => globalThis.__give(c), code),
+    give: (code = '482913') => worker.evaluate(c => globalThis.__give([{ code: c, from: 'no-reply@localhost', where: 'row' }]), code),
   };
 }
 for (const second of [false, true]) {
@@ -547,7 +551,8 @@ for (const second of [false, true]) {
     const fields = site.locator('input[name="otp"]');
     if (!second) { await expect(fields).toHaveValue('482913'); return; }
     // Not lost: shown to the user.
-    await expect(site.getByText('Email code: 482913')).toBeVisible();
+    await expect(site.getByText('Email code: open OTPilot to copy it')).toBeVisible();
+    await expect.poll(() => kept(context)).toEqual(['482913']);
     await site.waitForTimeout(4500); // and no later round fills it either
     for (const i of [0, 1]) await expect(fields.nth(i)).toHaveValue('');
   });
@@ -557,7 +562,7 @@ test("two code fields and a sign-in: the popup's Fill Page fills neither, for an
   const popup = await vaultWith(context, extensionId, [{ ...login, secret: TEST_SECRET, autofill: false }]);
   const site = await open(context, 'two-codes-login');
   await expect(badge(site)).toHaveCount(2);
-  for (const message of [{ action: 'fill', accountIndex: 0 }, { action: 'fillWith', account: { name: 'Shared', secret: TEST_SECRET, autoLogin: true } }]) {
+  for (const message of [{ action: 'fill', accountIndex: 0 }, { action: 'fillWith', id: 'shared-login' }]) {
     const res = await popup.evaluate(async ([url, msg]) => {
       const tab = (await chrome.tabs.query({})).find(t => t.url === url);
       return chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 });
@@ -570,6 +575,10 @@ test("two code fields and a sign-in: the popup's Fill Page fills neither, for an
   await expect(pass(site)).toHaveValue('');
   expect(await sent(site)).toEqual([]);
 });
+
+// The codes waiting in OTPilot's popup.
+const kept = context => context.serviceWorkers()[0].evaluate(async () =>
+  Object.values((await chrome.storage.session.get('webmailOffers')).webmailOffers ?? {}).map(o => o.code));
 
 // The page redraws its code field while the email is on its way.
 const redraw = (site, whole) => site.evaluate(whole => {
@@ -601,7 +610,8 @@ test('an emailed code whose field went away is shown, not lost', async ({ contex
   await expect.poll(mail.asked).toBeGreaterThan(0);
   await site.evaluate(() => document.getElementById('host').replaceChildren());
   await mail.give();
-  await expect(site.getByText('Email code: 482913')).toBeVisible();
+  await expect(site.getByText('Email code: open OTPilot to copy it')).toBeVisible();
+  await expect.poll(() => kept(context)).toEqual(['482913']);
 });
 
 test('the banner says the field went away, and keeps the code', async ({ context, extensionId }) => {
@@ -610,12 +620,12 @@ test('the banner says the field went away, and keeps the code', async ({ context
   const site = await open(context, '2fa');
   await expect.poll(mail.asked).toBeGreaterThan(0);
   await mail.give();
-  const banner = site.locator('#otpilot-email-banner');
-  await expect(banner).toContainText('482913');
+  const banner = (await ui(site, 'email')).locator('body');
+  await expect(banner).toContainText('Email code ready');
   await site.evaluate(() => document.getElementById('host').replaceChildren());
-  await banner.getByRole('button', { name: 'Fill' }).click();
+  await press((await ui(site, 'email')).locator('.otpilot-fill-btn'));
   await expect(site.getByText('The code field went away')).toBeVisible();
-  await expect(banner).toContainText('482913');
+  await expect(banner).toContainText('Email code ready');
 });
 
 test('a hidden code field only skips rounds: the code still arrives', async ({ context, extensionId }) => {

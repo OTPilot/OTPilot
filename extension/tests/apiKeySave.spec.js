@@ -1,6 +1,7 @@
 // API keys shown once on a page (apiKeyOffer.js + background vaultAddApiKey,
 // vaultApiKeyContext, apiKeyNeverSave) and the pure detection rules (apiKeys.js).
-import { test, expect, seedUnlocked, seedLocked, waitForVault, writeAccounts } from './fixtures.js';
+import { test, expect, seedUnlocked, seedLocked, waitForVault, writeAccounts, TEST_PASSWORD } from './fixtures.js';
+import { ui, findUi, press, unlockFrom } from './pageUi.js';
 const KEY = 'sk-proj-' + 'Ab3dEf9hIjK1mNoPq7sTuVwXyZ0aB2cD4eF6gH8iJ0kL2mN4oP6qR8sT0uV2wX4y';
 const PAGE = 'http://localhost:8765/settings/api-keys';
 const html = (key, extra = '') => `<!doctype html><html><head><title>Keys</title></head><body>
@@ -28,51 +29,30 @@ async function site(context, body) {
   await s.waitForTimeout(500);
   return s;
 }
-// The card is in a closed shadow root, which page scripts (and Playwright's
-// locators) can't reach. Tests reach it through DevTools (CDP sees closed
-// roots) and click it with the mouse: trusted events, like the user's.
+// The card is OTPilot's frame, out of the page scripts' reach: clicked with
+// the mouse (trusted events, like the user's).
 function cardOf(page) {
-  let cdp;
-  const rootId = async () => {
-    cdp ??= await page.context().newCDPSession(page);
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const find = n => {
-      const a = n.attributes || [];
-      for (let i = 0; i < a.length; i += 2) if (a[i] === 'id' && a[i + 1] === 'otpilot-apikey-save') return n;
-      for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) { const f = find(c); if (f) return f; }
-      return null;
-    };
-    const sr = find(root)?.shadowRoots?.[0];
-    if (!sr) return null;
-    return (await cdp.send('DOM.resolveNode', { backendNodeId: sr.backendNodeId })).object.objectId;
-  };
-  // `fn` runs with `this` = the card's shadow root; null without a card.
+  const frame = () => findUi(page, 'apikey');
+  // `fn` runs with `this` = the frame's document; null without a card.
   const run = async (fn, ...args) => {
-    const objectId = await rootId();
-    if (!objectId) return null;
-    const { result, exceptionDetails } = await cdp.send('Runtime.callFunctionOn', {
-      objectId, functionDeclaration: fn.toString(), arguments: args.map(value => ({ value })), returnByValue: true,
-    });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
-    return result.value ?? null;
+    const f = await frame();
+    if (!f) return null;
+    try {
+      return (await f.evaluate(`((...a) => document.querySelector('.otpilot-apikey-root, iframe') ? ((${fn}).apply(document, a) ?? null) : null)(...${JSON.stringify(args)})`)) ?? null;
+    } catch { return null; } // gone meanwhile
   };
   return {
     run,
     shown: async () => !!(await run(function () { return true; })),
     text: (sel = '.otpilot-apikey-root') => run(function (s) { return this.querySelector(s)?.textContent ?? null; }, sel),
-    html: () => run(function () { return this.innerHTML; }),
+    html: () => run(function () { return this.body.innerHTML; }),
     prop: (sel, p) => run(function (s, k) { const e = this.querySelector(s); return e ? e[k] : null; }, sel, p),
     attr: (sel, name) => run(function (s, n) { return this.querySelector(s)?.getAttribute(n) ?? null; }, sel, name),
     count: sel => run(function (s) { return this.querySelectorAll(s).length; }, sel),
     async click(sel) {
-      const r = await run(function (s) {
-        const e = this.querySelector(s);
-        if (!e) return null;
-        const b = e.getBoundingClientRect();
-        return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
-      }, sel);
-      if (!r) throw new Error(`no ${sel} in the card`);
-      await page.mouse.click(r.x, r.y);
+      const el = (await ui(page, 'apikey')).locator(sel);
+      if (await el.evaluate(e => e.tagName === 'BUTTON')) await press(el);
+      else await el.click();
     },
   };
 }
@@ -158,13 +138,14 @@ test('the page cannot read the card: no login name or username in its DOM', asyn
   for (const w of ['Zebrafinch', 'quokka']) expect(drawn).not.toContain(w);
   expect(await card1.attr('.otpilot-apikey-link', 'title')).toBe(null);
   expect(await pageSees(one, ['Zebrafinch', 'quokka'])).toEqual({ host: true, shadowRoot: null, children: 0, ours: 0, leaked: [] });
-  // Tokens the page rewrites on the host don't change the card's font.
+  // The card's fonts are OTPilot's: the page's (even rewritten on the host)
+  // don't reach the frame.
   await one.evaluate(() => document.getElementById('otpilot-apikey-save').style.setProperty('--font-ui', '"PageFont"'));
   const fonts = await card1.run(function () {
     return ['.otpilot-apikey-link-text', '.otpilot-apikey-name', '.otpilot-apikey-save', '.otpilot-apikey-masked']
       .map(s => getComputedStyle(this.querySelector(s)).fontFamily);
   });
-  expect(fonts).toEqual(['system-ui, sans-serif', 'system-ui, sans-serif', 'system-ui, sans-serif', 'monospace']);
+  for (const font of fonts) expect(font).not.toContain('PageFont');
 });
 
 test('a page modal with a focus trap: the Name field still takes typing', async ({ context, extensionId }) => {
@@ -234,13 +215,16 @@ test('Never stores the host', async ({ context, extensionId }) => {
   await s2.click('#create'); await s2.waitForTimeout(1200);
   await expect(s2.locator('#otpilot-apikey-save')).toHaveCount(0);
 });
-test('locked: unlock frame', async ({ context, extensionId }) => {
+test('locked: the card only offers to unlock', async ({ context, extensionId }) => {
   await vaultWith(context, extensionId, [], {}, true);
   const s = await site(context, html(KEY));
   const card = cardOf(s);
   await s.click('#create');
-  await expect.poll(() => card.count('iframe')).toBe(1);
-  await expect.poll(() => s.frames().some(f => f.url().includes('/unlock.html'))).toBe(true);
+  await expect((await ui(s, 'apikey')).locator('.otpilot-login-unlock')).toBeVisible();
+  await expect((await ui(s, 'apikey')).locator('input')).toHaveCount(0);
+  // Unlocked in OTPilot's window: the offer is drawn, nothing saved by itself.
+  await unlockFrom(context, (await ui(s, 'apikey')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
+  await expect((await ui(s, 'apikey')).locator('.otpilot-apikey-save')).toBeVisible({ timeout: 20_000 });
 });
 
 test('a code sample on a docs page and a key with no copy control are not offered', async ({ context, extensionId }) => {
@@ -453,12 +437,23 @@ c.onclick = () => { add(${JSON.stringify(dialog(KEY))}); setTimeout(() => add(${
 
 test('the login to link was deleted meanwhile: the card asks again, then saves unlinked', async ({ context, extensionId }) => {
   const popup = await vaultWith(context, extensionId, [{ name: 'OpenAI', email: 'me@x.com', secret: '', urls: 'localhost', password: 'pw' }]);
+  // The card doesn't hear of the change before its Save.
+  const [worker] = context.serviceWorkers();
+  await worker.evaluate(() => {
+    const ask = apiKeyContext;
+    let last;
+    apiKeyContext = async (...args) => (globalThis.stale ? last : (last = await ask(...args)));
+  });
   const s = await site(context, html(KEY));
   const card = cardOf(s);
   await s.click('#create');
   await expect.poll(() => card.prop('.otpilot-apikey-link input', 'checked')).toBe(true);
-  await card.run(function () { const n = this.querySelector('.otpilot-apikey-name'); n.value = 'Prod key'; });
+  await (await ui(s, 'apikey')).locator('.otpilot-apikey-name').fill('Prod key');
+  await worker.evaluate(() => { globalThis.stale = true; });
   await writeAccounts(popup, []);
+  await s.waitForTimeout(500);
+  await worker.evaluate(() => { globalThis.stale = false; });
+  expect(await card.count('.otpilot-apikey-link')).toBe(1);
   await card.click('.otpilot-apikey-save');
   await expect.poll(() => card.text('.otpilot-apikey-note')).toBe('That login changed. Pick again.');
   expect(await card.count('.otpilot-apikey-link')).toBe(0);
@@ -824,4 +819,86 @@ test('replacing a credential that keeps an API key: the key goes there even when
   await expect(s.locator('body')).toContainText('API key updated in OTPilot');
   const it = (await apiItems(popup)).find(i => i.id === id);
   expect([fieldOf(it, 'apiKey'), fieldOf(it, 'clientSecret'), fieldOf(it, 'clientId'), it.passwordHistory[0].value]).toEqual([NEW, '', 'client-77', OLD]);
+});
+
+// The credential or login changes between the click on Save and the write.
+const holdLock = popup => popup.evaluate(() => new Promise(held => {
+  navigator.locks.request('otpilot-item-limit', () => new Promise(release => { window.release = release; held(); }));
+}));
+
+test('a credential renamed or rotated after Save is not replaced', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const OLD = 'sk-proj-' + 'Old0ld0ld0ld0ldAbCdEfGhIjKlMnOpQrStUvWxYz0123456789ab';
+  const id = await withApiItem(popup, { title: 'Production', apiKey: OLD });
+  const s = await site(context, html(KEY));
+  const card = cardOf(s);
+  await s.click('#create');
+  await expect.poll(() => card.count('.otpilot-apikey-target')).toBe(1);
+  await pickTarget(s, card);
+  await expect.poll(() => card.text('.otpilot-apikey-save')).toBe('Update');
+  await holdLock(popup);
+  await card.click('.otpilot-apikey-save');
+  await s.waitForTimeout(800);
+  await popup.evaluate(async id => {
+    const key = await VaultKeys.getKey();
+    await VaultAccounts.changeItem(id, key, item => { item.title = 'Development'; Vault.getField(item, 'apiKey').value = 'dev-key-0000000000000000'; return item; });
+    window.release();
+  }, id);
+  await expect((await ui(s, 'apikey')).locator('.otpilot-apikey-note')).toHaveText('That API key changed. Pick again.');
+  const [api] = await apiItems(popup);
+  expect([api.title, fieldOf(api, 'apiKey')]).toEqual(['Development', 'dev-key-0000000000000000']);
+});
+
+test('a login renamed after Save is not linked', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, [{ name: 'Acme', email: 'me@acme.example', secret: '', urls: 'localhost', password: 'pw' }]);
+  const s = await site(context, html(KEY));
+  const card = cardOf(s);
+  await s.click('#create');
+  await expect.poll(() => card.count('.otpilot-apikey-link')).toBe(1);
+  await holdLock(popup);
+  await card.click('.otpilot-apikey-save');
+  await s.waitForTimeout(800);
+  await popup.evaluate(async () => {
+    const key = await VaultKeys.getKey();
+    const [a] = await VaultAccounts.load(key);
+    await VaultAccounts.save([{ ...a, name: 'Other' }], key, [a._id]);
+    window.release();
+  });
+  await expect((await ui(s, 'apikey')).locator('.otpilot-apikey-note')).toHaveText('That login changed. Pick again.');
+  expect(await apiItems(popup)).toEqual([]);
+});
+
+test('a Save that waits long for its turn still replaces what the card showed', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  await withApiItem(popup, { title: 'Production', apiKey: 'sk-proj-' + 'Old0ld0ld0ld0ldAbCdEfGhIjKlMnOpQrStUvWxYz0123456789ab' });
+  const s = await site(context, html(KEY));
+  const card = cardOf(s);
+  await s.click('#create');
+  await expect.poll(() => card.count('.otpilot-apikey-target')).toBe(1);
+  await pickTarget(s, card);
+  await expect.poll(() => card.text('.otpilot-apikey-save')).toBe('Update');
+  await holdLock(popup);
+  await card.click('.otpilot-apikey-save');
+  await s.waitForTimeout(11_000);
+  await popup.evaluate(() => window.release());
+  await expect.poll(async () => fieldOf((await apiItems(popup))[0], 'apiKey')).toBe(KEY);
+});
+
+test('a key rotated under the card, before the click, is not replaced without asking again', async ({ context, extensionId }) => {
+  const popup = await vaultWith(context, extensionId, []);
+  const id = await withApiItem(popup, { title: 'Production', apiKey: 'sk-proj-' + 'Old0ld0ld0ld0ldAbCdEfGhIjKlMnOpQrStUvWxYz0123456789ab' });
+  const s = await site(context, html(KEY));
+  const card = cardOf(s);
+  await s.click('#create');
+  await expect.poll(() => card.count('.otpilot-apikey-target')).toBe(1);
+  await pickTarget(s, card);
+  await expect.poll(() => card.text('.otpilot-apikey-save')).toBe('Update');
+  // Rotated elsewhere, same title: the card is drawn again.
+  await popup.evaluate(async id => {
+    const key = await VaultKeys.getKey();
+    await VaultAccounts.changeItem(id, key, item => { Vault.getField(item, 'apiKey').value = 'rotated-0000000000000000'; return item; });
+  }, id);
+  await expect.poll(() => card.text('.otpilot-apikey-save')).toBe('Save'); // drawn anew: nothing picked
+  await s.waitForTimeout(500);
+  expect(fieldOf((await apiItems(popup))[0], 'apiKey')).toBe('rotated-0000000000000000');
 });

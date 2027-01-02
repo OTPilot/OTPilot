@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts } from './fixtures.js';
+import { press, ui } from './pageUi.js';
 
 // A password-type field that asks for the username (BBVA's "Usuario") next to
 // the real password field: the username, never a new or a current password.
@@ -38,7 +39,7 @@ test('a login without extra fields fills the masked username and the password', 
   await vaultWith(context, extensionId, [{ name: 'BBVA', email: 'user-77', secret: '', urls: 'localhost', password: 'clave-1' }]);
   const site = await context.newPage();
   await site.goto(`${SITE}/login-bbva.html`);
-  await site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(site.locator('#result')).toHaveText(/clave-1/, { timeout: 5000 });
   const sent = JSON.parse(await site.locator('#result').textContent());
   // The number and the type are left as they were (empty, DNI).
@@ -53,9 +54,9 @@ test('the masked username is saved as the username, the other field as the passw
   await site.fill('input[name="password"]', 'clave-9');
   await site.click('x-button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('user-99');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveCount(0);
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('user-99');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toBeHidden();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{ title: 'bank with web components', username: 'user-99', password: 'clave-9', fields: 0 }]);
 });
 
@@ -82,7 +83,7 @@ for (const field of ['accountPassword', 'login']) {
     await site.goto(`${EDGE}?mode=change-mask&field=${field === 'login' ? 'login' : 'loginPassword'}`);
     await site.focus('input[name="newPassword"]');
     await expect(site.locator('#otpilot-password-suggest')).toBeVisible();
-    await site.locator('#otpilot-password-suggest .otpilot-overlay-close').click();
+    await press((await ui(site, 'generate')).locator('.otpilot-overlay-close'));
     await site.fill(`input[name="${current}"]`, 'old-pw-1');
     await site.fill('input[name="newPassword"]', 'new-pw-1');
     await site.fill('input[name="confirmPassword"]', 'new-pw-1');
@@ -91,7 +92,7 @@ for (const field of ['accountPassword', 'login']) {
     await expect(offer).toBeVisible();
     // No username: the current password was never taken for one.
     expect(await offer.innerText()).not.toContain('old-pw-1');
-    await offer.locator('.otpilot-save-confirm').click();
+    await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
     await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', username: '', password: 'new-pw-1', fields: 0 }]);
   });
 }
@@ -109,9 +110,9 @@ for (const [field, isUsername] of [['account_pin', false], ['accountPin', false]
     await expect(site.locator('h1')).toHaveText('Done');
     const offer = site.locator('#otpilot-login-save');
     await expect(offer).toBeVisible();
-    if (isUsername) await expect(offer).toContainText('first-77');
+    if (isUsername) await expect((await ui(site, 'save')).locator('body')).toContainText('first-77');
     else expect(await offer.innerText()).not.toContain('first-77');
-    await offer.locator('.otpilot-save-confirm').click();
+    await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
     await expect.poll(async () => (await logins(popup)).length).toBe(1);
     const [login] = await logins(popup);
     if (isUsername) expect(login).toEqual({ title: 'localhost', username: 'first-77', password: 'second-77', fields: 0 });

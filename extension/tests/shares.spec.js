@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
+import { ui, press } from './pageUi.js';
 import { installFakeShares } from './fakeShares.js';
 import { installFakeCollections } from './fakeCollections.js';
 
@@ -138,8 +139,8 @@ test('an item Bob shared with me shows in my vault; with edit I can save it, and
   // The background fills it on its site.
   const tab = await context.newPage();
   await tab.goto('http://localhost:8765/test/login.html');
-  await expect(tab.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText('Team AWS (prod)');
-  await tab.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await expect((await ui(tab, 'offer')).locator('.otpilot-login-choice')).toContainText('Team AWS (prod)');
+  await press((await ui(tab, 'offer')).locator('.otpilot-login-choice'));
   await expect(tab.locator('input[name="password"]')).toHaveValue('team-pass');
 });
 

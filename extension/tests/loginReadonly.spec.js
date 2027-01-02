@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts } from './fixtures.js';
+import { press, ui } from './pageUi.js';
 
 // A bank PIN that is a read-only password field typed on an on-screen keypad
 // (ABANCA): still a sign-in. A read-only "••••" shown as information is not.
@@ -32,7 +33,7 @@ test('the read-only PIN gets a sign-in badge, and the pick fills the NIF and the
 
   const overlay = site.locator('#otpilot-login-fill');
   await expect(overlay).toBeVisible();
-  await overlay.locator('.otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   // Autosubmit: the page's handler wrote what it was sent.
   await expect(site.locator('#result')).toHaveText(/pin/, { timeout: 5000 });
   expect(JSON.parse(await site.locator('#result').textContent())).toEqual({ card01: '12345678Z', pin: '135246', readonly: true });
@@ -44,7 +45,7 @@ test('the read-only PIN form is submitted natively when the pick is a form submi
   const site = await context.newPage();
   await site.goto(`${SITE}/login-readonly-pin.html`);
   expect(await site.content()).not.toContain('135246');
-  await site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(site).toHaveURL(/welcome\.html\?card01=12345678Z&pin_number=135246/);
 });
 
@@ -58,8 +59,8 @@ test('a PIN typed on the keypad and submitted with Access is offered for saving'
   await site.getByRole('button', { name: 'Access' }).click();
   await expect(site).toHaveURL(/welcome\.html/);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('87654321X');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('87654321X');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{ title: 'read-only PIN', username: '87654321X', password: '246135' }]);
 });
 
@@ -89,9 +90,9 @@ test('a read-only "••••" already filled in a settings form with a Save b
   // The sign-in is offered (the read-only field doesn't count as a password
   // form still showing), and Save on the settings form captured nothing.
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('set-user');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('set-user');
   const session = await popup.evaluate(() => chrome.storage.session.get(null));
   expect(JSON.stringify(session)).not.toContain('••••');
-  await offer.locator('.otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{ title: 'localhost', username: 'set-user', password: 'set-pw' }]);
 });
