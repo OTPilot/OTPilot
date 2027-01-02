@@ -47,8 +47,13 @@ const OFFER_LATEST_DAYS: i32 = 14;
 /// How long the offer stays open after its email.
 pub const OFFER_OPEN_DAYS: i32 = 7;
 /// Days after signing up the install email goes out, once, to an account with
-/// no device and nothing saved; until `ACTIVATION_AFTER_DAYS`.
+/// no device and nothing saved; until `INSTALL_LATEST_DAYS`.
 const INSTALL_AFTER_DAYS: i32 = 1;
+/// Short of `ACTIVATION_AFTER_DAYS` on purpose: a whole day with neither
+/// email, so a late claim, or an older instance still running during a
+/// deploy, can't send the install one twice. Missed here (an outage), it
+/// goes at `ACTIVATION_AFTER_DAYS`.
+const INSTALL_LATEST_DAYS: i32 = 2;
 /// Days after signing up the getting-started email goes out, once, to an
 /// account with at most `ACTIVATION_MAX_ITEMS` vault items (never one with
 /// more).
@@ -275,7 +280,8 @@ async fn install_nudge(state: &AppState) -> Result<()> {
         "UPDATE users SET install_sent_at = NOW()
          WHERE created_at <= NOW() - make_interval(days => $1)
            AND created_at > NOW() - make_interval(days => $2)
-           AND install_sent_at IS NULL AND email IS NOT NULL AND deletion_started_at IS NULL
+           AND install_sent_at IS NULL AND activation_sent_at IS NULL
+           AND email IS NOT NULL AND deletion_started_at IS NULL
            AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.user_id = users.id)
            AND NOT EXISTS (SELECT 1 FROM vault_items v WHERE v.owner_id = users.id)
            AND NOT EXISTS (SELECT 1 FROM accounts a WHERE a.user_id = users.id)
@@ -284,7 +290,7 @@ async fn install_nudge(state: &AppState) -> Result<()> {
                      AND trial_ends_at > NOW() THEN trial_ends_at END AS trial_ends_at",
     )
     .bind(INSTALL_AFTER_DAYS)
-    .bind(ACTIVATION_AFTER_DAYS)
+    .bind(INSTALL_LATEST_DAYS)
     .fetch_all(&state.db)
     .await?;
     send_activation(state, "install_sent_at", due).await
@@ -335,9 +341,7 @@ async fn send_activation(
     let mut dropped = Vec::new();
     for user in due {
         let queued = crate::email::send_getting_started_email(
-            state.send_emails,
-            state.resend_api_key.as_deref(),
-            &state.from_email,
+            state,
             &user.email,
             user.extension,
             user.trial_ends_at,
@@ -618,25 +622,97 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_dropped_install_email_is_retried_or_sent_at_day_3() {
+    async fn a_refused_install_email_is_released_and_sent_by_the_next_tick() {
         let db = test_db().await;
-        let state = test_state(db.pool.clone());
+        let mut state = test_state(db.pool.clone());
         let user = signed_up_hours_ago(&db.pool, 25).await;
+        // Refused: nobody is receiving.
+        let (refusing, _) = tokio::sync::mpsc::unbounded_channel();
+        state.activation_mailbox = Some(refusing);
         tick(&state).await.unwrap();
-        assert!(install_sent(&db.pool, user).await);
-
-        // The queue was full.
-        release(&db.pool, "install_sent_at", &[user]).await.unwrap();
         assert!(!install_sent(&db.pool, user).await);
+        assert!(!activation_sent(&db.pool, user).await);
+
+        let (mailbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        state.activation_mailbox = Some(mailbox);
         tick(&state).await.unwrap();
         assert!(install_sent(&db.pool, user).await);
+        assert!(sent.try_recv().unwrap().1.contains("Removed it?"));
+        assert!(sent.try_recv().is_err());
+    }
 
-        // Dropped until the window closed: the 3-day pass sends it.
-        release(&db.pool, "install_sent_at", &[user]).await.unwrap();
-        age(&db.pool, user, 24 * 3 + 1).await;
+    #[tokio::test]
+    async fn an_install_email_refused_until_its_window_closed_goes_at_day_3() {
+        let db = test_db().await;
+        let mut state = test_state(db.pool.clone());
+        let user = signed_up_hours_ago(&db.pool, 25).await;
+        let (refusing, _) = tokio::sync::mpsc::unbounded_channel();
+        state.activation_mailbox = Some(refusing);
+        tick(&state).await.unwrap();
+
+        let (mailbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        state.activation_mailbox = Some(mailbox);
+        age(&db.pool, user, 49).await;
+        tick(&state).await.unwrap();
+        assert!(sent.try_recv().is_err());
+        age(&db.pool, user, 73).await;
         tick(&state).await.unwrap();
         assert!(!install_sent(&db.pool, user).await);
         assert!(activation_sent(&db.pool, user).await);
+        assert!(sent.try_recv().unwrap().1.contains("Removed it?"));
+    }
+
+    /// Which of the two claims take an account that old, whichever runs first.
+    #[tokio::test]
+    async fn the_two_claims_never_meet_around_their_limits() {
+        let db = test_db().await;
+        let mut state = test_state(db.pool.clone());
+        let (mailbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+        state.activation_mailbox = Some(mailbox);
+        for (hours, install, day_3) in [
+            (23, false, false),
+            (25, true, false),
+            (47, true, false),
+            (49, false, false),
+            (71, false, false),
+            (73, false, true),
+        ] {
+            for install_first in [true, false] {
+                let user = signed_up_hours_ago(&db.pool, hours).await;
+                if install_first {
+                    install_nudge(&state).await.unwrap();
+                    activation(&state).await.unwrap();
+                } else {
+                    activation(&state).await.unwrap();
+                    install_nudge(&state).await.unwrap();
+                }
+                let case = format!("{hours} h, install first: {install_first}");
+                assert_eq!(install_sent(&db.pool, user).await, install, "{case}");
+                assert_eq!(activation_sent(&db.pool, user).await, day_3, "{case}");
+                assert_eq!(sent.try_recv().is_ok(), install || day_3, "{case}");
+                assert!(sent.try_recv().is_err(), "{case}");
+                sqlx::query("DELETE FROM users WHERE id = $1")
+                    .bind(user)
+                    .execute(&db.pool)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    /// Claimed by the 3-day pass (an older instance's, say): no install email.
+    #[tokio::test]
+    async fn no_install_email_once_the_getting_started_one_is_claimed() {
+        let db = test_db().await;
+        let state = test_state(db.pool.clone());
+        let user = signed_up_hours_ago(&db.pool, 25).await;
+        sqlx::query("UPDATE users SET activation_sent_at = NOW() WHERE id = $1")
+            .bind(user)
+            .execute(&db.pool)
+            .await
+            .unwrap();
+        tick(&state).await.unwrap();
+        assert!(!install_sent(&db.pool, user).await);
     }
 
     async fn add_item(db: &PgPool, user: Uuid) {

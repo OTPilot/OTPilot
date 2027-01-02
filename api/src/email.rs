@@ -738,19 +738,22 @@ fn trial_offer(until: DateTime<Utc>) -> Mail {
 /// theirs ever signed in (else it's only about installing it); `trial_until`:
 /// the Personal trial's end, while it runs.
 pub async fn send_getting_started_email(
-    enabled: bool,
-    api_key: Option<&str>,
-    from: &str,
+    state: &crate::AppState,
     to: &str,
     extension: bool,
     trial_until: Option<DateTime<Utc>>,
 ) -> bool {
+    let mail = getting_started(extension, trial_until);
+    #[cfg(all(test, feature = "db-tests"))]
+    if let Some(mailbox) = &state.activation_mailbox {
+        return mailbox.send((to.to_string(), mail.text())).is_ok();
+    }
     send(
-        enabled,
-        api_key,
-        from,
+        state.send_emails,
+        state.resend_api_key.as_deref(),
+        &state.from_email,
         to,
-        getting_started(extension, trial_until),
+        mail,
     )
     .await
 }
