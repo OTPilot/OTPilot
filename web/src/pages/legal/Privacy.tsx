@@ -15,7 +15,7 @@ export default function Privacy() {
           ← Back to home
         </Link>
         <h1 className="text-3xl font-bold text-white mb-2">Privacy Policy</h1>
-        <p className="text-zinc-500 text-sm mb-10">Last updated: December 2026</p>
+        <p className="text-zinc-500 text-sm mb-10">Last updated: January 2027</p>
 
         <div className="space-y-8 text-zinc-400 leading-relaxed text-sm">
           <section>
@@ -48,7 +48,7 @@ export default function Privacy() {
                 <tbody className="divide-y divide-white/5">
                   <tr>
                     <td className="py-2.5 pr-4">Email address</td>
-                    <td className="py-2.5 pr-4">Authentication</td>
+                    <td className="py-2.5 pr-4">Authentication and account emails; product news, which you can turn off</td>
                     <td className="py-2.5 text-teal-400">Yes</td>
                   </tr>
                   <tr>
@@ -140,7 +140,7 @@ export default function Privacy() {
               <li><strong className="text-zinc-300">Supabase</strong> — authentication (magic links, OAuth). GDPR-compliant, EU hosting available.</li>
               <li><strong className="text-zinc-300">Railway</strong> — API and database hosting.</li>
               <li><strong className="text-zinc-300">Stripe</strong> — payment processing. PCI DSS compliant.</li>
-              <li><strong className="text-zinc-300">Resend</strong> — transactional email delivery (welcome, getting started, trial, agent-uses limit, new-device, plan-upgrade, team-invite, and shared-code notifications).</li>
+              <li><strong className="text-zinc-300">Resend</strong> — email delivery: transactional emails (welcome, getting started, trial, agent-uses limit, new-device, plan-upgrade, team-invite, and shared-code notifications). A few times a year it also delivers OTPilot news to people with an account; for that we share your email address with it. Every news email has an unsubscribe link, and you can also object by writing to <a href="mailto:privacy@otpilot.app" className="text-teal-400 hover:text-teal-300 underline">privacy@otpilot.app</a>.</li>
               <li><strong className="text-zinc-300">Vercel</strong> — web frontend hosting and anonymous traffic analytics.</li>
               <li><strong className="text-zinc-300">Google Analytics 4</strong> — web analytics (see above).</li>
               <li><strong className="text-zinc-300">Sentry</strong> — error monitoring and crash reporting.</li>
@@ -161,7 +161,7 @@ export default function Privacy() {
 
           <section>
             <h2 className="text-white font-semibold text-lg mb-3">Data retention</h2>
-            <p>Three days after you sign up, if your vault holds at most one item, we send one getting-started email (how to add a login, a 2FA code and an AI agent). It never says what your vault holds, and it goes once.</p>
+            <p>We send new accounts at most two getting-started emails, each once. About a day after you sign up, if the extension isn't connected and nothing is saved, one about installing it. From three days after, if your vault holds at most one item, one about getting started (how to add a login, a 2FA code and an AI agent), or about installing the extension if it isn't connected and you didn't get that one. Neither says what your vault holds.</p>
             <p className="mt-3">Account data is retained while your account is active. Upon deletion, all synced data (vault items, devices, sync history, team memberships) is deleted immediately and permanently; items you placed in a team collection stay with that collection for its other members. Stripe billing records are retained as required by applicable financial regulations.</p>
             <p className="mt-3"><strong className="text-zinc-300">npm recovery approvals.</strong> When you approve one recovery code for an agent, the server holds a copy encrypted to that agent. The copy can be collected once within two minutes and expires if it is not collected. We keep a keyed fingerprint, not the code, for your login to prevent another release. Those fingerprints are deleted when you delete your OTPilot account.</p>
             <p className="mt-3"><strong className="text-zinc-300">Audit log retention.</strong> Your AI agents' activity (which agent used which account, on what site or command, and when) is kept {AUDIT_RETENTION_DAYS.free} days on Free, {AUDIT_RETENTION_DAYS.personal} days on Personal (and its trial) and {AUDIT_RETENTION_DAYS.team} days on Team, by your current plan, then deleted. A team's activity (invitations, sharing, revocations) stays with the team for {AUDIT_RETENTION_DAYS.team} days, including entries about members who left it. Daily counts of agent uses (no sites or commands) are kept 12 months, and agent error reports used for support 30 days.</p>

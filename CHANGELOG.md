@@ -9,6 +9,8 @@
 
 ### Web and docs
 
+- Privacy policy: a few times a year, people with an account get OTPilot news by email (delivered by Resend), each with an unsubscribe link.
+- Accounts that haven't connected the extension get the install email about a day after signing up instead of three, with a link to install it again. The getting-started email waits until the extension has been connected for a day.
 - Setup steps for **Claude Desktop**, the **ChatGPT desktop app** (it shares its configuration with Codex) and **Pi Roam**, on the website, in the README and in the agent setup prompt. ChatGPT on the web or on a phone can't use OTPilot by itself.
 
 ### Extension
