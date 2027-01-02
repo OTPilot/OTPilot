@@ -2,6 +2,10 @@
 
 ## Unreleased — v2.1.22
 
+### AI agents
+
+- `browser_login` tries what it has before asking you: your authenticator code instead of a texted or emailed one, or a phone approval, and one other allowed way (password or Google / GitHub) when the first doesn't get there. A missing account or code is requested in OTPilot, and when a person is needed the agent is told exactly what to tell you.
+
 ### Web and docs
 
 - Accounts that haven't connected the extension get the install email a day after signing up instead of three, with a link to install it again. The getting-started email waits until the extension has been connected for a day.

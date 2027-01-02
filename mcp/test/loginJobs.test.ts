@@ -168,7 +168,8 @@ async function setup(opts: SetupOpts = {}) {
   const client = new Client({ name: 'test', version: '1' })
   await Promise.all([server.connect(a), client.connect(b)])
   const call = (name: string, args: object, signal?: AbortSignal) =>
-    client.callTool({ name, arguments: args }, undefined, { signal, timeout: 60 * 60_000 }) as Promise<{ isError?: boolean; content: { text: string }[]; structuredContent?: any }>
+    // A new sign-in lists the grants as they are before it, not as the last save saw them.
+    (name === 'browser_login' && (exporting = false), client.callTool({ name, arguments: args }, undefined, { signal, timeout: 60 * 60_000 })) as Promise<{ isError?: boolean; content: { text: string }[]; structuredContent?: any }>
   const files = () => readdirSync(dir).filter(n => n.endsWith('.json') || n.endsWith('.staging'))
   /** Lets the server run what's ready (no clock change), crypto included (it runs off the event loop). */
   const flush = async () => {
@@ -375,7 +376,7 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     expect(ra.structuredContent.status).toBe('signed_in')
     expect(rb.structuredContent.storage_state).toBe(ra.structuredContent.storage_state)
     expect(t.files()).toHaveLength(1)
-    expect(t.api.calls.filter(c => c === 'GET /agent/grants')).toHaveLength(2) // before the open, and once to export
+    expect(t.api.calls.filter(c => c === 'GET /agent/grants')).toHaveLength(3) // before the open, and once to export
   })
 
   it('race: a ready result nobody collects expires at 2 min; a check before then gets it', async () => {
@@ -515,7 +516,6 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     ['missing in the open', { revisions: { open: null } }],
     ['missing in the check before saving', { revisions: { check: null } }],
     ['missing everywhere', { revisions: { list: null, open: null, check: null } }],
-    ['changed between the list and the open (the check matches the list)', { revisions: { list: 7, open: 8, check: 7 } }],
   ] as const)('a grant revision %s: no file, grant_changed', async (_name, opts) => {
     const t = await setup(opts)
     const call = t.call('browser_login', { account: 'Acme' })
@@ -523,6 +523,14 @@ describe.skipIf(process.platform === 'win32')('browser_login jobs', () => {
     t.runs[0].finish()
     const r = await call
     expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
+    expect(t.files()).toHaveLength(0)
+  })
+
+  it('a grant revision changed between the list and the open: no browser, grant_changed', async () => {
+    const t = await setup({ revisions: { list: 7, open: 8, check: 7 } })
+    const r = await t.call('browser_login', { account: 'Acme' })
+    expect(r.structuredContent).toMatchObject({ status: 'failed', reason: 'grant_changed' })
+    expect(t.runs).toHaveLength(0)
     expect(t.files()).toHaveLength(0)
   })
 

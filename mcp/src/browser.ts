@@ -5,7 +5,8 @@
 // account's saved sites cover (Vault.loginCoversHost, as in the extension), so
 // a redirect or an injected link can't send the credentials anywhere else.
 import { noteSecrets } from './secrets.js'
-import { humanSuggestion, netFailure, stillNote, unreachableNote, type HumanStep, type LoginProgress, type LoginWhy, type StillShowing } from './loginFeedback.js'
+import { allowPath, UI, type Method, type SignInMethods } from './loginOptions.js'
+import { humanStepName, humanSuggestion, netFailure, stillNote, unreachableNote, type HumanStep, type LoginProgress, type LoginWhy, type StillShowing } from './loginFeedback.js'
 export type { LoginWhy } from './loginFeedback.js'
 export { NoSessionDir, sessionDir } from './sessionFiles.js'
 import { sessionPolicy, type StorageState } from './sessionPolicy.js'
@@ -37,6 +38,8 @@ export type LoginResult = {
   still?: StillShowing
   /** Signed in through this provider ("Sign in with Google"): its grant is checked again before the session is saved. */
   provider?: SsoProvider
+  /** The sign-in methods the pages offered and the ones used (closed vocabulary). */
+  methods?: SignInMethods
 }
 
 /** A page address without its query or fragment: a form sent with GET puts the password or code there. */
@@ -214,9 +217,9 @@ async function mayFill(field: Locator): Promise<boolean> {
 function recoveryNote(url: string): string {
   const manual = 'This site asks for a recovery code, not an authenticator code. Ask the user to enter it directly in a visible browser (show_browser: true), never in chat.'
   if (new URL(url).origin !== NPM_RECOVERY_ORIGIN) return manual
-  return 'npm wants a recovery code, not a 6-digit authenticator code. In OTPilot, open the npm login in Vault → Edit → Custom fields → + Recovery code, add one unused code per field, and Save. Then, only if the user explicitly wants to use a code, call browser_login with request_npm_recovery: true and have them choose a code in Agents → Requests → Allow once. Do not retry automatically or ask for a code in chat.'
+  return 'npm wants a recovery code, not a 6-digit authenticator code. In OTPilot, open the npm login in Vault → Custom fields → + Recovery code, add one unused code per field, and Save. Then, only if the user explicitly wants to use a code, call browser_login with request_npm_recovery: true and have them choose a code in Agents → Requests → Allow once. Do not retry automatically or ask for a code in chat.'
 }
-const SENT_CODE_NOTE = 'Complete this verification directly on the site; do not save it in the vault or ask for it in chat.'
+const SENT_CODE_NOTE = 'OTPilot\'s browser is its own: completing this in another browser doesn\'t sign you in. Never ask for the code in chat, and do not save it in the vault.'
 
 // A recovery code is not an authenticator code. Match the field itself, not
 // help links such as "Use a recovery code instead" beside a normal TOTP form.
@@ -739,6 +742,21 @@ async function activate(page: Page, h: ElementHandle, g: FillGuard, quiet?: () =
   }
 }
 
+/**
+ * The brake on what this file does beyond a plain sign-in (leaving a sent code
+ * for the app, asking for a code, trying another way), never on the sign-in
+ * itself. Wide on purpose: a wrong "no" only means something extra isn't tried.
+ * One per login: once off it stays off, the second try included.
+ */
+type Brake = { sent: boolean; off: boolean }
+const LIMIT_WORDS = /too many|rate.?limit|temporarily (limited|locked|blocked|disabled)|(locked|blocked|limited) (out|temporarily)|try again (later|after|in\b)|(failed|login|log-?in|sign.?in) attempts|attempts? (remaining|left)|account (will be |may be |can be |is |has been )?(temporarily )?(locked|blocked)/i
+async function mayTryMore(page: Page, brake: Brake): Promise<boolean> {
+  if (!brake.off && brake.sent && ((await siteSays(page)) === 'limited'
+    || await page.evaluate(src => new RegExp(src, 'i').test((document.body?.innerText || '').slice(0, 5000)), LIMIT_WORDS.source).catch(() => true))) brake.off = true
+  return !brake.off
+}
+/** The access to an account changed in OTPilot during the sign-in: it stops there, nothing more goes in. */
+export class AccessChanged extends Error { constructor() { super('The access to this login changed during the sign-in.'); this.name = 'AccessChanged' } }
 /** The same page kept drawing the field again: nothing went in. */
 export class FieldRedrawn extends Error { constructor() { super('The sign-in field kept changing before OTPilot could fill it.'); this.name = 'FieldRedrawn' } }
 /** The sign-in kept sending the browser around the same pages. */
@@ -786,6 +804,13 @@ export const challenge = (page: Page) => page.evaluate(([path, text]) => {
   return new RegExp(text, 'i').test(`${document.title} ${heads}`)
 }, [CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
 
+/** For what is new only (it clicks or asks on its own): a verification screen by what shows, never one with a sign-out. */
+const verificationShown = async (page: Page) => !(await showsSignOut(page)) && page.evaluate(([path, text]) => {
+  if (new RegExp(path, 'i').test(location.pathname)) return true
+  const heads = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')].filter(h => h.getClientRects().length > 0 && getComputedStyle(h).visibility !== 'hidden').map(h => h.innerText || '').join(' ')
+  return new RegExp(text, 'i').test(`${document.title} ${heads}`)
+}, [CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
+
 // Keep these in sync with the published sign-in behavior. Some sites call
 // their authenticator choice just "Use a verification code".
 const APP_OPTION = /authenticator|authentication app|verification app|code from (an?|your|the) app|use (a|an|your) (verification|one-time|security) code|\btotp\b/i
@@ -806,8 +831,10 @@ const appOptionVisible = async (page: Page) => (await page.getByRole('button', {
   }, Promise.resolve(false)).catch(() => false)
 
 /** Finds the shortest visible matching control, marking it only for an immediate click. */
-async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false, notFull: RegExp | null = null): Promise<boolean> {
-  return page.evaluate(([src, notSrc, mark, notFullSrc]) => {
+async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = false, notFull: RegExp | null = null, offersOnly = false): Promise<boolean> {
+  const only = offersOnly ? await offerable(page).catch(() => null) : null
+  if (offersOnly && !only) return false
+  return page.evaluate(([src, notSrc, mark, notFullSrc, only]) => {
     if (mark) document.querySelectorAll('[data-otpilot-pick]').forEach(el => el.removeAttribute('data-otpilot-pick'))
     const want = new RegExp(src, 'i')
     const skip = notSrc ? new RegExp(notSrc, 'i') : null
@@ -824,6 +851,7 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
         return [el, t, visible, aria] as const
       })
       .filter(([el, t, visible, aria]) => {
+        if (only && !only.includes(el)) return false
         if (!t || t.length > 140 || !want.test(t)) return false
         if (skip && skip.test(`${t} ${aria}`)) return false
         if (!shown(el)) return false
@@ -843,11 +871,11 @@ async function findOption(page: Page, re: RegExp, not: RegExp | null, mark = fal
     if (!all.length) return false
     if (mark) all[0][0].setAttribute('data-otpilot-pick', '')
     return true
-  }, [re.source, not?.source ?? null, mark, notFull?.source ?? null] as const).catch(() => false)
+  }, [re.source, not?.source ?? null, mark, notFull?.source ?? null, only] as const).catch(() => false)
 }
 
-async function clickOption(page: Page, re: RegExp, not: RegExp | null, notFull: RegExp | null = null): Promise<boolean> {
-  if (!(await findOption(page, re, not, true, notFull))) return false
+async function clickOption(page: Page, re: RegExp, not: RegExp | null, notFull: RegExp | null = null, offersOnly = false): Promise<boolean> {
+  if (!(await findOption(page, re, not, true, notFull, offersOnly))) return false
   return page.locator('[data-otpilot-pick]').first().click({ timeout: 5000 }).then(() => true, () => false)
 }
 
@@ -871,9 +899,10 @@ async function methodsShown(page: Page): Promise<boolean> {
 
 // One click per iteration. After opening options, the caller rechecks the
 // account, the fields, and manual blockers before clicking anything else.
-async function switchToApp(page: Page, allowMenu: boolean): Promise<'app' | 'menu' | null> {
+// `named`: leaving a sent code, only an option naming the app: "Use a verification code" could send another.
+async function switchToApp(page: Page, allowMenu: boolean, named = false): Promise<'app' | 'menu' | null> {
   const url = page.url()
-  if (await clickOption(page, APP_OPTION, NOT_APP)) return 'app'
+  if (await clickOption(page, named ? NAMED_APP_OPTION : APP_OPTION, NOT_APP)) return 'app'
   // A menu control is only clicked if its full text does not name a prohibited
   // factor (NOT_APP): "Try another way with SMS" or "Try another passkey" must
   // not be treated as navigation. Help questions ("Can't use your passkey?") are
@@ -889,6 +918,21 @@ async function switchToApp(page: Page, allowMenu: boolean): Promise<'app' | 'men
  * around it), the way a person reads it.
  */
 const CODE_SENT = /(we('ve| have)?|just) (sent|e-?mailed|texted)|(code|link) (was |has been )?(sent|e-?mailed|texted)|check your (e-?mail|inbox|phone|messages)|sent (a|an|the|your) [^.\n]{0,40}(code|link)|enter the code (we|that was) sent|code (sent )?to (your )?(e-?mail|inbox|phone)|in your (e-?mail|inbox)/i
+const PHONE_APPROVAL = /\btap (yes|the (matching )?number|\d{1,3}\b)|\bapprove (the |this )?(sign[- ]?in|log[- ]?in|request|notification)\b[^.\n]{0,40}\b(phone|device|app)\b|\bapprove\b[^.\n]{0,20}\bon your (phone|device)\b|\bsent (a|the) (push )?notification\b/i
+const DELIVERED: ReadonlySet<HumanStep> = new Set(['email', 'sms', 'delivered_code'])
+/**
+ * Whether the page waits for an approval on the phone. Only a name for the
+ * message and the reason, asked once the sign-in has stopped: it changes
+ * nothing of what is waited for or confirmed.
+ */
+const awaitsPhone = async (page: Page) => !(await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}, ${USER}`)) && !(await codeField(page))
+  && !(await showsSignOut(page)) && page.evaluate(([phone, path, text]) => {
+    const heads = [...document.querySelectorAll<HTMLElement>('h1, h2, legend, [role=heading]')].filter(h => h.getClientRects().length > 0 && getComputedStyle(h).visibility !== 'hidden').map(h => h.innerText || '').join('\n')
+    const verifying = new RegExp(path, 'i').test(location.pathname) || new RegExp(text, 'i').test(`${document.title} ${heads}`)
+      || /check your (phone|device)|approve (the |this )?sign[- ]?in/i.test(`${document.title}\n${heads}`)
+    return verifying && new RegExp(phone, 'i').test(`${heads}\n${(document.body?.innerText || '').slice(0, 4000)}`)
+  }, [PHONE_APPROVAL.source, CHALLENGE_PATH.source, CHALLENGE_TEXT.source]).catch(() => false)
+
 async function fieldDelivery(field: Locator, codeContext = true): Promise<HumanStep | undefined> {
   await fillHooks.beforeIdentify?.(field.page())
   return field.evaluate((el, { codeContext, maskedOtpSelector, appCode, appOnPhone, alternate }) => {
@@ -1069,7 +1113,7 @@ export function providerNote(p: SsoProvider, allowed: boolean): string {
   const name = SSO_PROVIDERS[p].name
   return allowed
     ? `This login signs in with ${name}, but this agent has no ${name} login it may use. Ask the user to give this agent access to their ${name} login in OTPilot (Agents → this agent → + Add account), then try again. Nothing was filled on ${name}.`
-    : `The site sent the sign-in to ${name}, and this login doesn't sign in there. Ask the user, in OTPilot, to allow "Sign in with ${name}" in this agent's access to this login (More options) and to give it their ${name} login, then try again. Nothing was filled on ${name}.`
+    : `The site sent the sign-in to ${name}, and this login doesn't sign in there. Ask the user to open ${allowPath(name)} and give this agent their ${name} login, then try again. Nothing was filled on ${name}.`
 }
 
 /** The provider whose own domains hold this page's host (accounts.google.com, mail.google.com, github.com…), at a dot. */
@@ -1150,7 +1194,71 @@ const debug = (m: string) => { if (process.env.OTPILOT_DEBUG) process.stderr.wri
 const debugPage = (url: string) => /^https?:\/\//i.test(url) ? bare(url) : '(non-web page)'
 
 /** Whether this machine can show a window (a VPS usually can't). */
-const canShow = () => process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY)
+export const screen = { available: () => process.platform !== 'linux' || !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY) }
+
+/**
+ * The sign-in methods a page of the site offers, by what shows: a password
+ * field, and buttons / links whose whole label names a method. Only the
+ * method's name comes back, never anything read from the page.
+ */
+const OFFERS: [Method, RegExp][] = [
+  ['password', PASSWORD_WAY],
+  ['google', SSO_PROVIDERS.google.button],
+  ['github', SSO_PROVIDERS.github.button],
+  ['apple', /(continue|sign ?in|log ?in|sign ?up) (with|using|via) apple\b|^apple$/i],
+  ['microsoft', /(continue|sign ?in|log ?in|sign ?up) (with|using|via) (microsoft|azure)\b|^microsoft$/i],
+  ['email_code', /magic link|(e-?mail|send) (me )?(a |an )?(sign-?in |log-?in |one-?time )?(code|link)|(continue|sign ?in|log ?in) with (a |an )?(e-?mail(ed)? )?(code|link)/i],
+  ['sms_code', /^text me\b|^sms$|(send|get) (me )?(a |an )?(code )?(by |via )?sms\b|(continue|sign ?in|log ?in) (with|by) (your )?(phone|sms)\b/i],
+  ['authenticator', /\bauthenticator\b|authentication app|verification app/i],
+  ['passkey', /^(passkey|security key)$|(continue|sign ?in|log ?in|verify|use) (with |using )?(a |your )?(passkey|security key)\b/i],
+]
+// A bare name ("GitHub", "Google Workspace") is as often a link about something else.
+const BARE_NAME = /^(google|github|apple|microsoft)( workspace| enterprise)?( ?[・·•|–—-] ?g ?suite)?$|^g ?suite$/i
+
+/** What a click or an offer may be: shared by findOption and offerable. */
+const CLICKABLE = 'a, button, summary, [role=button], [role=link], [role=menuitem], [role=option], [role=radio], [role=tab], li[tabindex], div[tabindex], input[type=submit], input[type=button]'
+
+/**
+ * The controls that may be a sign-in method, as references (nothing is written
+ * on the page): one in a footer or navigation only when it says what it does
+ * and sits with the sign-in; a link that only names a company only beside the
+ * sign-in form or when it leads to a sign-in.
+ */
+const offerable = (page: Page) => page.evaluateHandle(([bare, clickable]) => {
+  const FIELDS = 'input[type="password"], input[type="email"], input[autocomplete~="username"]'
+  const nearForm = (el: Element) => {
+    // Inside it, or right beside it (a gateway's buttons above its email form).
+    if (el.closest('form') || [el.previousElementSibling, el.nextElementSibling].some(x => x?.matches('form') && x.querySelector(FIELDS))) return true
+    for (let n = el.parentElement, i = 0; n && n !== document.body && i < 4; n = n.parentElement, i++)
+      if (n.querySelector(FIELDS)) return true
+    return false
+  }
+  const toSignIn = (el: Element) => { const href = el.getAttribute('href'); return !!href && /auth|connect|sso|log-?in|sign-?in|session|saml/i.test(href) }
+  return [...document.querySelectorAll(clickable)].filter(el => {
+    const label = ((el as HTMLElement).innerText || el.getAttribute('value') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()
+    const named = new RegExp(bare, 'i').test(label)
+    // The card's own footer is part of the sign-in; the page's isn't.
+    const chrome = el.closest('footer, nav, [role=contentinfo], [role=navigation]')
+    if (chrome && (named || !nearForm(chrome))) return false
+    return !(named && el.matches('a, [role=link]') && !nearForm(el) && !toSignIn(el))
+  })
+}, [BARE_NAME.source, CLICKABLE] as const)
+
+async function offeredOn(page: Page, into: Set<Method>): Promise<void> {
+  const controls = await offerable(page).catch(() => null)
+  if (!controls) return
+  const found = await page.evaluate(([offers, password, controls]) => {
+    const shown = (el: Element) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden'
+    const labels = controls.filter(shown).slice(0, 80)
+      .map(el => ((el as HTMLElement).innerText || el.getAttribute('value') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim())
+      .filter(l => l && l.length <= 80)
+    const out = offers.filter(([, src]) => labels.some(l => new RegExp(src, 'i').test(l))).map(([m]) => m)
+    if ([...document.querySelectorAll(password)].some(shown)) out.push('password')
+    return out
+  }, [OFFERS.map(([m, re]) => [m, re.source] as const), PASSWORD, controls] as const).catch(() => [] as Method[])
+  await controls.dispose().catch(() => {})
+  for (const m of found) into.add(m)
+}
 
 /** How long a visible window waits for the person to clear a bot check. */
 export const humanWait = { ms: 180_000 }
@@ -1163,14 +1271,87 @@ export const humanWait = { ms: 180_000 }
 type BrowserOptions = { url?: string; show?: boolean | 'auto'; sso?: SsoAccount[]
   /** Providers this login signs in with (its grant's scope.sso), even when no provider account came with it. */
   ssoAllowed?: SsoProvider[]
-  npmRecovery?: () => Promise<string | null>; signal?: AbortSignal; progress?: LoginProgress }
+  npmRecovery?: () => Promise<string | null>
+  /** The recovery code went into the page and was submitted. */
+  npmWritten?: () => void
+  signal?: AbortSignal; progress?: LoginProgress
+  /** Asks the user for the authenticator code an account's copy lacks (the site's, or the provider's) and waits: the new copy's, or null. */
+  needTotp?: (provider: SsoProvider | null) => Promise<VaultItem['totp'] | null>
+  /** Throws (AccessChanged) when the access to what is being used changed: asked after a wait, before going on. */
+  stillAllowed?: () => Promise<void> }
 
 export async function browserLogin(item: VaultItem, opts: BrowserOptions): Promise<LoginResult> {
+  const brake: Brake = { sent: false, off: false }
   if (opts.signal?.aborted) return cancelled(item.urls[0] ?? '')
-  const result = await attempt(item, opts, opts.show !== true || !canShow())
+  const headless = opts.show !== true || !screen.available()
+  let result = await attempt(item, opts, headless, {}, brake)
+  // Never in a window: the person was just waited for there, and another one isn't opened on its own.
+  if (headless && !opts.signal?.aborted) result = await otherWay(item, opts, result, brake)
   if (opts.signal?.aborted) return cancelled(result.url)
-  if (opts.show === true && !canShow() && result.status === 'needs_user') result.note += ' This machine has no display; complete the step yourself in your browser.'
+  if (opts.show === true && !screen.available() && result.status === 'needs_user') result.note += ' This machine has no display, so no window could be shown.'
   return result
+}
+
+/**
+ * The first method didn't get there and another one this agent may use is on
+ * the page: tried once, with the copies already open (the same use), in a
+ * fresh browser with every check again. Only after a code sent to the user, a
+ * passkey, a stop at the provider or a rejected password; never after a
+ * captcha or a limit, and nothing already sent is sent again.
+ */
+export async function otherWay(item: VaultItem, opts: BrowserOptions, first: LoginResult, brake: Brake = { sent: false, off: false }): Promise<LoginResult> {
+  const seen = first.methods
+  if (!seen || seen.halted || brake.off || first.status !== 'needs_user' || first.cancelled || first.addSite || first.needs) return first
+  const tried = new Set(seen.tried)
+  const usedProvider = tried.has('google') || tried.has('github')
+  const reason = first.why === 'code_sent' && first.intervention !== 'captcha' ? 'the site sent a code to the user'
+    : first.intervention === 'passkey' ? 'the site asked for a passkey'
+    : first.intervention === 'phone_approval' ? 'the site asked for an approval on the phone'
+    : first.why === 'sso_step' && usedProvider && seen.atProvider ? 'the sign-in stopped at the provider'
+    : first.why === 'wrong_password' ? 'the site rejected the password' : null
+  if (!reason) return first
+  const own = ownProviderOf(item.urls || [])
+  const password = !tried.has('password') && !!Vault.getValue(item, 'password') && seen.offered.includes('password')
+  const provider = password || usedProvider ? undefined : (opts.sso || []).find(s => s.provider !== own && seen.offered.includes(s.provider))
+  if (!password && !provider) return first
+  const method: Method = provider?.provider ?? 'password'
+  debug(`trying another way: ${method}`)
+  // A code the site already got is never sent again (a provider's code is another account's).
+  const same = seen.siteCodeSent ? { ...item, totp: null } : item
+  const sso = provider ? [provider] : []
+  const ssoAllowed = [...(opts.ssoAllowed || []), ...(opts.sso || []).map(s => s.provider)]
+  const label = method === 'password' ? 'the password' : SSO_PROVIDERS[method as SsoProvider].name
+  let second: LoginResult
+  try {
+    // The first try may have waited (a code asked for): the access again, before a second browser.
+    await opts.stillAllowed?.()
+    // (nor asked for: the account has it)
+    second = await attempt(same, { ...opts, sso, ssoAllowed, ...(same === item ? {} : { needTotp: undefined }) }, true,
+      { second: true, ...(provider ? { providerOnly: true } : { usernameSent: seen.usernameSent }) }, brake)
+  } catch (e) {
+    // A failure of the second try never hides what the first one found.
+    if (opts.signal?.aborted || e instanceof AccessChanged) throw e
+    debug('the other way failed')
+    return { ...first, note: `${first.note} OTPilot also tried ${label} once; that didn't finish either.` }
+  }
+  const after = second.methods
+  const sent = [...(first.sent || []), ...(second.sent || [])]
+  const methods: SignInMethods = {
+    offered: [...new Set([...seen.offered, ...(after?.offered || [])])],
+    tried: [...new Set([...seen.tried, ...(after?.tried || [])])],
+    halted: !!after?.halted,
+    ...(after?.limited ? { limited: true } : {}),
+    ...(seen.atProvider ? { atProvider: true } : {}),
+    ...(seen.missing ? { missing: true } : {}),
+    ...(seen.lacking ? { lacking: seen.lacking } : {}),
+  }
+  // The other way wasn't there after all: the first answer stands.
+  if (!second.cancelled && second.status !== 'signed_in' && !after?.tried.includes(method)) return { ...first, sent, methods: { ...methods, halted: methods.halted } }
+  // It asked for something this account lacks: that, and whose it is, is the answer.
+  if (second.needs) return { ...second, sent, methods, note: `${first.note} OTPilot also tried ${label}. ${second.note}` }
+  if (second.status === 'signed_in') return { ...second, sent, methods, note: [`Signed in with ${label}: the first way didn't finish (${reason}).`, second.note].filter(Boolean).join(' ') }
+  if (second.cancelled || second.addSite || second.why === 'limited' || second.why === 'bot_check' || second.why === 'wrong_password') return { ...second, sent, methods }
+  return { ...first, sent, methods, note: `${first.note} OTPilot also tried ${label} once; that didn't finish either.` }
 }
 
 const cancelled = (url: string): LoginResult => ({ status: 'needs_user', url: bare(url), title: '', cancelled: true, note: 'Cancelled.' })
@@ -1189,8 +1370,26 @@ async function closeBrowser(handle: BrowserHandle | undefined): Promise<void> {
   }
 }
 
-async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean): Promise<LoginResult> {
+type Way = { providerOnly?: boolean; usernameSent?: boolean; second?: boolean }
+
+/** One sign-in in its own browser, with what its pages offered and what it used. */
+async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean, way: Way, brake: Brake): Promise<LoginResult> {
+  const facts: SignInMethods = { offered: [], tried: [], halted: false }
+  const result = await signInOnce(item, opts, headless, way, brake, facts)
+  return { ...result, methods: facts }
+}
+
+async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boolean, way: Way, brake: Brake, facts: SignInMethods): Promise<LoginResult> {
   let requestedRecovery = false
+  const offered = new Set<Method>()
+  const methodsUsed = new Set<Method>()
+  // A username submitted on its own, a limit (HTTP 429) and a lack the user can fix.
+  let usernameSent = false
+  let missing = false
+  let sawPage: Page | undefined
+  // Nobody at the page. With a window the person is acting, and the sign-in is a plain one:
+  // nothing here leaves a sent code, asks for a code mid sign-in or tries another way.
+  const alone = headless
   const canRequestRecovery = (page: Page) => !!opts.npmRecovery && !requestedRecovery && new URL(page.url()).origin === NPM_RECOVERY_ORIGIN
   // After a submit: in a visible window a bot check showing up then is the
   // person's to clear, so it waits for them (never submitting again).
@@ -1285,6 +1484,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const sso = p ? ssoAccounts.find(s => s.provider === p) : undefined
     if (!sso || !coveredBy(sso.item, url)) return false
     ssoUsed = sso
+    methodsUsed.add(sso.provider)
     debug(`signing in with ${sso.provider} (redirected there)`)
     opts.progress?.('provider')
     return true
@@ -1356,6 +1556,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return JSON.stringify([cookies, local.filter(([k]) => !TRACKING.test(k)).map(([k, v]) => `${k}=${v}`).sort()])
   }
   const markSent = async (pg: Page, h: ElementHandle | null) => {
+    brake.sent = true
     lastSent = { url: pg.url(), field: h, stored: await storedNow(pg) }
     await pg.evaluate(() => { (window as unknown as { __otpilotSent?: boolean }).__otpilotSent = true }).catch(() => {})
   }
@@ -1464,7 +1665,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     return undefined
   }
   opts.progress?.('open_page')
-  if (!Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new SignInRefused('no_credentials', 'This login gives the agent nothing to sign in with (review its sign-in permission in OTPilot).')
+  if (!way.providerOnly && !Vault.getValue(item, 'password') && !item.totp?.secret && !ssoAccounts.length) throw new SignInRefused('no_credentials', `This login gives the agent nothing to sign in with. Tell the user: 1. save the site\'s password in this login in OTPilot (Vault → this login), or 2. if the site has "Sign in with Google" or "Sign in with GitHub", open ${allowPath('that provider')}, and give this agent that Google or GitHub login. Also review this login\'s sign-in permission for this agent.`)
 
   debug(`launch ${headless ? 'headless' : 'visible'}`)
   // Check if already aborted before launching.
@@ -1486,7 +1687,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // replaces mid-check (a bot check taking over the page) would hang here.
     context.setDefaultTimeout(10_000)
     const page = await context.newPage()
+    sawPage = page
+    // Something went to the site: from then on its own words count too, not only its 429.
     page.on('close', () => { closed = true })
+    // Only the site's or the provider's own pages and calls: a tracker's limit says nothing.
+    // Any 429 of the site's or the provider's once something was sent: nothing new is tried.
+    page.on('response', r => { if (r.status() === 429 && brake.sent && ['document', 'fetch', 'xhr'].includes(r.request().resourceType()) && (covers(r.url()) || providerAt(r.url()))) brake.off = true })
     // Track visited main-frame navigations that covers() approves:
     // - visitedHosts: hostnames for cookie matching (domain-match rules)
     // - visitedOrigins: exact URL.origin for localStorage origin matching
@@ -1565,7 +1771,17 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       return { status: 'needs_user', url: bare(start), title: '', blocked: true, why: 'site_error', note: 'The site answered with an error page before its sign-in (it may refuse automated browsers). Ask the user to check the site in their own browser.' }
     }
     await settle(page)
+    await offeredOn(page, offered)
     opts.progress?.('find_form')
+    // Whether the access could be checked again; no answer isn't a change (and nothing is filled meanwhile).
+    const allowedNow = async () => {
+      try { await opts.stillAllowed?.(); return true } catch (e) {
+        if (e instanceof AccessChanged) throw e
+        debug('the access could not be checked')
+        await page.waitForTimeout(1000)
+        return false
+      }
+    }
     const formShown = async () => !!((await firstVisible(page, `${PASSWORD}, ${MASKED_OTP}, ${USER}`)) || (item.totp?.secret && (await codeField(page))))
     if (!(await formShown()) && (await botCheck(page))) {
       const note = 'The site shows a bot check (captcha) before its sign-in form.'
@@ -1573,6 +1789,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       opts.progress?.('intervention', 'captcha')
       // A visible window: the check often passes by itself, or the person clears it.
       while (humanLeft() > 0 && !(await formShown())) await page.waitForTimeout(400)
+      while (!(await allowedNow())) if (humanLeft() <= 0) return { status: 'needs_user', url: bare(page.url()), title: '', why: 'site_error', note: 'OTPilot couldn\'t check the access to this login after the wait (no answer from OTPilot), so nothing was filled. Try again in a few minutes.' }
       if (!(await formShown())) return { status: 'needs_user', url: bare(page.url()), title: '', note: `${note} It wasn't cleared in the window OTPilot opened: ask the user to sign in.`, why: 'bot_check', intervention: 'captcha' }
       opts.progress?.('find_form')
     }
@@ -1596,7 +1813,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         : step === 'passkey' ? '2fa_step' : 'code_sent'
       appVisible = await appOptionVisible(page)
       note = step === 'captcha' ? `The site showed a bot check (captcha)${filledSomething ? ' once the sign-in was sent' : ''}. ${humanSuggestion(step)}`
-        : `${why === 'code_sent' ? `${SENT_CODE_NOTE} ` : ''}${humanSuggestion(step, appVisible)}`
+        : why === 'code_sent' ? `The site asks for ${humanStepName[step]}. ${SENT_CODE_NOTE}${appVisible ? ' The page also shows an authenticator-app option.' : ''}`
+        : humanSuggestion(step, appVisible)
     }
     // Each credential step is submitted at most once per account. The
     // provider's OTP and option clicks must not exhaust the site's own 2FA.
@@ -1607,6 +1825,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       // Tracked independently of origin so a cross-origin landing (same account
       // covers both) also signals a pending 2FA step.
       menuPending?: boolean
+      /** The kind of code left for the app's way. */
+      delivered?: HumanStep
+      /** The app's option was chosen there. */
+      choseApp?: boolean
+      /** Its authenticator code was asked for mid sign-in. */
+      asked?: boolean
+      /** OTPilot left the plain path (the app's option or menu, a sent code left, a code asked for) and hasn't sent its code. */
+      unresolved?: boolean
     }
     const stepsBy = new Map<VaultItem, AccountSteps>()
     const stepsFor = (acct: VaultItem) => {
@@ -1621,8 +1847,13 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const recordSubmission = (steps: AccountSteps, step: SignInStep) => {
       steps.tried.add(step)
       steps.lastStep = lastSubmission = step
-      if (step === 'otp') steps.menuPending = false // challenge resolved
+      if (step === 'otp') { steps.menuPending = false; steps.unresolved = false; methodsUsed.add('authenticator') } // challenge resolved
+      if (step === 'password' && steps === stepsBy.get(item)) methodsUsed.add('password')
+      if (step === 'username' && steps === stepsBy.get(item)) usernameSent = true
+      if (step === 'otp' && steps === stepsBy.get(item)) facts.siteCodeSent = true
     }
+    // Sent by an earlier try of this call: never on its own again.
+    if (way.usernameSent) stepsFor(item).tried.add('username')
     // Ways to the password form clicked ("Continue with email"), and whether a provider's button was.
     let ways = 0
     let ssoClicked = false
@@ -1665,9 +1896,11 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     const useProvider = async (pg: Page): Promise<boolean> => {
       for (const sso of ssoAccounts) {
         const before = pg.url()
-        if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null))) continue
+        // The first try clicks as it always did; only the other way (a second try) is held to what counts as offered.
+        if (!(await clickOption(pg, SSO_PROVIDERS[sso.provider].button, null, null, !!way.providerOnly))) continue
         opts.progress?.('provider')
         ssoUsed = sso
+        methodsUsed.add(sso.provider)
         resetLoop()
         debug(`signing in with ${sso.provider}`)
         await pg.waitForURL(u => u.toString() !== before, { timeout: 15_000 }).catch(() => {})
@@ -1680,16 +1913,66 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       return false
     }
+    // From a sent code to the app's: only with a code to give there, after a step already sent.
+    // Never from inside the account: only a verification screen, and in doubt nothing is clicked.
+    // Only with nobody at the page (`alone`): with a window, the person is there.
+    const leaveDelivery = async (steps: AccountSteps, acct: VaultItem, stepUrl: string, sent: HumanStep) => {
+      if (!alone || !acct.totp?.secret || steps.tried.has('otp') || steps.appSwitches >= 2 || (!steps.tried.size && !onSiteAfterProvider(acct))) return false
+      if (!(await verificationShown(page)) || page.url() !== stepUrl || accountAt(stepUrl) !== acct) return false
+      if (!(await mayTryMore(page, brake))) return false
+      steps.delivered ??= sent
+      steps.unresolved = true
+      // Only an option naming the app: "Use a verification code" could send another.
+      const changed = await switchToApp(page, !steps.appMenuOpened, true)
+      if (!changed) return false
+      resetLoop()
+      steps.appSwitches++
+      steps.choseApp = changed === 'app'
+      if (changed === 'menu') await methodsShown(page)
+      await settled(page)
+      await settle(page)
+      if (changed === 'menu') {
+        steps.appMenuOpened = true
+        const landing = page.url()
+        if (accountAt(landing) === acct) {
+          steps.menuPending = true
+          if (new URL(landing).origin === new URL(stepUrl).origin) steps.appMenuLanding = { url: landing, passkey: false }
+        }
+      }
+      return true
+    }
+    // Asked once per account: its copy, widened, is the same account.
+    const totpAsked = new Set<VaultItem>()
+    // True: it asked (and waited), so the page is read again whatever came of it.
+    const askTotp = async (acct: VaultItem) => {
+      if (!alone || !opts.needTotp || totpAsked.has(acct) || (acct !== item && acct !== ssoUsed?.item) || !(await verificationShown(page)) || !(await mayTryMore(page, brake))) return false
+      totpAsked.add(acct)
+      // Before the wait: whatever the answer, the page may have moved on meanwhile.
+      stepsFor(acct).unresolved = true
+      const totp = await opts.needTotp(acct === item ? null : ssoUsed!.provider)
+      if (!totp?.secret) return true
+      acct.totp = totp
+      stepsFor(acct).asked = true
+      resetLoop()
+      return true
+    }
     // Each credential step stays sent once (stepsBy), however many times the page is looked at again.
-    const drive = () => lookAgain(driveSteps, async () => {
+    // A person was waited for in the window: the access again before going on.
+    let personWaited = false
+    const drive = async () => {
+      if (personWaited && !(await allowedNow())) return
+      await lookAgain(driveSteps, again)
+    }
+    const again = async () => {
       await settled(page)
       await settle(page)
       // The field may not be back yet (the page still drawing it).
       const acct = accountAt(page.url())
       if (acct) await fieldsShow(page, acct)
-    })
+    }
     const driveSteps = async () => { for (let step = 0; step < 12; step++) {
       if (looping) throw new RedirectLoop()
+      if (way.second && !(await mayTryMore(page, brake))) break
       let acct = accountAt(page.url())
       // The site sent the browser to the provider it signs in with: its account takes over there.
       if (!acct && adoptProvider(page.url())) { ssoClicked = true; acct = accountAt(page.url()) }
@@ -1707,6 +1990,8 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         if (p) {
           // At a provider's sign-in nobody may fill: say what to change, not just that it stopped.
           why = 'sso_step'
+          missing = true
+          facts.lacking = p
           note = providerNote(p, ssoAllowed.has(p))
           break
         }
@@ -1714,6 +1999,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         break // signed in and redirected elsewhere (an app domain), or a provider page nobody allowed: done here
       }
       debug(`drive: ${acct === item ? 'site' : 'provider'} at ${debugPage(page.url())}`)
+      if (acct === item) await offeredOn(page, offered)
       // This step's page: its origin and role, checked again before each fill.
       const guard = guardFor(page, acct)
       // The document read below: a 2FA code goes into that one only.
@@ -1726,10 +2012,12 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       const maskedOtp = await firstVisible(page, MASKED_OTP)
       if (maskedOtp) {
         const human = await humanStep(page, ssoCovers(page.url()), false, maskedOtp)
+        if (human && DELIVERED.has(human) && (await leaveDelivery(stepsFor(acct), acct, page.url(), human))) continue
         if (human) { await stopForHuman(human); break }
       }
       const pass = await firstVisible(page, PASSWORD)
       const maskedDelivery = pass && await fieldDelivery(pass, false)
+      if (maskedDelivery && (await leaveDelivery(stepsFor(acct), acct, page.url(), maskedDelivery))) continue
       if (maskedDelivery) { await stopForHuman(maskedDelivery); break }
       const steps = stepsFor(acct)
       const { tried, lastStep } = steps
@@ -1760,6 +2048,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           HTMLFormElement.prototype.requestSubmit.call(form)
           return true
         }, { origin: NPM_RECOVERY_ORIGIN, challengeUrl, code }, { timeout: 1000 }).catch(() => false)
+        if (typed) opts.npmWritten?.()
         note = 'An npm recovery code was reserved, but sign-in was not confirmed. Check the sign-in before trying another code.'
         if (!typed || !(await submitted(page, field!, null)) || wait.slow) break
         recordSubmission(steps, 'otp')
@@ -1771,9 +2060,14 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
       }
       // Only after ruling out explicit recovery does a masked one-time-code
       // fall back to manual verification. It must not reach either fill path.
-      if (maskedOtp) { await stopForHuman('delivered_code'); break }
-      const username = Vault.getValue(acct, 'username')
-      const password = Vault.getValue(acct, 'password')
+      if (maskedOtp) {
+        if (await leaveDelivery(steps, acct, page.url(), 'delivered_code')) continue
+        await stopForHuman('delivered_code'); break
+      }
+      // Signing in through the provider only: the site gets neither.
+      const hidden = way.providerOnly && acct === item
+      const username = hidden ? '' : Vault.getValue(acct, 'username')
+      const password = hidden ? '' : Vault.getValue(acct, 'password')
       const stepUrl = page.url()
       const menu = steps.appMenuLanding?.url === stepUrl ? steps.appMenuLanding : undefined
       // A provider can land straight on a passkey challenge, before OTPilot
@@ -1791,16 +2085,25 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         : !acct.totp?.secret ? 'no-permitted-totp' : steps.tried.has('otp') ? 'otp-already-submitted'
         : !appStep ? 'not-an-eligible-challenge' : steps.appSwitches >= 2 ? 'switch-limit'
         : page.url() !== stepUrl || accountAt(stepUrl) !== acct ? 'page-changed' : undefined
+      // Each step of what is new asks first; a "no" leaves what a plain sign-in would answer.
+      if ((steps.delivered || steps.asked) && !(await mayTryMore(page, brake))) {
+        if (steps.delivered) await stopForHuman(steps.delivered)
+        else acct.totp = null
+        break
+      }
       if (onChallenge || human === 'passkey') {
         if (skipSwitch) debug(`switchToApp: skipped ${skipSwitch} at ${debugPage(stepUrl)}`)
         else debug(`switchToApp: attempting ${acct === item ? 'site' : 'provider'} at ${debugPage(stepUrl)}`)
       }
       if (!skipSwitch) {
-        const changed = await switchToApp(page, !steps.appMenuOpened)
+        // Past a sent code, only an option naming the app.
+        const changed = await switchToApp(page, !steps.appMenuOpened, !!steps.delivered)
         if (changed) {
           debug(`switchToApp: selected ${changed} at ${debugPage(stepUrl)}`)
           resetLoop()
           steps.appSwitches++
+          steps.unresolved = true
+          steps.choseApp ||= changed === 'app'
           steps.appMenuLanding = undefined
           // The methods list a menu opens is drawn a moment later (Google's
           // "Try another way"): wait for it rather than a fixed delay.
@@ -1821,6 +2124,16 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         }
         debug(`switchToApp: no safe option at ${debugPage(stepUrl)}`)
       }
+      // A code sent by email or SMS, with this account's authenticator code at
+      // hand: the app's way is looked for. That field never gets the code.
+      if (human && DELIVERED.has(human) && (await leaveDelivery(steps, acct, stepUrl, human))) continue
+      // The menu had no app after all: still the code that was sent.
+      if (steps.delivered && !steps.choseApp && !codeInput) { await stopForHuman(human ?? steps.delivered); break }
+      // An authenticator step this copy has no code for: the user is asked, and
+      // the sign-in goes on if they answer in time.
+      if (!acct.totp?.secret && (tried.has('password') || onSiteAfterProvider(acct)) && !tried.has('otp') && (!human || human === 'passkey')
+        && ((codeInput && await authenticatorField(codeInput)) || (appStep && await appOptionVisible(page)))
+        && (await askTotp(acct))) continue
       // A clearly named, already visible app option can justify asking for the
       // direct login's TOTP, but never expand a menu without that permission.
       if (appStep && acct === item && (lastStep === 'password' || onSiteAfterProvider(acct)) && !item.totp?.secret && (!human || human === 'passkey')
@@ -2005,9 +2318,17 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           alternateSrc: ALTERNATE_METHOD.source,
         }).catch(() => 'unknown')
         if (fieldChannel !== 'ok') {
-          if (fieldChannel === 'sms' || fieldChannel === 'email' || fieldChannel === 'delivered_code') await stopForHuman('delivered_code')
+          if (fieldChannel === 'sms' || fieldChannel === 'email' || fieldChannel === 'delivered_code') {
+            if (await leaveDelivery(steps, acct, stepUrl, fieldChannel)) continue
+            await stopForHuman('delivered_code')
+          }
           else if (fieldChannel === 'recovery') { why = 'recovery_code_required'; note = recoveryNote(page.url()) }
           // 'unknown' (exception from inspect) or other: stop without writing
+          break
+        }
+        if ((way.second || steps.delivered || steps.asked) && !(await mayTryMore(page, brake))) {
+          if (steps.delivered) await stopForHuman(steps.delivered)
+          if (steps.asked) acct.totp = null
           break
         }
         opts.progress?.('authenticator')
@@ -2029,6 +2350,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
           // A sign-in grant's copy holds what the login holds: a login saved without a password (2FA only) has none.
           // What the copy holds (yes/no only, never a value), to tell a login saved without a password from a narrower grant.
           debug(`password form, but the ${acct === item ? 'login' : 'provider'}'s copy has no password: username ${!!username}, 2FA ${!!acct.totp?.secret}, other fields ${acct.fields.filter(f => !['username', 'password'].includes(f.id) && !!f.value).length}, a password-like custom field ${acct.fields.some(f => f.id !== 'password' && /pass|pwd|clave|contrase/i.test(f.label || '') && !!f.value)}`)
+          missing = !ssoAccounts.length
           note = 'The site asks for a password, but this agent\'s copy of the login holds none: the login has no password saved in OTPilot (only its username or 2FA code), or the copy predates it. If the user signs in to this site with Google or GitHub, ask them to allow "Sign in with" that provider in this agent\'s access to this login and to give the agent that provider\'s login. Otherwise, ask them to save the password in this login in OTPilot, or to sign in themselves.'; why = 'password_not_allowed'; break
         }
         const user = await firstVisible(page, USER)
@@ -2036,6 +2358,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         // Filling a username can reveal or relabel the masked input in place.
         const delivery = await fieldDelivery(pass, false)
         if (delivery) { await stopForHuman(delivery); break }
+        if (way.second && !(await mayTryMore(page, brake))) break
         opts.progress?.('password')
         await fillAs(guard, page, pass, password, true, true)
         filledSomething = true
@@ -2184,6 +2507,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     let confirmedUrl: string | undefined
     const manualWait = intervention || why === 'recovery_code_required' || (!headless && filledSomething && await unsolvedCheck(page))
     if (!headless && !requestedRecovery && (manualWait || (filledSomething && await pending() && !(await siteSays(page))))) {
+      personWaited = true
       opts.progress?.('intervention', intervention ?? (manualWait === true && why !== 'recovery_code_required' ? 'captcha' : undefined))
       // A person who explicitly opened a visible window gets a bounded pause.
       // Do not fill or submit anything while the same manual step is showing.
@@ -2292,8 +2616,26 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     // (Set inside useProvider: TypeScript can't see it from here.)
     const used = ssoUsed as SsoAccount | null
     const providerHost = (() => { try { return !!used && (SSO_PROVIDERS[used.provider].hosts as readonly string[]).includes(new URL(page.url()).hostname) } catch { return false } })()
+    // Only a name, and only where it stops anyway and nothing more specific explains it.
+    if (!personFinished && why !== 'recovery_code_required' && (stillAsking || intervention || providerHost) && (!intervention || DELIVERED.has(intervention))
+      && !!accountAt(page.url()) && await awaitsPhone(page)) {
+      intervention = 'phone_approval'; why = '2fa_step'
+      appVisible = await appOptionVisible(page)
+      note = `The site asks for ${humanStepName[intervention]}. ${humanSuggestion(intervention, appVisible)}`
+    }
     if (!personFinished && !intervention && used && ssoClicked && (providerHost || !filledSomething)) {
       const name = SSO_PROVIDERS[used.provider].name
+      // The provider asks for the app's code and this agent's copy of that account holds none.
+      if (accountAt(page.url()) === used.item && !used.item.totp?.secret && stepsFor(used.item).tried.has('password')) {
+        const field = await codeField(page)
+        const human = await manualStep(page).catch(unread)
+        if ((!human || human === 'passkey') && await verificationShown(page) && ((field && await authenticatorField(field)) || await appOptionVisible(page))) {
+          return {
+            status: 'needs_user', sent, url: bare(page.url()), title: '', why: 'no_2fa_code', needs: '2fa', provider: used.provider,
+            note: `${name} asks for an authenticator code, and this agent's copy of the ${name} login has none. Review that ${name} login's authenticator setup and this agent's permission for it.`,
+          }
+        }
+      }
       return {
         status: 'needs_user', sent, url: bare(page.url()), title: '', why: 'sso_step',
         note: `Signing in with ${name} stopped at the provider (a permission to give, a check, or a step OTPilot doesn't handle). Ask the user to sign in with ${name} there once.`,
@@ -2319,7 +2661,7 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
         note = 'The site says it has temporarily limited sign-ins (too many attempts). Don\'t call browser_login again for now: retrying makes it last longer. Tell the user to try later.'
       } else if (said === 'wrong_password') {
         why = 'wrong_password'
-        note = 'The site says the username or password is wrong. Ask the user to check that login in OTPilot (Edit).'
+        note = 'The site says the username or password is wrong. Ask the user to check that login in OTPilot (Vault).'
       }
       // What the page still shows, when nothing more specific is known.
       const still: StillShowing | undefined = filledSomething && !note && !slow ? (checked ? 'bot_check' : await stillShowing()) : undefined
@@ -2349,6 +2691,17 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     opts.progress?.('save_session')
     if (opts.signal?.aborted) return cancelled(page.url())
+    // The one way out for a session (signed in, or one to keep with a new site). With nobody at the page, a
+    // code still unsent after leaving the plain path is never a sign-in, wherever it ended, unless a sign-out
+    // on one of the login's pages that asks for nothing says the site let it in by itself.
+    if (alone && [...stepsBy.values()].some(s => s.unresolved)) {
+      const own = covers(page.url()) || !!directEnd(page.url())
+      if (!(own && await showsSignOut(page) && !(await challenge(page)) && !(await codeField(page)) && !(await manualStep(page).catch(() => true)))) {
+        return { status: 'needs_user', sent, url: bare(page.url()), title: '', why: '2fa_step', ...(ssoUsed ? { provider: (ssoUsed as SsoAccount).provider } : {}),
+          note: own ? 'The site still asks for a verification code OTPilot couldn\'t enter. Ask the user to check the site, or to sign in themselves.'
+            : `The sign-in moved on to another site ("${new URL(page.url()).hostname}") while a verification code OTPilot couldn't enter was still asked for, so no session was saved. Ask the user to sign in themselves.` }
+      }
+    }
     const state = await context.storageState()
     if (opts.signal?.aborted) return cancelled(page.url())
     if (personFinished && (page.url() !== completionUrl || !(covers(page.url()) || directEnd(page.url())))) {
@@ -2435,6 +2788,21 @@ async function attempt(item: VaultItem, opts: BrowserOptions, headless: boolean)
     }
     throw e
   } finally {
+    // What the last page shows, read before the browser goes (filled into the result already returned).
+    if (sawPage && !opts.signal?.aborted && !closed) {
+      const page = sawPage
+      // Never in the way of the answer (or of the error being thrown).
+      try {
+        if (accountAt(page.url()) === item) await offeredOn(page, offered)
+        if (providerAt(page.url())) facts.atProvider = true
+        if ((await siteSays(page)) === 'limited') facts.limited = true
+        facts.halted = !(await mayTryMore(page, brake)) || !!facts.limited || (await botCheck(page))
+      } catch { facts.halted = true }
+    }
+    facts.offered = [...offered]
+    facts.tried = [...methodsUsed]
+    if (usernameSent && !methodsUsed.has('password')) facts.usernameSent = true
+    if (missing) facts.missing = true
     opts.signal?.removeEventListener('abort', onAbort)
     await close()
   }

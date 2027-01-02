@@ -1,8 +1,8 @@
 // Local-only, closed vocabulary. Never insert strings from the page, account,
 // browser exceptions or tool arguments into progress or structured diagnostics.
 export type LoginStage = 'approval' | 'open_page' | 'find_form' | 'username' | 'password' | 'authenticator' | 'provider' | 'intervention' | 'save_session' | 'finishing'
-export type HumanStep = 'email' | 'sms' | 'delivered_code' | 'passkey' | 'oauth_consent' | 'captcha'
-export type LoginProgress = (stage: LoginStage, intervention?: HumanStep) => void
+export type HumanStep = 'email' | 'sms' | 'delivered_code' | 'phone_approval' | 'passkey' | 'oauth_consent' | 'captcha'
+export type LoginProgress = (stage: LoginStage, intervention?: HumanStep, request?: string) => void
 export type LoginWhy = 'no_answer' | 'no_form' | 'bot_check' | '2fa_step' | 'no_2fa_code' | 'password_not_allowed' | 'still_asking' | 'window_closed' | 'sso_step' | 'code_sent' | 'recovery_code_required' | 'limited' | 'wrong_password' | 'site_error' | 'export_refused' | 'cancelled' | 'expired' | 'grant_changed'
 export type DiagnosticReason = LoginWhy | 'browser_error' | 'session_error' | 'session_save_error' | 'approval_not_completed'
 /** What the page still showed when a sign-in stopped without a known human step (closed vocabulary). */
@@ -13,6 +13,7 @@ export const humanStepName: Record<HumanStep, string> = {
   email: 'a device verification: a code or link the site sent by email',
   sms: 'a device verification: a code the site sent by text message',
   delivered_code: 'a device verification: a code or approval the site sent to the user',
+  phone_approval: 'an approval on the user\'s phone',
   passkey: 'a passkey or security key',
   oauth_consent: 'the sign-in provider\'s consent screen',
   captcha: 'a bot check (captcha)',
@@ -79,6 +80,7 @@ const humanAdvice: Record<HumanStep, string> = {
   email: 'Open your own inbox and complete the email step directly on the site. Never share the code or link in chat.',
   sms: 'Complete the text-message step directly on the site. Never share the code in chat.',
   delivered_code: 'Check the destination shown by the site and complete the step yourself. Never share the code or link in chat.',
+  phone_approval: 'Approve the sign-in on your phone. If it asks for a number, it is the one shown in the browser window.',
   passkey: 'Use your own device to complete the passkey or security-key prompt, or choose the authenticator app if the site offers it.',
   oauth_consent: 'Review the permissions on the provider’s page and decide yourself whether to consent.',
   captcha: 'Complete the human check yourself in your browser. Do not retry automatically.',
@@ -86,6 +88,9 @@ const humanAdvice: Record<HumanStep, string> = {
 
 export const humanSuggestion = (step: HumanStep, appVisible = false) => humanAdvice[step]
   + (appVisible && step !== 'passkey' ? ' The page also shows an authenticator-app option; you can choose it yourself.' : '')
+
+/** The diagnostic's next step when the answer already lists what to tell the user. */
+export const TOLD = 'Relay the "Tell the user" steps above. Never ask for a code or link in chat.'
 
 const advice: Record<DiagnosticReason, string> = {
   bot_check: humanAdvice.captcha,
@@ -134,7 +139,7 @@ export function diagnosticLine(d: { stage?: unknown; reason?: unknown; visible_s
   const humans = Object.keys(humanStepName)
   const visible = [...humans, ...Object.keys(stillShowingName), 'no_form', 'waiting_for_site', 'authenticator_or_verification',
     'site_error', 'sign_in_form', 'recovery_prompt', 'window_closed']
-  const suggestions = [...Object.values(advice), ...Object.values(stillAdvice),
+  const suggestions = [TOLD, ...Object.values(advice), ...Object.values(stillAdvice),
     ...humans.flatMap(k => [humanSuggestion(k as HumanStep), humanSuggestion(k as HumanStep, true)])]
   const next = typeof d.suggestion === 'string' && suggestions.includes(d.suggestion) ? d.suggestion : 'Ask the user to check the sign-in.'
   return `[stage=${word(d.stage, Object.keys(stageMessage))} reason=${word(d.reason, [...humans, ...Object.keys(advice)])} visible_state=${word(d.visible_state, visible)}] Next: ${next}`
@@ -150,15 +155,20 @@ const stageMessage: Record<LoginStage, string> = {
   finishing: 'The browser has closed. Finishing the sign-in report.',
 }
 
+/** What a sign-in waits on the person for, in the progress message and in a pending answer alike. */
+export const waitingFor = (step: HumanStep) => `The user must act in the open browser window now: ${humanStepName[step]}. Tell them right away; OTPilot waits a short while and never does that step. ${humanSuggestion(step)}`
+/** The same, for a request waiting in the extension (fixed words and what is asked). */
+export const approvalWait = (what: string) => `Tell the user now: approve ${what} in OTPilot (the browser extension → Agents → Requests). The sign-in waits a short while and goes on by itself.`
+
 export function loginProgress(send: (progress: number, message: string) => void, interval = 5000) {
   let stage: LoginStage = 'approval', human: HumanStep | undefined, sequence = 0
-  let stopped = false
-  const tick = () => { if (!stopped) send(++sequence, human ? `${stageMessage.intervention} The page asks for ${humanStepName[human]}. ${humanSuggestion(human)}` : stageMessage[stage]) }
+  let stopped = false, waiting: string | undefined
+  const tick = () => { if (!stopped) send(++sequence, human ? `${stageMessage.intervention} The page asks for ${humanStepName[human]}. ${waitingFor(human)}${waiting ? ` ${waiting}` : ''}` : waiting ?? stageMessage[stage]) }
   const timer = setInterval(tick, interval).unref()
   return {
-    update(next: LoginStage, step?: HumanStep) {
-      stage = next; human = step
-      if (step) tick() // don't wait for the next heartbeat when the person is needed
+    update(next: LoginStage, step?: HumanStep, request?: string) {
+      stage = next; human = step; waiting = request
+      if (step || request) tick() // don't wait for the next heartbeat when the person is needed
     },
     stop() { stopped = true; clearInterval(timer) },
   }

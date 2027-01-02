@@ -226,7 +226,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     const r = await browserLogin(app(), { url: `${APP}/login`, show: false })
     expect(posted).toBe(0)
     expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
-    expect(r.note).toMatch(/allow "Sign in with Google"/)
+    expect(r.note).toContain('Also allow sign-in with → Google')
   }, 120_000)
 
   const GOOGLE_FORM = '<form method="post"><input name="identifier" type="email" autocomplete="username"><input name="Passwd" type="password"><button>Next</button></form>'
@@ -259,7 +259,7 @@ describe.skipIf(!browserOk)('signing in through a provider', () => {
     const r = await browserLogin(app({ urls: ['app.example', 'mail.google.com'] }), { url: `${APP}/login`, show: false })
     expect(posted).toBe(0)
     expect(r).toMatchObject({ status: 'needs_user', why: 'sso_step' })
-    expect(r.note).toMatch(/allow "Sign in with Google"/)
+    expect(r.note).toContain('Also allow sign-in with → Google')
     expect(r.note).not.toMatch(/Separate/)
   }, 120_000)
 
