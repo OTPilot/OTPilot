@@ -329,11 +329,12 @@ const VaultAccounts = (() => {
   }
 
   // One account from a page ("Add to OTPilot"). Skips a secret already saved.
-  // Returns the account's position in the list.
-  async function add(acc, key) {
+  // Returns the account's position in the list (`info.duplicate`: it was there
+  // already, nothing written).
+  async function add(acc, key, info = {}) {
     const index = await locked(key, async (tx, { items }) => {
       const dup = items.findIndex(i => i.totp?.secret && i.totp.secret === acc.secret);
-      if (dup !== -1) return dup;
+      if (dup !== -1) { info.duplicate = true; return dup; }
       const position = items.length ? (items[items.length - 1].position ?? items.length - 1) + 1 : 0;
       const item = applyAccount(Vault.newItem('login'), acc, position);
       item.updatedAt = new Date().toISOString();
@@ -479,6 +480,7 @@ const VaultAccounts = (() => {
       const same = ['name', 'secret', 'urls', 'email'].every(k => (current[k] ?? '') === (expected[k] ?? ''));
       if (!same) return false;
       const changes = typeof patch === 'function' ? patch(item) : patch;
+      if (!changes) return false; // refused by the caller
       const next = applyAccount(item, { ...current, ...changes }, item.position ?? 0);
       next.updatedAt = new Date().toISOString();
       await putItems(tx, [next], key);

@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, readAccounts, writeAccounts, waitForVault, TEST_SECRET, TEST_PASSWORD } from './fixtures.js';
+import { press, ui, unlockFrom } from './pageUi.js';
 
 async function seedStorage(popupPage, overrides = {}) {
   await seedUnlocked(popupPage);
@@ -23,16 +24,16 @@ test('detects otpauth anchor and shows suggestion overlay', async ({ context, ex
 
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 5000 });
-  await expect(overlay).toContainText('TestApp');
-  await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
-  await expect(overlay.locator('.otpilot-secondary')).toContainText('Not now');
+  await expect((await ui(page, 'suggest')).locator('body')).toContainText('TestApp');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-primary')).toContainText('Add account');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-secondary')).toContainText('Not now');
 });
 
 test('no overlay when the account is already saved', async ({ context, extensionId }) => {
   const popupPage = await context.newPage();
   await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
   await seedStorage(popupPage, {
-    accounts: [{ name: 'TestApp', secret: TEST_SECRET, urls: '', email: '' }],
+    accounts: [{ name: 'TestApp', secret: TEST_SECRET, urls: 'localhost', email: '' }],
   });
   await popupPage.close();
 
@@ -41,6 +42,17 @@ test('no overlay when the account is already saved', async ({ context, extension
 
   await page.waitForTimeout(2000);
   await expect(page.locator('#otpilot-suggestion')).not.toBeVisible();
+});
+
+test("a secret saved for another site doesn't stop the offer", async ({ context, extensionId }) => {
+  const popupPage = await context.newPage();
+  await popupPage.goto(`chrome-extension://${extensionId}/popup.html`);
+  await seedStorage(popupPage, { accounts: [{ name: 'Other', secret: TEST_SECRET, urls: 'other.example', email: '' }] });
+  await popupPage.close();
+
+  const page = await context.newPage();
+  await page.goto('http://localhost:8765/test/qr-anchor.html');
+  await expect(page.locator('#otpilot-suggestion')).toBeVisible();
 });
 
 test('no overlay when no master password is set up', async ({ context, extensionId }) => {
@@ -67,7 +79,7 @@ test('dismiss overlay via Not now button', async ({ context, extensionId }) => {
 
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 5000 });
-  await overlay.locator('.otpilot-secondary').click();
+  await press((await ui(page, 'suggest')).locator('.otpilot-secondary'));
   await expect(overlay).not.toBeVisible();
 });
 
@@ -88,7 +100,7 @@ test('detects QR image inside dynamically injected modal', async ({ context, ext
   // MutationObserver triggers detection after modal is injected and image loads
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 15000 });
-  await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-primary')).toContainText('Add account');
 });
 
 test('detects the Supabase QR when issuer comes before secret in the image alt', async ({ context, extensionId }) => {
@@ -113,8 +125,8 @@ test('detects the Supabase QR when issuer comes before secret in the image alt',
   await page.goto('http://localhost:8765/account/security');
   await page.getByRole('button', { name: 'Generate QR code' }).click();
   const offer = page.locator('#otpilot-suggestion');
-  await expect(offer).toContainText('Supabase', { timeout: 5000 });
-  await offer.locator('.otpilot-primary').click();
+  await expect((await ui(page, 'suggest')).locator('body')).toContainText('Supabase', { timeout: 5000 });
+  await press((await ui(page, 'suggest')).locator('.otpilot-primary'));
   await expect.poll(() => readAccounts(popup)).toEqual([expect.objectContaining({ name: 'Supabase', email: 'qa+test@example.com', secret: TEST_SECRET })]);
 });
 
@@ -135,7 +147,7 @@ test('detects inline SVG QR code', async ({ context, extensionId }) => {
   // Detection runs after SVG is in the DOM (MutationObserver fires)
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 15000 });
-  await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-primary')).toContainText('Add account');
 });
 
 // ── 2fa-plaintext.html: base32 secret as a text node (Twitter "Can't scan") ──
@@ -151,7 +163,7 @@ test('detects base32 secret in a text node', async ({ context, extensionId }) =>
 
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 5000 });
-  await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-primary')).toContainText('Add account');
 });
 
 // ── settings-authentication.html: Vercel-style /authentication path ──────────
@@ -169,8 +181,8 @@ test('detects secret on an /authentication path (Vercel-style)', async ({ contex
 
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 5000 });
-  await expect(overlay).toContainText('Vercel');
-  await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
+  await expect((await ui(page, 'suggest')).locator('body')).toContainText('Vercel');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-primary')).toContainText('Add account');
 });
 
 // ── 2fa-host-modal.html: overlay must not dismiss the host page's modal ───────
@@ -191,7 +203,7 @@ test('OTPilot overlay does not dismiss the host page modal', async ({ context, e
   await expect(page.locator('#host-modal')).toBeVisible();
 
   // Clicking OTPilot's "Add account" must not bubble out and close the host modal.
-  await overlay.locator('.otpilot-primary').click();
+  await press((await ui(page, 'suggest')).locator('.otpilot-primary'));
   await expect(page.locator('#host-modal')).toBeVisible();
 });
 
@@ -208,7 +220,7 @@ test('detects base32 secret inside an input value', async ({ context, extensionI
 
   const overlay = page.locator('#otpilot-suggestion');
   await expect(overlay).toBeVisible({ timeout: 5000 });
-  await expect(overlay.locator('.otpilot-primary')).toContainText('Add account');
+  await expect((await ui(page, 'suggest')).locator('.otpilot-primary')).toContainText('Add account');
 });
 
 // ── enrollment.html: Sentry full flow — input secret + token confirmation ─────
@@ -227,12 +239,12 @@ test('shows code-reveal overlay after adding on enrollment page', async ({ conte
   await expect(suggestion).toBeVisible({ timeout: 5000 });
 
   // Click "Add account"
-  await suggestion.locator('.otpilot-primary').click();
+  await press((await ui(page, 'suggest')).locator('.otpilot-primary'));
 
   // Code-reveal overlay should appear with a 6-digit code
-  const reveal = page.locator('#otpilot-code-reveal');
+  const reveal = (await ui(page, 'suggest')).locator('.otpilot-reveal-code');
   await expect(reveal).toBeVisible({ timeout: 3000 });
-  const codeText = await reveal.locator('.otpilot-reveal-code').innerText();
+  const codeText = await reveal.innerText();
   await expect(codeText.replace(/\s/g, '')).toMatch(/^\d{6}$/);
 });
 
@@ -247,7 +259,7 @@ test('does not auto-fill the token field on enrollment page', async ({ context, 
 
   const suggestion = page.locator('#otpilot-suggestion');
   await expect(suggestion).toBeVisible({ timeout: 5000 });
-  await suggestion.locator('.otpilot-primary').click();
+  await press((await ui(page, 'suggest')).locator('.otpilot-primary'));
 
   // Wait enough time for auto-fill to have fired if it were going to
   await page.waitForTimeout(1500);
@@ -275,8 +287,8 @@ test('a code set up on a subdomain is offered to the login saved for the parent 
   const page = await context.newPage();
   await page.goto('http://cloud.localhost:8765/test/qr-anchor.html');
   const overlay = page.locator('#otpilot-suggestion');
-  await expect(overlay).toContainText('Add this 2FA code to DigitalOcean — me@example.com?');
-  await overlay.locator('.otpilot-attach').click();
+  await expect((await ui(page, 'suggest')).locator('body')).toContainText('Add this 2FA code to DigitalOcean — me@example.com?');
+  await press((await ui(page, 'suggest')).locator('.otpilot-attach'));
   await expect.poll(async () => (await readAccounts(popup)).map(a => [a.name, a.email, a.password, a.secret]))
     .toEqual([['DigitalOcean', 'me@example.com', 'pw', TEST_SECRET]]);
 });
@@ -286,7 +298,7 @@ test('"Save as new" still creates a separate account', async ({ context, extensi
   const page = await context.newPage();
   await page.goto('http://localhost:8765/test/qr-anchor.html');
   const overlay = page.locator('#otpilot-suggestion');
-  await overlay.locator('.otpilot-save-new').click();
+  await press((await ui(page, 'suggest')).locator('.otpilot-save-new'));
   await expect.poll(async () => (await readAccounts(popup)).map(a => [a.name, a.secret]).sort())
     .toEqual([['DigitalOcean', ''], ['TestApp', TEST_SECRET]]);
 });
@@ -296,14 +308,11 @@ test('locked: after unlocking, the code is offered to the existing login', async
   await popup.evaluate(() => VaultLock.lock());
   const page = await context.newPage();
   await page.goto('http://localhost:8765/test/qr-anchor.html');
-  const frame = page.frameLocator('#otpilot-suggestion iframe');
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await frame.locator('#pw').fill(TEST_PASSWORD);
-  await frame.locator('#unlock').click();
+  await unlockFrom(context, (await ui(page, 'suggest')).locator('.otpilot-login-unlock'), TEST_PASSWORD);
   const overlay = page.locator('#otpilot-suggestion');
   // The unlock (PBKDF2) can take a while on a loaded machine.
-  await expect(overlay).toContainText('Add this 2FA code to DigitalOcean?', { timeout: 15000 });
-  await overlay.locator('.otpilot-attach').click();
+  await expect((await ui(page, 'suggest')).locator('body')).toContainText('Add this 2FA code to DigitalOcean?', { timeout: 15000 });
+  await press((await ui(page, 'suggest')).locator('.otpilot-attach'));
   await expect.poll(async () => (await readAccounts(popup)).map(a => [a.name, a.email, a.secret]))
     .toEqual([['DigitalOcean', 'demo@example.com', TEST_SECRET]]);
 });
@@ -312,7 +321,7 @@ test("attaching adds the setup page's host to the login's URLs, so the code fill
   const popup = await withLogins(context, extensionId, [{ name: 'DigitalOcean', email: 'me@example.com', secret: '', urls: 'www.localhost', password: 'pw' }]);
   const page = await context.newPage();
   await page.goto('http://cloud.localhost:8765/test/qr-anchor.html');
-  await page.locator('#otpilot-suggestion .otpilot-attach').click();
+  await press((await ui(page, 'suggest')).locator('.otpilot-attach'));
   await expect.poll(async () => (await readAccounts(popup)).map(a => [a.urls, a.secret]))
     .toEqual([['www.localhost\ncloud.localhost', TEST_SECRET]]);
 });

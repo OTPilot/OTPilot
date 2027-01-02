@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- OTPilot's UI inside a page (see pageFrame.js): on the extension's origin,
+     so the page can't read it. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>OTPilot</title>
+  <link rel="stylesheet" href="theme.css">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { background: transparent; }
+    html { overflow-y: auto; }
+    body { font-family: var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif); }
+    #card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    header {
+      display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+      background: var(--bg); border-bottom: 1px solid var(--border); position: relative; height: 38px;
+    }
+    header > span { color: var(--ink-0); font-size: 13px; font-weight: 700; flex: 1; }
+    button { font: inherit; cursor: pointer; }
+    .otpilot-overlay-close { background: none; border: none; color: var(--ink-5); font-size: 14px; line-height: 1; }
+    .otpilot-login-body { padding: 10px 12px 12px; }
+    .note { color: var(--ink-3); font-size: 12px; margin-bottom: 8px; }
+    .otpilot-login-locked { color: var(--ink-0); font-size: 13px; margin-bottom: 10px; }
+    .otpilot-login-choice {
+      display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 8px 10px;
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--ink-0); font-size: 13px;
+    }
+    .name, .sub, .line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 16px; height: 16px; }
+    .name { font-weight: 600; }
+    .sub { color: var(--ink-3); font-size: 12px; }
+    .otpilot-login-unlock {
+      width: 100%; padding: 7px 10px; background: var(--accent); border: 1px solid var(--accent); border-radius: 8px;
+      color: var(--on-accent); font-size: 12px; font-weight: 600;
+    }
+    header .warn {
+      position: absolute; top: 0; bottom: 0; left: 0; right: 34px; display: flex; align-items: center; padding: 0 10px;
+      background: var(--bg); border-left: 3px solid var(--danger); color: var(--ink-0); font-size: 11.5px; line-height: 1.3; font-weight: 500;
+    }
+    /* The save offer: one height, whatever it says. */
+    #card.save { height: 290px; display: flex; flex-direction: column; }
+    #card.save header { flex-shrink: 0; }
+    #card.save .otpilot-login-body { flex: 1; overflow-y: auto; color: var(--ink-0); font-size: 13px; }
+    .otpilot-save-title { margin-bottom: 8px; overflow-wrap: anywhere; }
+    .otpilot-save-username { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .otpilot-save-extras, .otpilot-save-site { overflow-wrap: anywhere; }
+    label.note { display: block; margin-bottom: 3px; font-size: 11px; }
+    .otpilot-save-name, .otpilot-save-target {
+      display: block; width: 100%; margin: 0 0 10px; padding: 6px 8px; border-radius: 7px; font: inherit; font-size: 12px;
+      background: var(--bg); color: var(--ink-0); border: 1px solid var(--border);
+    }
+    .otpilot-save-name:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+    .row { display: flex; gap: 6px; flex-wrap: wrap; }
+    /* The buttons stay in view, however much is listed above them. */
+    #card.save .row { position: sticky; bottom: -12px; margin-bottom: -12px; padding: 6px 0 12px; background: var(--surface); }
+    .otpilot-save-confirm, .quiet { padding: 7px 10px; border-radius: 7px; font-size: 12px; font-weight: 600; }
+    .otpilot-save-confirm { flex: 1; background: var(--accent-2); color: var(--bg); border: 0; }
+    .quiet { background: transparent; color: var(--ink-3); border: 1px solid var(--border); }
+    [hidden] { display: none !important; }
+    /* One height, whatever the view says. */
+    #card.fixed.short { height: 180px; }
+    #card.fixed.tall { height: 310px; }
+    .otpilot-apikey-name { margin-bottom: 8px; }
+    .otpilot-apikey-masked { font-family: ui-monospace, Menlo, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .otpilot-apikey-link { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; cursor: pointer; }
+    select.otpilot-apikey-link { display: block; }
+    .otpilot-apikey-later, .otpilot-apikey-close { padding: 7px 10px; }
+    .otpilot-gen-value { font: 13px ui-monospace, Menlo, monospace; background: var(--bg); color: var(--ink-0); border: 1px solid var(--border);
+      border-radius: 7px; padding: 7px 9px; margin-bottom: 8px; word-break: break-all; min-height: 32px; }
+    .otpilot-gen-again { padding: 7px 10px; }
+    #card.fixed { height: 230px; display: flex; flex-direction: column; }
+    #card.fixed header { flex-shrink: 0; }
+    #card.fixed .otpilot-login-body { flex: 1; overflow-y: auto; color: var(--ink-1); font-size: 12px; }
+    .otpilot-suggest-title { margin-bottom: 10px; overflow-wrap: anywhere; }
+    .otpilot-primary, .otpilot-copy-code { padding: 7px 10px; border-radius: 6px; font-size: 12px; font-weight: 600;
+      background: var(--accent); color: var(--on-accent); border: none; }
+    .otpilot-primary { flex: 1; }
+    .otpilot-save-new.quiet { padding: 7px 10px; }
+    .row .who { flex: 1; align-self: center; color: var(--ink-1); font-size: 13px; }
+    .otpilot-reveal-code { flex: 1; font: 700 22px monospace; letter-spacing: 3px; color: var(--ink-0); }
+    .otpilot-picker-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--border); }
+    .otpilot-picker-row .who { flex: 1; min-width: 0; color: var(--ink-1); font-size: 12px; }
+    .otpilot-fill-btn, .otpilot-copy-btn { padding: 5px 10px; border-radius: 5px; font-size: 11px; font-weight: 600; }
+    .otpilot-fill-btn { background: var(--accent); color: var(--on-accent); border: none; }
+  </style>
+</head>
+<body>
+  <div id="card" hidden>
+    <header>
+      <svg width="16" height="16" viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M64 18 L98 33 V66 Q98 92 64 110 Q30 92 30 66 V33 Z" style="fill:var(--border)"/>
+        <path d="M64 18 L98 33 V66 Q98 92 64 110 Q30 92 30 66 V33 Z" style="fill:none;stroke:var(--accent-2)" stroke-width="4.5" stroke-linejoin="round"/>
+        <circle cx="64" cy="68" r="20" style="fill:var(--bg);stroke:var(--accent-2)" stroke-width="4"/>
+        <circle cx="64" cy="68" r="3" style="fill:var(--accent-2)"/>
+      </svg>
+      <span>OTPilot</span>
+      <button type="button" class="otpilot-overlay-close" aria-label="Close">✕</button>
+    </header>
+    <div class="otpilot-login-body"></div>
+  </div>
+  <script src="generator.js"></script>
+  <script src="frameViews.js"></script>
+  <script src="frame.js"></script>
+</body>
+</html>

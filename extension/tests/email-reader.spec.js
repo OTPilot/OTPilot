@@ -32,9 +32,10 @@ async function openEmailPage(context, popup, provider, fixture) {
 // Helper: send scanEmailOtp to email tab and return result.
 // `expectedLength` (optional) restricts the scan to codes of that digit length.
 async function scanEmailTab(popup, tabId, expectedLength) {
-  return popup.evaluate(([id, len]) =>
-    chrome.tabs.sendMessage(id, { action: 'scanEmailOtp', expectedLength: len ?? undefined })
-  , [tabId, expectedLength ?? null]);
+  return popup.evaluate(async ([id, len]) => {
+    const { codes } = await chrome.tabs.sendMessage(id, { action: 'scanEmailOtp', expectedLength: len ?? undefined });
+    return { code: codes[0]?.code ?? null, from: codes[0]?.from ?? null };
+  }, [tabId, expectedLength ?? null]);
 }
 
 // ── Per-provider scan tests ──────────────────────────────────────────────────

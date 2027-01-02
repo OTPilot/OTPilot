@@ -4,8 +4,8 @@
 // to save (or update) the one the user just signed in with, and a generated
 // password for a new-password field (sign-up, change password).
 // Loaded after content.js (same isolated world): uses its overlay helpers
-// (makeOverlay, OVERLAY_HEADER, mountUnlockFrame, fillInputValue, showToast)
-// and generator.js.
+// (fillInputValue, showToast) and pageFrame.js: everything OTPilot shows
+// about the vault is its frame's.
 //
 // Nothing is filled without a click: the overlay lists the logins whose saved
 // URLs cover this host, and only the chosen one's password is requested from
@@ -345,7 +345,8 @@
   }
 
   function closeOverlay() {
-    document.getElementById(OVERLAY_ID)?.remove();
+    _offer?.close();
+    _offer = null;
   }
 
   // Offered on their own (the corner offer, focusing a field): the logins
@@ -387,6 +388,8 @@
     finally { _fillBusy = false; }
   }
 
+  const INSECURE = "Not filled: this page doesn't use HTTPS. Copy it from OTPilot instead.";
+
   async function fillNow({ id, autoLogin }, fields, fromPopup) {
     // A login picked from the offer wins over later sign-in evidence.
     if (fields) interruptAutoSignIn();
@@ -398,7 +401,8 @@
       res = await chrome.runtime.sendMessage({ action: 'vaultFillLogin', id, usernameOnly, ...(targets.length ? { fields: targets.map(t => t.desc) } : {}) });
     } catch { res = null; }
     if (!fields || !res?.ok || ((usernameOnly || res.noPassword) && !res.username)) {
-      const msg = usernameOnly && res?.ok ? 'This login has no username saved' : 'OTPilot could not fill this login';
+      const msg = res?.insecure ? INSECURE
+        : usernameOnly && res?.ok ? 'This login has no username saved' : 'OTPilot could not fill this login';
       showToast(msg, false);
       return { ok: false, msg };
     }
@@ -418,9 +422,9 @@
         closeOverlay();
         closeDropdown();
         fields.password.focus();
-        return { ok: true, msg: 'Filled username' };
+        return { ok: true, msg: `Filled username on ${location.hostname}` };
       }
-      if (fields.password) { fillInputValue(fields.password, res.password); done.push(filledCheck(fields.password, res.password, 'your password')); }
+      if (fields.password) { globalThis.__otpilotNewAttempt?.(); fillInputValue(fields.password, res.password); done.push(filledCheck(fields.password, res.password, 'your password')); }
     } finally { _filling = false; }
     // From the popup, said when the form is left for the user to check.
     const unsent = fromPopup && autoLogin !== false && !signInEvidence(fields)
@@ -433,7 +437,7 @@
     closeOverlay();
     closeDropdown();
     const filled = [fields.username && res.username && 'username', fields.password && 'password'].filter(Boolean);
-    return { ok: true, msg: `Filled ${filled.join(' and ')}${unsent ? '. Check the page before you submit.' : ''}` };
+    return { ok: true, msg: `Filled ${filled.join(' and ')} on ${location.hostname}${unsent ? '. Check the page before you submit.' : ''}` };
   }
 
   // Only one that also reads like a username: any text field before a
@@ -467,67 +471,34 @@
     return true;
   });
 
-  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-  // `close`: what the ✕ (and dismissing the unlock) does — the corner
-  // overlay stops offering on this page; a field's dropdown just closes.
-  // `shown`: which of the page's logins this offer lists (autoOffered for an
-  // offer that opened on its own) — the same once the vault is unlocked.
-  function render(el, { state, logins }, close = () => { _dismissed = true; closeOverlay(); }, shown = res => res, tree = null) {
-    el.innerHTML = `${OVERLAY_HEADER}<div class="otpilot-login-body" style="padding:10px 12px 12px;"></div>`;
-    el.querySelector('.otpilot-overlay-close').addEventListener('click', close);
-    const body = el.querySelector('.otpilot-login-body');
-
-    // Locked: a short note and an Unlock button first; the master password
-    // is typed in the extension's frame it opens (the page can't read it).
-    if (state === 'locked') {
-      const name = logins.length === 1 ? logins[0].name : logins.length ? `${logins.length} logins` : '';
-      const intro = name ? `Unlock OTPilot to fill your ${name} login.` : 'Unlock OTPilot to fill your credentials.';
-      body.innerHTML = `<div class="otpilot-login-locked" style="color:var(--ink-0, #f1f5f9);font-size:13px;margin-bottom:10px;"></div>`;
-      body.firstElementChild.textContent = intro;
-      const unlock = saveButton('Unlock OTPilot', true);
-      unlock.className = 'otpilot-login-unlock';
-      unlock.style.width = '100%';
-      unlock.addEventListener('click', trusted(() => {
-        body.innerHTML = '';
-        mountUnlockFrame(body, { name: name || location.hostname, action: 'Unlock & fill', intro },
-          async () => {
-            const next = shown(await loginsForPage());
-            if (next.state !== 'unlocked') { close(); return; }
-            if (next.logins.length === 1) { fill(next.logins[0], false, tree); return; }
-            render(el, next, close, shown, tree); // the logins to pick from, or "No saved login"
-            if (_anchor?.el === el) placeUnder(el, _anchor.field);
-          },
-          close);
-        if (_anchor?.el === el) placeUnder(el, _anchor.field);
-      }));
-      body.appendChild(unlock);
-      return;
-    }
-
-    if (!logins.length) {
-      body.innerHTML = `<div class="otpilot-login-none" style="color:var(--ink-3, #94a3b8);font-size:12px;"></div>`;
-      body.firstElementChild.textContent = `No saved login for ${location.hostname}. OTPilot offers to save it after you sign in.`;
-      return;
-    }
-
-    body.innerHTML = `<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:8px;">Sign in with</div>`;
-    for (const login of logins) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'otpilot-login-choice';
-      Object.assign(btn.style, {
-        display: 'block', width: '100%', textAlign: 'left', margin: '0 0 6px', padding: '8px 10px',
-        background: 'var(--bg, #0f172a)', border: '1px solid var(--border, #1e3a5f)', borderRadius: '8px', cursor: 'pointer',
-        color: 'var(--ink-0, #f1f5f9)', font: 'inherit', fontSize: '13px',
-      });
-      const sub = [login.username, login.hasPassword === false ? 'no password saved' : ''].filter(Boolean).join(' · ');
-      btn.innerHTML = `<div style="font-weight:600;">${esc(login.name)}</div>`
-        + (sub ? `<div style="color:var(--ink-3, #94a3b8);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(sub)}</div>` : '');
-      btn.addEventListener('click', trusted(() => fill(login, false, tree)));
-      body.appendChild(btn);
-    }
+  // The corner offer and a field's dropdown are OTPilot's own frame
+  // (pageFrame.js): names and usernames are shown there, never in the page.
+  // A pick is a click in it, checked by the frame and the background.
+  let _offer = null; // the open corner offer
+  const pickOf = tree => msg => fill({ id: msg.id, autoLogin: msg.autoLogin }, false, tree);
+  // `explicit`: asked for in OTPilot ("Open & sign in"), so also a login with
+  // Auto-fill off.
+  function openOffer(username, explicit = false) {
+    // Already there (the page drew its form again): kept, not made to wait again.
+    if (_offer?.open && _offer.username === username && _offer.parent === OtpFrame.home()) return;
+    closeOverlay();
+    const margin = { top: '16px', right: '16px', left: 'auto', bottom: 'auto' };
+    _offer = OtpFrame.open({
+      kind: 'offer', id: OVERLAY_ID, username, explicit, width: 260, onPick: pickOf(null),
+      onClose: dismissed => { if (dismissed) _dismissed = true; },
+    });
+    _offer.username = username;
+    _offer.place(margin);
   }
+
+  // Back from the back/forward cache: the offer is drawn again.
+  window.addEventListener('pageshow', e => {
+    if (!e.isTrusted || !e.persisted) return;
+    closeOverlay();
+    closeDropdown();
+    _checkedFor = null;
+    setTimeout(check, 0);
+  });
 
   async function check() {
     if (_dismissed || _checking || !chrome.runtime?.id) return;
@@ -549,7 +520,8 @@
         return;
       }
       if (!res || _dismissed) return;
-      const offered = forFields(autoOffered(res), fields);
+      const launched = IN_FRAME && newOffer && (await launchFill('probe'))?.offer === true;
+      const offered = forFields(launched ? res : autoOffered(res), fields);
       // The offer can be ready before the page reveals its sign-in button.
       // Recheck the live form even with cached logins, but ask the background
       // only once per field once we actually have sign-in evidence.
@@ -570,10 +542,7 @@
       // The corner offer opens on its own only for a login with a password
       // (a 2FA-only login is in the field's dropdown, not on every page).
       if (_dismissed || res.state === 'setup' || !offered.logins.some(l => l.hasPassword !== false)) return;
-      closeOverlay();
-      const el = makeOverlay(OVERLAY_ID);
-      render(el, offered, undefined, r => forFields(autoOffered(r)));
-      document.body.appendChild(el);
+      openOffer(!fields || !!fields.username, launched);
     } finally {
       _checking = false;
     }
@@ -1074,7 +1043,7 @@
   // answer field): no badge before the vault is set up.
   let _answerState = null; // null: not asked; 'asking'; else the state
   function probeAnswers() {
-    if (_answerState !== null || !answerFields().length) return;
+    if (_answerState !== null || (!answerFields().length && !(IN_FRAME && Dom.trees().some(hasVisiblePassword)))) return;
     _answerState = 'asking';
     chrome.runtime.sendMessage({ action: 'vaultState' }).then(res => {
       _answerState = res?.state || 'locked';
@@ -1082,7 +1051,23 @@
     }, () => { _answerState = null; });
   }
   const answerLogins = field => chrome.runtime.sendMessage({ action: 'vaultQuestionLogins', texts: challengeTexts(field) })
-    .catch(() => null).then(res => res || { state: 'locked', logins: [] });
+    .catch(() => null).then(res => res || { state: 'locked', count: 0 });
+
+  // A dropdown of OTPilot's own frame under `field`: what it lists or offers
+  // stays there. `onDone`: what the click asked for the page.
+  function openAnchored(kind, id, field, { args, explicit, username, onDone, onClose } = {}) {
+    closeDropdown();
+    let dialog = null;
+    for (let n = field.getRootNode() === document ? null : field; n && !dialog; n = n.getRootNode().host) dialog = n.closest('dialog:modal');
+    const frame = OtpFrame.open({
+      kind, id, args, explicit, username, width: 280, parent: dialog, onDone,
+      onPick: pickOf(field.getRootNode()),
+      onResize: () => { if (_anchor?.frame === frame) placeUnder(frame, field); },
+      onClose: dismissed => { if (_anchor?.frame === frame) _anchor = null; onClose?.(dismissed); },
+    });
+    _anchor = { el: frame.host, field, frame };
+    placeUnder(frame, field);
+  }
 
   // `explicit`: the badge was clicked (say so when nothing matches); focusing
   // the empty field opens only where a saved answer matches.
@@ -1095,70 +1080,19 @@
     if (seq !== _openSeq) return;
     _pendingField = null;
     if (res.state === 'setup' || !field.isConnected) return;
-    if (!explicit && (res.state !== 'unlocked' || !res.logins.length)) return;
-    const el = makeAnchored(DROP_ID, field);
-    renderAnswers(el, field, res);
-    showAnchored(el, field);
-  }
-
-  function renderAnswers(el, field, { state, logins }) {
-    el.innerHTML = `${OVERLAY_HEADER}<div class="otpilot-answer-body" style="padding:10px 12px 12px;"></div>`;
-    el.querySelector('.otpilot-overlay-close').addEventListener('click', closeDropdown);
-    const body = el.querySelector('.otpilot-answer-body');
-    const replace = () => { if (_anchor?.el === el) placeUnder(el, field); };
-    if (state === 'locked') {
-      const intro = 'Unlock OTPilot to fill your answer.';
-      body.innerHTML = '<div class="otpilot-answer-locked" style="color:var(--ink-0, #f1f5f9);font-size:13px;margin-bottom:10px;"></div>';
-      body.firstElementChild.textContent = intro;
-      const unlock = saveButton('Unlock OTPilot', true);
-      unlock.className = 'otpilot-login-unlock';
-      unlock.style.width = '100%';
-      unlock.addEventListener('click', trusted(() => {
-        body.innerHTML = '';
-        mountUnlockFrame(body, { name: location.hostname, action: 'Unlock & fill', intro },
-          async () => {
-            const next = await answerLogins(field);
-            if (next.state !== 'unlocked') { closeDropdown(); return; }
-            if (next.logins.length === 1) { fillAnswer(field, next.logins[0]); return; }
-            renderAnswers(el, field, next);
-            replace();
-          },
-          closeDropdown);
-        replace();
-      }));
-      body.appendChild(unlock);
-      return;
-    }
-    if (!logins.length) {
-      body.innerHTML = '<div class="otpilot-answer-none" style="color:var(--ink-3, #94a3b8);font-size:12px;"></div>';
-      body.firstElementChild.textContent = 'No saved answer for this question. Add it to the login in OTPilot (Security questions).';
-      return;
-    }
-    body.innerHTML = '<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:8px;">Fill the answer saved in</div>';
-    for (const login of logins) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'otpilot-answer-choice';
-      Object.assign(btn.style, {
-        display: 'block', width: '100%', textAlign: 'left', margin: '0 0 6px', padding: '8px 10px',
-        background: 'var(--bg, #0f172a)', border: '1px solid var(--border, #1e3a5f)', borderRadius: '8px', cursor: 'pointer',
-        color: 'var(--ink-0, #f1f5f9)', font: 'inherit', fontSize: '13px',
-      });
-      btn.innerHTML = `<div style="font-weight:600;">${esc(login.name)}</div>`
-        + (login.username ? `<div style="color:var(--ink-3, #94a3b8);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(login.username)}</div>` : '');
-      btn.addEventListener('click', trusted(() => fillAnswer(field, login)));
-      body.appendChild(btn);
-    }
+    if (!explicit && (res.state !== 'unlocked' || !res.count)) return;
+    openAnchored('answer', DROP_ID, field, {
+      args: { texts: challengeTexts(field) },
+      onDone: msg => (msg.act === 'texts' ? { texts: challengeTexts(field) } : fillAnswer(field, msg)),
+    });
   }
 
   // Fills the answer only: never submitted (a wrong answer can lock the
   // account; the user checks it and continues).
-  async function fillAnswer(field, { id }) {
-    let res;
-    try { res = await chrome.runtime.sendMessage({ action: 'vaultFillAnswer', id, texts: challengeTexts(field) }); } catch { res = null; }
+  function fillAnswer(field, res) {
     closeDropdown();
-    if (!res?.ok || typeof res.value !== 'string' || !field.isConnected) {
-      showToast('OTPilot could not fill this answer', false);
+    if (!res.ok || typeof res.value !== 'string' || !field.isConnected) {
+      showToast(res.insecure ? INSECURE : 'OTPilot could not fill this answer', false);
       return;
     }
     _filling = true;
@@ -1298,6 +1232,7 @@
   function sendLoginCapture(fields, tree) {
     const sig = `${fields.username}\u0000${fields.password}`;
     if (sig === _lastCapture.sig && Date.now() - _lastCapture.at < 1500) return;
+    if (!takeGesture(fields.password)) return;
     _lastCapture = { sig, at: Date.now() };
     _capturedAt = Date.now();
     const scope = scopeOf(tree);
@@ -1346,7 +1281,50 @@
     sendUsernameCapture(step.username, step.extras, root.getRootNode());
   }
 
+  // A sign-in is captured only when the user sent it: one per click or key of
+  // theirs, while it's recent — or, for a password already typed when they
+  // pressed the form's button (a site that sends it seconds later, after an
+  // invisible captcha), within a minute.
+  const INTENT_MS = 60_000;
+  let _gesture = 0;      // the user's clicks and keys on this page
+  let _usedGesture = -1; // the one the last capture spent
+  let _intent = null;    // { gesture, passwords, at }: what a click or Enter was about to send
+  const userActed = () => navigator.userActivation?.isActive !== false;
+  function takeGesture(password) {
+    let gesture = null;
+    if (userActed()) gesture = _gesture;
+    else if (_intent && Date.now() - _intent.at < INTENT_MS && _intent.passwords.includes(password)) gesture = _intent.gesture;
+    if (gesture === null || gesture === _usedGesture) return false;
+    _usedGesture = gesture;
+    _intent = null;
+    return true;
+  }
+  const noteGesture = e => {
+    if (!e.isTrusted) return;
+    _gesture++;
+  };
+  window.addEventListener('pointerdown', noteGesture, { capture: true, passive: true });
+  window.addEventListener('keydown', noteGesture, { capture: true, passive: true });
+  // Which passwords a click on a button, or Enter, was about to send.
+  const noteIntent = e => {
+    if (!e.isTrusted || (e.type === 'keydown' && e.key !== 'Enter')) return;
+    const target = e.target;
+    const control = e.type === 'keydown' ? target.closest?.('input')
+      : target.closest?.('button, input[type="submit"], input[type="button"], [role="button"], [type="submit"]');
+    if (!control) return;
+    const scope = control.form || control.closest('form') || control.getRootNode();
+    const passwords = passwordInputs(scope).map(el => el.value).filter(Boolean);
+    if (passwords.length) _intent = { gesture: _gesture, passwords, at: Date.now() };
+  };
+  Dom.listen('click', noteIntent);
+  Dom.listen('keydown', noteIntent);
+
+  // OTPilot's own submit of the sign-in it filled ("Open & sign in", Fill
+  // Page…) is the user's for the username step, never for a password.
+  let _ownSubmit = false;
+
   function sendUsernameCapture(username, extras, tree) {
+    if (!userActed() && !_ownSubmit) return;
     chrome.runtime.sendMessage({ action: 'vaultCaptureUsername', username, scope: scopeOf(tree),
       ...(extras.length ? { extras } : {}), ...capturePageTitle(),
     }).catch(() => {});
@@ -1471,8 +1449,11 @@
   // included (one that held a value at first sight is a display).
   if (IN_FRAME) globalThis.__otpilotPasswordAsking = passwordFormShowing;
 
+  // The offer to save is OTPilot's own frame (pageFrame.js, frame.js): what
+  // it would save, over which login, and the choice stay out of the page.
+  let _save = null;
   async function offerSave() {
-    if (!chrome.runtime?.id || document.getElementById(SAVE_ID) || passwordFormShowing()) return;
+    if (!chrome.runtime?.id || _save?.open || passwordFormShowing()) return;
     // A frame's sign-in is offered on its page (a frame is too small for it),
     // once the frame's form is gone (not a rejected password).
     // Once per capture (the page asks the background what's pending).
@@ -1485,247 +1466,18 @@
     try { offer = await chrome.runtime.sendMessage({ action: 'vaultPendingLogin' }); } catch { offer = null; }
     if (!offer) { _capturedAt = 0; return; } // nothing pending: stop re-checking
     if (offer.waiting) return; // its frame still asks for the password: checked again on the next change
-    if (document.getElementById(SAVE_ID) || passwordFormShowing()) return;
-    const el = makeOverlay(SAVE_ID);
-    renderSave(el, offer);
-    document.body.appendChild(el);
+    if (_save?.open || passwordFormShowing()) return;
+    _save = OtpFrame.open({ kind: 'save', id: SAVE_ID, width: 260, onDone: saveDone });
+    _save.place({ top: '16px', right: '16px', left: 'auto', bottom: 'auto' });
   }
-
-  const resolve = (offer, choice, target, name) => chrome.runtime.sendMessage({ action: 'vaultResolvePendingLogin', id: offer.id, choice, target, ...(name ? { name } : {}) }).catch(() => ({ ok: false }));
-  let _activeFocusGuards = []; // window focus-guard listeners for the current save overlay
-  const closeSave = () => {
-    document.getElementById(SAVE_ID)?.remove();
-    // Explicitly retire all active focus-guard listeners so they never fire again.
-    for (const [type, fn] of _activeFocusGuards) window.removeEventListener(type, fn, true);
-    _activeFocusGuards = [];
-  };
-
-  function saveButton(label, primary) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = label;
-    Object.assign(b.style, {
-      flex: primary ? '1' : '0 0 auto', padding: '7px 10px', borderRadius: '7px', cursor: 'pointer',
-      font: 'inherit', fontSize: '12px', fontWeight: '600',
-      background: primary ? 'var(--accent-2, #38bdf8)' : 'transparent', color: primary ? 'var(--bg, #0f172a)' : 'var(--ink-3, #94a3b8)',
-      border: primary ? '0' : '1px solid var(--border, #1e3a5f)',
-    });
-    return b;
-  }
-
-  function renderSave(el, offer) {
-    el.innerHTML = `${OVERLAY_HEADER}<div class="otpilot-save-body" style="padding:10px 12px 12px;color:var(--ink-0, #f1f5f9);font-size:13px;"></div>`;
-    el.querySelector('.otpilot-overlay-close').addEventListener('click', trusted(() => { resolve(offer, 'dismiss'); closeSave(); }));
-    // Escape from anywhere in the overlay (e.g. after Tab to a button) dismisses it.
-    el.addEventListener('keydown', e => { if (e.isTrusted && e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); } });
-    const body = el.querySelector('.otpilot-save-body');
-    const first = (offer.candidates || [])[0];
-    const title = offer.kind !== 'update' ? `Save this login for <b>${esc(offer.host)}</b>?`
-      : offer.addsSite ? `Use <b>${esc(offer.name || offer.host)}</b> to sign in here too?`
-      : offer.extrasOnly ? `Update <b>${esc(offer.name || offer.host)}</b>?`
-      : (offer.candidates || []).length > 1 ? `Update a login for <b>${esc(offer.host)}</b>?`
-      : first && !first.username && offer.username ? `Add this username and password to <b>${esc(offer.name || offer.host)}</b>?`
-      : `Update the password for <b>${esc(offer.name || offer.host)}</b>?`;
-
-    if (offer.kind === 'locked') {
-      mountUnlockFrame(body, { name: offer.host, action: 'Unlock & save', intro: `Unlock OTPilot to save your ${offer.host} login.` },
-        async () => {
-          let next;
-          try { next = await chrome.runtime.sendMessage({ action: 'vaultPendingLogin' }); } catch { next = null; }
-          if (!next || next.waiting) { closeSave(); return; }
-          renderSave(el, next);
-        },
-        () => { resolve(offer, 'dismiss'); closeSave(); });
-      return;
-    }
-
-    const isNew = offer.kind === 'new';
-    let _saveByEnter = null; // set after done is created; called by Enter in nameInput
-    body.innerHTML = `<div class="otpilot-save-title" style="margin-bottom:4px;">${title}</div>`
-      + (offer.username ? `<div style="color:var(--ink-3, #94a3b8);font-size:12px;margin-bottom:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Username: ${esc(offer.username)}</div>` : '<div style="height:6px"></div>');
-    // For a new login, show an editable name field pre-filled with the
-    // suggested name. The name is not secret and lives in the page DOM.
-    let nameInput = null;
-    if (isNew) {
-      nameInput = document.createElement('input');
-      nameInput.type = 'text';
-      nameInput.value = offer.suggestedName || offer.host || '';
-      nameInput.maxLength = 60;
-      nameInput.placeholder = 'Login name';
-      nameInput.id = 'otpilot-save-name-new';
-      nameInput.className = 'otpilot-save-name';
-      Object.assign(nameInput.style, {
-        display: 'block', width: '100%', boxSizing: 'border-box', margin: '0 0 10px',
-        padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
-        background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)',
-        border: '1px solid var(--border, #1e3a5f)',
-      });
-      // Prevent the page's outside-click / focus-trap handlers from stealing focus.
-      nameInput.addEventListener('focusin', e => e.stopPropagation());
-      nameInput.addEventListener('focusout', e => e.stopPropagation());
-      for (const ev of ['keydown', 'keyup', 'keypress']) nameInput.addEventListener(ev, e => { e.stopPropagation(); });
-      // Escape dismisses; Enter saves — both require isTrusted and no IME composition.
-      nameInput.addEventListener('keydown', e => {
-        if (!e.isTrusted) return;
-        if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); return; }
-        if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); _saveByEnter?.(); }
-      });
-      // Hide focus moves into/out of the input from the page's focus-trap handlers
-      // (Radix, react-focus-lock, etc.). Register at window capture so we run first;
-      // retire each listener when the overlay closes (avoids leaking handlers).
-      const overlayEl = el;
-      for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
-        const h = evt => {
-          if (!document.getElementById(SAVE_ID)) return; // already removed by closeSave
-          const out = type === 'focusout' || type === 'blur';
-          if (evt.target === overlayEl || (out && evt.relatedTarget === overlayEl)
-              || evt.target === nameInput || (out && evt.relatedTarget === nameInput)) {
-            evt.stopImmediatePropagation();
-          }
-        };
-        _activeFocusGuards.push([type, h]);
-        window.addEventListener(type, h, true);
-      }
-      // Visible label associated with the input (for= links them for a11y).
-      const nameLabel = document.createElement('label');
-      nameLabel.htmlFor = 'otpilot-save-name-new';
-      nameLabel.textContent = 'Login name:';
-      Object.assign(nameLabel.style, { display: 'block', color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '3px', cursor: 'default' });
-      body.appendChild(nameLabel);
-      body.appendChild(nameInput);
-      // Select all so the user can type a new name immediately.
-      setTimeout(() => { if (document.getElementById(SAVE_ID)) { nameInput.select(); nameInput.focus(); } }, 0);
-    }
-    // The extra fields it saves (labels only; the page's text, so textContent).
-    const extraLabels = (Array.isArray(offer.extras) ? offer.extras : []).filter(l => typeof l === 'string' && l);
-    const questions = Number.isInteger(offer.questions) && offer.questions > 0 ? offer.questions : 0;
-    if (questions) extraLabels.push(questions === 1 ? '1 security question' : `${questions} security questions`);
-    if (extraLabels.length) {
-      const also = document.createElement('div');
-      also.className = 'otpilot-save-extras';
-      Object.assign(also.style, { color: 'var(--ink-3, #94a3b8)', fontSize: '12px', margin: '-4px 0 10px' });
-      also.textContent = `Also remembers for next time: ${extraLabels.join(', ')}`;
-      body.appendChild(also);
-    }
-
-    // An update can apply to several of the site's logins (no username was
-    // captured): the user picks which.
-    const candidates = offer.kind === 'update' ? (offer.candidates || []) : [];
-    let picker = null;
-    if (candidates.length > 1) {
-      picker = document.createElement('select');
-      picker.className = 'otpilot-save-target';
-      Object.assign(picker.style, {
-        width: '100%', margin: '0 0 10px', padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
-        background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)', border: '1px solid var(--border, #1e3a5f)',
-      });
-      for (const c of candidates) {
-        const o = document.createElement('option');
-        o.value = c.id;
-        o.textContent = c.username ? `${c.name || offer.host} — ${c.username}` : (c.name || offer.host);
-        picker.appendChild(o);
-      }
-      body.appendChild(picker);
-    }
-    const chosen = () => candidates.find(c => c.id === picker?.value) || candidates[0];
-
-    let _saving = false; // prevent double-fire (Enter + click, two Enter events)
-    const done = async (choice, target) => {
-      if (_saving) return;
-      _saving = true;
-      // For a new login (kind === 'new' or save-as-new), pass the edited name.
-      const name = (isNew || choice === 'new') ? (nameInput?.value?.trim() || undefined) : undefined;
-      const res = await resolve(offer, choice, target, name);
-      closeSave();
-      const updated = choice === 'save' && offer.kind === 'update';
-      showToast(res?.ok ? (updated ? 'Login updated in OTPilot' : 'Login saved to OTPilot') : 'OTPilot could not save this login', !!res?.ok);
-      // Its site icon, from this page's own <link rel=icon> (content.js), as
-      // a 2FA account added from a page gets.
-      if (res?.ok) requestSiteIcon(offer.host); // the saved login's host (its URL)
-    };
-
-    if (isNew && nameInput) _saveByEnter = () => done('save', undefined);
-    const row = document.createElement('div');
-    Object.assign(row.style, { display: 'flex', gap: '6px', flexWrap: 'wrap' });
-    const save = saveButton(offer.kind === 'update' ? 'Update' : 'Save', true);
-    save.className = 'otpilot-save-confirm';
-    save.addEventListener('click', trusted(() => { save.disabled = true; done('save', offer.kind === 'update' ? chosen()?.id : undefined); }));
-    row.append(save);
-    if (offer.kind === 'update') {
-      const asNew = saveButton('Save as new');
-      asNew.className = 'otpilot-save-new';
-      asNew.addEventListener('click', trusted(() => {
-        // Expand a name input so the user can name the login before saving.
-        if (!nameInput) {
-          nameInput = document.createElement('input');
-          nameInput.type = 'text';
-          nameInput.value = offer.suggestedName || offer.host || '';
-          nameInput.maxLength = 60;
-          nameInput.placeholder = 'Login name';
-          nameInput.className = 'otpilot-save-name';
-          Object.assign(nameInput.style, {
-            display: 'block', width: '100%', boxSizing: 'border-box', margin: '0 0 8px',
-            padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
-            background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)',
-            border: '1px solid var(--border, #1e3a5f)',
-          });
-          nameInput.addEventListener('focusin', e => e.stopPropagation());
-          nameInput.addEventListener('focusout', e => e.stopPropagation());
-          for (const ev of ['keydown', 'keyup', 'keypress']) nameInput.addEventListener(ev, e => { e.stopPropagation(); });
-          // Escape dismisses the whole offer; Enter confirms — both require isTrusted.
-          nameInput.addEventListener('keydown', e => {
-            if (!e.isTrusted) return;
-            if (e.key === 'Escape') { resolve(offer, 'dismiss'); closeSave(); return; }
-            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); e.stopPropagation(); done('new'); }
-          });
-          for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
-            const h = evt => {
-              if (!document.getElementById(SAVE_ID)) return; // already removed by closeSave
-              const out = type === 'focusout' || type === 'blur';
-              if (evt.target === nameInput || (out && evt.relatedTarget === nameInput)) evt.stopImmediatePropagation();
-            };
-            _activeFocusGuards.push([type, h]);
-            window.addEventListener(type, h, true);
-          }
-          // Update the overlay heading to reflect the "save as new" mode.
-          const titleEl = el.querySelector('.otpilot-save-title');
-          if (titleEl) titleEl.innerHTML = `Save a new login for <b>${esc(offer.host)}</b>?`;
-          // Add a visible label (for= links label to input for a11y).
-          nameInput.id = 'otpilot-save-name-asn';
-          const nameLabel = document.createElement('label');
-          nameLabel.htmlFor = 'otpilot-save-name-asn';
-          nameLabel.textContent = 'Login name:';
-          Object.assign(nameLabel.style, { display: 'block', color: 'var(--ink-3, #94a3b8)', fontSize: '11px', marginBottom: '4px', cursor: 'default' });
-          body.insertBefore(nameLabel, row);
-          body.insertBefore(nameInput, row);
-          // Hide picker (candidate select) if present — it no longer applies.
-          if (picker) picker.style.display = 'none';
-          nameInput.select();
-          nameInput.focus();
-          // Hide the original Update button; "Save as new" becomes the primary Save.
-          save.style.display = 'none';
-          save.className = '';
-          asNew.textContent = 'Save';
-          asNew.className = 'otpilot-save-confirm';
-          Object.assign(asNew.style, { flex: '1', background: 'var(--accent-2, #38bdf8)', color: 'var(--bg, #0f172a)', border: '0' });
-          return; // first click reveals the input; second click (or Enter) saves
-        }
-        asNew.disabled = true; done('new');
-      }));
-      row.append(asNew);
-    }
-    const later = saveButton('Not now');
-    later.className = 'otpilot-save-later';
-    later.addEventListener('click', trusted(() => { resolve(offer, 'dismiss'); closeSave(); }));
-    row.append(later);
-    if (offer.kind === 'new') {
-      const never = saveButton('Never');
-      never.className = 'otpilot-save-never';
-      never.title = `Never offer to save logins on ${offer.host}`;
-      never.addEventListener('click', trusted(() => { resolve(offer, 'never'); closeSave(); }));
-      row.append(never);
-    }
-    body.appendChild(row);
+  function saveDone({ ok, saved }) {
+    _save?.close();
+    _save = null;
+    if (!saved) return;
+    showToast(ok ? 'Saved to OTPilot' : 'OTPilot could not save this login', ok);
+    // Its site icon, from this page's own <link rel=icon> (content.js), as
+    // a 2FA account added from a page gets.
+    if (ok) requestSiteIcon(location.hostname);
   }
 
   // ── Suggesting a password ──────────────────────────────────────────────
@@ -1735,45 +1487,27 @@
   const GEN_ID = 'otpilot-password-suggest';
   let _genDismissed = false;
 
-  // Shown under the field (its badge opens it again after a dismissal).
-  async function suggestPassword(field, { force = false } = {}) {
+  // Shown under the field (its badge opens it again after a dismissal), in
+  // OTPilot's frame, which generates it there.
+  function suggestPassword(field, { force = false } = {}) {
     if ((_genDismissed && !force) || _anchor?.el.id === GEN_ID || !chrome.runtime?.id) return;
-    let options = {};
-    try { options = (await chrome.storage.local.get('generatorOptions')).generatorOptions || {}; } catch { /* defaults */ }
-    if (_anchor?.el.id === GEN_ID) return;
-    let value = Generator.generate({ ...options, mode: 'password' });
-
-    closeDropdown();
-    const el = makeAnchored(GEN_ID, field);
-    el.innerHTML = `${OVERLAY_HEADER}<div style="padding:10px 12px 12px;color:var(--ink-0, #f1f5f9);font-size:13px;">
-      <div style="margin-bottom:6px;">Use a strong password?</div>
-      <div class="otpilot-gen-value" style="font-family:ui-monospace,Menlo,monospace;font-size:13px;background:var(--bg, #0f172a);border:1px solid var(--border, #1e3a5f);border-radius:7px;padding:7px 9px;margin-bottom:8px;word-break:break-all;"></div>
-      <div class="otpilot-gen-row" style="display:flex;gap:6px;"></div></div>`;
-    const shown = el.querySelector('.otpilot-gen-value');
-    shown.textContent = value;
-    el.querySelector('.otpilot-overlay-close').addEventListener('click', () => { _genDismissed = true; closeDropdown(); });
-
-    const use = saveButton('Use', true);
-    use.className = 'otpilot-gen-use';
-    use.addEventListener('click', trusted(() => {
-      const scope = field.form || field.getRootNode();
-      const targets = passwordInputs(scope).filter(f => isNewPassword(f) && isVisible(f));
-      _filling = true;
-      try { for (const f of targets.length ? targets : [field]) fillInputValue(f, value); } finally { _filling = false; }
-      closeDropdown();
-    }));
-    const again = saveButton('New');
-    again.className = 'otpilot-gen-again';
-    again.addEventListener('click', () => { value = Generator.generate({ ...options, mode: 'password' }); shown.textContent = value; });
-    el.querySelector('.otpilot-gen-row').append(use, again);
-    showAnchored(el, field);
+    openAnchored('generate', GEN_ID, field, {
+      onDone: ({ value }) => {
+        const scope = field.form || field.getRootNode();
+        const targets = passwordInputs(scope).filter(f => isNewPassword(f) && isVisible(f));
+        _filling = true;
+        try { for (const f of targets.length ? targets : [field]) fillInputValue(f, value); } finally { _filling = false; }
+        closeDropdown();
+      },
+      onClose: dismissed => { if (dismissed) _genDismissed = true; },
+    });
   }
 
   // ── In-field badges and dropdowns ──────────────────────────────────────
   // Like the corner offer, but at the field: an OTPilot badge inside the
   // sign-in fields (when this site has logins) and inside new-password fields.
   // Focusing an empty sign-in field, or clicking a badge, opens a dropdown
-  // under the field: the logins (or the unlock frame), or a generated
+  // under the field: the logins (or the locked card), or a generated
   // password. The corner offer stays as well.
   const DROP_ID = 'otpilot-login-dropdown';
   const BADGE_CLASS = 'otpilot-field-badge';
@@ -1803,38 +1537,21 @@
     }
   }
 
-  function makeAnchored(id, field) {
-    const el = document.createElement('div');
-    el.id = id;
-    themeUi(el);
-    Object.assign(el.style, {
-      position: 'fixed', zIndex: '2147483647', width: '280px', background: 'var(--surface, #1e293b)',
-      border: '1px solid var(--border, #1e3a5f)', borderRadius: '10px', boxShadow: '0 6px 24px rgba(0,0,0,.45)',
-      fontFamily: 'var(--font-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif)', overflow: 'hidden',
-    });
-    isolate(el, false);
-    return el;
-  }
-
   // Under the field, or above it when there's more room there; never taller
-  // than that room (it scrolls instead), so every choice stays reachable.
-  function placeUnder(el, field) {
+  // than that room (the frame scrolls instead), so every choice stays
+  // reachable. `frame`: OTPilot's frame (pageFrame.js), whose host keeps its
+  // styles.
+  function placeUnder(frame, field) {
     const r = field.getBoundingClientRect();
     const w = Math.min(Math.max(r.width, 240), 320, window.innerWidth - 16);
-    el.style.width = `${w}px`;
-    el.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+    const left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+    const h = frame.height;
     const roomBelow = window.innerHeight - r.bottom - 6 - 8;
     const roomAbove = r.top - 6 - 8;
-    // scrollHeight is the content's full height whatever the cap: no need to
-    // lift it (that would reset the dropdown's own scroll position).
-    const h = el.scrollHeight || 160;
     const above = h > roomBelow && roomAbove > roomBelow;
     const room = Math.max(80, above ? roomAbove : roomBelow);
-    el.style.maxHeight = `${room}px`;
-    // Always scrollable within that room: the content can grow later (the
-    // unlock frame replaced by the login choices).
-    el.style.overflowY = 'auto';
-    el.style.top = `${above ? r.top - 6 - Math.min(h, room) : r.bottom + 6}px`;
+    frame.place({ width: `${w}px`, left, right: 'auto', bottom: 'auto', height: `${Math.min(h, room)}px`,
+      top: `${above ? r.top - 6 - Math.min(h, room) : r.bottom + 6}px` });
   }
 
   function mount(el, field) {
@@ -1845,13 +1562,6 @@
     showOnTop(el);
   }
 
-  function showAnchored(el, field) {
-    closeDropdown();
-    mount(el, field);
-    _anchor = { el, field };
-    placeUnder(el, field);
-  }
-
   // Closing also cancels an open still waiting for the background's answer
   // (typed, Escape, clicked elsewhere meanwhile): its reply is then ignored.
   let _openSeq = 0;
@@ -1859,8 +1569,10 @@
   function closeDropdown() {
     _openSeq++;
     _pendingField = null;
-    _anchor?.el.remove();
+    const open = _anchor;
     _anchor = null;
+    open?.frame?.close();
+    open?.el.remove();
   }
 
   // `explicit`: the badge was clicked — say so when the site has no login
@@ -1879,9 +1591,7 @@
     const own = r => forFields(r, findFillFields(tree));
     const shown = own(explicit ? res : autoOffered(res));
     if (!shown.logins.length && !explicit) return;
-    const el = makeAnchored(DROP_ID, field);
-    render(el, shown, closeDropdown, explicit ? own : r => own(autoOffered(r)), tree);
-    showAnchored(el, field);
+    openAnchored('dropdown', DROP_ID, field, { explicit, username: !findFillFields(tree) || !!findFillFields(tree).username });
   }
 
   function makeBadge(field, kind, open) {
@@ -2239,8 +1949,10 @@
     const logins = _pageLogins ? allFields() : [];
     for (const login of logins) for (const f of [login.username, login.password]) if (f) out.set(f, ['login', () => openLogins(f, true)]);
     for (const f of logins.flatMap(extraBadgeFields)) out.set(f, ['extra', () => openLogins(f, true)]);
+    // (In a sign-in frame it's confirmed in OTPilot: set up first.)
+    const generates = !IN_FRAME || (_answerState && _answerState !== 'asking' && _answerState !== 'setup');
     for (const f of everywhere('input').filter(isPasswordField)) {
-      if (isNewPassword(f) && isVisible(f)) out.set(f, ['generate', () => suggestPassword(f, { force: true })]);
+      if (generates && isNewPassword(f) && isVisible(f)) out.set(f, ['generate', () => suggestPassword(f, { force: true })]);
     }
     // A security question's answer field, once the vault is set up.
     probeAnswers();
@@ -2276,7 +1988,7 @@
     requestAnimationFrame(() => {
       _placing = false;
       for (const [field, b] of _badges) placeBadge(b, field);
-      if (_anchor) placeUnder(_anchor.el, _anchor.field);
+      if (_anchor) placeUnder(_anchor.frame, _anchor.field);
     });
   };
   window.addEventListener('scroll', reposition, { capture: true, passive: true });
@@ -2493,8 +2205,11 @@
         if (target?.disabled) return; // a click would send nothing
         send.values = [field, ...filled.map(f => f.el)].map(el => [el, el.value]);
         send.at = Date.now();
-        if (target) target.click();
-        else field.form.requestSubmit?.();
+        _ownSubmit = true;
+        try {
+          if (target) target.click();
+          else field.form.requestSubmit?.();
+        } finally { _ownSubmit = false; }
       } finally {
         if (send.at === null) _sends.delete(field); // nothing was sent
       }
@@ -2535,10 +2250,12 @@
   }
 
   async function continueLaunch() {
-    if (_launch === false || _startingAutoLaunch || !chrome.runtime?.id) return false;
+    // (A sign-in frame never continues one: see check().)
+    if (IN_FRAME || _launch === false || _startingAutoLaunch || !chrome.runtime?.id) return false;
     if (_launch === null) {
       const res = await launchFill('probe');
       if (_startingAutoLaunch) return false;
+      if (res?.insecure && _launch === null) showToast(INSECURE, false);
       if (_launch === null) _launch = res?.ok ? (res.auto ? !_autoInterrupted && 'auto' : 'explicit') : false;
     }
     if (!_launch) return false;
@@ -2580,6 +2297,7 @@
       }
       if (password) {
         if (auto && (!guard.current() || !usernameMatches() || password.value)) { interruptAutoSignIn(); return false; }
+        if (!auto) globalThis.__otpilotNewAttempt?.();
         fillInputValue(password, res.password);
         done.push(filledCheck(password, res.password, 'your password'));
       }

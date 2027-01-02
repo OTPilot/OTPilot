@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
+import { findUi, press, ui } from './pageUi.js';
 
 // The Free plan has no item limit: a 51st item is saved through every path
 // a user adds data (popup Save, the 2FA code form, a page's Save login /
@@ -84,10 +85,10 @@ test('page Save login: a 51st login is offered and saved on Free', async ({ cont
   const site = await context.newPage();
   await signIn(site, 'one@example.com', 'fifty-one');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Save this login for localhost?');
-  await expect(offer.locator('.otpilot-save-limit')).toHaveCount(0);
-  await expect(offer).not.toContainText('Free plan');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Save this login for localhost?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-limit')).toHaveCount(0);
+  await expect((await ui(site, 'save')).locator('body')).not.toContainText('Free plan');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => itemCount(popup)).toBe(51);
   const saved = (await allItems(popup)).find(i => i.title === 'localhost');
   expect(await popup.evaluate(i => [Vault.getValue(i, 'username'), Vault.getValue(i, 'password')], saved)).toEqual(['one@example.com', 'fifty-one']);
@@ -98,11 +99,11 @@ test('page Update: a 2FA-only login past 50 items gains a password on Free; Save
   const site = await context.newPage();
   await signIn(site, 'me@example.com', 'now-counted');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update the password for Local?');
-  await expect(offer.locator('.otpilot-save-limit')).toHaveCount(0);
-  await expect(offer.locator('.otpilot-save-new')).toBeEnabled();
-  await expect(offer.locator('.otpilot-save-confirm')).toBeEnabled();
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update the password for Local?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-limit')).toHaveCount(0);
+  await expect((await ui(site, 'save')).locator('.otpilot-save-new')).toBeEnabled();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-confirm')).toBeEnabled();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => popup.evaluate(async () =>
     Vault.getValue((await VaultStore.readAll(await VaultKeys.getKey())).items.find(i => i.title === 'Local'), 'password'))).toBe('now-counted');
 });
@@ -137,40 +138,21 @@ const keyHtml = key => `<!doctype html><html><head><title>Keys</title></head><bo
   document.body.appendChild(d);
 };</script></body></html>`;
 
-// The card is in a closed shadow root: reached through CDP, clicked with the
-// mouse (trusted events), as in apiKeySave.spec.js.
+// The card is OTPilot's frame, clicked with the mouse (trusted events), as in
+// apiKeySave.spec.js.
 function cardOf(page) {
-  let cdp;
   const run = async (fn, ...args) => {
-    cdp ??= await page.context().newCDPSession(page);
-    const { root } = await cdp.send('DOM.getDocument', { depth: -1, pierce: true });
-    const find = n => {
-      const a = n.attributes || [];
-      for (let i = 0; i < a.length; i += 2) if (a[i] === 'id' && a[i + 1] === 'otpilot-apikey-save') return n;
-      for (const c of [...(n.children || []), ...(n.shadowRoots || [])]) { const f = find(c); if (f) return f; }
-      return null;
-    };
-    const sr = find(root)?.shadowRoots?.[0];
-    if (!sr) return null;
-    const { object } = await cdp.send('DOM.resolveNode', { backendNodeId: sr.backendNodeId });
-    const { result, exceptionDetails } = await cdp.send('Runtime.callFunctionOn', {
-      objectId: object.objectId, functionDeclaration: fn.toString(), arguments: args.map(value => ({ value })), returnByValue: true,
-    });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description || exceptionDetails.text);
-    return result.value ?? null;
+    const frame = await findUi(page, 'apikey');
+    if (!frame) return null;
+    try {
+      return (await frame.evaluate(`((...a) => document.querySelector('.otpilot-apikey-root') ? ((${fn}).apply(document, a) ?? null) : null)(...${JSON.stringify(args)})`)) ?? null;
+    } catch { return null; } // gone meanwhile
   };
   return {
-    text: () => run(function () { return this.textContent; }),
+    text: () => run(function () { return this.body.textContent; }),
     count: sel => run(function (s) { return this.querySelectorAll(s).length; }, sel),
     prop: (sel, p) => run(function (s, k) { const e = this.querySelector(s); return e ? e[k] : null; }, sel, p),
-    async click(sel) {
-      const r = await run(function (s) {
-        const b = this.querySelector(s)?.getBoundingClientRect();
-        return b ? { x: b.x + b.width / 2, y: b.y + b.height / 2 } : null;
-      }, sel);
-      if (!r) throw new Error(`no ${sel} in the card`);
-      await page.mouse.click(r.x, r.y);
-    },
+    async click(sel) { await press((await ui(page, 'apikey')).locator(sel)); },
   };
 }
 

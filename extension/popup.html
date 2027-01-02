@@ -1084,7 +1084,7 @@
     /* A label with its own display would show despite `hidden`. */
     .lock-remember[hidden] { display:none !important; }
     #rc-form, #kit-recovery, #kit-recovery-form { display:flex; flex-direction:column; gap:8px; }
-    #lock-setup, #lock-login, #lock-kit, #lock-recover, #lock-reset {
+    #lock-setup, #lock-login, #lock-confirm, #lock-kit, #lock-recover, #lock-reset {
       width: 100%;
       background: var(--surface);
       border: none;
@@ -1100,6 +1100,11 @@
     .lock-icon  { font-size: 36px; line-height: 1; }
     .lock-title { font-size: 15px; font-weight: 700; color: var(--ink-0); }
     .lock-sub   { font-size: 11px; color: var(--ink-5); line-height: 1.6; }
+    .lock-then  { color: var(--ink-0); font-size: 12px; margin-top: 6px; overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    .lock-then[hidden], .lock-frame[hidden] { display: none; }
+    #lock-confirm-btn[aria-disabled="true"] { opacity: .5; }
+    .lock-frame { color: var(--ink-0); font-size: 12px; margin-top: 6px; white-space: pre-line; overflow-wrap: anywhere; }
 
     .lock-input {
       width: 100%; padding: 9px 12px;
@@ -1568,6 +1573,7 @@
       <div class="lock-icon">🔐</div>
       <div class="lock-title">Create a master password</div>
       <div class="lock-sub">It unlocks your vault. OTPilot locks whenever you close the browser.</div>
+      <div class="lock-sub lock-then" id="lock-setup-then" hidden></div>
     </div>
     <input type="password" id="lock-new-password"     class="lock-input" placeholder="New password"     autocomplete="new-password">
     <input type="password" id="lock-confirm-password" class="lock-input" placeholder="Confirm password" autocomplete="new-password">
@@ -1589,11 +1595,26 @@
       <div class="lock-icon">🔒</div>
       <div class="lock-title">OTPilot is locked</div>
       <div class="lock-sub">Enter your master password to continue.</div>
+      <div class="lock-sub lock-then" id="lock-then" hidden></div>
+      <div class="lock-sub lock-frame" id="lock-frame" hidden></div>
     </div>
+    <select class="lock-input" id="lock-pick" aria-label="Login" hidden></select>
     <input type="password" id="lock-password" class="lock-input" placeholder="Master password" autocomplete="current-password">
     <div class="lock-err" id="lock-login-err"></div>
     <button class="lock-btn" id="lock-login-btn">Unlock</button>
     <button class="lock-link" id="lock-forgot">Forgot your master password?</button>
+  </div>
+
+  <!-- What was asked in a sign-in frame, confirmed here (already unlocked) -->
+  <div id="lock-confirm" style="display:none">
+    <div class="lock-head">
+      <div class="lock-icon">🔑</div>
+      <div class="lock-title" id="lock-confirm-title"></div>
+      <div class="lock-sub lock-frame" id="lock-confirm-frame"></div>
+    </div>
+    <select class="lock-input" id="lock-confirm-pick" aria-label="Login" hidden></select>
+    <button class="lock-btn" id="lock-confirm-btn"></button>
+    <button class="lock-link" id="lock-confirm-cancel">Cancel</button>
   </div>
 
   <!-- Screen C: save the recovery key, then check the saved copy (after setup,
@@ -1603,6 +1624,7 @@
       <div class="lock-icon">🗝️</div>
       <div class="lock-title" id="lock-kit-title"></div>
       <div class="lock-sub" id="lock-kit-sub"></div>
+      <div class="lock-sub lock-then" id="lock-kit-then" hidden></div>
     </div>
     <div class="lock-warn" id="lock-kit-note" style="display:none"></div>
     <div class="lock-step" id="lock-kit-save">
@@ -1637,6 +1659,7 @@
       <div class="lock-icon">🛟</div>
       <div class="lock-title">Use your recovery key</div>
       <div class="lock-sub">Paste your recovery key and choose a new master password. Everything in OTPilot stays as it is.</div>
+      <div class="lock-sub lock-then" id="lock-recover-then" hidden></div>
     </div>
     <input type="text" id="lock-recover-key" class="lock-input" placeholder="Recovery key" spellcheck="false" autocomplete="off">
     <input type="password" id="lock-recover-new" class="lock-input" placeholder="New master password" autocomplete="new-password">
@@ -1763,6 +1786,7 @@
 
 <!-- Home view -->
 <div id="home-view" class="home-wrap home-pending">
+  <div id="home-mail-code" hidden></div>
   <div id="home-banner" class="home-banner" hidden></div>
   <div id="home-wait" class="home-wait" role="status" hidden>
     <p id="home-wait-text"></p>
@@ -2070,7 +2094,7 @@
           <span class="toggle-label">Fill codes sent by email</span>
         </label>
         <p class="auto-pref-note">
-          When a sign-in page asks for a code sent by email, reads it from Gmail (your browser's Gmail session: recent unread emails from that site only — no need to open them) or from an open Outlook, Yahoo, Proton, Fastmail or Zoho tab. Off: the code is shown to copy instead of filled. Nothing is stored or sent — the code is read locally and discarded after use.
+          When a sign-in page asks for a code sent by email, reads it from Gmail (your browser's Gmail session: recent unread emails from that site only — no need to open them) or from an open Outlook, Yahoo, Proton, Fastmail or Zoho tab. When OTPilot can't tell who sent a code, its Home shows it to copy. Off: OTPilot asks first and fills only when you click Fill. Nothing is stored or sent — the code is read locally and discarded after use.
         </p>
       </div>
 
@@ -2508,6 +2532,7 @@
 <script src="publicSuffixList.js"></script>
 <script src="publicSuffix.js"></script>
 <script src="emailCodes.js"></script>
+<script src="siteMatch.js"></script>
 <script src="siteRelation.js"></script>
 <script src="agents.js"></script>
 <script src="loginActivity.js"></script>

@@ -28,7 +28,8 @@
     document.body.dataset.ready = '1';
   }
 
-  async function approve() {
+  async function approve(e) {
+    if (!e.isTrusted) return; // the user's own click or key
     err.textContent = '';
     allow.disabled = true;
     try {
@@ -52,8 +53,9 @@
   }
 
   allow.addEventListener('click', approve);
-  pw.addEventListener('keydown', e => { if (e.key === 'Enter') approve(); });
-  document.getElementById('deny').addEventListener('click', () => {
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') approve(e); });
+  document.getElementById('deny').addEventListener('click', e => {
+    if (!e.isTrusted) return;
     ask({ action: 'dashboardUnlockAnswer', allow: false }).catch(() => {}).finally(() => window.close());
   });
 

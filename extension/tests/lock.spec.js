@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, seedLocked, readAccounts, writeAccounts, TEST_SECRET, TEST_PASSWORD, LEGACY_AUTH_TEST, UNLOCK_MS, confirmRecoveryKit } from './fixtures.js';
+import { ui, unlockFrom, askUnlock } from './pageUi.js';
 
 // 2.0 master-password lock (vaultLock.js): mandatory password that wraps the
 // vault key; unlocked only in chrome.storage.session; inactivity auto-lock.
@@ -155,16 +156,14 @@ test('on a page, a locked vault is unlocked from the overlay and the code is fil
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/autofill.html');
   await expect(site.locator('#otpilot-lock')).toBeVisible();
-  const frame = site.frameLocator('#otpilot-lock iframe');
+  const win = await askUnlock(context, (await ui(site, 'lock')).locator('.otpilot-login-unlock'));
+  await expect(win.locator('#lock-then')).toHaveText("Then you'll go back to localhost to fill the 2FA code of TestApp.");
+  await win.locator('#lock-password').fill('wrong');
+  await win.locator('#lock-login-btn').click();
+  await expect(win.locator('#lock-login-err')).toHaveText('Incorrect password.', { timeout: UNLOCK_MS });
 
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await frame.locator('#pw').fill('wrong');
-  await frame.locator('#unlock').click();
-  await expect(frame.locator('#err')).toHaveText('Incorrect password', { timeout: UNLOCK_MS });
-
-  await expect(frame.locator('body')).toHaveAttribute('data-ready', '1');
-  await frame.locator('#pw').fill(TEST_PASSWORD);
-  await frame.locator('#unlock').click();
+  await win.locator('#lock-password').fill(TEST_PASSWORD);
+  await win.locator('#lock-login-btn').click();
   await expect(site.locator('input[name="otp_token"]')).toHaveValue(/^\d{6}$/, { timeout: UNLOCK_MS });
   await expect(site.locator('#otpilot-lock')).toHaveCount(0);
   expect(await page.evaluate(() => VaultLock.state())).toBe('unlocked');
@@ -176,16 +175,19 @@ test("the master password is never typed into the host page's DOM", async ({ con
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/autofill.html');
   await expect(site.locator('#otpilot-lock')).toBeVisible();
-  await site.frameLocator('#otpilot-lock iframe').locator('#pw').fill('typed-secret');
+  const win = await askUnlock(context, (await ui(site, 'lock')).locator('.otpilot-login-unlock'));
+  await win.locator('#lock-password').fill('typed-secret');
 
   // What the page's own scripts can see: no password field in its DOM, and no
-  // way into the extension frame.
+  // way into the extension frames.
   const seen = await site.evaluate(() => ({
-    inputs: [...document.querySelectorAll('#otpilot-lock input')].length,
-    frameReadable: (() => { try { return !!document.querySelector('#otpilot-lock iframe').contentDocument; } catch { return false; } })(),
-    text: document.body.innerHTML.includes('typed-secret'),
+    inputs: document.querySelectorAll('input[type="password"]').length,
+    frames: [window.length, document.querySelectorAll('iframe').length],
+    text: document.documentElement.outerHTML.includes('typed-secret') || !!window.find('typed-secret'),
   }));
-  expect(seen).toEqual({ inputs: 0, frameReadable: false, text: false });
+  expect(seen).toEqual({ inputs: 0, frames: [0, 0], text: false });
+  // Nor is there one in OTPilot's card inside the page.
+  await expect((await ui(site, 'lock')).locator('input, iframe')).toHaveCount(0);
 });
 
 test('a page faking the "unlocked" message does not get past a locked vault', async ({ context, extensionId }) => {
@@ -329,51 +331,34 @@ test('locking and unlocking the popup keeps the plan (a paying user is not limit
   expect(await page.evaluate(() => chrome.storage.local.get('userPlan'))).toEqual({ userPlan: 'personal' });
 });
 
-test('an "unlocked" message from the frame itself, after the page navigated it, still needs a real unlock', async ({ context, extensionId }) => {
+test('after unlocking in the popup, messages the page makes up fill nothing', async ({ context, extensionId }) => {
   const page = await popup(context, extensionId);
   await seedLocked(page, { accounts: [{ name: 'TestApp', secret: TEST_SECRET, urls: 'localhost', email: '' }], activeIndex: 0 });
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/autofill.html');
-  await expect(site.locator('#otpilot-lock')).toBeVisible();
-  // The page owns the <iframe> element, so it can navigate it to its own
-  // content: the message then really comes from frame.contentWindow and only
-  // the background lock check stops it.
-  await site.evaluate(() => {
-    document.querySelector('#otpilot-lock iframe').src =
-      'data:text/html,<script>parent.postMessage({ source: "otpilot-unlock", result: "unlocked" }, "*")</script>';
-  });
-  await site.waitForTimeout(800);
-  await expect(site.locator('#otpilot-lock')).toBeVisible();
-  await expect(site.locator('input[name="otp_token"]')).toHaveValue('');
-});
-
-test('after unlocking in the popup, a page that navigates its stale unlock frame does not get a fill', async ({ context, extensionId }) => {
-  const page = await popup(context, extensionId);
-  await seedLocked(page, { accounts: [{ name: 'TestApp', secret: TEST_SECRET, urls: 'localhost', email: '' }], activeIndex: 0 });
-  const site = await context.newPage();
-  await site.goto('http://localhost:8765/test/autofill.html');
-  await expect(site.locator('#otpilot-lock')).toBeVisible();
-  // The user unlocks from the popup instead; the frame stays on the page.
+  await expect((await ui(site, 'lock')).locator('.otpilot-login-unlock')).toBeVisible();
+  // The page has no <iframe> of OTPilot's to point elsewhere.
+  expect(await site.evaluate(() => [window.length, document.querySelectorAll('iframe').length])).toEqual([0, 0]);
   expect(await page.evaluate(pw => VaultLock.unlock(pw), TEST_PASSWORD)).toBeTruthy();
   await site.evaluate(() => {
-    document.querySelector('#otpilot-lock iframe').src =
-      'data:text/html,<script>parent.postMessage({ source: "otpilot-unlock", result: "unlocked" }, "*")</script>';
+    const data = { source: 'otpilot-unlock', result: 'unlocked' };
+    window.postMessage(data, '*');
+    window.dispatchEvent(new MessageEvent('message', { data, origin: location.origin, source: window }));
   });
   await site.waitForTimeout(800);
-  await expect(site.locator('#otpilot-lock')).toBeVisible(); // not dismissed by the forged message
   await expect(site.locator('input[name="otp_token"]')).toHaveValue('');
 });
 
-test('a long account name stays on one line in the unlock frame', async ({ context, extensionId }) => {
+test('a long account name stays on one line in the locked card', async ({ context, extensionId }) => {
   const page = await popup(context, extensionId);
   const longName = 'A Very Long Account Name That Would Otherwise Wrap Onto Several Lines';
   await seedLocked(page, { accounts: [{ name: longName, secret: TEST_SECRET, urls: 'localhost', email: '' }], activeIndex: 0 });
   const site = await context.newPage();
   await site.goto('http://localhost:8765/test/autofill.html');
-  const frame = site.frameLocator('#otpilot-lock iframe');
-  await expect(frame.locator('#unlock')).toBeInViewport();
-  const lines = await frame.locator('#label').evaluate(el => Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight)));
-  expect(lines).toBe(1);
+  const frame = await ui(site, 'lock');
+  await expect(frame.locator('.otpilot-login-unlock')).toBeInViewport();
+  const heights = await frame.locator('.otpilot-login-locked .line').evaluateAll(els => els.map(el => el.getBoundingClientRect().height));
+  expect(heights).toEqual([16, 16]);
 });
 
 test('a password-only login of the site is not offered for the 2FA code (unlocked and locked)', async ({ context, extensionId }) => {
@@ -394,9 +379,9 @@ test('a password-only login of the site is not offered for the 2FA code (unlocke
   await page.evaluate(() => VaultLock.lock());
   const again = await context.newPage();
   await again.goto('http://localhost:8765/test/autofill.html');
-  const frame = again.frameLocator('#otpilot-lock iframe');
-  await expect(frame.locator('#label')).toContainText('TestApp');
-  await expect(frame.locator('#label')).not.toContainText('OTPilot');
+  const note = (await ui(again, 'lock')).locator('.otpilot-login-locked');
+  await expect(note).toContainText('TestApp');
+  await expect(note).not.toContainText('TestApp web');
   expect((await page.evaluate(() => VaultAccounts.readIndex())).map(e => [e.name, e.hasTotp]))
     .toEqual([['TestApp', true], ['TestApp web', false]]);
 });

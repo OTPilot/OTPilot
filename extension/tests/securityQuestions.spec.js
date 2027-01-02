@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts } from './fixtures.js';
+import { press, ui } from './pageUi.js';
 
 // Security questions: a `hidden` custom field with `format: 'question'` (the
 // question as its label, the answer as its value). Captured from a form that
@@ -51,11 +52,11 @@ test('a sign-up with picked questions saves them with the new login; the masked 
   await activate(site);
 
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Save this login for localhost?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 2 security questions');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Save this login for localhost?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 2 security questions');
   // The page's DOM never gets an answer.
   for (const secret of ['Smith', 'Rosario', 'n3w-Pass!']) expect(await offer.innerHTML()).not.toContain(secret);
-  await offer.locator('.otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
 
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'me@example.com', password: 'n3w-Pass!',
@@ -68,8 +69,8 @@ test('a question left on "Select a question" is not saved', async ({ context, ex
   const site = await context.newPage();
   await activate(site, { q2: null });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0]?.fields).toEqual([question("Mother's maiden name", 'Smith')]);
 });
 
@@ -85,9 +86,10 @@ test('the same form again: a changed answer updates the saved question, however 
   const site = await context.newPage();
   await activate(site, { a1: 'Gómez' });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update Portal?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update Portal?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-replaces')).toHaveText('Updates 1 security question');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toBeHidden();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0]?.fields).toEqual([
     question('MOTHER’S MAIDEN NAME:', 'Gómez'),
     question('City of birth', 'Rosario'),
@@ -111,8 +113,8 @@ test('fixed questions (the answer field labelled by its question) are saved; oth
   await site.fill('input[name="company"]', 'ACME');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 2 security questions');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 2 security questions');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'rex-owner', password: 'pw-Fixed-1',
     fields: [question('What was the name of your first pet?', 'Rex'), question('In what city were you born?', 'Córdoba')],
@@ -210,8 +212,8 @@ test('an answer field without "answer" in its name is saved as the answer only, 
   await site.fill('input[name="response"]', 'Rex');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'me@example.com', password: 'pw-Login-1',
     fields: [question('Name of your first pet', 'Rex')],
@@ -229,8 +231,8 @@ test('a question whose answer field is hidden never takes the next question\'s a
   await site.fill('input[name="response"]', 'Rex');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: 1 security question');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'localhost', username: 'me@example.com', password: 'pw-Login-1',
     fields: [question('Name of your first pet', 'Rex')],
@@ -259,8 +261,8 @@ test('a question the site asks is answered from the login with the click, never 
   // Nothing is in the page before a click.
   expect(await site.locator('body').innerHTML()).not.toContain('Smith');
   await answerBadge(site).click();
-  await expect(answerDrop(site)).toContainText('Fill the answer saved in');
-  await answerDrop(site).locator('.otpilot-answer-choice', { hasText: 'Portal' }).click();
+  await expect((await ui(site, 'dropdown')).locator('body')).toContainText('Fill the answer saved in');
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice', { hasText: 'Portal' }));
   // "Mother's maiden name" is in "What is your mother's maiden name?".
   await expect(site.locator('input[name="answer"]')).toHaveValue('Smith');
   await site.waitForTimeout(1500);
@@ -272,7 +274,7 @@ test('focusing the empty answer field opens the choice where an answer matches; 
   const site = await context.newPage();
   await site.goto(`${SITE}/challenge-question.html?mode=text&q=${encodeURIComponent('Security question: City of birth')}`);
   await site.locator('input[name="securityAnswer"]').focus();
-  await answerDrop(site).locator('.otpilot-answer-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice'));
   await expect(site.locator('input[name="securityAnswer"]')).toHaveValue('Rosario');
 });
 
@@ -286,7 +288,7 @@ test('each field gets its own question\'s answer (a masked one too)', async ({ c
   await site.waitForTimeout(800);
   await expect(answerDrop(site)).toHaveCount(0);
   await site.locator('#a2').focus();
-  await answerDrop(site).locator('.otpilot-answer-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice'));
   await expect(site.locator('#a1')).toHaveValue('');
   await expect(site.locator('#a2')).toHaveValue('Rex');
 });
@@ -299,8 +301,8 @@ test('no saved answer: focusing opens nothing, the badge says so; another site\'
   await site.waitForTimeout(800);
   await expect(answerDrop(site)).toHaveCount(0);
   await answerBadge(site).click();
-  await expect(answerDrop(site)).toContainText('No saved answer for this question');
-  await expect(answerDrop(site).locator('.otpilot-answer-choice')).toHaveCount(0);
+  await expect((await ui(site, 'dropdown')).locator('body')).toContainText('No saved answer for this question');
+  await expect((await ui(site, 'dropdown')).locator('.otpilot-answer-choice')).toHaveCount(0);
 });
 
 test('a question that matches two saved answers equally fills nothing', async ({ context, extensionId }) => {
@@ -314,7 +316,7 @@ test('a question that matches two saved answers equally fills nothing', async ({
   const site = await context.newPage();
   await site.goto(`${SITE}/challenge-question.html?q=${encodeURIComponent('Name of your first pet?')}`);
   await answerBadge(site).click();
-  await expect(answerDrop(site)).toContainText('No saved answer for this question');
+  await expect((await ui(site, 'dropdown')).locator('body')).toContainText('No saved answer for this question');
 });
 
 // Review of #209.
@@ -326,15 +328,15 @@ test('masked answers are no new passwords, a typeless field is one too, and an a
   await expect(answerBadge(site)).toHaveCount(4);
   await expect(site.locator('.otpilot-field-badge[data-kind="generate"]')).toHaveCount(0);
   await site.locator('#m2').focus();
-  await answerDrop(site).locator('.otpilot-answer-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice'));
   await expect(site.locator('#m2')).toHaveValue('Rosario');
   await site.locator('#t').focus();
-  await answerDrop(site).locator('.otpilot-answer-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice'));
   await expect(site.locator('#t')).toHaveValue('Smith');
   // The sign-in's username is "user", not the answer field after the question.
   await expect(site.locator('.otpilot-field-badge[data-kind="login"]')).toHaveCount(2);
   await site.locator('#login input[name="response"]').focus();
-  await answerDrop(site).locator('.otpilot-answer-choice').click();
+  await press((await ui(site, 'dropdown')).locator('.otpilot-answer-choice'));
   await expect(site.locator('#login input[name="response"]')).toHaveValue('Rosario');
   await expect(site.locator('#login input[name="user"]')).toHaveValue('');
 });

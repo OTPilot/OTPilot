@@ -143,6 +143,26 @@ const EmailCodes = (() => {
     return !!page && !!sender && registrableDomain(sender) === page;
   }
 
+  // A sender as a webmail page states it: one bare address, else null.
+  const ADDRESS_RE = /^[^\s@<>(),;:"']+@[a-z0-9-]+(\.[a-z0-9-]+)*$/;
+  function address(value) {
+    const v = String(value || '').trim().toLowerCase();
+    return ADDRESS_RE.test(v) ? v : null;
+  }
+
+  // Webmail tabs whose codes are read. A local server stands in for them only
+  // where the configuration says so (DEV_LOCAL_WEBMAIL: development and tests;
+  // off when missing, and `make zip` refuses it).
+  const WEBMAIL_HOSTS = new Set(['mail.google.com', 'outlook.live.com', 'outlook.office.com',
+    'mail.yahoo.com', 'mail.proton.me', 'app.fastmail.com', 'mail.zoho.com']);
+  const isTestHost = (host, config) => config?.DEV_LOCAL_WEBMAIL === true && (host === 'localhost' || host === '127.0.0.1');
+  function isWebmailUrl(url, config) {
+    let u;
+    try { u = new URL(url); } catch { return false; }
+    if (isTestHost(u.hostname, config)) return /^https?:$/.test(u.protocol);
+    return u.protocol === 'https:' && WEBMAIL_HOSTS.has(u.hostname);
+  }
+
   const isSharedHosting = suffix => SHARED_HOSTING.has(String(suffix || '').toLowerCase());
-  return { CODE_RE, OTP_KEYWORDS, pickBestCode, decodeEntities, htmlText, parseFeed, registrableDomain, fromSite, isSharedHosting };
+  return { CODE_RE, OTP_KEYWORDS, pickBestCode, decodeEntities, htmlText, parseFeed, registrableDomain, fromSite, isSharedHosting, address, isTestHost, isWebmailUrl };
 })();

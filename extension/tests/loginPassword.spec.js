@@ -116,9 +116,17 @@ test('Home rows change when username and password swap a "|" between them', asyn
 test('pages never receive passwords', async ({ context, extensionId }) => {
   const page = await popupWith(context, extensionId, []);
   await writeAccounts(page, [{ name: 'GitHub', email: 'me', secret: TEST_SECRET, urls: 'localhost', password: 'secret-pw' }]);
-  const res = await page.evaluate(() => chrome.runtime.sendMessage({ action: 'vaultAccounts' }));
-  expect(res.accounts[0].name).toBe('GitHub');
-  expect(JSON.stringify(res)).not.toContain('secret-pw');
+  const site = await context.newPage();
+  await site.goto('http://localhost:8765/test/blank.html');
+  // As the page's content script asks, from its isolated world: which
+  // accounts there are, no name, username, password nor 2FA secret.
+  const res = await page.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({ url: 'http://localhost:8765/test/blank.html' });
+    const [r] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => chrome.runtime.sendMessage({ action: 'vaultAccounts' }) });
+    return r.result;
+  });
+  expect(res.accounts).toHaveLength(1);
+  expect(JSON.stringify(res)).not.toMatch(new RegExp(`GitHub|"me"|secret-pw|${TEST_SECRET}`));
 });
 
 test('a revealed password is masked again after locking and unlocking', async ({ context, extensionId }) => {

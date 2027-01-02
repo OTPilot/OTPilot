@@ -1,10 +1,10 @@
 /* ── Theme tokens ──────────────────────────────────────────────────────
-   Shared by every extension page (popup.html, unlock.html), so a theme is
+   Shared by every extension page (popup.html, frame.html), so a theme is
    defined once.
    Each theme is one block of CSS custom properties, selected by
    body[data-theme="…"] (set from Settings → Appearance, see popup.js
    THEMES; each block is also on <html> through :has, so a page painting
-   its html background — unlock.html — gets it too). :root holds "daylight", the default (also its own block below,
+   its html background gets it too). :root holds "daylight", the default (also its own block below,
    so it can be picked); "original" (the 1.x dark navy) is a block like the
    rest. Adding a theme later is:
    1) a new body[data-theme="x"] block below with the same token names,

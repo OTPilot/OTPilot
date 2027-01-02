@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { readFileSync } from 'fs';
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, copyFileSync, existsSync, rmSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { tmpdir } from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -32,4 +34,30 @@ test('every file the extension loads is in the release zip', () => {
   ]);
   const zip = zipFiles();
   expect([...loaded].filter(f => !zip.has(f))).toEqual([]);
+});
+
+test('make zip refuses a release configuration with a development switch', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'otpilot-zip-'));
+  try {
+    mkdirSync(path.join(dir, 'scripts'));
+    for (const f of [...zipFiles(), 'Makefile', 'scripts/checkRelease.mjs'].filter(f => f !== 'config.js')) {
+      copyFileSync(path.join(root, f), path.join(dir, f));
+    }
+    writeFileSync(path.join(dir, 'config-dev.js'), 'const CONFIG = { DEV_LOCAL_WEBMAIL: true };');
+    const zip = prod => {
+      writeFileSync(path.join(dir, 'config-prod.js'), prod);
+      // (MAKEFLAGS of a surrounding make must not leak in)
+      return spawnSync('make', ['zip'], { cwd: dir, env: { ...process.env, MAKEFLAGS: '' } }).status;
+    };
+    const version = JSON.parse(read('manifest.json')).version;
+    const out = path.join(dir, 'releases', `otpilot-${version}.zip`);
+    for (const value of ['true', 'false']) {
+      expect(zip(`const CONFIG = { DEV_LOCAL_WEBMAIL: ${value} };`)).not.toBe(0);
+      expect(existsSync(out)).toBe(false);
+    }
+    expect(zip('const CONFIG = { // DEV_LOCAL_WEBMAIL: true\n};')).toBe(0);
+    expect(existsSync(out)).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

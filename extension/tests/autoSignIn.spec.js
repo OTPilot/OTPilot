@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, TEST_SECRET } from './fixtures.js';
+import { ui, press } from './pageUi.js';
 
 // Settings → Auto-fill & sign-in: signing in when a sign-in page loads
 // (background autoSignIn → forms.js continueLaunch), filling 2FA codes and
@@ -28,7 +29,7 @@ test('on: a sign-in page with one saved login is filled and signed in on load, o
   // Back on the sign-in page (signed out, or a rejected password): it waits
   // for the user, offering the login instead.
   await site.goto(`http://${SITE}/login-nav.html`);
-  await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText('Nav site');
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-choice')).toContainText('Nav site');
   await expect(site.locator('input[name="password"]')).toHaveValue('');
   await expect(site).toHaveURL(/login-nav\.html/);
 });
@@ -276,7 +277,7 @@ test('on: the pause is per site — signing in elsewhere in the tab doesn\'t lif
   await site.goto('http://127.0.0.1:8765/test/login-nav.html');
   await expect(site).toHaveURL(/127\.0\.0\.1.*welcome\.html\?email=me%40example\.com&password=pw-127/);
   await site.goto(`http://${SITE}/login-nav.html`);
-  await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText('Nav site');
+  await expect((await ui(site, 'offer')).locator('.otpilot-login-choice')).toContainText('Nav site');
   await site.waitForTimeout(1000);
   await expect(site.locator('input[name="password"]')).toHaveValue('');
 });
@@ -311,7 +312,7 @@ test('on: never over plain http on a public site, never in a frame, never while 
   await popup.evaluate(() => VaultLock.lock());
   const locked = await context.newPage();
   await locked.goto(`http://${SITE}/login-nav.html`);
-  await expect(locked.locator('#otpilot-login-fill .otpilot-login-unlock')).toBeVisible();
+  await expect((await ui(locked, 'offer')).locator('.otpilot-login-unlock')).toBeVisible();
   await expect(locked.locator('input[name="password"]')).toHaveValue('');
 });
 
@@ -372,7 +373,7 @@ test('off (the default), or with two logins for the site, nothing is filled with
   await popup.evaluate(() => chrome.storage.local.set({ autoSignInOnLoad: true }));
   const two = await context.newPage();
   await two.goto(`http://${SITE}/login-nav.html`);
-  await expect(two.locator('#otpilot-login-fill .otpilot-login-choice')).toHaveCount(2);
+  await expect((await ui(two, 'offer')).locator('.otpilot-login-choice')).toHaveCount(2);
   await two.waitForTimeout(1000);
   await expect(two.locator('input[name="password"]')).toHaveValue('');
 });
@@ -398,7 +399,7 @@ test('global settings distinguish offer only, fill on load, and submit', async (
     await popup.evaluate(prefs => chrome.storage.local.set(prefs), { autoSignInOnLoad, autoSubmit });
     const site = await context.newPage();
     await site.goto(`http://${SITE}/login-nav.html`);
-    if (!autoSignInOnLoad) await expect(site.locator('#otpilot-login-fill .otpilot-login-choice')).toContainText(nav.name);
+    if (!autoSignInOnLoad) await expect((await ui(site, 'offer')).locator('.otpilot-login-choice')).toContainText(nav.name);
     else await expect(site.locator('input[name="password"]')).toHaveValue(nav.password);
     await site.waitForTimeout(800);
     await expect(site.locator('input[name="email"]')).toHaveValue(autoSignInOnLoad ? nav.email : '');
@@ -448,7 +449,7 @@ test('"Submit after filling" off: a picked login is filled, the user signs in', 
   await popupWith(context, extensionId, [nav], { autoSubmit: false });
   const site = await context.newPage();
   await site.goto(`http://${SITE}/login-nav.html`);
-  await site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+  await press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
   await expect(site.locator('input[name="password"]')).toHaveValue('pw-123');
   await site.waitForTimeout(1500);
   await expect(site).toHaveURL(/login-nav\.html/);

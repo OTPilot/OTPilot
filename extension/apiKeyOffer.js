@@ -2,9 +2,8 @@
 
 // Offers to save an API key a page shows once (a "copy your key now" dialog)
 // or lists in a credentials table, as an API credential item. Detection rules: apiKeys.js. Loaded after
-// content.js (same isolated world): uses its overlay helpers (makeOverlay,
-// OVERLAY_HEADER, themeUi, mountUnlockFrame, showToast, activeModal,
-// showOnTop, requestSiteIcon, guessIssuerFromPage). Top frame only: a key in
+// content.js (same isolated world): uses showToast, requestSiteIcon,
+// guessIssuerFromPage and pageFrame.js. Top frame only: a key in
 // a cross-origin iframe isn't seen (accepted).
 //
 // The key stays in this script's memory. It's sent to the background once,
@@ -16,27 +15,14 @@
 // Before a click only the key's SHA-256 goes to the background, which answers
 // whether this site's API credentials already hold it (then no card).
 //
-// The card lives in a closed shadow root: with the vault unlocked it names
-// the site's logins (title, username), and a page that shows a fake key
-// would get the card without any user action. Only this script holds the
-// root; the page sees an empty host element. Tokens are set on the host
-// (themeUi) and inherited inside; page rules can't reach the card.
-// The page can still rewrite the host's custom properties and declare
-// @font-face rules (they apply inside shadow roots), and a font can be made
-// to measure the text it draws. So nothing the card draws before the user's
-// click names a login (one login: "your saved <host> login"; several: a
-// select showing "Don't link"), and the card's font is a generic family
-// only (system-ui / monospace: a page's @font-face can't take those names),
-// never var(--font-ui). Colors keep the theme tokens.
+// The card is OTPilot's frame (pageFrame.js, frameViews.js): the logins and
+// API credentials it offers are named only there. This script gives it the
+// site, a name and the masked key, and saves what is chosen in it.
 (() => {
-  if (window.top !== window || typeof ApiKeys === 'undefined' || typeof makeOverlay !== 'function') return;
+  if (window.top !== window || typeof ApiKeys === 'undefined' || typeof OtpFrame === 'undefined') return;
 
   const CARD_ID = 'otpilot-apikey-save';
   const OWN_UI = '[data-otpilot-ui]';
-  // Every action needs a real user event (the host element is the page's to
-  // dispatch events on).
-  const trusted = fn => e => { if (e.isTrusted) fn(e); };
-  const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const host = location.hostname;
   const dismissed = new Set(); // fingerprints of values already offered / dismissed
   let stopped = false;          // "Never" here, or no vault: nothing more on this page
@@ -154,11 +140,6 @@
       name: (n => n.length <= 60 ? n : '')(by(ApiKeys.NAME_COLUMN)),
     };
   }
-
-  // The card above everything the page shows (showOnTop, content.js): the
-  // key is often in a top-layer panel or a modal <dialog>. The popover UA
-  // style (padding, border, colors) would restyle the card.
-  const CARD_PLACE = { top: '16px', right: '16px', padding: '0', overflow: 'hidden', color: 'inherit' };
 
   // A value labelled as the id that goes with the key ("Client ID", "App
   // ID", "Key ID"…) in the same container, or ''.
@@ -281,50 +262,6 @@
     return '';
   }
 
-  // ── The card ────────────────────────────────────────────────────────────
-  function button(label, primary) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.textContent = label;
-    Object.assign(b.style, {
-      flex: primary ? '1' : '0 0 auto', padding: '7px 10px', borderRadius: '7px', cursor: 'pointer',
-      font: 'inherit', fontSize: '12px', fontWeight: '600',
-      background: primary ? 'var(--accent-2, #38bdf8)' : 'transparent', color: primary ? 'var(--bg, #0f172a)' : 'var(--ink-3, #94a3b8)',
-      border: primary ? '0' : '1px solid var(--border, #1e3a5f)',
-    });
-    return b;
-  }
-
-  const fieldStyle = {
-    width: '100%', boxSizing: 'border-box', margin: '0 0 8px', padding: '6px 8px', borderRadius: '7px', font: 'inherit', fontSize: '12px',
-    background: 'var(--bg, #0f172a)', color: 'var(--ink-0, #f1f5f9)', border: '1px solid var(--border, #1e3a5f)',
-  };
-
-  // Inside the shadow root: no page style is inherited past the root (custom
-  // properties still are, from the host's tokens).
-  // Font: generic families only (see the top of the file).
-  const CARD_CSS = `.otpilot-apikey-root { all: initial; display: block;
-    font-family: system-ui, sans-serif !important;
-    font-size: 13px; line-height: 1.4; color: var(--ink-0, #f1f5f9); }
-    .otpilot-apikey-root * { font-family: inherit !important; }
-    .otpilot-apikey-root .otpilot-apikey-masked { font-family: monospace !important; }`;
-
-  // Focus traps of the page's modal (Radix FocusScope, react-focus-lock, MUI,
-  // focus-trap) pull focus back when it moves to an element outside their
-  // dialog — our card's Name field. They listen on document / window; this
-  // window capture listener runs before theirs (except a window capture
-  // listener added before this script) and hides only the focus moves into
-  // the card and out of it: an event on the card's host (focus coming in,
-  // or leaving the card), or a page element losing focus to the card. Focus
-  // coming back to the page from the card is left alone.
-  for (const type of ['focusin', 'focusout', 'focus', 'blur']) {
-    window.addEventListener(type, e => {
-      if (!cardHost) return;
-      const out = type === 'focusout' || type === 'blur';
-      if (e.target === cardHost || (out && e.relatedTarget === cardHost)) e.stopImmediatePropagation();
-    }, true);
-  }
-
   // SHA-256 of the key (hex), so the background can tell it's already saved
   // without the key leaving this script before a click; null without Web
   // Crypto (a plain-http page).
@@ -358,7 +295,7 @@
       idle(roots, atLoad);
       return;
     }
-    if (!found.el.isConnected || document.getElementById(CARD_ID)) { idle(); return; }
+    if (!found.el.isConnected || cardHost) { idle(); return; }
 
     const site = guessIssuerFromPage();
     const keyName = found.keyName || keyNameIn(found.container, found.value);
@@ -366,231 +303,68 @@
     delete cand.el; delete cand.container;
     const fp = ApiKeys.fingerprint(cand.value);
 
-    // The host is the page's (themed, positioned, events stopped at it); the
-    // card is in its closed shadow root, held only here.
-    const el = makeOverlay(CARD_ID);
-    // A page's modal may turn pointer events off on <body> (Radix) or catch
-    // keys meant for the name field.
-    el.style.pointerEvents = 'auto';
-    for (const ev of ['keydown', 'keyup', 'keypress', 'focusin', 'focusout']) el.addEventListener(ev, e => e.stopPropagation());
-    const shadow = el.attachShadow({ mode: 'closed' });
-    let stopUnlock = () => {};
-    // The page may remove or close the modal the card is in: the card moves
-    // back out (to the active modal or the body); if it was removed with it,
-    // the offer ends, so later keys still get one.
-    const watchdog = setInterval(() => {
-      if (!el.isConnected) { close(); return; }
-      const parent = el.parentElement;
-      if (parent?.tagName === 'DIALOG' ? !parent.matches(':modal') : activeModal()) showOnTop(el, CARD_PLACE);
-    }, 500);
+    let handle = null;
+    let watchdog = null;
+    // The key leaves this script's memory with the card.
     const close = () => {
       clearInterval(watchdog);
-      stopUnlock();
-      cand = null; // the key leaves this script's memory with the card
-      el.remove();
-      if (cardHost === el) cardHost = null;
+      cand = null;
+      const open = handle;
+      handle = null;
+      open?.close();
+      cardHost = null;
       idle(roots, atLoad);
     };
     const dismiss = () => { dismissed.add(fp); close(); };
 
-    shadow.innerHTML = `<style>${CARD_CSS}</style><div class="otpilot-apikey-root">${OVERLAY_HEADER}<div class="otpilot-apikey-body" style="padding:10px 12px 12px;color:var(--ink-0, #f1f5f9);font-size:13px;"></div></div>`;
-    shadow.querySelector('.otpilot-overlay-close').addEventListener('click', trusted(dismiss));
-    const body = shadow.querySelector('.otpilot-apikey-body');
-    cardHost = el;
-    showOnTop(el, CARD_PLACE);
+    // The choice made in the frame; its answer goes back to it.
+    async function save({ name, linkTo, replace }) {
+      if (!cand) return { ok: false };
+      let res;
+      try {
+        res = await chrome.runtime.sendMessage({
+          action: 'vaultAddApiKey', key: cand.value, name: String(name || '').trim().slice(0, 120), environment: cand.environment || '',
+          ...(cand.keyId ? { keyId: cand.keyId } : {}), ...(linkTo ? { linkTo } : {}), ...(replace ? { replace } : {}),
+        });
+      } catch { res = null; }
+      if (!cand) return { ok: false };
+      if (res?.ok) {
+        // The toast is in the page's DOM: it never names the login.
+        showToast(res.replaced ? 'API key updated in OTPilot'
+          : res.linked ? 'API key saved to OTPilot, linked to your login' : 'API key saved to OTPilot');
+        requestSiteIcon(host); // the saved item's site (its URL)
+        setTimeout(dismiss, 0); // after the frame has its answer
+      } else if (res?.exists) dismissed.add(fp);
+      else if (!res?.link && !res?.replace) {
+        showToast('OTPilot could not save this API key', false);
+        setTimeout(dismiss, 0);
+      }
+      return res || { ok: false };
+    }
 
-    function renderLocked() {
-      body.textContent = '';
-      stopUnlock = mountUnlockFrame(body, { name: host, action: 'Unlock & save', intro: `Unlock OTPilot to save your ${host} API key.` },
-        async () => {
-          const next = await askContext();
-          if (!el.isConnected || !cand) return;
-          if (next?.state === 'unlocked' && !next.never && !next.exists) render(next); else dismiss();
+    function show() {
+      handle = OtpFrame.open({
+        kind: 'apikey', id: CARD_ID, width: 260,
+        args: { hash: askHash, name: cand.name, mask: ApiKeys.mask(cand.value) },
+        onDone: msg => {
+          if (msg.act === 'apiSave') return save(msg);
+          if (msg.act === 'apiNever') { stopped = true; observer.disconnect(); setTimeout(dismiss, 0); }
+          return {};
         },
-        dismiss);
-    }
-
-    function renderExists() {
-      body.innerHTML = '<div class="otpilot-apikey-exists" style="margin-bottom:10px;">Already saved in OTPilot</div>';
-      const ok = button('Close', true);
-      ok.className = 'otpilot-apikey-close';
-      ok.addEventListener('click', trusted(dismiss));
-      body.appendChild(ok);
-    }
-
-    // `note`: why the card was drawn again (the login to link changed).
-    function render(c, note = '') {
-      if (c.state === 'locked') { renderLocked(); return; }
-      body.innerHTML = `<div class="otpilot-apikey-title" style="margin-bottom:8px;">Save this API key from <b>${esc(host)}</b>?</div>`;
-      if (note) {
-        const n = document.createElement('div');
-        n.className = 'otpilot-apikey-note';
-        n.textContent = note;
-        Object.assign(n.style, { color: 'var(--warning, #f59e0b)', fontSize: '12px', margin: '0 0 8px' });
-        body.appendChild(n);
-      }
-
-      const name = document.createElement('input');
-      name.type = 'text';
-      name.className = 'otpilot-apikey-name';
-      name.maxLength = 120;
-      name.placeholder = 'Name';
-      name.setAttribute('aria-label', 'Name');
-      name.autocomplete = 'off';
-      name.value = cand.name;
-      Object.assign(name.style, fieldStyle);
-      body.appendChild(name);
-
-      const masked = document.createElement('div');
-      masked.className = 'otpilot-apikey-masked';
-      masked.textContent = ApiKeys.mask(cand.value);
-      Object.assign(masked.style, {
-        fontSize: '12px',
-        color: 'var(--ink-3, #94a3b8)', margin: '0 0 10px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+        onClose: dismissed => { if (dismissed) dismiss(); },
       });
-      body.appendChild(masked);
-
-      // This site's API credentials: save as new (the default) or replace
-      // one's key (a rotated key). Their titles are only in the options, so
-      // nothing drawn names one before the user opens the select.
-      const apiItems = Array.isArray(c.apiItems) ? c.apiItems : [];
-      let replaceTarget = () => '';
-      let targetSelect = null;
-      if (apiItems.length) {
-        targetSelect = document.createElement('select');
-        targetSelect.className = 'otpilot-apikey-target otpilot-save-target';
-        Object.assign(targetSelect.style, fieldStyle, { margin: '0 0 8px' });
-        const asNew = document.createElement('option');
-        asNew.value = '';
-        asNew.textContent = 'Save as a new API key';
-        targetSelect.appendChild(asNew);
-        for (const it of apiItems) {
-          const o = document.createElement('option');
-          o.value = it.id;
-          o.textContent = `Replace the key in: ${it.name || host}`;
-          targetSelect.appendChild(o);
-        }
-        targetSelect.value = '';
-        body.insertBefore(targetSelect, name);
-        replaceTarget = () => targetSelect.value;
-      }
-
-      // Linking to the site's login: one → ticked; several → "Don't link"
-      // until the user picks; none → no line. No login's title or username
-      // is drawn before the user acts (the line names the site, the select
-      // shows "Don't link" until the user opens it and picks).
-      const logins = Array.isArray(c.logins) ? c.logins : [];
-      let linkTo = () => '';
-      if (logins.length === 1) {
-        const [login] = logins;
-        const label = document.createElement('label');
-        label.className = 'otpilot-apikey-link';
-        Object.assign(label.style, { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: 'var(--ink-2, #cbd5e1)', margin: '0 0 10px', cursor: 'pointer' });
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.checked = true;
-        box.style.margin = '0';
-        // The site's name, which the page knows: never the login's.
-        const text = document.createElement('span');
-        text.className = 'otpilot-apikey-link-text';
-        text.textContent = `Link to your saved ${host} login`;
-        label.append(box, text);
-        body.appendChild(label);
-        linkTo = () => (box.checked ? login.id : '');
-      } else if (logins.length > 1) {
-        const select = document.createElement('select');
-        select.className = 'otpilot-apikey-link otpilot-save-target';
-        Object.assign(select.style, fieldStyle, { margin: '0 0 10px' });
-        const none = document.createElement('option');
-        none.value = '';
-        none.textContent = "Don't link";
-        select.appendChild(none);
-        for (const l of logins) {
-          const o = document.createElement('option');
-          o.value = l.id;
-          o.textContent = l.username ? `Link to: ${l.name || host} — ${l.username}` : `Link to: ${l.name || host}`;
-          select.appendChild(o);
-        }
-        select.value = '';
-        body.appendChild(select);
-        linkTo = () => select.value;
-      }
-
-      const row = document.createElement('div');
-      Object.assign(row.style, { display: 'flex', gap: '6px', flexWrap: 'wrap' });
-      const save = button('Save', true);
-      save.className = 'otpilot-apikey-save';
-      const later = button('Not now');
-      later.className = 'otpilot-apikey-later';
-      const never = button('Never');
-      never.className = 'otpilot-apikey-never';
-      never.title = `Never offer to save API keys on ${host}`;
-      row.append(save, later, never);
-      body.appendChild(row);
-
-      // Replacing a key: no new item (no name, no link).
-      const applyTarget = () => {
-        const replacing = !!replaceTarget();
-        name.style.display = replacing ? 'none' : '';
-        body.querySelectorAll('.otpilot-apikey-link').forEach(e => { e.style.display = replacing ? 'none' : ''; });
-        save.textContent = replacing ? 'Update' : 'Save';
-      };
-      targetSelect?.addEventListener('change', trusted(applyTarget));
-
-      save.addEventListener('click', trusted(async () => {
-        if (!cand || save.disabled) return;
-        save.disabled = true;
-        const replace = replaceTarget();
-        const target = replace ? '' : linkTo();
-        let res;
-        try {
-          res = await chrome.runtime.sendMessage({
-            action: 'vaultAddApiKey', key: cand.value, name: name.value.trim().slice(0, 120), environment: cand.environment || '',
-            ...(cand.keyId ? { keyId: cand.keyId } : {}), ...(target ? { linkTo: target } : {}), ...(replace ? { replace } : {}),
-          });
-        } catch { res = null; }
-        if (!el.isConnected) return;
-        if (res?.ok) {
-          dismiss();
-          // The toast is in the page's DOM: it never names the login.
-          showToast(res.replaced ? 'API key updated in OTPilot'
-            : res.linked ? 'API key saved to OTPilot, linked to your login' : 'API key saved to OTPilot');
-          requestSiteIcon(host); // the saved item's site (its URL)
-        } else if (res?.exists) {
-          dismissed.add(fp);
-          renderExists();
-        } else if (res?.replace) {
-          // The credential picked was deleted or moved to another site.
-          cand.name = name.value;
-          const next = await askContext();
-          if (!el.isConnected || !cand) return;
-          if (next?.state === 'unlocked' && !next.never && !next.exists) render(next, 'That API key changed. Pick again.');
-          else if (next?.state === 'locked') renderLocked();
-          else dismiss();
-        } else if (res?.link) {
-          // The login picked was deleted or no longer covers this site:
-          // the logins again, with the name the user typed.
-          cand.name = name.value;
-          const next = await askContext();
-          if (!el.isConnected || !cand) return;
-          if (next?.state === 'unlocked' && !next.never) render(next, 'That login changed. Pick again.');
-          else if (next?.state === 'locked') renderLocked();
-          else dismiss();
-        } else {
-          dismiss();
-          showToast('OTPilot could not save this API key', false);
-        }
-      }));
-      later.addEventListener('click', trusted(dismiss));
-      never.addEventListener('click', trusted(() => {
-        stopped = true;
-        observer.disconnect();
-        chrome.runtime.sendMessage({ action: 'apiKeyNeverSave' }).catch(() => {});
-        dismiss();
-      }));
+      handle.place({ top: '16px', right: '16px', left: 'auto', bottom: 'auto' });
+      cardHost = handle.host;
     }
-
-    render(ctx);
+    show();
+    // The page may open, close or remove the modal the card is in: drawn
+    // again where it can be used; removed with the page's content, the offer
+    // ends, so later keys still get one.
+    watchdog = setInterval(() => {
+      if (!handle) return;
+      if (!handle.open) { close(); return; }
+      if (handle.parent !== OtpFrame.home()) { const old = handle; handle = null; old.close(); show(); }
+    }, 500);
   }
 
   // ── Watching the page ───────────────────────────────────────────────────

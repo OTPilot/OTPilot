@@ -2,7 +2,8 @@
   "manifest_version": 3,
   "name": "OTPilot – Password Manager, 2FA Authenticator & AI Agents",
   "short_name": "OTPilot",
-  "version": "2.1.21",
+  "version": "2.1.22",
+  "minimum_chrome_version": "128",
   "description": "Password manager with built-in 2FA, recovery codes, SSH keys, crypto wallets and AI agent sign-in with site approvals.",
   "background": {
     "service_worker": "background.js"
@@ -26,8 +27,7 @@
   "content_scripts": [
     {
       "matches": ["*://*/*"],
-      "css": ["saveOffer.css"],
-      "js": ["jsqr.js", "totp.js", "emailCodes.js", "email-reader.js", "shadowDom.js", "content.js", "generator.js", "forms.js", "bip39.js", "seedGuard.js", "apiKeys.js", "apiKeyOffer.js"],
+      "js": ["jsqr.js", "totp.js", "emailCodes.js", "email-reader.js", "shadowDom.js", "siteMatch.js", "content.js", "pageFrame.js", "generator.js", "forms.js", "bip39.js", "seedGuard.js", "apiKeys.js", "apiKeyOffer.js"],
       "run_at": "document_idle"
     },
     {
@@ -42,7 +42,7 @@
   },
   "web_accessible_resources": [
     {
-      "resources": ["unlock.html", "unlock.js", "theme.css"],
+      "resources": ["frame.html", "frame.js", "frameViews.js", "generator.js", "theme.css"],
       "matches": ["<all_urls>"],
       "use_dynamic_url": true
     }

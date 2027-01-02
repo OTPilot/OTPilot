@@ -1,4 +1,5 @@
 import { test, expect, seedUnlocked, waitForVault, writeAccounts, launchFromRow } from './fixtures.js';
+import { press, ui } from './pageUi.js';
 
 // Extra sign-in fields (a document type, a customer number): captured with a
 // sign-in, saved as the login's custom fields with the control they came from
@@ -40,7 +41,7 @@ const bbva = {
 };
 
 const result = site => site.locator('#result');
-const pick = site => site.locator('#otpilot-login-fill .otpilot-login-choice').click();
+const pick = async site => press((await ui(site, 'offer')).locator('.otpilot-login-choice'));
 
 // ── BBVA: web components, masked username, slotted select ────────────────────
 
@@ -57,11 +58,11 @@ test('BBVA: a sign-in is offered with its document fields, saved as custom field
   await expect(site.locator('h1')).toHaveText('Panel');
 
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('user-77');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('user-77');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   // The offer never shows the password.
   expect(await offer.innerHTML()).not.toContain('clave-1');
-  await offer.locator('.otpilot-save-confirm').click();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
 
   await expect.poll(() => logins(popup)).toEqual([{
     title: 'bank with web components', urls: ['localhost:8765'], username: 'user-77', password: 'clave-1',
@@ -181,8 +182,8 @@ test('BBVA live: the number field is saved by its label (never its random id) an
   await site.click('x-button');
   await expect(site.locator('h1')).toHaveText('Panel');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields])).toEqual([
     ['user-77', 'clave-1', [{ label: 'Tipo de documento', value: 'DNI', kind: 'text', fill: { tag: 'select', type: 'select-one', name: 'documentType', label: 'Tipo de documento' } }, { label: 'Número de documento', value: '12345678', kind: 'hidden', fill: { tag: 'input', type: 'number', label: 'Número de documento' } }]],
   ]);
@@ -211,8 +212,8 @@ test('BBVA live: a number saved under an id that does not look generated still f
   await site.click('x-button');
   await expect(site.locator('h1')).toHaveText('Panel');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0].fields[0]?.value).toBe('87654321');
   expect((await logins(popup))[0].fields).toHaveLength(1);
   expect((await logins(popup))[0].fields[0].fill.id).toBeUndefined();
@@ -229,8 +230,8 @@ test('BBVA live: a login saved with the random id is updated in place, not given
   await site.click('x-button');
   await expect(site.locator('h1')).toHaveText('Panel');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0].fields).toEqual([
     { label: 'Número de documento', value: '87654321', kind: 'hidden', fill: { tag: 'input', type: 'number', label: 'Número de documento' } },
   ]);
@@ -264,8 +265,8 @@ test('BBVA live: a document type from the component\'s items list is saved by it
   const site = await context.newPage();
   await signInLive(site, { type: 'LE' });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0]?.fields).toEqual([
     { label: 'Tipo de documento', value: 'LE', kind: 'text', fill: ITEMS_FILL },
     { label: 'Número de documento', value: '12345678', kind: 'hidden', fill: { tag: 'input', type: 'number', label: 'Número de documento' } },
@@ -293,8 +294,8 @@ test('BBVA live: the default document type (DNI) is saved along with the number'
   const site = await context.newPage();
   await signInLive(site, { type: 'DNI' });
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Tipo de documento', 'Número de documento']);
 });
 
@@ -306,9 +307,9 @@ test('BBVA live: a saved LE switched back to DNI in the component is an update t
   const site = await context.newPage();
   await signInLive(site); // left on DNI
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update BBVA?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento');
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   await expect.poll(async () => (await logins(popup))[0].fields.map(f => [f.label, f.value])).toEqual([
     ['Tipo de documento', 'DNI'], ['Número de documento', '12345678'],
   ]);
@@ -409,8 +410,8 @@ test('BBVA: the default document type is saved along with the number; the radio 
   await site.fill('input[name="password"]', 'clave-2');
   await site.click('x-button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Tipo de documento', 'Número de documento']);
 
   // Filling touches neither the radio group nor the checkbox.
@@ -443,10 +444,10 @@ test('the same sign-in with unchanged extras gets no offer; a changed number is 
 
   await signIn('87654321');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toContainText('Número de documento');
-  await expect(offer).not.toContainText('Update the password');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update BBVA?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toContainText('Número de documento');
+  await expect((await ui(site, 'save')).locator('body')).not.toContainText('Update the password');
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   await expect.poll(async () => (await logins(popup))[0].fields.map(f => [f.label, f.value])).toEqual([
     ['Tipo de documento', 'LE'], ['Número de documento', '87654321'],
   ]);
@@ -471,9 +472,9 @@ test('a saved document type switched back to the default (DNI) is an update; wit
   };
   await signIn('user-77', 'clave-1', '12345678');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update BBVA?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento');
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   const fieldsOf = async name => (await logins(popup)).find(l => l.username === name)?.fields;
   await expect.poll(() => fieldsOf('user-77')).toEqual([
     { label: 'Tipo de documento', value: 'DNI', kind: 'text', fill: SELECT_FILL },
@@ -511,8 +512,8 @@ test('an extras update keeps a field a sync added between the offer and the writ
   await site.fill('input[name="password"]', 'clave-1');
   await site.click('x-button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update BBVA?');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update BBVA?');
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   await expect.poll(async () => (await logins(popup))[0].fields.map(f => [f.label, f.value])).toEqual([
     ['Tipo de documento', 'LE'], ['Número de documento', '87654321'], ['Synced note', 'from another device'],
   ]);
@@ -540,11 +541,11 @@ test('no username captured: the login holding the password gets the extras updat
 
   await signIn('Pasaporte');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update Bank A?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type');
-  await expect(offer).not.toContainText('Bank B');
-  await expect(offer.locator('.otpilot-save-target')).toHaveCount(0);
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update Bank A?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type');
+  await expect((await ui(site, 'save')).locator('body')).not.toContainText('Bank B');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-target')).toHaveCount(0);
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(state).toEqual([
     ['Bank A', 'bank-pw', [['Document type', 'Pasaporte']]],
     ['Bank B', 'other-pw', []],
@@ -573,8 +574,8 @@ test('a plain bank form saves its select and number, and fills them', async ({ c
   await site.click('button');
   await expect(site).toHaveURL(/welcome\.html/);
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type, Document number');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type, Document number');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => [f.label, f.value, f.kind])).toEqual([
     ['Document type', 'NIE', 'text'], ['Document number', 'X1234567', 'hidden'],
   ]);
@@ -598,9 +599,9 @@ test('two-step bank sign-in: one save with both steps\' extras, and step 1 never
   await expect(site).toHaveURL(/welcome\.html/);
 
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('beto');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type, Document number');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('beto');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Document type, Document number');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields.map(f => [f.label, f.value])])).toEqual([
     ['beto', 'step-pw', [['Document type', 'Pasaporte'], ['Document number', 'P777']]],
   ]);
@@ -657,8 +658,8 @@ for (const trap of ['host', 'before-other', 'before-plain']) {
     await site.click('x-button');
     await expect(site.locator('h1')).toHaveText('Panel');
     const offer = site.locator('#otpilot-login-save');
-    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-    await offer.locator('.otpilot-save-confirm').click();
+    await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+    await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
     await expect.poll(async () => (await logins(popup))[0]?.fields.map(f => f.label)).toEqual(['Tipo de documento', 'Número de documento']);
   });
 }
@@ -766,9 +767,9 @@ test('the offer reads the same whether a value equals a hand-added field\'s or n
     await site.fill('input[name="password"]', 'clave-1');
     await site.fill('input[name="pin"]', pin);
     await site.click('x-button');
-    const offer = site.locator('#otpilot-login-save');
-    await expect(offer).toBeVisible();
-    return offer.innerText();
+    const body = (await ui(site, 'save')).locator('body');
+    await expect(body).toContainText('Also remembers');
+    return body.innerText();
   };
   const right = await offerFor('4321');
   const wrong = await offerFor('9999');
@@ -793,9 +794,9 @@ test('a sign-in never overwrites a hand-made field: a different value is a new f
   await site.fill('input[name="password"]', 'clave-1');
   await site.click('x-button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('Update BBVA?');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Update BBVA?');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   await expect.poll(async () => (await logins(popup))[0].fields).toEqual([
     { label: 'Tipo de documento', value: 'LE', kind: 'text', fill: SELECT_FILL },
     { label: 'Número de documento', value: '1357', kind: 'hidden' },
@@ -885,9 +886,9 @@ test('more than 8 filled fields beside the password: no extra is saved', async (
   await site.fill('input[name="password"]', 'many-pw');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('many-user');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveCount(0);
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('many-user');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toBeHidden();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields])).toEqual([
     ['many-user', 'many-pw', []],
   ]);
@@ -901,7 +902,7 @@ test('a sign-up (password + confirmation) saves no extra fields', async ({ conte
   await expect(site.locator('.otpilot-field-badge[data-kind="generate"]')).toHaveCount(2);
   await site.focus('input[name="password"]');
   await expect(site.locator('#otpilot-password-suggest')).toBeVisible();
-  await site.locator('#otpilot-password-suggest .otpilot-overlay-close').click();
+  await press((await ui(site, 'generate')).locator('.otpilot-overlay-close'));
   await site.fill('input[name="firstName"]', 'Ana');
   await site.fill('input[name="company"]', 'Acme');
   await site.fill('input[name="email"]', 'ana@example.com');
@@ -909,9 +910,9 @@ test('a sign-up (password + confirmation) saves no extra fields', async ({ conte
   await site.fill('input[name="confirm_password"]', 'signup-pw');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer).toContainText('ana@example.com');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveCount(0);
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('body')).toContainText('ana@example.com');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toBeHidden();
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields])).toEqual([
     ['ana@example.com', 'signup-pw', []],
   ]);
@@ -931,8 +932,8 @@ test('a sign-in inside a checkout saves no card number, CVV, expiry, IBAN or car
   await site.fill('input[name="holder"]', 'Buyer Name');
   await site.click('button');
   const offer = site.locator('#otpilot-login-save');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Customer number');
-  await offer.locator('.otpilot-save-confirm').click();
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Customer number');
+  await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.fields.map(f => [f.label, f.value])])).toEqual([
     ['buyer@example.com', [['Customer number', 'C-778']]],
   ]);
@@ -955,10 +956,10 @@ test('a number added by hand with the same value: the offer names the username a
   const site = await context.newPage();
   await signInLive(site);
   const offer = offerOf(site);
-  await expect(offer).toContainText('Username: user-77');
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Username: user-77');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   expect(await offer.innerText()).not.toContain('12345678');
-  await offer.getByRole('button', { name: 'Update' }).click();
+  await press((await ui(site, 'save')).getByRole('button', { name: 'Update' }));
   await expect.poll(async () => (await logins(popup))[0].fields.map(f => [f.label, f.value, !!f.fill])).toEqual([
     ['Número de documento', '12345678', true], ['Tipo de documento', 'DNI', true],
   ]);
@@ -983,7 +984,7 @@ test('a number added by hand with another value: the offer reads the same', asyn
     const site = await context.newPage();
     await signInLive(site);
     await expect(offerOf(site)).toBeVisible();
-    const text = await offerOf(site).innerText();
+    const text = await (await ui(site, 'save')).locator('body').innerText();
     await site.close();
     return text;
   };
@@ -1007,7 +1008,7 @@ for (const [name, fields, badged] of [
     if (!badged) return;
     // Its badge opens the logins and fills the whole form.
     await site.locator('.otpilot-field-badge[data-kind="extra"]').click();
-    await site.locator('#otpilot-login-dropdown .otpilot-login-choice').click();
+    await press((await ui(site, 'dropdown')).locator('.otpilot-login-choice'));
     await expect(docNumber(site)).toHaveValue('12345678');
     await expect(site.locator('input[name="username"]')).toHaveValue('user-77');
     await expect(site.locator('input[name="password"]')).toHaveValue('clave-1');
@@ -1042,9 +1043,9 @@ for (const eyes of [['username'], ['password'], ['username', 'password']]) {
     await site.click('x-button');
     await expect(site.locator('h1')).toHaveText('Panel');
     const offer = offerOf(site);
-    await expect(offer).toContainText('Username: user-77');
-    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
-    await offer.locator('.otpilot-save-confirm').click();
+    await expect((await ui(site, 'save')).locator('body')).toContainText('Username: user-77');
+    await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+    await press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
     await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password, l.fields.map(f => f.label)])).toEqual([
       ['user-77', 'clave-1', ['Tipo de documento', 'Número de documento']],
     ]);
@@ -1064,8 +1065,8 @@ for (const rid of ['cvc', 'pwd']) {
     await site.fill('input[name="password"]', 'clave-1');
     await site.click('x-button');
     const offer = offerOf(site);
-    await expect(offer).toContainText('Username: user-77');
-    await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
+    await expect((await ui(site, 'save')).locator('body')).toContainText('Username: user-77');
+    await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Tipo de documento, Número de documento');
   });
 }
 
@@ -1078,7 +1079,7 @@ for (const field of ['_card1number', '_cvv2code']) {
     await site.fill('input[name="password"]', 'real-pw');
     await site.fill('input[data-cust]', '4111111111111111');
     await site.click('button');
-    await accept(offerOf(site));
+    await accept(site);
     await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
   });
 }
@@ -1089,7 +1090,7 @@ test('a password with no name and the id _pwd1account is not taken for the usern
   await site.fill('input[data-pwid]', 'first-pw');
   await site.fill('input[name="password"]', 'real-pw');
   await site.click('button');
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(async () => (await logins(popup)).map(l => l.username)).toEqual(['']);
 });
 
@@ -1112,7 +1113,7 @@ const edgeSite = async (context, query) => {
   return site;
 };
 const saved = async popup => (await logins(popup)).map(l => [l.username, l.password, l.fields.map(f => f.label)]);
-const accept = offer => offer.locator('.otpilot-save-confirm').click();
+const accept = async site => press((await ui(site, 'save')).locator('.otpilot-save-confirm'));
 const edgeLogin = { name: 'Edge', email: 'ana', secret: '', urls: 'localhost', password: 'real-pw' };
 const signEdge = async (site, extra = {}) => {
   for (const [name, value] of Object.entries({ user: 'ana', password: 'real-pw', ...extra })) await site.fill(`input[name="${name}"]`, value);
@@ -1129,7 +1130,7 @@ for (const [as, first] of [['otp', ''], ['otp', '&first=1'], ['customer', ''], [
     await site.fill(`input[name="${name}"]`, '123456');
     await site.click('button');
     await expect(site.locator('h1')).toHaveText('Done');
-    await accept(offerOf(site));
+    await accept(site);
     await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
   });
 
@@ -1155,7 +1156,7 @@ test('a reused password node that nothing names is not captured as the password'
   await site.locator('input[type="text"]:not([name])').fill('123456');
   await site.click('button');
   await expect(site.locator('h1')).toHaveText('Done');
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
 });
 
@@ -1171,7 +1172,7 @@ test('a reused password node with only generic names (value / input) is not capt
   expect(await badgeOn(site, second)).toBe(false); // the username's keeps its own
   await site.click('button');
   await expect(site.locator('h1')).toHaveText('Done');
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', []]]);
 });
 
@@ -1182,7 +1183,7 @@ test('showing only the document (password-type) keeps it the username and the Cl
   await site.fill('input[name="clave"]', 'real-clave');
   await site.click('[data-eye="documento"]');
   await site.click('button[type="submit"]');
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(() => saved(popup)).toEqual([['30111222', 'real-clave', []]]);
 });
 
@@ -1211,7 +1212,7 @@ test('a masked "user_answer" is never the username', async ({ context, extension
   await site.click('button');
   await expect(site.locator('h1')).toHaveText('Done');
   const offer = offerOf(site);
-  await expect(offer).toContainText('Username: ana');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Username: ana');
   await accept(offer);
   await expect.poll(async () => (await logins(popup)).map(l => [l.username, l.password])).toEqual([['ana', 'real-pw']]);
 });
@@ -1224,7 +1225,7 @@ test('a shown password named login_kennwort stays the password, never the userna
   await site.click('[data-eye="login_kennwort"]');
   await site.click('button');
   const offer = offerOf(site);
-  await expect(offer).toContainText('Username: ana');
+  await expect((await ui(site, 'save')).locator('body')).toContainText('Username: ana');
   expect(await offer.innerText()).not.toContain('geheim-1');
   await accept(offer);
   await expect.poll(() => saved(popup)).toEqual([['ana', 'geheim-1', []]]);
@@ -1236,7 +1237,7 @@ test('extras that only share a word with a password are captured and filled; a w
   // (`clave` is named like a password, but its label says it's a customer's.)
   const values = { user: 'ana', password: 'real-pw', k1: 'C1', k2: 'E2', k3: 'P3', k4: 'x4', k5: 'x5', userPassword: 'x6', clave: 'C9' };
   await signEdge(site, values);
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', ['Clave de cliente', 'Clave de elector', 'Pass number', 'Clave de cliente']]]);
   await site.goto(`${SITE}/login-extras-edge.html?mode=shown`);
   await pick(site);
@@ -1249,7 +1250,7 @@ test('default language, locale, country and "Select…" lists are not saved; a d
   const site = await edgeSite(context, 'mode=defaults');
   await signEdge(site, { customer: 'C-7' });
   const offer = offerOf(site);
-  await expect(offer.locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Customer number, Document country, Document type');
+  await expect((await ui(site, 'save')).locator('.otpilot-save-extras')).toHaveText('Also remembers for next time: Customer number, Document country, Document type');
   await accept(offer);
   await expect.poll(() => saved(popup)).toEqual([['ana', 'real-pw', ['Customer number', 'Document country', 'Document type']]]);
 });
@@ -1260,7 +1261,7 @@ test('a default list and a hand-added field of the same name: the offer reads th
     const site = await edgeSite(context, 'mode=defaults');
     await signEdge(site, { customer: 'C-7' });
     await expect(offerOf(site)).toBeVisible();
-    const text = await offerOf(site).innerText();
+    const text = await (await ui(site, 'save')).locator('body').innerText();
     await site.close();
     await popup.close();
     return text;
@@ -1279,7 +1280,7 @@ test('the eye on a sign-up saves the new password and no extra', async ({ contex
   await site.click('[data-eye="password"]');
   await site.click('[data-eye="confirm_password"]');
   await site.click('button[type="submit"]');
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(() => saved(popup)).toEqual([['new@example.com', 'fresh-pw', []]]);
 });
 
@@ -1291,7 +1292,7 @@ test('the eye on a change-password form keeps the new password, not the current 
   await site.fill('input[name="confirmPassword"]', 'next-pw');
   for (const name of ['current', 'newPassword', 'confirmPassword']) await site.click(`[data-eye="${name}"]`);
   await site.click('button[type="submit"]');
-  await accept(offerOf(site));
+  await accept(site);
   await expect.poll(() => saved(popup)).toEqual([['ana', 'next-pw', []]]);
 });
 

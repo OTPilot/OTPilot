@@ -110,22 +110,6 @@ function canSync(plan) {
 
 // ── URL matching ─────────────────────────────────────────────────────────────
 
-function matchesPattern(pattern, hostname) {
-  const host = pattern.trim().replace(/^https?:\/\//, '').split('/')[0].toLowerCase();
-  if (!host) return false;
-  if (host.startsWith('*.')) {
-    const base = host.slice(2);
-    return hostname === base || hostname.endsWith('.' + base);
-  }
-  // A bare domain also matches its subdomains — and vice-versa. 2FA/login pages
-  // frequently live on a deeper host than where the account was saved (e.g. the
-  // account is saved as namecheap.com or www.namecheap.com but the OTP page is
-  // ap.www.namecheap.com). Kept in sync with content.js matchesPattern().
-  return hostname === host
-    || hostname.endsWith('.' + host)
-    || host.endsWith('.' + hostname);
-}
-
 function findAccountIndexByHostname(hostname) {
   for (let i = 0; i < accounts.length; i++) {
     const patterns = (accounts[i].urls || '').split('\n').map(s => s.trim()).filter(Boolean);
@@ -1513,11 +1497,15 @@ async function fillPage() {
   if (!acc) return;
   try {
     if (acc.secret) {
-      // A shared login isn't in the page's own account list: it's sent along.
-      const result = await chrome.tabs.sendMessage(tab.id, acc._shared
-        ? { action: 'fillWith', account: { name: acc.name, secret: acc.secret, autoLogin: acc.autoLogin !== false } }
-        : { action: 'fill', accountIndex: activeIndex }, { frameId: 0 });
-      if (result?.ok) { setStatus('Filled: ' + result.code); return; }
+      // The page is told which account; the background computes its code and
+      // gives it for this one only with this permission.
+      await chrome.runtime.sendMessage({ action: 'vaultAllowCode', tabId: tab.id, id: acc._id });
+      const result = await chrome.tabs.sendMessage(tab.id, { action: acc._shared ? 'fillWith' : 'fill', id: acc._id }, { frameId: 0 });
+      if (result?.ok) {
+        setStatus(`Filled: ${result.code}${result.host ? ` on ${result.host}` : ''}`);
+        offerSite(acc, tab, result); // not awaited: the question waits
+        return;
+      }
       if (!result?.noField) { setStatus(result?.msg || 'Fill failed', false); return; }
     }
     const result = await fillSignIn(tab, acc);
@@ -1529,6 +1517,48 @@ async function fillPage() {
   }
 }
 
+// After a code filled by hand for a login that doesn't auto-fill on the
+// tab's site (an import without websites, a parent domain): offer to add it.
+// It auto-fills where a saved address matches (matchesPattern) and one covers
+// the page (loginCoversHost).
+const _declinedSites = new Set(); // login id + host, while the popup is open
+// `result`: the page's reply — the login it filled and its own host.
+async function offerSite(acc, tab, result) {
+  let url;
+  try { url = new URL(tab.url); } catch { return; }
+  // Shared logins aren't saved from here, nor when another one filled, nor
+  // when the tab went elsewhere meanwhile.
+  if (acc._shared || result.filled !== acc._id || result.host !== url.hostname || !/^https?:$/.test(url.protocol)) return;
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  const patterns = String(acc.urls || '').split('\n').map(u => u.trim()).filter(Boolean);
+  if ((patterns.some(p => matchesPattern(p, host)) && Vault.loginCoversHost(patterns, host))
+      || _declinedSites.has(`${acc._id} ${host}`)) return;
+  const ok = await askConfirm({
+    title: `Save ${host} to ${acc.name}?`,
+    text: "It'll auto-fill here next time. Only save a site you know.",
+    confirm: 'Save site', danger: false,
+  });
+  if (!ok) { _declinedSites.add(`${acc._id} ${host}`); return; }
+  try {
+    const key = await VaultKeys.getKey();
+    if ((await VaultLock.state()) !== 'unlocked' || !key) throw new Error('locked');
+    const urls = String(acc.urls || '').trim();
+    // Only if the login is still what was asked about.
+    const saved = await VaultAccounts.update(acc._id,
+      { name: acc.name, secret: acc.secret, urls: acc.urls, email: acc.email },
+      { urls: urls ? `${urls}\n${host}` : host, domain: host }, key);
+    if (!saved) throw new Error('changed');
+    await reloadFromVault(key);
+    await stampLocalChange();
+    silentPullSync();
+    refreshAgentCopies();
+    requestIcons();
+    setStatus(`Saved. ${acc.name} will auto-fill on ${host}`);
+  } catch {
+    setStatus('Could not save the site. The login changed or OTPilot is locked.', false);
+  }
+}
+
 const canFillSignIn = acc => !!(acc?._id && (acc.email || acc.password));
 
 // The top page's sign-in, else one in a same-site frame of it (those that got
@@ -1536,6 +1566,8 @@ const canFillSignIn = acc => !!(acc?._id && (acc.email || acc.password));
 // over: said only when no other one takes it.
 async function fillSignIn(tab, acc) {
   const message = { action: 'fillSignIn', id: acc._id, ...(canFillSignIn(acc) ? {} : { empty: true }) };
+  // The background releases the password only with this.
+  await chrome.runtime.sendMessage({ action: 'vaultAllowFill', tabId: tab.id, id: acc._id });
   const ask = frameId => chrome.tabs.sendMessage(tab.id, message, { frameId });
   const top = await ask(0);
   if (!top?.noField) return top;
@@ -5098,7 +5130,7 @@ function setLockButtonState(btn, busy) {
   }
 }
 
-const LOCK_SCREENS = ['setup', 'login', 'kit', 'recover', 'reset'];
+const LOCK_SCREENS = ['setup', 'login', 'confirm', 'kit', 'recover', 'reset'];
 
 function showLockOverlay(mode) {
   document.getElementById('lock-overlay').classList.remove('hidden');
@@ -5117,32 +5149,241 @@ function hideLockOverlay() {
   document.getElementById('lock-overlay').classList.add('hidden');
 }
 
+// A locked card on a page opened this popup or window (uiBroker.js): it says
+// what comes after the password, and once typed here the page goes on.
+const UNLOCK_WINDOW = ['view=unlock', 'window=1'].every(p => location.search.slice(1).split('&').includes(p));
+let _unlockIntent = null;
+let _unlockFailed = false; // what a page asked wasn't done
+async function showUnlockIntent() {
+  // The background (which may have to start) is asked only when something waits.
+  const { unlockIntent } = await chrome.storage.session.get('unlockIntent');
+  let res = null;
+  if (unlockIntent) {
+    const tabs = UNLOCK_WINDOW ? [] : await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+    res = await chrome.runtime.sendMessage({ action: 'unlockPending', tabId: tabs[0]?.id, ownWindow: UNLOCK_WINDOW }).catch(() => null);
+  }
+  drawUnlockIntent(res?.id ? res : null);
+}
+// A request from a sign-in frame: where, and which login.
+const FRAME_ASKS = { login: ['Sign in', 'sign in'], answer: ['Fill your answer', 'fill your answer'], generate: ['Use a new password', 'use a new password'] };
+// The login picked in the window belongs to the request it was picked for.
+let _picked = { id: null, value: '' };
+for (const id of ['lock-pick', 'lock-confirm-pick']) {
+  document.getElementById(id).addEventListener('change', e => {
+    if (!_unlockIntent?.frame) return;
+    _picked = { id: _unlockIntent.id, value: e.target.value };
+    drawFrameIntent(_unlockIntent);
+  });
+}
+const pickOf = frame => (_picked.id === frame.id && frame.choices.some(c => c.id === _picked.value) ? _picked.value
+  : frame.choices.some(c => c.id === frame.pick) ? frame.pick : frame.choices[0]?.id || '');
+// A long host is cut from the left: the registrable domain always shows.
+function shortHost(host) {
+  if (host.length <= 40) return host;
+  const site = PublicSuffix.registrableDomain(host) || '';
+  return `…${host.slice(-Math.max(40, site.length + 6))}`;
+}
+function drawFrameIntent(intent) {
+  const frame = intent?.frame ? intent : null;
+  const chosen = frame ? pickOf(frame) : '';
+  const where = frame ? `Page: ${shortHost(frame.host)}\nSign-in frame: ${shortHost(frame.frameHost)}` : '';
+  const question = frame?.choices.find(c => c.id === chosen)?.question;
+  const label = c => (c.username ? `${c.name} — ${c.username}` : c.name);
+  for (const id of ['lock-frame', 'lock-confirm-frame']) {
+    const note = document.getElementById(id);
+    note.hidden = !frame;
+    // (The saved question: only where no password is typed.)
+    note.textContent = question && id === 'lock-confirm-frame' ? `${where}\nQuestion: ${question}` : where;
+  }
+  for (const id of ['lock-pick', 'lock-confirm-pick']) {
+    const select = document.getElementById(id);
+    select.textContent = '';
+    for (const c of frame?.choices || []) {
+      const option = document.createElement('option');
+      option.value = c.id;
+      option.textContent = label(c);
+      select.append(option);
+    }
+    select.value = chosen;
+    select.hidden = !(frame?.choices.length > 1);
+  }
+  if (!frame) return;
+  const one = frame.choices.length === 1 ? ` with ${label(frame.choices[0])}` : '';
+  document.getElementById('lock-confirm-title').textContent = `${FRAME_ASKS[frame.action][0]}${one}?`;
+  document.getElementById('lock-confirm-btn').textContent = FRAME_ASKS[frame.action][0];
+}
+// 3: the confirm button takes a click only after it has been in view, in a
+// focused window, for a moment; a click or Enter before that starts the wait
+// over (clicks in a row never land).
+const CONFIRM_WAIT = 500;
+let _confirmTimer = null;
+let _confirmReady = false;
+let _confirmFor = null;
+const confirmShown = () => !document.getElementById('lock-overlay').classList.contains('hidden')
+  && document.getElementById('lock-confirm').style.display !== 'none';
+function armConfirm() {
+  const btn = document.getElementById('lock-confirm-btn');
+  clearTimeout(_confirmTimer);
+  _confirmReady = false;
+  btn.setAttribute('aria-disabled', 'true');
+  if (document.visibilityState !== 'visible' || !document.hasFocus()) return; // armed on focus
+  _confirmTimer = setTimeout(() => { _confirmReady = true; btn.removeAttribute('aria-disabled'); }, CONFIRM_WAIT);
+}
+const rearm = () => { if (confirmShown()) armConfirm(); };
+window.addEventListener('focus', rearm);
+window.addEventListener('blur', rearm);
+document.addEventListener('visibilitychange', rearm);
+document.addEventListener('pointerdown', () => { if (!_confirmReady) rearm(); }, true);
+document.addEventListener('keydown', e => { if (!_confirmReady && (e.key === 'Enter' || e.key === ' ')) rearm(); }, true);
+function showConfirm() {
+  const again = confirmShown() && _confirmFor === _unlockIntent?.id;
+  showLockOverlay('confirm');
+  drawFrameIntent(_unlockIntent);
+  if (!again) armConfirm(); // a new request waits anew
+  _confirmFor = _unlockIntent?.id;
+}
+// The request that was on screen when the user pressed the button that
+// unlocks (or finishes the recovery-key screen) here: only that one goes on by
+// that unlock. A sign-in frame's with two logins of one name is still asked.
+let _allowed = null;
+const allowShown = () => _unlockIntent?.id ?? null;
+function drawUnlockIntent(intent) {
+  _unlockIntent = intent;
+  drawFrameIntent(intent);
+  for (const id of ['lock-then', 'lock-kit-then', 'lock-setup-then', 'lock-recover-then']) {
+    const note = document.getElementById(id);
+    note.hidden = !intent;
+    const then = intent?.frame ? FRAME_ASKS[intent.action][1] : intent?.then;
+    note.textContent = intent ? `Then you'll go back to ${shortHost(intent.host)} to ${then}.` : '';
+  }
+  const btn = document.getElementById('lock-login-btn');
+  if (btn.disabled) return; // verifying
+  btn.textContent = !intent ? 'Unlock' : intent.signIn ? 'Unlock and sign in' : 'Unlock and continue';
+  btn.dataset.origText = btn.textContent;
+}
+// The one way a request is followed, once unlocked with it on screen: true
+// when the page has taken over (this popup or window closes).
+async function followUnlock() {
+  const allowed = _allowed; // (read once: it's about this unlock only)
+  _allowed = null;
+  if (!_unlockIntent) return false;
+  if (!_unlockIntent.frame) {
+    if (allowed === _unlockIntent.id) return continueIntent();
+    // Unlocked without a word about this one (another window, opened already
+    // unlocked): it goes, and its card is drawn unlocked. Not a failure.
+    await chrome.runtime.sendMessage({ action: 'unlockCancel', id: _unlockIntent.id }).catch(() => {});
+    drawUnlockIntent(null);
+    if (UNLOCK_WINDOW) { window.close(); return true; }
+    return false;
+  }
+  const { action, choices, host, id } = _unlockIntent;
+  const names = choices.map(c => c.name);
+  const pick = pickOf(_unlockIntent);
+  await showUnlockIntent(); // unlocked: usernames now, and only what can be filled
+  if (!_unlockIntent) {
+    // Gone meanwhile: followed by another of OTPilot's windows, or its card
+    // closed or its time ran out.
+    const { unlockUsed } = await chrome.storage.session.get('unlockUsed');
+    if (unlockUsed !== id) sayNothingDone(host, 'the card there closed, or it took too long. Try again there');
+    else if (UNLOCK_WINDOW) { window.close(); return true; }
+    return false;
+  }
+  const now = _unlockIntent.choices;
+  if (action !== 'generate' && !now.length) {
+    await chrome.runtime.sendMessage({ action: 'unlockCancel', id }).catch(() => {});
+    drawUnlockIntent(null);
+    sayNothingDone(host, action === 'answer' ? 'no saved answer for this question' : 'that login isn\'t saved for it any more');
+    return false;
+  }
+  const chosenGone = action !== 'generate' && !now.some(c => c.id === pick);
+  if (allowed !== id || _unlockIntent.id !== id || new Set(names).size !== names.length || chosenGone) { showConfirm(); return true; }
+  return continueIntent(pick);
+}
+function sayNothingDone(host, why) {
+  _unlockFailed = true;
+  setStatus(`Nothing was done on ${shortHost(host)}: ${why}.`, false);
+  clearTimeout(statusTimer); // stays
+}
+async function continueIntent(pick) {
+  const { id, host } = _unlockIntent;
+  drawUnlockIntent(null);
+  const res = await chrome.runtime.sendMessage({ action: 'unlockContinue', id, pick }).catch(() => null);
+  // (`used`: another of OTPilot's windows followed it.)
+  if (res?.ok || (res?.used && UNLOCK_WINDOW)) { window.close(); return true; }
+  if (res?.used) return false;
+  sayNothingDone(host, res?.why === 'question' ? 'the question changed. Try again there'
+    : 'the page or the login changed, or it took too long. Try again there');
+  return false;
+}
+chrome.runtime.onMessage.addListener(msg => {
+  if (msg?.action !== 'unlockAsked' || !UNLOCK_WINDOW) return;
+  showUnlockIntent().then(async () => {
+    const shown = !document.getElementById('lock-overlay').classList.contains('hidden')
+      && document.getElementById('lock-confirm').style.display !== 'none';
+    if (_unlockIntent?.frame && (shown || (await VaultLock.state()) === 'unlocked')) showConfirm();
+    else if (shown) leaveConfirm();
+  });
+});
+// Confirmed or cancelled on the screen for a sign-in frame.
+async function leaveConfirm() {
+  drawUnlockIntent(null);
+  if (UNLOCK_WINDOW) { window.close(); return; }
+  await releaseUnlocked();
+}
+document.getElementById('lock-confirm-btn').addEventListener('click', async e => {
+  if (!e.isTrusted || !_unlockIntent || !_confirmReady) return;
+  if (!(await continueIntent(document.getElementById('lock-confirm-pick').value))) await releaseUnlocked();
+});
+document.getElementById('lock-confirm-cancel').addEventListener('click', async () => {
+  if (_unlockIntent) await chrome.runtime.sendMessage({ action: 'unlockCancel', id: _unlockIntent.id }).catch(() => {});
+  await leaveConfirm();
+});
+// Unlocked from another of OTPilot's windows while this one shows a request.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.vaultKeyUnlocked?.newValue || !_unlockIntent) return;
+  if (document.getElementById('lock-overlay').classList.contains('hidden') || document.getElementById('lock-login').style.display === 'none'
+      || document.getElementById('lock-login-btn').disabled) return; // typed here
+  completeUnlock();
+});
+
 async function initLock() {
   const state = await VaultLock.state();
   if (state === 'setup') {
     showLockOverlay('setup');
-    return waitForUnlock().then(() => true);
+    const ready = waitForUnlock();
+    await showUnlockIntent();
+    return ready.then(() => true);
   }
   if (state === 'unlocked') {
     await VaultLock.touch(); // opening the popup counts as activity
     // The recovery-key screen was closed without confirming (popup closed, or
     // the vault was unlocked from a page): show it before anything else.
     if (await VaultLock.needsRecoveryKeyNotice()) {
+      // (A request still waiting is said there, and followed after it.)
+      await showUnlockIntent();
       const unlocked = waitForUnlock();
       completeUnlock();
       return unlocked.then(() => true);
     }
+    await showUnlockIntent();
+    if (_unlockIntent) {
+      const confirmed = waitForUnlock();
+      releaseUnlocked();
+      return confirmed.then(() => false);
+    }
     return false;
   }
   showLockOverlay('login');
-  return waitForUnlock().then(() => true);
+  const unlocked = waitForUnlock();
+  await showUnlockIntent();
+  return unlocked.then(() => true);
 }
 
 async function tryAutoFillCurrentTab() {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) return;
-    await chrome.tabs.sendMessage(tab.id, { action: 'fill', accountIndex: activeIndex });
+    await chrome.tabs.sendMessage(tab.id, { action: 'fill', auto: true });
   } catch { /* not on an OTP page, ignore */ }
 }
 
@@ -5169,10 +5410,12 @@ document.getElementById('lock-setup-btn').addEventListener('click', async () => 
     return;
   }
 
+  const shown = allowShown(); // what was said when pressed
   setLockButtonState(btn, true);
   try {
     await VaultLock.setup(pw1);
     await VaultLock.setAutoLock(autoLock);
+    _allowed = shown;
     await completeUnlock();
   } catch {
     err.textContent = 'Failed to set password. Try again.';
@@ -5202,10 +5445,12 @@ document.getElementById('lock-login-btn').addEventListener('click', async () => 
     return;
   }
 
+  const shown = allowShown(); // what was said when pressed
   setLockButtonState(btn, true);
   try {
     const ok = await VaultLock.unlock(pw);
     if (ok) {
+      _allowed = shown;
       await completeUnlock();
     } else {
       err.textContent = 'Incorrect password.';
@@ -5248,6 +5493,7 @@ async function completeUnlock() {
 async function releaseUnlocked() {
   // A newer screen is up: it gets here when it's done.
   if ((await VaultLock.state()) !== 'unlocked' || _kitSettle) return;
+  if (await followUnlock()) return;
   hideLockOverlay();
   for (const release of _unlockWaiters.splice(0)) release();
 }
@@ -5379,6 +5625,7 @@ document.getElementById('lock-kit-done').addEventListener('click', async () => {
     input.select();
     return;
   }
+  _allowed = allowShown(); // finishing this screen, with what it says
   if (await VaultLock.markRecoveryKeyChecked(key)) {
     if (token === _kitToken) clearRecoveryKit()?.(true);
     return;
@@ -5390,6 +5637,7 @@ document.getElementById('lock-kit-done').addEventListener('click', async () => {
 });
 document.getElementById('lock-kit-later').addEventListener('click', async e => {
   const token = _kitToken;
+  _allowed = allowShown();
   if (!e.currentTarget.dataset.checked) await VaultLock.postponeRecoveryKeyCheck(KEY_REMIND_DAYS);
   if (token === _kitToken) clearRecoveryKit()?.(true);
 });
@@ -5411,12 +5659,14 @@ document.getElementById('lock-recover-btn').addEventListener('click', async () =
   if (!pw1) { err.textContent = 'Choose a new master password.'; return; }
   if (pw1 !== pw2) { err.textContent = 'Passwords do not match.'; return; }
 
+  const shown = allowShown(); // what was said when pressed
   setLockButtonState(btn, true);
   try {
     const recovered = await VaultLock.recover(key, pw1);
     document.getElementById('lock-recover-key').value = '';
     await VaultLock.markRecoveryKeyChecked(recovered); // they just pasted it
     runRecovery(); // the copy follows the new password
+    _allowed = shown;
     await completeUnlock();
   } catch (e) {
     err.textContent = e.message === 'wrong recovery key'
@@ -5465,7 +5715,10 @@ async function lockPopup() {
   maskSyncKey();
   hideCsvExport();
   // userPlan stays: locking isn't signing out.
+  _unlockFailed = false;
+  _allowed = null;
   showLockOverlay('login');
+  showUnlockIntent(); // what a page is waiting for, if anything
   if (_popupLocked) return; // that earlier call reloads the popup
   _popupLocked = true;
   await waitForUnlock();
@@ -5481,7 +5734,7 @@ async function lockPopup() {
   startTimer();
   renderSharedCodes();
   showView('home');
-  tryAutoFillCurrentTab();
+  if (!_unlockFailed) tryAutoFillCurrentTab();
 }
 
 document.getElementById('btn-logout').addEventListener('click', async () => {
@@ -5995,6 +6248,44 @@ const HB_ICONS = {
 };
 
 let _bannerRender = 0;
+// Emailed codes waiting here (background.js): read from a webmail tab and
+// given to no page, or a page's that wasn't filled. Pages can't read them.
+async function renderMailCode() {
+  const el = document.getElementById('home-mail-code');
+  const { webmailOffers = {} } = await chrome.storage.session.get('webmailOffers');
+  const live = Object.entries(webmailOffers).filter(([, o]) => o.expiresAt > Date.now()).sort((a, b) => b[1].expiresAt - a[1].expiresAt);
+  el.hidden = !live.length;
+  el.replaceChildren(...live.map(([key, o]) => mailCodeRow(key, o)));
+}
+function mailCodeRow(key, offer) {
+  const row = document.createElement('div');
+  row.className = 'home-banner calm';
+  const text = document.createElement('span');
+  text.className = 'hb-text';
+  const code = document.createElement('b');
+  code.textContent = `Email code: ${offer.code}`;
+  const from = document.createElement('span');
+  from.style.overflowWrap = 'anywhere';
+  from.textContent = offer.from ? `Sent by ${offer.from}. Use it only to sign in there.`
+    : offer.site ? `For ${offer.site}. Use it only where you asked for it.` : 'Use it only where you asked for it.';
+  text.append(code, from);
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'hb-go';
+  copy.textContent = 'Copy';
+  copy.addEventListener('click', async () => {
+    await navigator.clipboard.writeText(offer.code);
+    copy.textContent = 'Copied';
+    setTimeout(() => chrome.runtime.sendMessage({ action: 'dropEmailCode', key, code: offer.code, expiresAt: offer.expiresAt }), 1000);
+  });
+  row.append(text, copy);
+  return row;
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && changes.webmailOffers) renderMailCode();
+});
+renderMailCode();
+
 async function renderHomeBanner() {
   const el = document.getElementById('home-banner');
   if (!el) return;
@@ -6928,6 +7219,8 @@ async function silentPullSync() {
   const params = new URLSearchParams(location.search);
   const forAgents = params.get('view') === 'agents' || fromAgentsCard;
   const justAuthenticated = await initLock();
+  // Unlocked elsewhere meanwhile: this window has nothing left to do.
+  if (!justAuthenticated && UNLOCK_WINDOW && !_unlockFailed) { window.close(); return; }
   await loadState();
   if (forAgents) {
     // "Needs your help" is in Requests.
@@ -6941,7 +7234,7 @@ async function silentPullSync() {
   const sharedLoad = refreshSharedItems(); // team collections: pulled in the background, list redrawn when they land
   requestIcons(); // resolve+cache site favicons, then re-render when ready
   startTimer();
-  if (justAuthenticated) tryAutoFillCurrentTab();
+  if (justAuthenticated && !_unlockFailed) tryAutoFillCurrentTab();
   chrome.storage.local.remove('pendingServerSync');
   // Keep the user row current (plan + team public key) on every open, so a
   // logged-in member can receive shares even before setting up personal sync.
