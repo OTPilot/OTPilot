@@ -949,7 +949,7 @@ test('items shared with me can be given to an agent, and go when my access does'
   expect(await page.evaluate(a => fakeAgents.agents.get(a).grants.size, agentId)).toBe(0);
 });
 
-test('a connected agent shows how to add it to Claude Code, Codex, Cursor and Pi', async ({ context, extensionId }) => {
+test('a connected agent shows how to add it to Claude Code, Claude Desktop, ChatGPT & Codex, Cursor, Pi and Pi Roam', async ({ context, extensionId }) => {
   const page = await setup(context, extensionId);
   const agentId = await page.evaluate(async () => {
     const a = await fakeAgents.addAgent({ name: 'Claude Code', status: 'active' });
@@ -964,12 +964,18 @@ test('a connected agent shows how to add it to Claude Code, Codex, Cursor and Pi
   await expect(detail).toContainText('Add it to your agent');
   await expect(detail).toContainText('claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest');
   await expect(detail).toContainText('[mcp_servers.otpilot]');
+  await expect(detail).toContainText('claude_desktop_config.json');
+  await expect(detail).toContainText('ChatGPT & Codex');
+  await expect(detail).toContainText('Program on This device');
+  await expect(detail).toContainText('Share → Private');
+  await expect(detail).toContainText('Admins from above can still get in');
+  await expect(detail).toContainText('add only the "otpilot" entry inside it');
   await expect(detail).toContainText('~/.cursor/mcp.json');
   await expect(detail).toContainText('pi mcp add otpilot -- npx -y @otpilot/mcp@latest');
   // Also from its ⋯ menu, once it's been used.
   await detail.locator('.ag-back').click();
   await openMenuItem(page, 'Add it to your agent app…');
-  await expect(detail.locator('.ag-setup-row')).toHaveCount(4);
+  await expect(detail.locator('.ag-setup-row')).toHaveCount(6);
 });
 
 test('a request with a long account name fits the popup (no sideways scroll)', async ({ context, extensionId }) => {
