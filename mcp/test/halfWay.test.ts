@@ -3,6 +3,11 @@
 // sign-in, whatever the next page looks like — unless a sign-out shows the site
 // let it in by itself. MAIN_BROWSER=1 runs it against main's browser.ts at
 // src/zz_browser_main.ts. All pages are answered locally: no network.
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createServer } from 'node:https'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chromium, type BrowserContext, type Route } from 'playwright-core'
 import type { VaultItem } from '../src/extension.js'
@@ -98,9 +103,72 @@ describe.skipIf(!browserOk)('halfway is not signed in', () => {
     expect(r.session).toBeUndefined()
   })
 
+  it.each([
+    ['never answered', 2_000],
+    ['denied at once', 1_200],
+  ])('the code asked for is %s and the challenge expires meanwhile: no session', async (_, waited) => {
+    fixture('<h1>Two-factor authentication</h1><label>Authenticator app code <input name="totp" autocomplete="one-time-code"></label><script>setTimeout(() => document.body.innerHTML = "<p>This request expired.</p>", 900)</script>', '')
+    const r = await run(false, { needTotp: async () => { await new Promise(x => setTimeout(x, waited)); return null } })
+    expect(r.status, r.note).toBe('needs_user')
+    expect(r.session).toBeUndefined()
+  })
+
   it.skipIf(main)('a passkey that lets in while the code is asked for: the page is read again', async () => {
     fixture(`<h1>Use your passkey</h1>${APP_LINK}<script>setTimeout(() => document.body.innerHTML = '<h1>Dashboard</h1><a href="/logout">Sign out</a>', 1200)</script>`, '')
     const r = await run(false, { needTotp: async () => { await new Promise(x => setTimeout(x, 2_500)); return null } })
     expect(r.status, r.note).toBe('signed_in')
+  })
+})
+
+// A real server: the redirect to another site has to be an HTTP one.
+describe.skipIf(!browserOk)('a redirect to another site', () => {
+  async function site(step: string, work: (r: Awaited<ReturnType<typeof browserLogin>>) => void) {
+    const tmp = mkdtempSync(join(tmpdir(), 'half-way-'))
+    const key = join(tmp, 'key.pem'), cert = join(tmp, 'cert.pem')
+    execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=fixture.test', '-keyout', key, '-out', cert], { stdio: 'ignore' })
+    let port = 0
+    const server = createServer({ key: readFileSync(key), cert: readFileSync(cert) }, (req, res) => {
+      const path = new URL(req.url!, 'https://x').pathname
+      const send = (body: string) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(page(body)) }
+      const away = () => { res.writeHead(303, { location: `https://auth.other.test:${port}/landing`, 'set-cookie': 'session=half; Path=/; Secure' }); res.end() }
+      if (req.headers.host?.startsWith('auth.other.test')) return send('<p>Enter the digits</p>')
+      if (path === '/login') return send(req.method === 'POST' ? step : LOGIN)
+      if (path === '/go') return away()
+      if (path === '/code') return req.method === 'POST' ? away() : send('<h1>Two-factor authentication</h1><form method="post" action="/code"><label>Authenticator app code <input name="totp" autocomplete="one-time-code"></label><button>Verify</button></form>')
+      res.writeHead(404); res.end()
+    })
+    await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+    port = (server.address() as { port: number }).port
+    const launch = chromium.launch.bind(chromium)
+    vi.spyOn(chromium, 'launch').mockImplementation(async opts => {
+      const browser = await launch({ ...opts, headless: true, args: [...(opts?.args ?? []), '--no-proxy-server', '--host-resolver-rules=MAP *.fixture.test 127.0.0.1, MAP *.other.test 127.0.0.1'] })
+      const newContext = browser.newContext.bind(browser)
+      vi.spyOn(browser, 'newContext').mockImplementation(o => newContext({ ...o, ignoreHTTPSErrors: true }))
+      return browser
+    })
+    try {
+      // No `url` of the agent's: an address it chose is never offered as a site to add.
+      work(await browserLogin(loginItem({ title: 'App', urls: [`https://app.fixture.test:${port}/login`], totp: { secret: 'JBSWY3DPEHPK3PXP' } }), { show: false }))
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(r => server.close(() => r()))
+      rmSync(tmp, { recursive: true, force: true })
+    }
+  }
+
+  it.skipIf(main)('with the code still unsent: no session and no site to add', async () => {
+    await site(SMS('<a href="/go">Use your authenticator app</a>'), r => {
+      expect(r, r.note).toMatchObject({ status: 'needs_user', why: '2fa_step' })
+      expect(r.addSite).toBeUndefined()
+      expect(r.session).toBeUndefined()
+      expect(r.note).toContain('moved on to another site ("auth.other.test")')
+    })
+  })
+
+  it('after the code was sent, the new site is still offered', async () => {
+    await site(SMS('<a href="/code">Use your authenticator app</a>'), r => {
+      if (main) return
+      expect(r.addSite, r.note).toMatchObject({ host: 'auth.other.test', from: 'app.fixture.test' })
+    })
   })
 })

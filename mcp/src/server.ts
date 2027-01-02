@@ -87,7 +87,7 @@ type Lacked = { offered: string[]; lacking?: SsoProvider }
  * item and revision: its label doesn't say).
  * Never shared between servers.
  */
-type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer; lacked?: Lacked }>; authenticator: Map<string, boolean>; denied: Map<string, number>; askedProvider: Map<string, SsoProvider> }
+type Memory = { asked: Map<string, string>; waiting: Approvals; pendingReported: Set<string>; repeated: Map<string, number>; doomed: Map<string, { at: number; answer: Answer; lacked?: Lacked }>; authenticator: Map<string, boolean>; denied: Map<string, number> }
 
 const text = (s: string) => ({ content: [{ type: 'text' as const, text: s }] })
 const fail = (s: string) => ({ content: [{ type: 'text' as const, text: s }], isError: true })
@@ -274,14 +274,13 @@ export async function ssoGrants(ctx: Ctx, grant: Grant): Promise<{ provider: Sso
  */
 async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: AbortSignal, asking: (what: string) => void): Promise<Awaited<ReturnType<typeof ssoGrants>>> {
   const wanted = ssoScope(grant)
-  const key = `sso|${grant.itemId}`
   let providers = await ssoGrants(ctx, grant)
   const authenticator = mem.authenticator.get(`${grant.itemId}@${grant.revision}`)
   // It may sign in with its authenticator code instead, which the label doesn't say:
   // opened as it is, and the account asked for only if the sign-in ends lacking it.
   const mayHaveCode = authenticator === undefined && (grant.scope.kind === 'login' || !!grant.scope.parts?.includes('totp'))
   if (grant.hasPassword !== false || !wanted.length || providers.length || authenticator || mayHaveCode) {
-    if (providers.length) mem.asked.delete(key)
+    if (providers.length) for (const p of wanted) mem.asked.delete(askKey(grant, p))
     return providers
   }
   const names = wanted.map(p => SSO_PROVIDERS[p].name).join(' or ')
@@ -290,9 +289,10 @@ async function providerAccounts(ctx: Ctx, mem: Memory, grant: Grant, signal: Abo
   let which = await several()
   if (which.length) throw tooMany(which)
   // A request already waiting is for the provider it named.
-  const name = SSO_PROVIDERS[(mem.asked.has(key) && mem.askedProvider.get(key)) || wanted[0]].name
+  const provider = wanted.find(p => mem.asked.has(askKey(grant, p))) ?? wanted[0]
+  const name = SSO_PROVIDERS[provider].name, key = askKey(grant, provider)
   // Denied, and nothing changed since (this login and every account that could serve): not asked again.
-  const state = await providerState(ctx, grant)
+  const state = await providerState(ctx, grant, provider)
   const refused = Date.now() - (mem.denied.get(state) ?? -Infinity) < REPEAT_MS
   if (!refused) asking(`your ${name} login for "${grant.title}"`)
   const r = refused ? { id: '', answer: 'denied' as const }
@@ -352,9 +352,12 @@ function widened(now: Grant, was: Grant): boolean {
   return was.scope.kind === 'fields' && now.scope.kind === 'login' && isDeepStrictEqual(rest(accessOf(now)), rest(accessOf(was)))
 }
 
-/** What a denied provider account is remembered by: this login and every account that could serve. */
-const providerState = async (ctx: Ctx, grant: Grant) => JSON.stringify([grant, ...providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant).flatMap(c => c.grants)]
-  .map(g => [g.itemId, g.revision ?? null]))
+/** One request per login and provider: each is waited for and reused on its own. */
+const askKey = (grant: Grant, provider: SsoProvider) => `sso|${grant.itemId}|${provider}`
+
+/** What a denied provider account is remembered by: this login, the provider and every account that could serve. */
+const providerState = async (ctx: Ctx, grant: Grant, provider: SsoProvider) => JSON.stringify([provider, ...[grant, ...providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant).flatMap(c => c.grants)]
+  .map(g => [g.itemId, g.revision ?? null])])
 
 /**
  * The sign-in ended lacking a provider account the login allows: asked for in
@@ -363,17 +366,17 @@ const providerState = async (ctx: Ctx, grant: Grant) => JSON.stringify([grant, .
 async function requestProvider(ctx: Ctx, mem: Memory, grant: Grant, { offered, lacking }: Lacked, post = true): Promise<string | undefined> {
   // The one whose page had nobody to fill it, if allowed. Else, with several, the one the site
   // offers; not knowing which, the text alone.
-  const wanted = ssoScope(grant), key = `sso|${grant.itemId}`
+  const wanted = ssoScope(grant)
   const shown = wanted.filter(p => offered.includes(p))
   const provider = lacking ? wanted.find(p => p === lacking)
-    : (mem.asked.has(key) && mem.askedProvider.get(key)) || (wanted.length === 1 ? wanted[0] : shown.length === 1 ? shown[0] : undefined)
+    : wanted.length === 1 ? wanted[0] : shown.length === 1 ? shown[0] : wanted.find(p => mem.asked.has(askKey(grant, p)))
   if (!provider) return
-  const name = SSO_PROVIDERS[provider].name
+  const name = SSO_PROVIDERS[provider].name, key = askKey(grant, provider)
   const pending = `Tell the user: approve the request for their ${name} login waiting in OTPilot → Agents → Requests, then try again.`
   const denied = `The user didn't allow their ${name} login (or didn't answer in time). Don't ask again for it.`
   try {
     if (providerCandidates(await loadGrants(ctx.api, ctx.creds.privateJwk), grant).some(c => c.grants.length)) return
-    const state = await providerState(ctx, grant)
+    const state = await providerState(ctx, grant, provider)
     if (Date.now() - (mem.denied.get(state) ?? -Infinity) < REPEAT_MS) return denied
     let id = mem.asked.get(key)
     if (id) {
@@ -387,7 +390,6 @@ async function requestProvider(ctx: Ctx, mem: Memory, grant: Grant, { offered, l
       id = (await ctx.api.post<{ id: string }>('/agent/requests', { query: name, tool: 'browser_login',
         reason: `browser_login: "${grant.title}" has no password and signs in with ${name}; it needs your ${name} login.` })).id
       mem.asked.set(key, id)
-      mem.askedProvider.set(key, provider)
     }
     return pending
   } catch { return }
@@ -554,7 +556,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const server = new McpServer({ name: 'otpilot', version: VERSION }, { instructions: INSTRUCTIONS })
   const life: Lifecycle = { reports: new Set() }
   lifecycles.set(server, life)
-  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map(), authenticator: new Map(), denied: new Map(), askedProvider: new Map() }
+  const mem: Memory = { asked: new Map(), waiting: new Map(), pendingReported: new Set(), repeated: new Map(), doomed: new Map(), authenticator: new Map(), denied: new Map() }
   // Records a use (best effort, sent once), kept until done so a shutdown waits for it.
   const keep = (work: Promise<unknown>): Promise<void> => {
     const p: Promise<void> = work.then(() => {}, () => {}).finally(() => life.reports.delete(p))

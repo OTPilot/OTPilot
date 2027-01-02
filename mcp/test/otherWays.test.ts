@@ -788,6 +788,18 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(t.requests.map(q => q.query)).toEqual(asked)
   })
 
+  it('a request waiting for one provider is not taken for the other\'s', async () => {
+    let reached: 'github' | 'google' = 'github'
+    const t = await setup({ ...passwordless, app: { ...passwordless.app, totp: { secret: SECRET } }, scope: { kind: 'login', sso: ['google', 'github'] },
+      signIn: async () => ({ why: 'sso_step' as const, note: 'No account.', methods: { offered: [reached], tried: [], halted: false, missing: true, lacking: reached } }) })
+    const first = await t.call()
+    expect(first.content[0].text).toContain('their GitHub login waiting')
+    reached = 'google'
+    const second = await t.call(undefined, { url: `${APP}/other` })
+    expect(second.content[0].text).toContain('their Google login waiting')
+    expect(t.requests.map(q => q.query)).toEqual(['GitHub', 'Google'])
+  })
+
   it('publishing the request fails: the answer is the same', async () => {
     const t = await setup({ ...passwordless, refuseRequests: true, signIn: lacking() })
     const r = await t.call()

@@ -1831,6 +1831,8 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       choseApp?: boolean
       /** Its authenticator code was asked for mid sign-in. */
       asked?: boolean
+      /** OTPilot left the plain path (the app's option or menu, a sent code left, a code asked for) and hasn't sent its code. */
+      unresolved?: boolean
     }
     const stepsBy = new Map<VaultItem, AccountSteps>()
     const stepsFor = (acct: VaultItem) => {
@@ -1919,6 +1921,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       if (!(await verificationShown(page)) || page.url() !== stepUrl || accountAt(stepUrl) !== acct) return false
       if (!(await mayTryMore(page, brake))) return false
       steps.delivered ??= sent
+      steps.unresolved = true
       // Only an option naming the app: "Use a verification code" could send another.
       const changed = await switchToApp(page, !steps.appMenuOpened, true)
       if (!changed) return false
@@ -1944,6 +1947,8 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     const askTotp = async (acct: VaultItem) => {
       if (!alone || !opts.needTotp || totpAsked.has(acct) || (acct !== item && acct !== ssoUsed?.item) || !(await verificationShown(page)) || !(await mayTryMore(page, brake))) return false
       totpAsked.add(acct)
+      // Before the wait: whatever the answer, the page may have moved on meanwhile.
+      stepsFor(acct).unresolved = true
       const totp = await opts.needTotp(acct === item ? null : ssoUsed!.provider)
       if (!totp?.secret) return true
       acct.totp = totp
@@ -2097,6 +2102,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
           debug(`switchToApp: selected ${changed} at ${debugPage(stepUrl)}`)
           resetLoop()
           steps.appSwitches++
+          steps.unresolved = true
           steps.choseApp ||= changed === 'app'
           steps.appMenuLanding = undefined
           // The methods list a menu opens is drawn a moment later (Google's
@@ -2335,6 +2341,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         resetLoop()
         filledSomething = true
         recordSubmission(steps, 'otp')
+        steps.unresolved = false
         if (!(await submitted(page, otp, null))) break
       } else if (pass) {
         if (tried.has('password')) break
@@ -2604,12 +2611,6 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
       note = 'OTPilot could not confirm the recovery sign-in. Check the site before trying another code.'
     }
     if (personFinished) { intervention = undefined; why = undefined; note = undefined }
-    // With nobody at the page, once it went for the app (its option or menu, a sent code left, a code asked
-    // for) and no code was sent, the page asking for nothing isn't enough: only a sign-out on one of the
-    // login's pages that is no verification screen says the site let it in by itself.
-    const codeLeft = alone && [...stepsBy.values()].some(s => (s.appSwitches > 0 || s.delivered || s.asked) && !s.tried.has('otp'))
-      && (covers(page.url()) || directEnd(page.url()))
-      && !(await showsSignOut(page) && !(await challenge(page)) && !(await codeField(page)) && !(await manualStep(page).catch(() => true)))
     const unfinished = !personFinished && lastSubmission !== 'password' && lastSubmission !== 'otp'
     // Signing in with a provider that stopped on the provider's pages (a
     // consent to give, its own check): the site was never reached.
@@ -2641,11 +2642,7 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
         note: `Signing in with ${name} stopped at the provider (a permission to give, a check, or a step OTPilot doesn't handle). Ask the user to sign in with ${name} there once.`,
       }
     }
-    if (codeLeft && !intervention && !stillAsking && !why) {
-      why = '2fa_step'
-      note = 'The site still asks for a verification code OTPilot couldn\'t enter. Ask the user to check the site, or to sign in themselves.'
-    }
-    if (!personFinished && (intervention || !filledSomething || stillAsking || unfinished || codeLeft || why === 'recovery_code_required' || why === 'code_sent' || why === '2fa_step' || why === 'sso_step')) {
+    if (!personFinished && (intervention || !filledSomething || stillAsking || unfinished || why === 'recovery_code_required' || why === 'code_sent' || why === '2fa_step' || why === 'sso_step')) {
       // The site never answered the last submit (still working on it after
       // the longest wait): it may well have signed in meanwhile.
       const slow = filledSomething && !note && wait.slow
@@ -2695,6 +2692,17 @@ async function signInOnce(item: VaultItem, opts: BrowserOptions, headless: boole
     }
     opts.progress?.('save_session')
     if (opts.signal?.aborted) return cancelled(page.url())
+    // The one way out for a session (signed in, or one to keep with a new site). With nobody at the page, a
+    // code still unsent after leaving the plain path is never a sign-in, wherever it ended, unless a sign-out
+    // on one of the login's pages that asks for nothing says the site let it in by itself.
+    if (alone && [...stepsBy.values()].some(s => s.unresolved)) {
+      const own = covers(page.url()) || !!directEnd(page.url())
+      if (!(own && await showsSignOut(page) && !(await challenge(page)) && !(await codeField(page)) && !(await manualStep(page).catch(() => true)))) {
+        return { status: 'needs_user', sent, url: bare(page.url()), title: '', why: '2fa_step', ...(ssoUsed ? { provider: (ssoUsed as SsoAccount).provider } : {}),
+          note: own ? 'The site still asks for a verification code OTPilot couldn\'t enter. Ask the user to check the site, or to sign in themselves.'
+            : `The sign-in moved on to another site ("${new URL(page.url()).hostname}") while a verification code OTPilot couldn't enter was still asked for, so no session was saved. Ask the user to sign in themselves.` }
+      }
+    }
     const state = await context.storageState()
     if (opts.signal?.aborted) return cancelled(page.url())
     if (personFinished && (page.url() !== completionUrl || !(covers(page.url()) || directEnd(page.url())))) {

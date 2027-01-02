@@ -133,6 +133,8 @@ async function run(c: Case) {
   return { result: [r.status, named ? 'phone' : r.why ?? '-', named ? 'phone' : r.intervention ?? '-'].join(' '), ms: Date.now() - started }
 }
 
+// How long each one took, against main's.
+const took = new Map<string, number>()
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fillHooks.whileWaiting = undefined; fillHooks.beforeRead = undefined })
 
 // What main answers, as printed by this file with MAIN_BROWSER=1 PRINT_TABLE=1.
@@ -170,11 +172,54 @@ const ON_MAIN: Record<string, string> = {
   'a code asked for the app, no copy of it': 'signed_in - -',
 }
 
+// And how long main takes (ms).
+const MS_ON_MAIN: Record<string, number> = {
+  'a text-message code, sign-out in the app true, code at hand false': 3853,
+  'a text-message code, sign-out in the app true, code at hand true': 3815,
+  'a text-message code, sign-out in the app false, code at hand false': 8312,
+  'a text-message code, sign-out in the app false, code at hand true': 8303,
+  'an emailed code, sign-out in the app true, code at hand false': 3801,
+  'an emailed code, sign-out in the app true, code at hand true': 3805,
+  'an emailed code, sign-out in the app false, code at hand false': 8342,
+  'an emailed code, sign-out in the app false, code at hand true': 8333,
+  'a passkey, sign-out in the app true, code at hand false': 3779,
+  'a passkey, sign-out in the app true, code at hand true': 13425,
+  'a passkey, sign-out in the app false, code at hand false': 8369,
+  'a passkey, sign-out in the app false, code at hand true': 13568,
+  'an approval on the phone, sign-out in the app true, code at hand false': 3778,
+  'an approval on the phone, sign-out in the app true, code at hand true': 16576,
+  'an approval on the phone, sign-out in the app false, code at hand false': 3688,
+  'an approval on the phone, sign-out in the app false, code at hand true': 16577,
+  'a captcha, sign-out in the app true, code at hand false': 3811,
+  'a captcha, sign-out in the app true, code at hand true': 3826,
+  'a captcha, sign-out in the app false, code at hand false': 8248,
+  'a captcha, sign-out in the app false, code at hand true': 8269,
+  'through a list of methods and a "Send" page': 7715,
+  'through a list of methods with a sign-out on it': 7804,
+  'at the provider, a text-message code': 12601,
+  'at the provider, through a list and a "Send" page': 12466,
+  'slow to type, code at hand': 10975,
+  'at the provider, slow to type, code at hand': 19754,
+  'back from the list, slow to type': 8214,
+  'at the provider, back from the list, slow to type': 12301,
+  'a passkey completed, the app also offered': 3664,
+  'a passkey completed while the code is waited for': 3665,
+  'a code asked for the app, no copy of it': 3649,
+}
+
 describe.skipIf(!browserOk)('with a visible window the sign-in is main\'s', () => {
   it.each(Object.keys(CASES))('%s', async name => {
     const { result, ms } = await run(CASES[name])
+    took.set(name, ms)
     if (process.env.PRINT_TABLE) process.stdout.write(`ROW|${name}|${result}|${ms}\n`)
     else expect(result).toBe(ON_MAIN[name])
+  })
+
+  // After the cases above. The machine's own speed (the median difference) is taken out.
+  it.skipIf(!!process.env.PRINT_TABLE)('each takes about as long as on main (within 2 s)', () => {
+    const apart = [...took].map(([name, ms]) => [name, ms - MS_ON_MAIN[name]] as const)
+    const median = [...apart.map(a => a[1])].sort((a, b) => a - b)[Math.floor(apart.length / 2)]
+    expect(apart.filter(([, d]) => Math.abs(d - median) > 2_000)).toEqual([])
   })
 })
 
