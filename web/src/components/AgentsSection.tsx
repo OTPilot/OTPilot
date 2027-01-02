@@ -1,4 +1,5 @@
 import AgentTerminal from './AgentTerminal'
+import { AGENT_APPS } from '../lib/agentClients'
 
 const steps = [
   {
@@ -46,7 +47,7 @@ export default function AgentsSection() {
             </span>
           </h2>
           <p className="text-lg text-zinc-400 leading-relaxed mb-8">
-            Claude Code, Codex, Cursor or any MCP agent can log in to a site, pass the 2FA step and run commands with
+            {AGENT_APPS} or any MCP agent can log in to a site, pass the 2FA step and run commands with
             your credentials, using only the accounts you allow. Stop pasting secrets into chats.
           </p>
           <ol className="space-y-4 mb-8">
@@ -98,7 +99,7 @@ export default function AgentsSection() {
             </a>
           </div>
           <p className="mt-3 text-sm text-zinc-500">Included in the free plan.</p>
-          <p className="mt-5 text-sm text-zinc-500">Works with Claude Code, Codex, Cursor and any MCP client.</p>
+          <p className="mt-5 text-sm text-zinc-500">Works with {AGENT_APPS} and any MCP client.</p>
         </div>
         <AgentTerminal />
       </div>

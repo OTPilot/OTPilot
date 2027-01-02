@@ -4,6 +4,7 @@ import Navbar from '../components/Navbar'
 import Footer from '../components/Footer'
 import AgentTerminal from '../components/AgentTerminal'
 import AgentSetup from '../components/AgentSetup'
+import { AGENT_APPS } from '../lib/agentClients'
 import { CHROME_STORE_URL } from '../lib/browser'
 import { AUDIT_RETENTION_DAYS, FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
 import { track } from '../lib/analytics'
@@ -30,7 +31,7 @@ const steps = [
   {
     n: '01',
     title: 'Connect your agent',
-    text: 'Add the OTPilot MCP server to Claude Code, Codex, Cursor or any MCP client. It shows a short code; approve it in the extension if the codes match.',
+    text: `Add the OTPilot MCP server to ${AGENT_APPS} or any MCP client. It shows a short code; approve it in the extension if the codes match.`,
   },
   {
     n: '02',
@@ -93,7 +94,7 @@ const security = [
 const faq = [
   {
     q: 'Which agents work with OTPilot?',
-    a: 'Any agent that supports the Model Context Protocol (MCP): Claude Code, Codex, Cursor, Claude Desktop and others. Each one is connected and approved separately.',
+    a: `Any agent that can run a local Model Context Protocol (MCP) server: ${AGENT_APPS} and others. Each connection is approved separately. ChatGPT on the web or on your phone can’t use OTPilot by itself: the server runs on your computer.`,
   },
   {
     q: 'Does my agent use the browser extension?',
@@ -134,7 +135,7 @@ export default function AiAgents() {
     <div className="min-h-screen bg-[#0a0a0f]">
       <Seo
         title="OTPilot for AI agents — agentic sign-in without handing over your passwords"
-        description="Let Claude Code, Codex, Cursor or any MCP agent sign in with your passwords and 2FA codes without handing them over. Approve each agent and each account. Free to start."
+        description="Let Claude, ChatGPT desktop, Codex, Cursor, Pi or any MCP agent sign in with your passwords and 2FA codes without handing them over. Approve each agent and each account. Free to start."
         path="/ai-agents"
         image="https://otpilot.app/og-agents-v2.png"
         imageAlt="OTPilot for AI agents: an AI agent signs in through OTPilot while the extension asks to allow it, without the agent being handed the password"
@@ -167,7 +168,7 @@ export default function AiAgents() {
             </span>
           </h1>
           <p className="text-lg md:text-xl text-zinc-400 max-w-2xl mx-auto mb-10 leading-relaxed">
-            Claude Code, Codex and Cursor can sign in, pass the 2FA step and run commands with the accounts you allow.
+            {AGENT_APPS} and other MCP agents can sign in, pass the 2FA step and run commands with the accounts you allow.
             OTPilot uses the secrets; the model gets the result.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center items-center mb-16">

@@ -2,7 +2,7 @@
 
 [![skills.sh](https://skills.sh/b/OTPilot/OTPilot)](https://skills.sh/OTPilot/OTPilot)
 
-Let **Claude Code, Codex, Cursor** or any MCP agent sign in to websites and run commands with your passwords and 2FA codes — **without the agent being handed them**. You choose which accounts each agent may use, in the [OTPilot](https://otpilot.app) browser extension.
+Let **Claude Code, Claude Desktop, the ChatGPT desktop app, Codex, Cursor, Pi, Pi Roam** or any MCP agent sign in to websites and run commands with your passwords and 2FA codes — **without the agent being handed them**. You choose which accounts each agent may use, in the [OTPilot](https://otpilot.app) browser extension.
 
 ```bash
 npx -y @otpilot/mcp@latest connect
@@ -20,16 +20,42 @@ npx -y @otpilot/mcp@latest connect
 
 (Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`.)
 
-then connect it once: `npx -y @otpilot/mcp@latest connect --name "Claude Code"`. Nothing else to add: the plugin's server finds the agent connected as "Claude Code".
+then connect it once: `npx -y @otpilot/mcp@latest connect --name "Claude Code"`. Check the plugin’s profile with `npx -y @otpilot/mcp@latest status --profile claude-code`: it must show "Claude Code". If it shows another agent, use the line `connect` prints instead of the plugin.
 
 Or add the server to your agent yourself (`connect` prints these for you):
+
+These lines are for the first agent on this computer. For another one, use the lines `connect` prints, with its `--profile`.
 
 | Agent | |
 |---|---|
 | Claude Code | `claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest` |
 | Codex | `~/.codex/config.toml`: `[mcp_servers.otpilot]` `command = "npx"` `args = ["-y", "@otpilot/mcp@latest"]` |
-| Cursor | `~/.cursor/mcp.json`: `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }` |
+| Cursor | `~/.cursor/mcp.json` (if it already has `mcpServers`, add only the `"otpilot"` entry inside it): `{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest"] } } }` |
 | [Pi](https://pi.dev) | `pi mcp add otpilot -- npx -y @otpilot/mcp@latest` |
+
+**Claude Desktop:** connect it (`npx -y @otpilot/mcp@latest connect --name "Claude Desktop"`, in a terminal), then open Settings → Developer → Edit Config, which opens `claude_desktop_config.json` (macOS `~/Library/Application Support/Claude/`, Windows `%APPDATA%\Claude\`). Add the server, keeping what's there (if the file already has `mcpServers`, add only the "otpilot" entry inside it), then quit Claude Desktop completely and open it again. If connect says another profile than claude-desktop (profile claude-desktop-2, for example), use that one here. If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s `PATH`: on macOS, use as the command the full path that `which npx` prints in the same terminal you ran `connect` in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to `PATH` in `env`. The entry then reads `"otpilot": { "command": "<that path>", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"], "env": { "PATH": "<that folder>:/usr/bin:/bin" } }`.
+
+```json
+{ "mcpServers": { "otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] } } }
+```
+
+**ChatGPT desktop app, Codex CLI and the IDE extension** [share one configuration](https://developers.openai.com/codex/mcp), so one connection serves all three (`connect --name Codex`). Add it to `~/.codex/config.toml`, keeping what's there. If connect says another profile than codex (profile codex-2, for example), use that one here.
+
+```toml
+[mcp_servers.otpilot]
+command = "npx"
+args = ["-y", "@otpilot/mcp@latest", "--profile", "codex"]
+```
+
+Then quit the ChatGPT app completely, open it again and start a new chat (in Codex CLI, start a new session). Instead of editing the file, in the app: Plugins → MCPs → Add, with **Command to launch** `npx` and each argument in its own field with **+ Add argument**: `-y`, `@otpilot/mcp@latest`, `--profile`, `codex`. Pasted together they become one and it doesn't start. If connect says another profile than codex (profile codex-2, for example), use that one here.
+
+If the app doesn’t start the server (ChatGPT says “Tools unavailable”), it may not see your terminal’s `PATH`: on macOS, use as the command the full path that `which npx` prints in the same terminal you ran `connect` in (with another Node, the macOS keychain may not let it read the agent’s key), and add that folder to `PATH` in `env`. In the file, `command` is then that path, plus `[mcp_servers.otpilot.env]` with `PATH = "<that folder>:/usr/bin:/bin"`.
+
+ChatGPT on the web or on your phone can't use OTPilot by itself: the server is a program that runs on your computer.
+
+**Pi Roam:** on the computer Pi Roam runs on, `npx -y @otpilot/mcp@latest connect --name "Pi Roam"`. Make the session that will use it Private (Share → Private); then, in its Settings: + New → MCP server → Connects through **Program on This device**, command `npx -y @otpilot/mcp@latest --profile pi-roam`. If connect says another profile than pi-roam (profile pi-roam-2, for example), use that one here. Also: if Pi Roam can't find `npx`, restart it from a terminal (`pi-roam restart`) ([Pi Roam's MCP docs](https://github.com/earendil-works/pi/blob/main/apps/roam/plugins/mcp/README.md)).
+
+> Pi Roam is alpha and can be shared: whoever can message a session's agents can have them use these accounts. Sessions are shared by default, so a Participant or higher on the project or Pi above can message them. Add the server to one session made Private first (Share → Private), with nobody else added; Admins from above can still get in. Don't add it in Global, in the Pi's own `~/.config/pi/server/<name>/mcp.json` (Global too), or in `~/.config/pi/mcp.json`, which sessions working on that computer read unless it's switched off.
 
 **Skill for any agent:** [`plugin/skills/otpilot/SKILL.md`](https://github.com/OTPilot/OTPilot/blob/main/mcp/plugin/skills/otpilot/SKILL.md) teaches an agent when and how to use these tools (and how to set them up). Install it with `npx skills add OTPilot/OTPilot` (it asks which agents), or copy it to your agent's skills folder. This repository is its only official source.
 
@@ -40,6 +66,8 @@ Each agent is its own identity, approved on its own: connect Claude Code and Cod
 ### On a server or VPS
 
 Run it where the agent runs — your laptop, a VPS, a container. On a server without a browser, skip the opener and open the printed link on any device signed in to OTPilot, then approve it in the extension if the codes match:
+
+If connect says another profile than vps (profile vps-2, for example), use that one here.
 
 ```bash
 npx -y @otpilot/mcp@latest connect --name VPS --no-open

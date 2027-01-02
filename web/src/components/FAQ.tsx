@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Head } from 'vite-react-ssg'
 import { FREE_AGENTS, FREE_AGENT_USES } from '../lib/agents'
+import { AGENT_APPS } from '../lib/agentClients'
 
 const faqs = [
   {
@@ -17,7 +18,7 @@ const faqs = [
   },
   {
     q: 'Can my AI agent use my passwords and 2FA codes?',
-    a: `Yes, without being handed them. Connect Claude Code, Codex, Cursor or any MCP agent, approve it in the extension, and allow it the accounts it may use, one by one. The agent asks OTPilot to sign in or run a command; OTPilot uses the password and 2FA code itself and returns only the result. Free: ${FREE_AGENTS === 1 ? 'one connected agent' : `${FREE_AGENTS} connected agents`}, with as many accounts as you like, and ${FREE_AGENT_USES} uses a month. A use is one browser_login or one run. Listing accounts and asking for access cost nothing. Uses renew on the 1st of each month (UTC) and don't roll over. Personal, Team and the trial have no limit.`,
+    a: `Yes, without being handed them. Connect ${AGENT_APPS} or any MCP agent, approve it in the extension, and allow it the accounts it may use, one by one. The agent asks OTPilot to sign in or run a command; OTPilot uses the password and 2FA code itself and returns only the result. Free: ${FREE_AGENTS === 1 ? 'one connected agent' : `${FREE_AGENTS} connected agents`}, with as many accounts as you like, and ${FREE_AGENT_USES} uses a month. A use is one browser_login or one run. Listing accounts and asking for access cost nothing. Uses renew on the 1st of each month (UTC) and don't roll over. Personal, Team and the trial have no limit.`,
   },
   {
     q: 'Can I try Personal before paying?',

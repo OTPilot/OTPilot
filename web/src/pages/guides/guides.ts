@@ -2,6 +2,7 @@
 // sitemap and the footer). Every claim here must match what the extension
 // does today: check before adding one. Claims about other products are dated
 // (AS_OF): re-check them before changing that date.
+import { AGENT_APPS, PLUGIN_CHECK, profileRule } from '../../lib/agentClients'
 import { FREE_AGENTS, FREE_AGENT_USES, PERSONAL_PRICE } from '../../lib/agents'
 
 const AS_OF = 'October 2026'
@@ -428,7 +429,7 @@ export const GUIDES: Guide[] = [
       },
     ],
     faq: [
-      { q: 'Which agents does OTPilot work with?', a: 'Agents that can run a local MCP server on your computer: Claude Code, Codex, Cursor, Claude Desktop and others. A website sign-in comes back as a session file for Playwright, so the agent needs a browser tool that can load it.' },
+      { q: 'Which agents does OTPilot work with?', a: 'Agents that can run a local MCP server on your computer: ' + AGENT_APPS + ' and others. A website sign-in comes back as a session file for Playwright, so the agent needs a browser tool that can load it.' },
       { q: 'Does the agent use the browser extension?', a: 'No. You manage agents and accounts in the extension; the agent only talks to the OTPilot MCP server on your computer.' },
       { q: 'I already use 1Password or Bitwarden. Do I have to move?', a: 'No. Keep your passwords where they are, and put in OTPilot only the accounts your agents need. You can import them from a CSV file.' },
       { q: 'Can it use passkeys, or get past a captcha?', a: 'No. If the site also accepts an authenticator app, OTPilot uses that. For the rest it stops and tells you: [why agents fail to log in](/guides/why-ai-agents-fail-to-log-in).' },
@@ -764,12 +765,12 @@ export const GUIDES: Guide[] = [
           {
             h3: '5. Add the tools to Claude Code',
             command: 'claude mcp add --scope user otpilot -- npx -y @otpilot/mcp@latest --profile claude-code',
-            after: ['`--scope user` makes it available in all your projects. `--profile` is the agent you connected at step 2. Restart Claude Code, and that\'s it.'],
+            after: ['`--scope user` makes it available in all your projects. `--profile` is the agent you connected at step 2. ' + profileRule('claude-code') + ' Restart Claude Code, and that\'s it.'],
           },
           {
             paragraphs: ['Or, instead of that command, install the plugin: the same server, plus a skill that teaches Claude Code when to use it. Type this inside Claude Code:'],
             command: '/plugin install otpilot --marketplace OTPilot/OTPilot',
-            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`. Restart Claude Code afterwards, or run `/reload-plugins`.'],
+            after: ['Before Claude Code 2.1.275: `/plugin marketplace add OTPilot/OTPilot`, then `/plugin install otpilot@otpilot`. Restart Claude Code afterwards, or run `/reload-plugins`.', PLUGIN_CHECK.replace('npx -y @otpilot/mcp@latest status --profile claude-code', '`$&`')],
           },
         ],
       },
@@ -781,7 +782,7 @@ export const GUIDES: Guide[] = [
             command: 'npx -y @otpilot/mcp@latest connect --name "Claude Desktop"',
           },
           {
-            paragraphs: ['Then, instead of step 5, add the server to `claude_desktop_config.json`, under `mcpServers`, and restart Claude Desktop:'],
+            paragraphs: ['Then, instead of step 5, add the server to `claude_desktop_config.json`, under `mcpServers`, and restart Claude Desktop. ' + profileRule('claude-desktop')],
             command: '"otpilot": { "command": "npx", "args": ["-y", "@otpilot/mcp@latest", "--profile", "claude-desktop"] }',
             after: ['To work in the site once it\'s signed in, Claude Desktop also needs a browser tool, such as the Playwright MCP server.'],
           },
