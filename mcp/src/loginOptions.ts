@@ -70,6 +70,9 @@ const windowStep = (what: 'code' | 'phone' | 'passkey' | 'captcha' | 'provider')
   provider: 'Ask the user if they can finish the step now. If yes, call browser_login again with show_browser: true: a window opens on their computer and waits up to 3 minutes for them',
 }[what] + AGAIN + '.')
 
+/** Instead of steps that retry now, when the page says sign-ins are limited (never claiming it is). */
+export const LIMIT_MENTIONED = 'The page also mentions a limit on attempts: wait a while before signing in again.'
+
 export function signInHelp(c: HelpContext): { options: MethodOption[]; steps: string[]; remarks: string[] } | null {
   if (!c.why || !HELPED.has(c.why)) return null
   const stop = c.intervention
@@ -114,7 +117,7 @@ export function signInHelp(c: HelpContext): { options: MethodOption[]; steps: st
   }
   if (offered.has('apple')) remarks.push('Sign in with Apple isn\'t supported yet.')
   if (offered.has('microsoft')) remarks.push('Sign in with Microsoft isn\'t supported yet.')
-  return { options, steps: c.limited ? [] : steps.slice(0, 3), remarks }
+  return c.limited ? { options, steps: [], remarks: [LIMIT_MENTIONED] } : { options, steps: steps.slice(0, 3), remarks }
 }
 
 /** The line the agent relays. */

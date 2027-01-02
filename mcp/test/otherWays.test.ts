@@ -259,10 +259,19 @@ describe.skipIf(!browserOk)('what signed in before still does (the first click i
 
 describe.skipIf(!browserOk)('with a sign-out on the page, and a change mid sign-in', () => {
   const OUT = '<a href="/logout">Sign out</a>'
-  it('a panel offering passkeys gets no menu opened', async () => {
-    const f = fixture({ start: '<a href="/to-google">Continue with Google</a>', afterGoogle: `<h1>Add a passkey</h1><button onclick="fetch('/clicked',{method:'POST'})">More options</button>${OUT}` })
-    const r = await run(app({ fields: [], totp: { secret: SECRET } }), { sso: sso() })
-    expect(f.paths(), r.note).toEqual(['google/signin'])
+  it('a 2FA step with a sign-out and a menu to the app still signs in, as before', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: `<h1>2-Step Verification</h1><a href="/methods">Try another way</a>${OUT}` })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.status, r.note).toBe('signed_in')
+    expect(f.paths()).toEqual(['/login', '/totp'])
+  })
+
+  it('a heading that doesn\'t show is no verification screen for what is new', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: `<h1 style="display:none">Two-factor authentication</h1><button>Authenticator app</button>` })
+    const needTotp = vi.fn(async () => null)
+    await run(app(), { needTotp })
+    expect(needTotp).not.toHaveBeenCalled()
+    expect(f.paths()).toEqual(['/login'])
   })
 
   it('and no code is asked for', async () => {
@@ -270,7 +279,6 @@ describe.skipIf(!browserOk)('with a sign-out on the page, and a change mid sign-
     const needTotp = vi.fn(async () => null)
     const r = await run(app(), { needTotp })
     expect(needTotp).not.toHaveBeenCalled()
-    expect(r.needs).toBeUndefined()
   })
 
   it('the option naming the app is still chosen', async () => {
@@ -302,34 +310,87 @@ describe.skipIf(!browserOk)('with a sign-out on the page, and a change mid sign-
   })
 })
 
-describe.skipIf(!browserOk)('a limit stops everything that would follow', () => {
-  it.each([
-    ['said on the page', { afterPassword: `${SMS(true)}<p>Too many attempts, try again later.</p>` }],
-    ['answered with HTTP 429', { afterPassword: SMS(true), status: 429 }],
-  ] as [string, Site][])('%s, with a code at hand and a menu to the app: no click, no code', async (_, how) => {
-    const f = fixture({ start: LOGIN, ...how, pages: { '/methods': METHODS } })
+const LIMIT = '<p>Too many attempts, try again after 30 seconds.</p>'
+const call429 = (path = '/api/limited', method = 'POST') => `<script>fetch('${APP}${path}', { method: '${method}' })</script>`
+
+describe.skipIf(!browserOk)('a limit only holds back what is new', () => {
+  /** The same sign-in, code at hand: it ends as a plain one does. */
+  const signsIn = async (how: Site) => {
+    const f = fixture({ start: LOGIN, afterPassword: TOTP, ...how })
     const r = await run(app({ totp: { secret: SECRET } }))
-    expect(r).toMatchObject({ status: 'needs_user', why: 'limited' })
+    expect(r.status, r.note).toBe('signed_in')
+    return f
+  }
+
+  it.each([
+    ['its own 429s before anything is sent', { start: `${LOGIN}${call429()}${call429('/api/limited', 'GET')}` }],
+    ['a telemetry 429 while the code is typed', { afterPassword: `${TOTP}<script>document.querySelector('input').addEventListener('input', () => fetch('${APP}/api/limited', { method: 'POST' }))</script>` }],
+    ['a 429 as a single-page app draws the code step', { afterPassword: `${TOTP}<script>history.pushState({}, '', '/step-two')</script>${call429()}` }],
+    ['a side call\'s 429 on the 2FA step', { afterPassword: `${TOTP}${call429()}` }],
+    ['a warning on the 2FA step', { afterPassword: `${TOTP}<p>After 5 failed attempts your account will be temporarily locked.</p>` }],
+    ['a limit said beside the code field', { afterPassword: `${TOTP}${LIMIT}` }],
+    ['a bot protection\'s 429 page that resolves itself', { status: 429, afterPassword: `<script>setTimeout(() => location.replace('/again'), 100)</script>`, pages: { '/again': TOTP } }],
+  ] as [string, Site][])('%s: signs in as before', async (_, how) => {
+    await signsIn(how)
+  })
+
+  it.each([
+    ['said on the page', { afterPassword: `${SMS(true)}${LIMIT}` }],
+    ['only warned about', { afterPassword: `${SMS(true)}<p>After 5 failed attempts your account will be temporarily locked.</p>` }],
+    ['in words siteSays doesn\'t know', { afterPassword: `${SMS(true)}<p>You have 2 attempts remaining.</p>` }],
+    ['answered with HTTP 429', { afterPassword: SMS(true), status: 429 }],
+    ['a 429 of a side call', { afterPassword: `${SMS(true)}${call429()}` }],
+  ] as [string, Site][])('a sent code with a menu to the app, a limit %s: no menu, no code, no second browser', async (_, how) => {
+    const f = fixture({ start: LOGIN, ...how })
+    const r = await run(app({ totp: { secret: SECRET } }), { sso: sso() })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
     expect(r.sent ?? []).toEqual([])
-    expect(f.paths()).toEqual(['/login'])
+    expect(f.paths().filter(p => p !== '/api/limited')).toEqual(['/login'])
     expect(f.visited()).not.toContain('/methods')
     expect(f.launches()).toBe(1)
   })
 
-  it('a limit said on the authenticator step: the code is not sent, nor another way tried', async () => {
-    const f = fixture({ afterPassword: `${TOTP}<p>Your account is temporarily locked.</p>` })
+  it('the code, a route change, then its POST is limited: no second browser', async () => {
+    const limited = `<h1>2-Step Verification</h1><form><label>Authenticator app code <input name="totp" autocomplete="one-time-code"></label><button>Verify</button></form>
+      <script>document.querySelector('form').addEventListener('submit', async e => { e.preventDefault(); history.pushState({}, '', '/checking')
+        await fetch('${APP}/api/limited', { method: 'POST' }); document.body.innerHTML = '<h1>Check your email</h1><p>We sent a code to your email.</p><input name="code" autocomplete="one-time-code"><a href="${APP}/to-google">Continue with Google</a>' })</script>`
+    const f = fixture({ afterPassword: limited })
     const r = await run(app({ totp: { secret: SECRET } }), { sso: sso() })
-    expect(r.why).toBe('limited')
+    expect(r.status).toBe('needs_user')
+    expect(f.paths()).not.toContain('google/signin')
+    expect(f.launches()).toBe(1)
+  })
+
+  it('a limit that shows on the methods page: the code is not written', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: SMS(true), pages: { '/methods': `${METHODS}${LIMIT}` } })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent', intervention: 'sms' })
+    expect(f.paths()).toEqual(['/login'])
+    expect(f.visited()).not.toContain('/totp')
+  })
+
+  it('a limit that shows on the app\'s code page: not written there', async () => {
+    const f = fixture({ start: LOGIN, afterPassword: SMS(true), pages: { '/totp': `${TOTP}${LIMIT}` } })
+    const r = await run(app({ totp: { secret: SECRET } }))
+    expect(r.why).toBe('code_sent')
     expect(f.paths()).toEqual(['/login'])
   })
 
-  it.each([
-    ['a warning the sign-in page already showed', { start: `${LOGIN}<p>After 5 failed tries your account is temporarily locked.</p>`, afterPassword: `${TOTP}<p>After 5 failed tries your account is temporarily locked.</p>` }],
-    ['a resend countdown', { start: LOGIN, afterPassword: `${TOTP}<p>You can try again in 30 seconds.</p><a href="#">Report suspicious activity</a>` }],
-  ] as [string, Site][])('%s stops nothing', async (_, how) => {
-    fixture(how)
-    const r = await run(app({ totp: { secret: SECRET } }))
-    expect(r.status, r.note).toBe('signed_in')
+  it('a code asked for mid sign-in is not written past a limit, and the stop reads as without it', async () => {
+    const page = fixture({ start: LOGIN, afterPassword: `${TOTP}${LIMIT}` })
+    const needTotp = vi.fn(async () => ({ secret: SECRET }))
+    const r = await run(app(), { needTotp })
+    expect(needTotp).not.toHaveBeenCalled()
+    expect(r).toMatchObject({ status: 'needs_user', why: 'no_2fa_code' })
+    expect(page.paths()).toEqual(['/login'])
+  })
+
+  it('the second way stops at a limit too: the first answer stands', async () => {
+    const f = fixture({ afterPassword: EMAILED_CODE + '<a href="' + APP + '/to-google">Continue with Google</a>', googlePage: `${form('/signin', '<input name="identifier" type="email" autocomplete="username">', 'Next')}${LIMIT}` })
+    const r = await run(app(), { sso: sso() })
+    expect(r).toMatchObject({ status: 'needs_user', why: 'code_sent' })
+    expect(f.paths()).toEqual(['/login'])
+    expect(f.launches()).toBe(2)
   })
 
   it('the password, an emailed code, Google, and its code still asked for: the answer is about Google', async () => {
@@ -357,67 +418,7 @@ describe.skipIf(!browserOk)('a limit stops everything that would follow', () => 
   })
 })
 
-describe.skipIf(!browserOk)('in doubt, the sign-in goes on as before', () => {
-  const call = (path: string, method = 'GET') => `<script>fetch('${APP}${path}', { method: '${method}' })</script>`
-  const signedIn = async (how: Site) => {
-    const f = fixture(how)
-    const r = await run(app({ totp: { secret: SECRET } }))
-    expect(r.status, r.note).toBe('signed_in')
-    return f
-  }
-  const userFirst = { start: form('/user', '<input name="email" type="email" autocomplete="username">', 'Next') }
-
-  it.each([
-    'After 5 failed attempts your account will be temporarily locked.',
-    'If you make too many attempts, your account is temporarily locked.',
-    'To avoid being rate limited, do not refresh.',
-    'Too many failed attempts may leave your account locked.',
-    'Something went wrong? Try again later.',
-  ])('a warning that appears after the username ("%s"): the password is typed', async warning => {
-    await signedIn({ ...userFirst, pages: {}, userPage: `${LOGIN}<p>${warning}</p>`, afterPassword: TOTP })
-  })
-
-  it('a warning that appears only at the 2FA step: the code is sent', async () => {
-    await signedIn({ start: LOGIN, afterPassword: `${TOTP}<p>After 5 failed attempts your account will be temporarily locked.</p>` })
-  })
-
-  it('but "Too many attempts, try again later" after the username stops it', async () => {
-    const f = fixture({ ...userFirst, userPage: `${LOGIN}<p>Too many attempts, try again later.</p>` })
-    const r = await run(app())
-    expect(r).toMatchObject({ status: 'needs_user', why: 'limited' })
-    expect(f.paths()).toEqual(['/user'])
-  })
-
-  it('the sign-in page\'s own 429s before anything is sent', async () => {
-    await signedIn({ start: `${LOGIN}${call('/api/limited')}${call('/api/limited', 'POST')}`, afterPassword: TOTP })
-  })
-
-  it('a side call\'s 429 on the 2FA step', async () => {
-    await signedIn({ start: LOGIN, afterPassword: `${TOTP}${call('/api/limited', 'POST')}${call('/api/limited')}` })
-  })
-
-  it('a bot protection\'s 429 page that resolves itself', async () => {
-    await signedIn({ start: LOGIN, status: 429, afterPassword: `<script>setTimeout(() => location.replace('/again'), 100)</script>`, pages: { '/again': TOTP } })
-  })
-
-  it('a 429 answering the sign-in\'s own call (no navigation) is a limit', async () => {
-    const script = `<script>document.querySelector('form').addEventListener('submit', async e => { e.preventDefault()
-      await fetch('${APP}/api/limited', { method: 'POST' }); document.body.innerHTML = ${JSON.stringify(SMS(true))} })</script>`
-    const f = fixture({ start: `${LOGIN}${script}`, pages: { '/methods': METHODS } })
-    const r = await run(app({ totp: { secret: SECRET } }))
-    expect(r).toMatchObject({ status: 'needs_user', why: 'limited' })
-    expect(f.visited()).not.toContain('/methods')
-  })
-
-  it('a limit that shows once the code is typed: not sent, and said as one', async () => {
-    const limit = `<script>document.querySelector('input').addEventListener('input', e => { if (e.target.value.length === 6) document.body.insertAdjacentHTML('beforeend', '<p>Too many attempts, try again later.</p>') })</script>`
-    const f = fixture({ start: LOGIN, afterPassword: `${TOTP}${limit}` })
-    const r = await run(app({ totp: { secret: SECRET } }))
-    expect(r.why).toBe('limited')
-    expect(r.note).toContain('stopped there')
-    expect(f.paths()).toEqual(['/login'])
-  })
-
+describe.skipIf(!browserOk)('no answer when the access is checked', () => {
   it('no answer when checking the access before the second browser: the first answer stands', async () => {
     const f = fixture({ afterPassword: EMAILED_CODE + '<a href="' + APP + '/to-google">Continue with Google</a>' })
     const r = await run(app(), { sso: sso(), stillAllowed: async () => { throw new Error('fetch failed') } })
@@ -588,7 +589,9 @@ describe('what the user is told', () => {
   })
 
   it('a limit: nothing to retry; a missing account or password: how to add it', () => {
-    expect(signInHelp({ ...context, halted: true, limited: true })!.steps).toEqual([])
+    const limited = signInHelp({ ...context, halted: true, limited: true })!
+    expect(limited.steps).toEqual([])
+    expect(tellTheUser(limited)).toBe('The page also mentions a limit on attempts: wait a while before signing in again.')
     expect(signInHelp({ ...context, halted: true })!.steps).toHaveLength(3)
     expect(signInHelp({ ...context, why: 'limited' })).toBeNull()
     expect(signInHelp({ ...context, why: 'sso_step', intervention: undefined, tried: [], missing: true, allowed: ['google'] })!.steps[0]).toContain('their Google login')
@@ -621,6 +624,9 @@ describe('the server: asking before opening, and not repeating', () => {
     listFails?: { after: number; times: number }
     /** The login's copy is republished (a new revision, the same access) while the provider account is asked for. */
     revisionOnly?: boolean
+    /** The npm code's release leaves the access as it was (unless npmChanges). */
+    keepAccess?: boolean
+    npmChanges?: boolean
     /** npm recovery: a code is released, and the login's access changes meanwhile (unless the list fails). */
     npm?: boolean
     /** The login's scope changes while its "ask every time" approval is polled, or as the open is answered. */
@@ -673,7 +679,7 @@ describe('the server: asking before opening, and not repeating', () => {
         if (opens.length === 2 && reopened) appRow = reopened
         return openFrom(rows(), b)
       }
-      if (npm && m === 'POST' && p === '/agent/requests/22222222-2222-4222-8222-222222222222') { if (!o.listFails) appRow = spare; return { body: npm } }
+      if (npm && m === 'POST' && p === '/agent/requests/22222222-2222-4222-8222-222222222222') { if (o.npmChanges || (!o.listFails && !o.keepAccess)) appRow = spare; return { body: npm } }
       if (npm && p.startsWith('/agent/requests/')) return { body: { status: 'allowed' } }
       if (p === '/agent/requests/site') { sites.push(b); return { body: { editable: false } } }
       if (p === '/agent/requests' && m === 'POST') {
@@ -703,7 +709,7 @@ describe('the server: asking before opening, and not repeating', () => {
     await Promise.all([server.connect(a), client.connect(b)])
     const call = (progress?: (message: string) => void, args: object = {}) => client.callTool({ name: 'browser_login', arguments: { account: 'App', ...args } }, undefined,
       progress ? { onprogress: p => progress(p.message ?? '') } : undefined) as Promise<{ isError?: boolean; content: { text: string }[]; structuredContent?: any }>
-    return { call, opens, requests, uses, signIns, sites, give: (n: number) => { count = n }, change: (_: object) => { appRow = spare } }
+    return { call, opens, requests, uses, signIns, sites, give: (n: number) => { count = n }, cancel: (login_id: string) => client.callTool({ name: 'cancel_browser_login', arguments: { login_id } }) as Promise<{ content: { text: string }[] }>, change: (_: object) => { appRow = spare } }
   }
   const passwordless = { app: { fields: [{ id: 'username', label: 'Username', value: 'me@app.example' }] }, label: { hasPassword: false } }
 
@@ -1022,6 +1028,57 @@ describe('the server: asking before opening, and not repeating', () => {
     expect(used).toBeNull()
     expect(r.content[0].text).toContain('was reserved')
     expect(r.content[0].text).not.toContain('No npm recovery code was released')
+  })
+
+  it('the answer names the pending request for the provider\'s code', async () => {
+    const t = await setup({ googles: 1, app: { totp: null }, signIn: async o => {
+      await o.needTotp('google')
+      return { why: 'no_2fa_code' as const, needs: '2fa' as const, provider: 'google' as const, note: 'Google asks for an authenticator code.' }
+    } })
+    const r = await t.call()
+    expect(r.content[0].text).toContain('request for the 2FA code of "Google 1" is still waiting')
+    expect(t.requests).toHaveLength(1)
+  })
+
+  it('a code allowed but left unwritten is not asked for again', async () => {
+    const t = await setup({ app: { totp: null }, after: { totp: { secret: SECRET } }, afterAllow: 0, signIn: async o => {
+      expect(await o.needTotp(null)).toBeTruthy()
+      return { why: 'no_2fa_code' as const, needs: '2fa' as const, note: 'No code.' }
+    } })
+    await t.call()
+    expect(t.requests).toHaveLength(1)
+  })
+
+  it('a passing failure with the npm code already reserved: tried again and used', async () => {
+    let used: unknown = 'none'
+    const t = await setup({ app: noCode, sso: false, npm: true, listFails: { after: 2, times: 1 }, signIn: async o => { used = await o.npmRecovery(); o.npmWritten(); return {} } })
+    const r = await t.call(undefined, { request_npm_recovery: true })
+    expect(used).toBe('abcd1234efgh')
+    expect(r.content[0].text).not.toContain('was reserved')
+  })
+
+  it.each([
+    ['the access changed', { npmChanges: true }, async (o: any) => { await o.npmRecovery(); return {} }],
+    ['the browser fails', {}, async (o: any) => { await o.npmRecovery(); throw new TypeError('boom') }],
+    ['it is never written', {}, async (o: any) => { await o.npmRecovery(); return { why: 'site_error' as const, note: 'Stopped.' } }],
+  ] as [string, Partial<Setup>, (o: any) => Promise<any>][])('a reserved npm code is said as reserved when %s', async (_, how, signIn) => {
+    const t = await setup({ app: noCode, sso: false, npm: true, keepAccess: true, ...how, signIn })
+    const r = await t.call(undefined, { request_npm_recovery: true })
+    expect(r.content[0].text).toContain('was reserved')
+    expect(t.requests.filter(q => q.tool === 'npm_recovery')).toHaveLength(1)
+  })
+
+  it('and when it is cancelled', async () => {
+    let approved = false
+    const t = await setup({ app: noCode, sso: false, npm: true, keepAccess: true, signIn: async o => { await o.npmRecovery(); approved = true; await new Promise(() => {}); return {} } })
+    const answerMs = jobTimes.answerMs
+    jobTimes.answerMs = 300
+    try {
+      const first = await t.call(undefined, { request_npm_recovery: true })
+      expect(approved).toBe(true)
+      const r = await t.cancel(first.structuredContent.login_id)
+      expect(r.content[0].text).toContain('was reserved')
+    } finally { jobTimes.answerMs = answerMs }
   })
 
   it('a machine with a screen is offered the window; one without is not', async () => {

@@ -110,6 +110,8 @@ export class LoginJob<A, R> {
   ready?: R
   stage: LoginStage = 'approval'
   step?: HumanStep
+  /** Said with whatever this sign-in answers, however it ends (a reserved code left unused). */
+  note?: string
   /** A request waiting for the user in the extension, in the words to relay. */
   waiting?: string
   /** Browser closed; only the original credentials deadline applies while waiting. */

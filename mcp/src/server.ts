@@ -54,6 +54,8 @@ export const UNNAMED_STEP = 'complete the step the browser window shows (for exa
 
 /** browser_login's reason, sent with a request to add a site: written before the destination was known. */
 export const GIVEN_AT_START = 'Given when starting: '
+/** An npm recovery code the server reserved and OTPilot didn't submit. */
+export const CODE_RESERVED = 'The npm recovery code you allowed was reserved, but OTPilot did not submit it. Tell the user: check their codes in Vault before allowing another one. Do not retry automatically.'
 
 /** How long a tool waits for the user's answer before returning "waiting" (tests shorten it). */
 export const wait = { ms: 90_000 }
@@ -827,8 +829,6 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // npm recovery: one request per sign-in. An approved code is reserved
       // even if the sign-in is then cancelled; it is never asked again here.
       let recoveryAsked = false
-      // A code the user allowed is reserved from then on, used or not.
-      let codeReserved = false
       const npmRecovery = request_npm_recovery && grant.scope.kind === 'login' ? async () => {
         if (recoveryAsked) return null
         recoveryAsked = true
@@ -838,7 +838,8 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
             tool: 'npm_recovery', item_id: grant.itemId, query: 'www.npmjs.com', reason: reason || '', recovery_use_id: useId,
           }, signal)
           if (await waitForAnswer(ctx.api, req.id, wait.ms, signal) !== 'allowed') return null
-          codeReserved = true
+          // Reserved from here on, used or not: said until it is on the page.
+          job.note = CODE_RESERVED
           const payload = await ctx.api.post<{ record: EncryptedRecord; wrapped_key: string }>(`/agent/requests/${req.id}`, {}, signal)
           const key = VaultCrypto.b64e(await unwrap(payload.wrapped_key, ctx.creds.privateJwk))
           const opened = await VaultCrypto.decryptItem(payload.record, key) as VaultItem & { item_id?: string; origin?: string }
@@ -847,7 +848,6 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           if (!code || code.length > 256 || /\s/.test(code)) return null
           noteSecrets(code)
           await stillAllowed()
-          codeReserved = false
           return code
         } catch (e) {
           if (e instanceof AccessChanged) throw e
@@ -858,7 +858,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // The authenticator code a copy lacks: asked while the sign-in waits, once
       // per account. The same use id and accounts open again without counting
       // another use; anything but that code having changed ends the sign-in.
-      const codeAnswers = new Map<string, 'pending' | 'denied' | 'none_saved' | 'not_ticked' | 'no_uses' | 'not_approved'>()
+      const codeAnswers = new Map<string, 'given' | 'pending' | 'denied' | 'none_saved' | 'not_ticked' | 'no_uses' | 'not_approved'>()
       const needTotp = async (provider: SsoProvider | null) => {
         const target = provider ? providers.find(p => p.provider === provider)?.grant : grant
         if (!target || codeAnswers.has(target.itemId) || accessChanged) return null
@@ -894,6 +894,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
           }
           // What the session is checked against at the save (and a new site asked with) is this copy.
           revisions.set(itemId, again.revisions.get(itemId))
+          codeAnswers.set(itemId, 'given')
           items.get(itemId)!.totp = totp
           const fresh = listedNow
           if (provider) providers = providers.map(p => p.provider === provider ? { provider, grant: fresh } : p)
@@ -914,7 +915,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
         // Returns the session in memory: nothing is written while the browser runs.
         // The providers this login signs in with (its scope), even without their account: never its own credentials there.
         const ssoAllowed = ssoScope(grant)
-        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, needTotp, stillAllowed, signal, progress: (next, step) => job.progress(next, step) })
+        result = await (ctx.signIn ?? browserLogin)(item, { url, show: show_browser, sso, ssoAllowed, npmRecovery, npmWritten: () => { job.note = undefined }, needTotp, stillAllowed, signal, progress: (next, step) => job.progress(next, step) })
       } catch (e) {
         if (signal.aborted) return cancelled().answer
         if (accessChanged) return changedAnswer()
@@ -930,7 +931,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // The browser is closed by now.
       if (result.cancelled || signal.aborted) return cancelled().answer
       if (accessChanged) return changedAnswer()
-      if (codeReserved) result.note = 'The npm recovery code you allowed was reserved, but OTPilot couldn\'t get or check it (no answer from OTPilot), so it was not used. Tell the user: check their codes in Vault before allowing another one. Do not retry automatically.'
+      if (job.note) result.note = result.note?.replace(/No npm recovery code was released\.\s*/, '')
       const howLong = duration()
       // The browser is closed: a pending answer from now on never asks to act in it.
       const finalStage = job.stage
@@ -1029,6 +1030,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
       // Already asked in this sign-in: what came of it, never a second request.
       const answered = codeAnswers.get(lacking.itemId)
       const more = answered ? ({
+        given: '',
         pending: ` OTPilot's request for the 2FA code of "${lacking.title}" is still waiting (OTPilot → Agents → Requests). Once the user approves it, they can ask you to sign in again.`,
         denied: ` The user didn't allow the 2FA code of "${lacking.title}" (or didn't answer in time). Don't ask again for it.`,
         none_saved: ` "${lacking.title}" has no 2FA code saved in OTPilot. Tell the user: save the authenticator app's key in that login (Vault → that login).`,
@@ -1079,7 +1081,11 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
   const live = (j: LoginJob<Answer, Ready>) => j.state === 'running' || j.state === 'ready'
 
   /** What a wait ended with, for the agent. */
-  const present = (r: WaitResult<Answer>, job?: LoginJob<Answer, Ready>): Answer => withLine(answerFor(r, job))
+  const present = (r: WaitResult<Answer>, job?: LoginJob<Answer, Ready>): Answer => withLine(withNote(answerFor(r, job), r.kind === 'pending' ? undefined : job?.note))
+  const withNote = (a: Answer, note?: string): Answer => {
+    const [first, ...rest] = a.content
+    return note ? { ...a, content: [{ ...first, text: `${first.text}\n${note}` }, ...rest] } : a
+  }
   /**
    * A failed or unfinished sign-in's diagnostic, repeated as the text's last
    * line: some clients (Claude Code) show the agent only the text of an
@@ -1192,7 +1198,7 @@ export function buildServer(ctx: Ctx): McpServer { // sessionHome: optional over
     inputSchema: { login_id: z.string().uuid() },
   }, async ({ login_id }) => {
     const r = jobs.cancel(login_id)
-    if (r.kind === 'cancelled') return { ...text('Cancelled: the browser closes and no session is saved.'), structuredContent: { status: 'cancelled', login_id } }
+    if (r.kind === 'cancelled') return withNote({ ...text('Cancelled: the browser closes and no session is saved.'), structuredContent: { status: 'cancelled', login_id } }, jobs.get(login_id)?.note)
     return present(r, jobs.get(login_id))
   })
 
