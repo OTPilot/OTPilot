@@ -6,7 +6,7 @@ OTPilot is a Chrome extension that keeps your passwords and your 2FA (TOTP) code
 
 ## Versions
 
-- MCP 0.3.25: `browser_login` uses what the account allows before needing a person (the authenticator app instead of a texted or emailed code, one other allowed way of signing in), asks in OTPilot for a missing provider account or 2FA code, and otherwise tells the agent what to tell the user.
+- MCP 0.3.25: `browser_login` uses what the account already allows before needing a person (without a visible window: the authenticator-app code instead of one sent by text or email, or another allowed way to sign in). It asks in OTPilot for a missing account or 2FA code, and otherwise tells the agent what to tell the user.
 - 2.1.22: OTPilot's sign-in offers, save prompts and 2FA cards on web pages are its own frames, and the master password is typed only in OTPilot's popup or window; "Unlock OTPilot" on a page opens it and carries on afterwards. Sign-in forms inside a frame (App Store Connect) are confirmed in OTPilot. After sending a 2FA code, OTPilot waits for a click or key from the user before filling another on that site, and codes split in several boxes are typed digit by digit. The save offer says what each choice changes. Requires Chrome 128 or newer.
 - 2.1.22: when an agent's sign-in stops on something only the user can sort out (a code by email or SMS, a captcha, a missing permission…), Agents → Requests shows what is missing and how to solve it.
 - 2.1.21: set up another computer with a one-time code: a computer where OTPilot works shows a 16-character code after the master password, and typing or pasting it on the new computer (signed in to the same account) restores the synced vault. The code stops working after 10 minutes.
