@@ -2,6 +2,10 @@
 
 ## Unreleased — v2.1.22
 
+### AI agents
+
+- `browser_login` tries what it has before asking you: your authenticator code instead of a texted or emailed one, or a phone approval, and one other allowed way (password or Google / GitHub) when the first doesn't get there. A missing account or code is requested in OTPilot, and when a person is needed the agent is told exactly what to tell you.
+
 ### Web and docs
 
 - Setup steps for **Claude Desktop**, the **ChatGPT desktop app** (it shares its configuration with Codex) and **Pi Roam**, on the website, in the README and in the agent setup prompt. ChatGPT on the web or on a phone can't use OTPilot by itself.
@@ -16,7 +20,6 @@
 
 ### AI agents
 
-- `browser_login` tries what it has before asking you: your authenticator code instead of a texted or emailed one, or a phone approval, and one other allowed way (password or Google / GitHub) when the first doesn't get there. A missing account or code is requested in OTPilot, and when a person is needed the agent is told exactly what to tell you.
 - A skills-only OTPilot plugin (`mcp/directory-plugin`) that guides the connection where the MCP server isn't set up yet, and clearer plugin descriptions.
 - Clearer wording about sign-in session files (OTPilot deletes the file; the session lasts until the site ends it) and about what agents get (values aren't handed to them; a command they run could print one).
 
